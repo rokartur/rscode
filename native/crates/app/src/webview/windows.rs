@@ -7,10 +7,10 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Once;
 
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, IntoElement, Pixels, Styled, Window, canvas, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -22,13 +22,13 @@ use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
+use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, MapWindowPoints, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetParent, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -40,6 +40,10 @@ pub type View = Rc<Host>;
 
 thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
+    /// Every webview's child window, in whichever GPUI window it is.
+    static HOSTS: RefCell<Vec<Weak<Host>>> = const { RefCell::new(Vec::new()) };
+    /// The boxes `overlay_box` marked since `cut_overlays` last took those of their GPUI window, in its physical pixels.
+    static OVERLAYS: RefCell<Vec<(HWND, RECT)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// WebView2 calls back on the thread that made it, GPUI's main thread, which unit tests do not run on; the runtime
@@ -68,6 +72,8 @@ pub struct Host {
     webview: RefCell<Option<ICoreWebView2>>,
     /// The frame last set, in the parent's physical pixels.
     frame: Cell<Option<RECT>>,
+    /// While overlays are open: the window's own rect and the overlay boxes cut out of it, in its coordinates.
+    cut: RefCell<Option<(RECT, Vec<RECT>)>>,
     /// The webview was dropped: a controller arriving later is closed at once.
     closed: Cell<bool>,
 }
@@ -104,6 +110,80 @@ impl Host {
             let _ = unsafe { controller.SetIsVisible(visible) };
         }
     }
+
+    /// Whether the host window or a window inside it, WebView2's, has the keyboard.
+    fn has_keyboard(&self) -> bool {
+        // SAFETY: plain window queries.
+        unsafe {
+            let focused = GetFocus();
+            !focused.is_invalid() && (focused == self.hwnd || IsChild(self.hwnd, focused).as_bool())
+        }
+    }
+
+    /// Cuts `overlays`, in the physical pixels of GPUI's window `parent`, out of the child window, which draws above
+    /// GPUI. While any is open the child is disabled, so Windows gives its mouse input to GPUI, where a press beside
+    /// the overlay closes it. No overlays undo both.
+    fn cut_out(&self, parent: HWND, overlays: &[RECT]) {
+        let frame = self.frame.get().unwrap_or_default();
+        let cut = (!overlays.is_empty()).then(|| {
+            let mut origin = [POINT::default()];
+            // SAFETY: both windows are alive and of this thread.
+            unsafe { MapWindowPoints(Some(parent), Some(self.hwnd), &mut origin) };
+            let [POINT { x, y }] = origin;
+            let boxes = overlays.iter().map(|rect| RECT { left: rect.left + x, top: rect.top + y, right: rect.right + x, bottom: rect.bottom + y });
+            (RECT { left: 0, top: 0, right: frame.right - frame.left, bottom: frame.bottom - frame.top }, boxes.collect::<Vec<_>>())
+        });
+        if *self.cut.borrow() == cut {
+            return;
+        }
+        if cut.is_some() && self.has_keyboard() {
+            // SAFETY: GPUI's window, alive while its webviews are.
+            let _ = unsafe { SetFocus(Some(parent)) };
+        }
+        // SAFETY: the child window is this host's; a notebook's sits in a clip window of this thread, which would take
+        // the input its disabled child leaves.
+        unsafe {
+            let _ = EnableWindow(self.hwnd, cut.is_none());
+            if let Ok(clip) = GetParent(self.hwnd)
+                && clip != parent
+            {
+                let _ = EnableWindow(clip, cut.is_none());
+            }
+        }
+        match &cut {
+            Some((window, boxes)) => set_region(self.hwnd, &[*window], boxes),
+            // SAFETY: as in `move_to`; no region shows the whole window.
+            None => _ = unsafe { SetWindowRgn(self.hwnd, None, true) },
+        }
+        self.cut.replace(cut);
+    }
+}
+
+/// Fills an overlay's box, its 1px border too, and marks it for `cut_overlays`.
+pub fn overlay_box() -> impl IntoElement {
+    canvas(|bounds, window, _| OVERLAYS.with_borrow_mut(|overlays| overlays.push((gpui_hwnd(window), physical(window, bounds)))), |_, _, _, _| {}).absolute().inset(px(-1.))
+}
+
+/// In a window's root: cuts the overlays of the frame out of the window's webviews. It runs in paint, after the
+/// prepaint that placed the webviews and marked the overlays.
+pub fn cut_overlays() -> impl IntoElement {
+    canvas(|_, _, _| {}, |_, _, window, _| cut_out_of_webviews(gpui_hwnd(window))).absolute().size_0()
+}
+
+fn cut_out_of_webviews(parent: HWND) {
+    let (here, elsewhere): (Vec<_>, Vec<_>) = OVERLAYS.take().into_iter().partition(|(window, _)| *window == parent);
+    OVERLAYS.set(elsewhere);
+    let overlays: Vec<RECT> = here.into_iter().map(|(_, rect)| rect).collect();
+    let hosts: Vec<Rc<Host>> = HOSTS.with_borrow_mut(|hosts| {
+        hosts.retain(|host| host.upgrade().is_some_and(|host| !host.closed.get()));
+        hosts.iter().filter_map(Weak::upgrade).collect()
+    });
+    for host in hosts {
+        // SAFETY: a plain window query; the host is not closed, so its window is alive.
+        if unsafe { IsChild(parent, host.hwnd) }.as_bool() {
+            host.cut_out(parent, &overlays);
+        }
+    }
 }
 
 /// The controller over all of its host, whose origin `frame` is.
@@ -124,7 +204,8 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
+        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), cut: RefCell::default(), closed: Cell::default() });
+        HOSTS.with_borrow_mut(|hosts| hosts.push(Rc::downgrade(&host)));
         create(host.clone(), resources, url);
         Native { host, parent }
     }
@@ -143,6 +224,8 @@ impl Native {
         if self.has_keyboard() {
             return;
         }
+        // A command of the menu that just closed can focus the webview before the frame that enables it.
+        self.host.cut_out(self.parent, &[]);
         if let Some(controller) = &*self.host.controller.borrow() {
             // SAFETY: a live controller on its thread.
             let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
@@ -157,13 +240,8 @@ impl Native {
         }
     }
 
-    /// Whether the host window or a window inside it, WebView2's, has the keyboard.
     pub(super) fn has_keyboard(&self) -> bool {
-        // SAFETY: plain window queries.
-        unsafe {
-            let focused = GetFocus();
-            !focused.is_invalid() && (focused == self.host.hwnd || IsChild(self.host.hwnd, focused).as_bool())
-        }
+        self.host.has_keyboard()
     }
 
     /// WebView2's DevTools window.
@@ -454,28 +532,29 @@ impl ClipView {
         let rects: Vec<RECT> = hit_rects.into_iter().map(|rect| physical(window, rect)).collect();
         let hole = hole.map(|hole| physical(window, hole));
         if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {
-            self.set_region(&rects, hole);
+            set_region(self.hwnd, &rects, hole.as_slice());
             *self.shape.borrow_mut() = Some((rects, hole));
         }
     }
+}
 
-    fn set_region(&self, rects: &[RECT], hole: Option<RECT>) {
-        // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one.
-        unsafe {
-            let region = CreateRectRgn(0, 0, 0, 0);
-            let combine = |rect: &RECT, mode| {
-                let part = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
-                CombineRgn(Some(region), Some(region), Some(part), mode);
-                let _ = DeleteObject(part.into());
-            };
-            for rect in rects {
-                combine(rect, RGN_OR);
-            }
-            if let Some(hole) = hole {
-                combine(&hole, RGN_DIFF);
-            }
-            SetWindowRgn(self.hwnd, Some(region), true);
+/// Shows and hit-tests `hwnd` inside `rects` only, less `holes`, all in its coordinates.
+fn set_region(hwnd: HWND, rects: &[RECT], holes: &[RECT]) {
+    // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        let combine = |rect: &RECT, mode| {
+            let part = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
+            CombineRgn(Some(region), Some(region), Some(part), mode);
+            let _ = DeleteObject(part.into());
+        };
+        for rect in rects {
+            combine(rect, RGN_OR);
         }
+        for hole in holes {
+            combine(hole, RGN_DIFF);
+        }
+        SetWindowRgn(hwnd, Some(region), true);
     }
 }
 
@@ -510,4 +589,42 @@ fn gpui_hwnd(window: &Window) -> HWND {
     let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
     let RawWindowHandle::Win32(handle) = handle.as_raw() else { unreachable!("GPUI on Windows has Win32 handles") };
     HWND(handle.hwnd.get() as *mut std::ffi::c_void)
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion, RGN_ERROR};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
+
+    use super::*;
+
+    #[test]
+    fn an_overlay_shows_through_the_webview_and_presses_beside_it_reach_gpui() {
+        // SAFETY: windows and a region of this test, on its thread, destroyed at its end.
+        unsafe {
+            let parent = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), PCWSTR::null(), WS_POPUP, 0, 0, 800, 600, None, None, None, None).unwrap();
+            let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), cut: RefCell::default(), closed: Cell::default() });
+            HOSTS.with_borrow_mut(|hosts| hosts.push(Rc::downgrade(&host)));
+            host.move_to(RECT { left: 100, top: 50, right: 700, bottom: 550 });
+            let region = CreateRectRgn(0, 0, 0, 0);
+
+            OVERLAYS.with_borrow_mut(|overlays| overlays.push((parent, RECT { left: 80, top: 60, right: 300, bottom: 200 })));
+            cut_out_of_webviews(parent);
+            assert_ne!(GetWindowRgn(host.hwnd, region), RGN_ERROR);
+            assert!(!PtInRegion(region, 0, 10).as_bool());
+            assert!(!PtInRegion(region, 199, 149).as_bool());
+            assert!(PtInRegion(region, 200, 149).as_bool());
+            assert!(PtInRegion(region, 0, 9).as_bool());
+            assert!(!IsWindowEnabled(host.hwnd).as_bool());
+
+            // The next frame marks no overlay: it closed.
+            cut_out_of_webviews(parent);
+            assert_eq!(GetWindowRgn(host.hwnd, region), RGN_ERROR);
+            assert!(IsWindowEnabled(host.hwnd).as_bool());
+
+            let _ = DeleteObject(region.into());
+            let _ = DestroyWindow(parent);
+        }
+    }
 }

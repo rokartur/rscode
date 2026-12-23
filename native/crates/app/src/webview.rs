@@ -33,7 +33,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::Native;
 #[cfg(target_os = "windows")]
-pub use windows::{ClipView, Retained, View, place, supported};
+pub use windows::{ClipView, Retained, View, cut_overlays, overlay_box, place, supported};
 
 thread_local! {
     /// Set during `did-keydown` dispatch. A forwarded key cannot repeat a chord or go back to the page on Linux.
@@ -62,6 +62,22 @@ pub const EDIT_CONTEXT_SUPPORTED: bool = true;
 /// Whether GPUI draws the views itself, from a texture deferred at priority 1 (linux.rs `Offscreen::show`), rather than
 /// placing a native view over its window (macOS, Windows). An overlay deferred above them draws over them.
 pub const DRAWN_BY_GPUI: bool = cfg!(target_os = "linux");
+
+/// Whether a native view hides while an overlay is open. On Windows the overlay's box is cut out of it instead
+/// (`overlay_box`, `cut_overlays` in windows.rs).
+pub const HIDDEN_BY_OVERLAYS: bool = cfg!(target_os = "macos");
+
+/// Marks the box of an overlay the webviews stay visible beside: windows.rs cuts it out of them.
+#[cfg(not(target_os = "windows"))]
+pub fn overlay_box() -> impl gpui::IntoElement {
+    gpui::Empty
+}
+
+/// The root element that applies the marks of `overlay_box` (windows.rs).
+#[cfg(not(target_os = "windows"))]
+pub fn cut_overlays() -> impl gpui::IntoElement {
+    gpui::Empty
+}
 
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
 /// Desktop VS Code's webview scheme (electron-main/app.ts, webviewElement.ts): `vscode-webview://<parentOriginHash>`.

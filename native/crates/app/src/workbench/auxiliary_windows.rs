@@ -499,6 +499,7 @@ impl Workbench {
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(super::title_bar_style::resize_edges(window))
             .children(overlays)
+            .child(crate::webview::cut_overlays())
             .child(self.cross_window_drag(cx))
             .into_any_element()
     }

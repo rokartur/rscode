@@ -454,6 +454,7 @@ impl Workbench {
             .when(!frosted, |widget| widget.bg(self.color("quickInput.background")))
             .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", RADIUS)))
             .when(interactive, |widget| widget.child(self.quick_input_drag_tracker(cx)))
+            .child(crate::webview::overlay_box())
             .text_color(self.foreground_or("quickInput.foreground"))
             .when_some(self.theme.color("widget.border"), |widget, border| widget.border_1().border_color(border))
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.

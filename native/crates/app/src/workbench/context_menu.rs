@@ -540,7 +540,8 @@ impl Workbench {
                     cx.notify();
                 }
             }))
-            .children(rows);
+            .children(rows)
+            .child(crate::webview::overlay_box());
         // Frosted glass menus open with a 0.97 scale animation and no fade; submenus have neither (`:not(.monaco-submenu)`).
         // GPUI has no element transforms, so frosted glass menus open without their scale animation.
         match high_contrast && level == 0 {

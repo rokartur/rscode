@@ -386,7 +386,8 @@ impl Workbench {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(message_row)
             .child(div().pt(px(16.)).flex().child(buttons.w_full()))
-            .children(close);
+            .children(close)
+            .child(crate::webview::overlay_box());
         // frostedGlass.css (1.148): the glass sits on `.dialog-shadow`, behind the dialog box's border.
         let dialog_shadow = div()
             .relative()
