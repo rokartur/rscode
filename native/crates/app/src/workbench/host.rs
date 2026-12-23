@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
-use super::lifecycle::ShutdownReason;
+use super::lifecycle::{HostSession, ShutdownReason};
 use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
@@ -133,16 +133,21 @@ impl Workbench {
     /// The window's extension host session ends once the workbench is released (its window closed); `ended` answers
     /// when the session thread is done with the window's storage.
     pub fn watch_session_end(&mut self, shutdown: HostShutdown, ended: oneshot::Receiver<()>, cx: &mut Context<Self>) {
-        if let Some(previous) = self.lifecycle.host_shutdown.replace(shutdown) {
-            previous.close();
-        } else {
-            cx.on_release(|workbench, _| {
-                if let Some(host) = &workbench.lifecycle.host_shutdown {
-                    host.close();
-                }
-            }).detach();
+        let had_session = self.lifecycle.session.is_some();
+        if let Some(previous) = self.lifecycle.session.replace(HostSession { shutdown, ended }) {
+            previous.shutdown.close();
         }
-        self.lifecycle.session_ended = Some(ended);
+        if !had_session {
+            cx.on_release(|workbench, _| {
+                if let Some(session) = &workbench.lifecycle.session {
+                    session.shutdown.close();
+                }
+                if let Some(local) = &workbench.remote.local_session {
+                    local.shutdown.close();
+                }
+            })
+            .detach();
+        }
     }
 
     /// `reload` and opening a workspace in this window (windowImpl.ts `reload` and `load`): after the shutdown vetoes
@@ -154,11 +159,37 @@ impl Workbench {
         self.relaunch_with(reason, workspace, files, &OpenConfig::default(), window, cx)
     }
 
-    /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
+    /// What a window takes from its `WindowRequest` and keeps across a reload: its extension development, debug flags
+    /// and remote authority. main.rs `open_window` and the tests' `open_request_window` both set them here.
+    pub(crate) fn set_request_identity(&mut self, development: Option<exthost::extension_development::ExtensionDevelopment>, host_debug: exthost::extension_development::ExtensionHostDebug, remote_authority: Option<String>) {
+        self.extension_development = development.is_some();
+        self.development = development;
+        self.extension_host_debug = host_debug;
+        self.remote.authority = remote_authority;
+        self.update_remote_host_label();
+    }
+
+    /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`), `noRecentEntry` and remote authority.
     pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, workspace: Option<config::workspace::Workspace>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        if super::lifecycle::is_quitting(cx) {
+            return Outcome::done();
+        }
         let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
+        // A reload keeps the window's remote authority; a load opens on `config`'s (`None`: local), which the
+        // shutdown's continuation holds, so a vetoed shutdown leaves nothing behind for the next one.
+        let remote_authority = if reason == ShutdownReason::Reload { self.remote.authority.clone() } else { config.remote_authority.clone() };
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
-            let ended = workbench.lifecycle.session_ended.take();
+            if super::lifecycle::is_quitting(cx) {
+                return;
+            }
+            let ended = workbench.lifecycle.session.take().map(|session| {
+                session.shutdown.close();
+                session.ended
+            });
+            let local_ended = workbench.remote.local_session.take().map(|session| {
+                session.shutdown.close();
+                session.ended
+            });
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && workspace.is_none());
             // A reload keeps the window's command line profile, or its transient one; another folder in this window
             // resolves its own.
@@ -178,7 +209,7 @@ impl Workbench {
             // windowImpl.ts `reload` resolves `config.workspace` after the vetoes: a workspace file saved by one counts.
             let workspace = workspace.as_ref().map(|workspace| workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::from_file));
             // The window keeps its size, place and frame: the new workbench takes this one's title bar style.
-            let request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
+            let request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), remote_authority, ..WindowRequest::default() };
             let activate = reason == ShutdownReason::Load;
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
@@ -198,9 +229,12 @@ impl Workbench {
                 if let Some(ended) = ended {
                     let _ = ended.await;
                 }
+                if let Some(local_ended) = local_ended {
+                    let _ = local_ended.await;
+                }
                 let _ = cx.update(|cx| {
-                    // Closed meanwhile: nothing loads.
-                    if !cx.windows().contains(&handle) {
+                    // Closed meanwhile or app began quitting: nothing loads.
+                    if super::lifecycle::is_quitting(cx) || !cx.windows().contains(&handle) {
                         return;
                     }
                     #[cfg(not(test))]
@@ -343,6 +377,9 @@ impl Workbench {
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
 /// `DOCK` context of Finder and the Dock, where files open in a new window too.
 pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) {
+    if super::lifecycle::is_quitting(cx) {
+        return;
+    }
     let parsed = match crate::argv::parse_and_validate(&args[1..]) {
         Ok((parsed, _)) => parsed,
         Err(error) => return eprintln!("[windows] {error}"),
@@ -354,8 +391,16 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     if last_active.is_none() {
         command_line.without_window();
     }
-    let CommandLine { workspaces, folder_uris, folders_to_add, folders_to_remove, folder_uris_to_remove, mut files, new_window, reuse_window } = command_line;
+    let CommandLine { workspaces, mut folder_uris, folders_to_add, folders_to_remove, folder_uris_to_remove, mut files, new_window, reuse_window } = command_line;
     let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));
+    let no_arguments_in_new_window = |cx: &App| new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
+    // `shouldOpenNewWindow`: forced by the flags, else `window.openFoldersInNewWindow`, else new unless `--wait`.
+    let folder_in_new_window = |cx: &App| match (new_window, reuse_window, setting("window.openFoldersInNewWindow", cx)) {
+        (_, true, _) => false,
+        (true, _, _) => true,
+        (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
+        _ => !parsed.flag("wait"),
+    };
     // `--remove` folders leave the last active window, before any folder opens.
     let mut removed_in_window = false;
     if let Some(handle) = last_active.filter(|_| !folders_to_remove.is_empty() || !folder_uris_to_remove.is_empty()) {
@@ -367,18 +412,74 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             window.activate_window();
         }));
     }
+    // windowsMainService.ts `open` of `--remote` or a `vscode-remote` uri: that authority's window, empty for now
+    // (port/notes.md "Remote (proposal)"), in the last active window as a local folder would (`shouldOpenNewWindow`,
+    // launchMainService.ts `preferNewWindow: !args['reuse-window'] && !args.wait`). Local paths beside a remote uri
+    // open after it in local windows (`doOpen`, `isEqualAuthority`), new ones as `openFolderInNewWindow` is then true,
+    // and the files skip the existing windows (`potentialNewWindowsCount` is not 0).
+    let mut opened_remote = false;
+    // windowsMainService.ts `doOpen` of a `vscode-remote` folder: its authority's window with the folder, the last
+    // active one as a local folder would.
+    if let Some(index) = folder_uris.iter().position(|uri| uri.scheme == crate::remote_authority::REMOTE_SCHEME && !uri.authority.is_empty()) {
+        let uri = folder_uris.remove(index);
+        let authority = uri.authority.clone();
+        // `isEqualAuthority`: local files beside it open in a local window, below.
+        let request = WindowRequest { workspace: Some(Workspace::folder_uri(uri)), profile: profile.clone(), remote_authority: Some(authority.clone()), ..WindowRequest::default() };
+        match last_active.filter(|_| !folder_in_new_window(cx)) {
+            Some(handle) => {
+                let config = OpenConfig { remote_authority: Some(authority), profile: profile.clone(), ..OpenConfig::default() };
+                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch_with(ShutdownReason::Load, request.workspace, request.files, &config, window, cx)));
+            }
+            None => open_request(request, cx),
+        }
+        opened_remote = true;
+        if folder_uris.is_empty() && workspaces.is_empty() && folders_to_add.is_empty() && files.is_empty() && parsed.positional.is_empty() {
+            return;
+        }
+    }
+    if let Some(authority) = crate::remote_authority::of_command_line(&parsed).filter(|_| !opened_remote) {
+        let local = !workspaces.is_empty() || !folders_to_add.is_empty() || !files.is_empty() || !folder_uris.is_empty();
+        let remote_files = if local { FilesToOpen::default() } else { std::mem::take(&mut files) };
+        let new_remote_window = |files: FilesToOpen, cx: &mut App| open_request(WindowRequest { profile: profile.clone(), files, remote_authority: Some(authority.clone()), ..WindowRequest::default() }, cx);
+        // launchMainService.ts "Start without file/folder arguments", `--remote` alone: a new window on the authority,
+        // or the last active window focused (`openExistingWindow`), whatever its authority.
+        if !crate::has_cli_paths(&parsed) {
+            match last_active.filter(|_| !no_arguments_in_new_window(cx)) {
+                Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
+                    workbench.open_command_line_files(remote_files, None, window, cx);
+                    window.activate_window();
+                })),
+                None => new_remote_window(remote_files, cx),
+            }
+            return;
+        }
+        match last_active.filter(|_| !folder_in_new_window(cx)) {
+            Some(handle) => {
+                let config = OpenConfig { remote_authority: Some(authority.clone()), profile: profile.clone(), ..OpenConfig::default() };
+                drop(handle.update(cx, |workbench, window, cx| workbench.open_remote_window(&config, true, remote_files, window, cx)));
+            }
+            None => new_remote_window(remote_files, cx),
+        }
+        if !local {
+            return;
+        }
+        opened_remote = true;
+    }
+    // windowsMainService.ts `getLastActiveWindowForAuthority(undefined)` and `doOpen`'s `isEqualAuthority` filter: a
+    // local command line's folders to add and files go to local windows only.
+    let last_local = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().filter_map(|window| window.downcast::<Workbench>()).find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.remote.authority.is_none()));
     // shortcut: a `--folder-uri` opens in a new window, without `window.openFoldersInNewWindow`; reuse a window when a provider-backed folder is common.
     for uri in folder_uris.iter().cloned() {
         let files = std::mem::take(&mut files);
-        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
+        let remote_authority = crate::remote_authority::folder_uri_authority(&uri, &parsed);
+        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), remote_authority, ..WindowRequest::default() }, cx);
     }
     if parsed.positional.is_empty() && (!folder_uris.is_empty() || (removed_in_window && files.wait_marker.is_none())) {
         return;
     }
     if parsed.positional.is_empty() {
-        let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
         // `--remove --folder-uri .. --wait`: the marker goes to the window the folders left, not to a new empty one.
-        match last_active.filter(|_| removed_in_window || !in_new_window) {
+        match last_active.filter(|_| removed_in_window || !no_arguments_in_new_window(cx)) {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(files, None, window, cx);
                 window.activate_window();
@@ -388,7 +489,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         return;
     }
     if !folders_to_add.is_empty()
-        && let Some(handle) = last_active
+        && let Some(handle) = last_local
     {
         drop(handle.update(cx, |workbench, window, cx| {
             if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| super::workspace_editing::file_folder_to_add(folder, None)).collect(), None, window, cx) {
@@ -397,14 +498,9 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             window.activate_window();
         }));
     }
-    // `shouldOpenNewWindow`: forced by the flags, else `window.openFoldersInNewWindow`, else new unless `--wait`.
-    let folder_in_new_window = match (new_window, reuse_window, setting("window.openFoldersInNewWindow", cx)) {
-        (_, true, _) => false,
-        (true, _, _) => true,
-        (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
-        _ => !parsed.flag("wait"),
-    };
-    let files_in_new_window = match (new_window, reuse_window, setting("window.openFilesInNewWindow", cx)) {
+    let folder_in_new_window = opened_remote || folder_in_new_window(cx);
+    let files_in_new_window = opened_remote
+        || match (new_window, reuse_window, setting("window.openFilesInNewWindow", cx)) {
         (_, true, _) => false,
         (true, _, _) => true,
         (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
@@ -427,13 +523,22 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let Some(files) = files else { return };
     let file_to_check = files.open.first().map(|file| file.path.as_path()).or(files.diff.first().map(PathBuf::as_path)).or(files.merge.first().map(PathBuf::as_path));
     let window_on_file = file_to_check.and_then(|file| find_window_on_file(file, cx));
-    match window_on_file.or(last_active).filter(|_| !files_in_new_window) {
+    match window_on_file.or(last_local).filter(|_| !files_in_new_window) {
         Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
             workbench.open_command_line_files(files, None, window, cx);
             window.activate_window();
         })),
         None => open_command_line_window(None, files, profile, cx),
     }
+}
+
+/// `open_window_or_log`; a test opens a bare workbench window, as main.rs `open_window` needs the app's extensions
+/// and an extension host.
+pub(super) fn open_request(request: WindowRequest, cx: &mut App) {
+    #[cfg(not(test))]
+    open_window_or_log(request, cx);
+    #[cfg(test)]
+    tests::open_request_window(request, cx);
 }
 
 /// windowsFinder.ts `findWindowOnFile`: the first workspace window with a folder that holds the file, else the single
@@ -490,11 +595,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
                 window.refresh();
                 window.activate_window();
             })),
-            #[cfg(not(test))]
-            None => open_window_or_log(request, cx),
-            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
-            #[cfg(test)]
-            None => tests::open_request_window(request, cx),
+            None => open_request(request, cx),
         }
     });
 }
@@ -532,10 +633,7 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
             return;
         }
         let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
-        #[cfg(not(test))]
-        open_window_or_log(request, cx);
-        #[cfg(test)]
-        tests::open_request_window(request, cx);
+        open_request(request, cx);
     });
     Ok(())
 }
@@ -606,4 +704,4 @@ fn set_always_on_top(window: &Window, on_top: bool) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

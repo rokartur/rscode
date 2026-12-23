@@ -72,8 +72,13 @@ impl CommandLine {
     /// exist is a file to create (`ignoreFileNotFound`).
     pub fn from_args(args: &ParsedArgs, cwd: &Path) -> CommandLine {
         let mut command_line = CommandLine { new_window: args.flag("new-window"), reuse_window: args.flag("reuse-window"), ..CommandLine::default() };
+        // windowsMainService.ts `doExtractPathsFromCLI`: with `--remote` (`remoteAuthority: cli.remote || undefined`)
+        // the positional paths are the remote's (`doResolveRemotePath`), never local ones; a remote window opens
+        // without them until the connection (P1). A `vscode-remote` uri alone leaves them local (`doResolveFilePath`).
+        // The folder uris resolve as without `--remote` (`resolveOpenable`).
+        let positional = if args.flag("remote") { &[][..] } else { &args.positional[..] };
         let mut files = Vec::new();
-        for arg in &args.positional {
+        for arg in positional {
             let (path, line, column) = match args.flag("goto") {
                 true => match parse_line_and_column_aware(arg) {
                     Ok(parsed) => parsed,
@@ -104,6 +109,8 @@ impl CommandLine {
         }
         command_line.files.open = files;
         for raw in args.strings("folder-uri") {
+            // A `vscode-remote` folder opens in its authority's window (`remote_authority::of_command_line`), which
+            // reads it through the remote file system once connected.
             match crate::uri::Uri::parse(raw) {
                 Ok(mut uri) if !uri.scheme.is_empty() => {
                     if uri.path.is_empty() {

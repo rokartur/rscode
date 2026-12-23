@@ -8,7 +8,7 @@
 // Run on Windows after `cargo build --release -p app` and port/tools/build/build-exthost, for the host's arch (windows.yml):
 //   bun port/tools/windows/package-windows    env VSCODE_GPUI_EXTENSIONS (default the VS Code tree's extensions), OUT
 //   (default <target dir>/RSCode-win32-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
-import { closeSync, cpSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, writeFeedEntries } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
@@ -58,7 +58,14 @@ if (wrong.length) {
 const archive = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.zip`);
 rmSync(archive, { force: true });
 // 7-Zip is on the Windows runners' PATH; Compress-Archive takes minutes for the app's 60k files.
-await Bun.$`7z a -tzip -mx=7 -bso0 ${archive} ${join(out, '*')}`;
+// Fall back to Windows' native bsdtar when 7-Zip is not installed locally.
+if (Bun.which('7z')) {
+	await Bun.$`7z a -tzip -mx=7 -bso0 ${archive} ${join(out, '*')}`;
+} else {
+	const bsdtar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+	const entries = readdirSync(out);
+	await Bun.$`${bsdtar} -a -cf ${archive} -C ${out} ${entries}`;
+}
 await writeFeedEntries(archive, product, platform, arch);
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];
 const archiveSize = (await Bun.$`du -sh ${archive}`.text()).split('\t')[0];

@@ -749,6 +749,10 @@ impl Workbench {
         self.modal_group_context(window, &mut context);
         context.extend(self.workspace_context().map(|(key, value)| (key.to_owned(), value)));
         context.insert("resourceSelectedForCompare".into(), json!(self.resource_to_compare.is_some()));
+        self.remote_context(&mut context);
+        // workspace.contribution.ts WorkspaceTrustContextKeys.
+        context.insert("isWorkspaceTrustEnabled".into(), json!(self.workspace_trust.enabled));
+        context.insert("isWorkspaceTrusted".into(), json!(self.workspace_trust.is_trusted()));
         for key in ["openFolderWorkspaceSupport", "enterMultiRootWorkspaceSupport", "emptyWorkspaceSupport"] {
             context.insert(key.into(), json!(true));
         }

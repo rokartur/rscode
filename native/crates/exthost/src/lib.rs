@@ -432,8 +432,44 @@ const EXIT_BOUND: Duration = GRACE_TIME.saturating_add(KILL_WAIT).saturating_add
 /// `UtilityProcess.kill`). Only the host process is signalled: its children (a language server, a CLI) are left to
 /// end on their own when their pipes to it close, as they are under VS Code. `wait_for_exits` waits for them all, and
 /// the thread that spawned a host ends only once it was reaped (`SPAWNED`).
+enum HostKind {
+    Local(Arc<RunningHost>),
+    Remote(Arc<RemoteHost>),
+}
+
+/// A remote extension host running on the server over a `PersistentProtocol`.
+struct RemoteHost {
+    protocol: remote::protocol::Protocol,
+    stopping: AtomicBool,
+}
+
+impl RemoteHost {
+    fn stop(&self) {
+        if self.stopping.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let protocol = self.protocol.clone();
+        protocol.send(vec![MESSAGE_TERMINATE]);
+        let _ = std::thread::Builder::new().name("exthost-remote-close".into()).spawn(move || {
+            // The Terminate message goes before the Disconnect.
+            std::thread::sleep(Duration::from_millis(50));
+            protocol.close();
+        });
+    }
+}
+
+/// A remote extension host's connection, from remoteExtensionHost.ts `RemoteExtensionHost.start`.
+pub struct RemoteHostOptions {
+    /// The window's address, which a new resolve of the authority replaces before a reconnection.
+    pub address: remote::connection::SharedAddress,
+    pub client: remote::connection::Client,
+    /// `IRemoteExtensionHostStartParams`: `language`, `debugId`, `break`, `port`, `env`.
+    pub start_params: serde_json::Value,
+    pub inbox: Inbox,
+}
+
 pub struct ExtensionHost {
-    process: Arc<RunningHost>,
+    kind: HostKind,
     incoming: Receiver<Incoming>,
 }
 
@@ -755,6 +791,64 @@ impl ExtensionHost {
         result
     }
 
+    /// remoteExtensionHost.ts `start`: an `ExtensionHost` connection to the server, which starts the host and hands it
+    /// the socket; then the same Ready / init data / Initialized handshake. A lost socket reconnects with the
+    /// connection's token (`ExtensionHostPersistentConnection`); a permanent failure closes the host.
+    pub fn connect_remote(options: RemoteHostOptions, init_data: &impl serde::Serialize) -> anyhow::Result<Self> {
+        use remote::connection::{self, ConnectionType};
+        anyhow::ensure!(!options.inbox.shutdown.is_closed(), "extension host session closed");
+        anyhow::ensure!(!HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
+        let RemoteHostOptions { address, client, start_params, inbox } = options;
+        let current = address.current();
+        let connected = connection::connect(&current, &client, ConnectionType::ExtensionHost, Some(start_params.clone()))?;
+        let protocol = connected.protocol.clone();
+        let Inbox { shutdown, receiver: incoming } = inbox;
+        let sender = shutdown.0.sender.clone();
+        let token = connected.reconnection_token.clone();
+        let watch_shutdown = shutdown.clone();
+        std::thread::Builder::new().name("exthost-remote".into()).spawn(move || {
+            let connection::Connected { protocol, events, buffered, .. } = connected;
+            let mut backlog: std::collections::VecDeque<remote::protocol::Event> = buffered.into();
+            loop {
+                if watch_shutdown.is_closed() {
+                    break;
+                }
+                let event = match backlog.pop_front() {
+                    Some(event) => event,
+                    None => match events.recv() {
+                        Ok(event) => event,
+                        Err(_) => break,
+                    },
+                };
+                match event {
+                    remote::protocol::Event::Message(data) => {
+                        if sender.send(Incoming::Message(data)).is_err() {
+                            return;
+                        }
+                    }
+                    remote::protocol::Event::Control(_) => {}
+                    remote::protocol::Event::Disconnect => break,
+                    remote::protocol::Event::SocketClosed => {
+                        if protocol.is_closed() || watch_shutdown.is_closed() {
+                            break;
+                        }
+                        match reconnect_remote_host(&protocol, &events, &address, &client, &token, &start_params) {
+                            Some(more) => backlog.extend(more),
+                            None => break,
+                        }
+                    }
+                }
+            }
+            protocol.close();
+            let _ = sender.send(Incoming::Closed);
+        })?;
+        let host = ExtensionHost { kind: HostKind::Remote(Arc::new(RemoteHost { protocol, stopping: AtomicBool::new(false) })), incoming };
+        Self::expect_one_byte(&host.incoming, MESSAGE_READY)?;
+        host.send(serde_json::to_vec(init_data)?);
+        Self::expect_one_byte(&host.incoming, MESSAGE_INITIALIZED)?;
+        Ok(host)
+    }
+
     fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &impl serde::Serialize, lifetime: &mut Option<HostLifetime>) -> anyhow::Result<Self> {
         let starting = StartingHost::spawn(command, &inbox)?;
         let stream = accept_with_timeout(listener, Duration::from_secs(30), &inbox.shutdown)?;
@@ -765,7 +859,7 @@ impl ExtensionHost {
         Self::expect_one_byte(&incoming, MESSAGE_READY)?;
         send_regular(&writer, serde_json::to_vec(init_data)?);
         Self::expect_one_byte(&incoming, MESSAGE_INITIALIZED)?;
-        Ok(Self { process: starting.finish(lifetime, writer, &shutdown)?, incoming })
+        Ok(Self { kind: HostKind::Local(starting.finish(lifetime, writer, &shutdown)?), incoming })
     }
 
     fn expect_one_byte(incoming: &Receiver<Incoming>, expected: u8) -> anyhow::Result<()> {
@@ -783,7 +877,10 @@ impl ExtensionHost {
 
     /// Sends one Regular message (an RPC message after the handshake).
     pub fn send(&self, data: Vec<u8>) {
-        send_regular(&self.process.writer, data);
+        match &self.kind {
+            HostKind::Local(process) => send_regular(&process.writer, data),
+            HostKind::Remote(remote) => remote.protocol.send(data),
+        }
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Incoming> {
@@ -796,24 +893,40 @@ impl ExtensionHost {
 
     /// `MessageType.Terminate`: the host deactivates its extensions (at most 5 s) and exits.
     pub fn terminate(&self) {
-        self.process.stop();
+        match &self.kind {
+            HostKind::Local(process) => process.stop(),
+            HostKind::Remote(remote) => remote.stop(),
+        }
     }
 
     /// True once shutdown started, including when the protocol writer is blocked.
     pub fn terminated(&self) -> bool {
-        self.process.stopping.load(Ordering::Relaxed)
+        match &self.kind {
+            HostKind::Local(process) => process.stopping.load(Ordering::Relaxed),
+            HostKind::Remote(remote) => remote.stopping.load(Ordering::Relaxed),
+        }
     }
 
-    /// The host process's id.
+    /// The host process's id, or 0 for a remote host.
     pub fn pid(&self) -> u32 {
-        self.process.child.lock().unwrap().child.id()
+        match &self.kind {
+            HostKind::Local(process) => process.child.lock().unwrap().child.id(),
+            HostKind::Remote(_) => 0,
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.kind, HostKind::Remote(_))
     }
 
     /// Read the exit status without holding the child lock across a blocking wait. The reaper
     /// may need the same handle to end a host that closed its socket and then hung.
     pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let HostKind::Local(process) = &self.kind else {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "remote extension host has no local process"));
+        };
         loop {
-            if let Some(status) = self.process.child.lock().unwrap().child.try_wait()? {
+            if let Some(status) = process.child.lock().unwrap().child.try_wait()? {
                 return Ok(status);
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -833,7 +946,7 @@ impl ExtensionHost {
         command.args(args).stdout(std::process::Stdio::null());
         hide_console(&mut command);
         let (child, job) = BackgroundJob::spawn(&mut command).unwrap();
-        (ExtensionHost { process: RunningHost::new(shutdown.0.id, child, job, None, writer, Duration::ZERO), incoming }, peer)
+        (ExtensionHost { kind: HostKind::Local(RunningHost::new(shutdown.0.id, child, job, None, writer, Duration::ZERO)), incoming }, peer)
     }
 }
 
@@ -845,14 +958,43 @@ impl ExtensionHost {
         let Inbox { shutdown, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), shutdown.0.sender.clone());
         let lifetime = Some(HostLifetime::register().unwrap());
-        ExtensionHost { process: RunningHost::new(shutdown.0.id, child, BackgroundJob {}, lifetime, writer, grace), incoming }
+        ExtensionHost { kind: HostKind::Local(RunningHost::new(shutdown.0.id, child, BackgroundJob {}, lifetime, writer, grace)), incoming }
     }
 }
 
 impl Drop for ExtensionHost {
     fn drop(&mut self) {
-        self.process.stop();
+        self.terminate();
     }
+}
+
+/// `PersistentConnection._runReconnectingLoop` of an extension host connection: the server hands the new socket to the
+/// running host, which replays what this side missed. `None` once the server refuses the token or 3 hours passed.
+fn reconnect_remote_host(protocol: &remote::protocol::Protocol, events: &Receiver<remote::protocol::Event>, address: &remote::connection::SharedAddress, client: &remote::connection::Client, token: &str, start_params: &serde_json::Value) -> Option<Vec<remote::protocol::Event>> {
+    const WAITS: [u64; 9] = [0, 5, 5, 10, 10, 10, 10, 10, 30];
+    let started = Instant::now();
+    for attempt in 0.. {
+        std::thread::sleep(Duration::from_secs(WAITS[attempt.min(WAITS.len() - 1)]));
+        if protocol.is_closed() {
+            return None;
+        }
+        // `getAddress`: the window resolves the authority again for each attempt.
+        let current = address.get_address_again(remote::connection::CONNECT_TIMEOUT);
+        match remote::connection::reconnect(protocol, events, &current, client, token, remote::connection::ConnectionType::ExtensionHost, Some(start_params.clone())) {
+            Ok(buffered) => return Some(buffered),
+            Err(error) if error.permanent => {
+                eprintln!("[remote-connection][ExtensionHost] the server refused the reconnection: {error}");
+                return None;
+            }
+            Err(error) => {
+                eprintln!("[remote-connection][ExtensionHost][reconnect attempt {}] {error}", attempt + 1);
+                if started.elapsed() > Duration::from_secs(3 * 60 * 60) {
+                    return None;
+                }
+            }
+        }
+    }
+    None
 }
 
 fn send_regular(writer: &Mutex<WriterState>, data: Vec<u8>) {

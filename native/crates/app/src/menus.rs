@@ -341,6 +341,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarFileMenu, None, "workbench.action.closeFolder", "Close &&Workspace", "6_close", 3., Some("workbenchState == 'workspace' && emptyWorkspaceSupport && !isSessionsWindow"), Some("workbenchState != 'empty' && emptyWorkspaceSupport && !isSessionsWindow")),
     // windowActions.ts (electron-browser) `CloseWindowAction`
     (MenuId::MenubarFileMenu, None, "workbench.action.closeWindow", "Clos&&e Window", "6_close", 4., None, None),
+    // remoteIndicator.ts: appended only in a window with a remote authority (`if (this.remoteAuthority)`), which always
+    // has a `remoteName`; the command's precondition is `(remoteName || virtualWorkspace) && !isSessionsWindow`.
+    (MenuId::MenubarFileMenu, None, "workbench.action.remote.close", "Close Re&&mote Connection", "6_close", 3.5, Some("remoteName && !isSessionsWindow"), Some("remoteName && !isSessionsWindow || virtualWorkspace && !isSessionsWindow")),
     (MenuId::MenubarFileMenu, None, "workbench.action.newWindow", "New &&Window", "1_new", 3., None, None),
     // preferences.contribution.ts: macOS shows it under the application menu.
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarPreferencesMenu), "", "&&Preferences", "5_autosave", 2., Some("!isMacNative"), None),
@@ -1255,6 +1258,7 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::GlobalActivity, "Keyboard Shortcuts") => crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#keyboardShortcuts"), title),
                 (MenuId::GlobalActivity, "Snippets") => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/commands/configureSnippets#userSnippets"), title),
                 (MenuId::GlobalActivity, "Show Update Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#showUpdateReleaseNotes"), title),
+                (MenuId::MenubarFileMenu, "Close Re&&mote Connection") => crate::nls::localize_key(Some("vs/workbench/contrib/remote/browser/remoteIndicator#miCloseRemote"), title),
                 (MenuId::MenubarHelpMenu, "Show &&Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#mshowReleaseNotes"), title),
                 (MenuId::ExtensionContext, "Auto Update (Publisher)") => crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#toggleAutoUpdatesForPublisherLabel"), title),
                 (MenuId::TerminalNewDropdownContext, "Select Default Profile") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.selectDefaultProfile"), title),

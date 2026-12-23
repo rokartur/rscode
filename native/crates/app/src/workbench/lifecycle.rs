@@ -2,6 +2,10 @@
 //! (`window.confirmBeforeClose`) and the native working copy backup tracker (workingCopyBackupTracker.ts: auto save,
 //! then the "Do you want to save" confirm), the Quit menu's `confirmBeforeQuit` (menubar.ts), then the shutdown.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, AsyncWindowContext, Context, PromptLevel, WeakEntity, Window, WindowHandle};
 use serde_json::{Value, json};
@@ -32,13 +36,49 @@ pub struct Lifecycle {
     /// The window passed its vetoes and closes now.
     pub(super) window_closed: bool,
     pub(super) backups: super::backup_tracker::BackupTracker,
-    pub(super) host_shutdown: Option<exthost::HostShutdown>,
-    /// Answers once the window's extension host session let go of its storage (host.rs).
-    pub(super) session_ended: Option<oneshot::Receiver<()>>,
+    /// The current extension host's session (host.rs).
+    pub(super) session: Option<HostSession>,
     /// The title, document edited state and represented file last set on the window.
     pub(super) title: String,
     pub(super) document_edited: bool,
     pub(super) represented_filename: Option<std::path::PathBuf>,
+}
+
+/// Shared quit-cutoff flag so new windows / relaunches are rejected once all shutdown vetoes have passed.
+#[derive(Clone, Default)]
+pub(crate) struct AppTeardown {
+    quitting: Arc<AtomicBool>,
+}
+
+impl gpui::Global for AppTeardown {}
+
+/// True once the app has passed all quit vetoes and begun draining windows/connections.
+pub(crate) fn is_quitting(cx: &App) -> bool {
+    cx.try_global::<AppTeardown>().is_some_and(|teardown| teardown.quitting.load(Ordering::Acquire))
+}
+
+fn begin_quitting(cx: &mut App) {
+    cx.default_global::<AppTeardown>().quitting.store(true, Ordering::Release);
+}
+
+/// Bounded time quit waits for remote management disconnects before proceeding.
+pub(super) const REMOTE_DISCONNECT_BUDGET: Duration = Duration::from_secs(3);
+
+/// A session that must let go of its storage when the host stops or the window closes.
+pub(super) struct HostSession {
+    pub shutdown: exthost::HostShutdown,
+    pub ended: oneshot::Receiver<()>,
+}
+
+impl HostSession {
+    /// `MessageType.Terminate` gives extensions up to five seconds to deactivate. Wake the session to
+    /// close it if it has not exited by then.
+    pub(super) async fn wait_for_stop(self, executor: &gpui::BackgroundExecutor) {
+        match futures::future::select(self.ended, executor.timer(super::extension_locks::TERMINATION_BUDGET)).await {
+            futures::future::Either::Left(_) => {}
+            futures::future::Either::Right(_) => self.shutdown.close(),
+        }
+    }
 }
 
 /// `ConfirmResult` of `showSaveConfirm`.
@@ -162,7 +202,8 @@ impl Workbench {
 
     /// `toWindowState`.
     fn window_state(&self, window: &Window, cx: &App) -> WindowState {
-        WindowState::of(self.workspace(), self.lifecycle.backups.home.clone(), Some(windows_state::ui_state(window, cx)))
+        let state = WindowState::of(self.workspace(), self.lifecycle.backups.home.clone(), Some(windows_state::ui_state(window, cx)));
+        WindowState { remote_authority: self.remote.authority.clone(), ..state }
     }
 
     /// `showSaveConfirm`: Save (Save All for more than one), Don't Save, Cancel; Don't Save without a dialog while
@@ -222,14 +263,26 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
             return false;
         }
     }
-    // Only after every veto has cleared, drain all hosts in parallel before removing their windows.
-    let drains = windows.into_iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
+    // Only after every veto has cleared, close admission to new windows, drain all hosts and remote connections
+    // under a bounded timeout, save state, and delete CLI wait markers only after teardown completes.
+    let _ = AsyncApp::update(cx, begin_quitting);
+    let drains = windows.iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
     futures::future::join_all(drains).await;
+    let disconnects = windows.iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.disconnect_remote_bounded(cx)).ok()).flatten().collect::<Vec<_>>();
+    if !disconnects.is_empty() {
+        let executor = cx.update(|_, cx| cx.background_executor().clone()).ok();
+        if let Some(executor) = executor {
+            let _ = futures::future::select(futures::future::join_all(disconnects), executor.timer(REMOTE_DISCONNECT_BUDGET)).await;
+        }
+    }
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {
         save_windows_state(cx);
         for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
+            let _ = handle.update(cx, |workbench, _, _| {
+                workbench.lifecycle.window_closed = true;
+                workbench.delete_wait_markers();
+            });
         }
         cx.quit();
     });

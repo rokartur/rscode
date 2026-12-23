@@ -117,7 +117,7 @@ const MISSING: &[&str] = &[
     "remote.tunnel.closeInline", "remote.tunnel.copyAddressInline", "remote.tunnel.label",
     "workbench.action.files.openFolderViaWorkspace", "workbench.action.files.openLocalFile",
     "workbench.action.files.openLocalFileFolder", "workbench.action.files.openLocalFolder",
-    "workbench.action.files.saveLocalFile", "workbench.action.remote.showMenu",
+    "workbench.action.files.saveLocalFile",
     // Window: UI zoom (`window.zoomLevel`, a GPUI scale for the whole window), developer tools (there is no DOM),
     // the issue reporter's recording.
     "workbench.action.issueReporter.captureScreenshot", "workbench.action.issueReporter.toggleRecording",

@@ -41,6 +41,7 @@ Extensions start more processes (git, language servers). Those are children of t
 |---|---|---|
 | `app` | The binary: the workbench, the editor, the terminal, the webviews, the platform glue. | `src/vs/workbench`, `src/vs/editor`, `src/vs/code`, parts of `src/vs/platform` |
 | `exthost` | The parent side of the extension host: process start, framing, RPC, the session, the MainThread calls that need no window, extension scan, install and the extension stores, HTTP requests. | `src/vs/workbench/services/extensions`, `src/vs/workbench/api/browser`, `src/vs/platform/extensionManagement` |
+| `remote` | Remote agent connections, the persistent socket protocol, IPC, remote files, terminals and port forwarding. | `src/vs/platform/remote`, `src/vs/base/parts/ipc`, `src/vs/workbench/services/remote` |
 | `config` | Settings: the registry, the layers and their merge, JSON with comments, JSON edits, variables, workspaces, URIs. | `src/vs/platform/configuration`, `src/vs/base/common/json.ts`, `src/vs/base/common/uri.ts` |
 | `files` | The file service over providers, the disk, text encodings, globs, the file watcher, file operations with undo. | `src/vs/platform/files`, `src/vs/base/common/glob.ts` |
 | `search` | File and text search over ripgrep, and the query builder. | `src/vs/workbench/services/search` |
@@ -101,6 +102,7 @@ The sequence is in `app/src/main.rs`. `app/src/perf.rs::mark` records the same `
 4. `open_window` builds what one window owns: the profile, the user extensions, the storage (`exthost/src/main_thread_storage.rs::MainThreadStorage`), the settings (`config/src/service.rs::Settings`), the workspace trust and the theme. Then it opens the GPUI window and makes the `Workbench`.
 5. Inside the window callback the workbench loads keybindings, starts the watchers, restores its state from storage and opens the editors (`app/src/workbench.rs::restore_profile_state`, `open_command_line_files`). The first frame draws after this callback returns. This is "window" in the benchmark.
 6. The same callback starts the `exthost-session` thread. The window does not wait for it. The thread starts the host, completes the handshake and activates the eager extensions. The mark `code/didLoadExtensions` is the handshake. "Ready" in the benchmark is later: the first two seconds in which the process tree is idle.
+7. A remote window (`--remote`, a `vscode-remote` uri; `app/src/remote_authority.rs::of_command_line`) resolves its authority after the first handshake through the local host (`app/src/workbench/remote.rs::resolve_remote_authority`). Remote windows are a proposal awaiting the maintainer (`port/notes.md` "Remote (proposal)").
 
 **Invariant:** nothing between step 3 and the first frame waits for the extension host or the network. The workbench draws from files and storage. Extension contributions come from the manifests that step 2 and step 4 scan, not from the running host.
 

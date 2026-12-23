@@ -65,6 +65,9 @@ impl Workbench {
     /// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: the `onWillStop` listeners veto, a veto asks to
     /// restart anyway; true when the host stopped.
     pub(crate) fn stop_extension_hosts(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.extension_hosts_stopping {
+            return Task::ready(false);
+        }
         let mut vetoes = Vec::new();
         // debugService.ts
         if !self.debug.sessions.is_empty() {
@@ -110,13 +113,18 @@ impl Workbench {
             }
             let Ok((start, drain)) = workbench.update(cx, |workbench, cx| (workbench.extension_host_starts, workbench.drain_extension_locks(cx))) else { return false };
             drain.await;
-            workbench.update(cx, |workbench, cx| {
-                if workbench.extension_host_starts != start {
-                    return false;
+            match workbench.update(cx, |workbench, cx| {
+                if workbench.extension_host_starts != start || workbench.extension_hosts_stopping {
+                    return None;
                 }
-                workbench.stop_extension_host(cx);
-                true
-            }).unwrap_or(false)
+                Some(workbench.stop_extension_host(cx))
+            }) {
+                Ok(Some(stopped)) => {
+                    stopped.await;
+                    true
+                }
+                Ok(None) | Err(_) => false,
+            }
         })
     }
 
@@ -134,16 +142,21 @@ impl Workbench {
         self.register_word_based_provider();
     }
 
-    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
-        if let Some(host) = &self.lifecycle.host_shutdown {
-            host.close();
+        if let Some(session) = &self.lifecycle.session {
+            session.shutdown.close();
         }
         self.host.started = false;
+        self.host.installed_extensions_registered = false;
         self.host.folder_locations_requested = false;
-        // `_doStopExtensionHosts` disposes the host's manager, so its exit is no longer heard (`extension_host_exited`).
+        // abstractExtensionService.ts `_doStopExtensionHosts` disposes all the host managers and their registrations.
+        // Both hosts must stop in a remote window: their registrations are shared by this workbench.
         self.extension_host_stopped = Some(self.extension_host_starts);
+        let local = self.remote.local_host.take();
+        self.remote.local_host_start = None;
+        self.remote.resolve_started = false;
         // MainThreadCommands: the commands the host registered.
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
             self.commands.dispose(&id, registration);
@@ -160,6 +173,8 @@ impl Workbench {
         self.webview_views = Default::default();
         self.urls.handlers.clear();
         self.urls.openers.clear();
+        // MainThreadLabelService.
+        self.dispose_label_formatters();
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());
         let mut owners: Vec<String> = host_markers.iter().filter(|marker| marker.origin.as_deref() == Some(super::diagnostics::EXT_HOST_ID)).map(|marker| marker.owner.clone()).collect();
@@ -168,6 +183,29 @@ impl Workbench {
             self.clear_markers(&owner, cx);
         }
         self.trigger_folding_model_changed(cx);
+        if self.remote.authority.is_none() {
+            return Task::ready(());
+        }
+        // Stop in reverse order (`stopAllInReverse`): keep the resolver's tunnel open until the remote
+        // session has stopped. The next start resolves the authority with the new local host.
+        let session = self.lifecycle.session.take();
+        let local_session = self.remote.local_session.take();
+        self.extension_hosts_stopping = true;
+        cx.spawn(async move |workbench, cx| {
+            let executor = cx.background_executor().clone();
+            if let Some(session) = session {
+                session.wait_for_stop(&executor).await;
+            }
+            if let Some(local) = local {
+                local.stop_extension_host();
+            }
+            if let Some(session) = local_session {
+                session.wait_for_stop(&executor).await;
+            }
+            match workbench.update(cx, |workbench, _| workbench.extension_hosts_stopping = false) {
+                Ok(()) | Err(_) => {}
+            }
+        })
     }
 
     /// The installed extensions less those disabled in the profile or workspace and those an untrusted workspace
@@ -206,17 +244,25 @@ impl Workbench {
         if !self.workspace_trust.is_trusted() {
             let configured = self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &Overrides::default()).unwrap_or_default();
             let workspace = self.workspace().cloned();
-            installed.retain(|extension| !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
+            let authority = self.remote.authority.clone();
+            installed.retain(|extension| crate::remote_extensions::is_resolver_for(extension, authority.as_deref()) || !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
         }
         installed
     }
 
     fn set_running_extensions_after_restart(&mut self, extensions: Vec<ScannedExtension>, cx: &mut Context<Self>) {
-        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
+        self.set_running_extensions_with_registry(extensions, cx);
+    }
+
+    /// The running extensions with their configuration and static status bar entries.
+    /// In a connected remote window `extensions` are the local ones: the server's join them.
+    pub(super) fn set_running_extensions_with_registry(&mut self, extensions: Vec<ScannedExtension>, cx: &mut Context<Self>) {
+        let merged = self.with_remote_extensions(extensions.clone());
+        let described: Vec<(&str, &Value)> = merged.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_registry(config::registry::Registry::with_extensions(&described));
         self.observe_relaunch_settings();
-        self.status_entries = crate::main_thread_status_bar::static_entries(&extensions);
+        self.status_entries = crate::main_thread_status_bar::static_entries(&merged);
         self.set_running_extensions(extensions, cx);
         self.configuration_changed(&change, before, cx);
     }
@@ -262,10 +308,10 @@ impl Workbench {
     /// replaced or `stop_extension_host` stopped does not count: upstream disposed its manager, which then fires no exit.
     /// The CLI extension-test branch of `_onExtensionHostExit` (`exit(code)`) is the session thread's own exit.
     pub fn extension_host_exited(&mut self, start: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_current_host(start) {
+        if !self.is_current_host(start) && self.remote.local_host_start != Some(start) {
             return;
         }
-        self.stop_extension_host(cx);
+        self.stop_extension_host(cx).detach();
         if !self.extension_development {
             return self.extension_host_crashed(window, cx);
         }
@@ -294,7 +340,7 @@ impl Workbench {
                 Some(0) => drop(workbench.execute_command("extension.bisect.start", Vec::new(), window, cx)),
                 Some(1) => {
                     // `startExtensionHosts` stops a host that was started since, without the vetoes of the command.
-                    workbench.stop_extension_host(cx);
+                    workbench.stop_extension_host(cx).detach();
                     workbench.start_extension_hosts(window, cx);
                 }
                 Some(2) => cx.open_url("https://aka.ms/vscode-extension-bisect"),
@@ -326,11 +372,8 @@ pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<HostEvent
             // A cancellation answers nothing itself; the request it cancels gets its answer. An observed call
             // was answered by the session.
             let cancel = request.method == "$cancel" || req == exthost::session::OBSERVED_REQ;
-            // A stopped host can still have messages in this channel. Its calls must never enter
-            // the replacement host's lock queue or outlive the registrations just disposed.
-            let Ok(Some(outcome)) = workbench.update_in(cx, |workbench, window, cx| {
-                workbench.is_current_host(start).then(|| workbench.handle_host_request(request, window, cx))
-            }) else { break };
+            // The same generation check answers both forwarded and blocking calls from stopped hosts.
+            let Ok(outcome) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(start, request, window, cx)) else { break };
             let result = match outcome {
                 _ if cancel => continue,
                 Outcome::Ready(result) => result,
@@ -352,13 +395,13 @@ pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<HostEvent
 }
 
 /// Runs the MainThread* calls the workbench implements (`WorkbenchMainThread`) on the window's thread.
-pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
+pub fn serve_main_thread_requests(start: u32, mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
             let HostRequest { proxy, method, args, reply } = request;
             // A blocking call's answer goes back through `reply`, never by its `req`.
             let request = ForwardedRequest { req: 0, proxy, method, args };
-            let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) {
+            let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(start, request, window, cx)) {
                 Ok(Outcome::Ready(result)) => result,
                 // A save waits on its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
                 Ok(Outcome::Pending(pending)) => pending.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))),

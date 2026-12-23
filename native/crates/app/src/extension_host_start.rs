@@ -47,9 +47,24 @@ pub(crate) struct HostLaunch {
 pub(crate) enum HostProcess {
     /// A Bun process (Node with `--node`) that runs the host bundle.
     Runtime(Runtime),
+    /// The host on the remote server of a remote window, over an `ExtensionHost` connection.
+    Remote(Arc<RemoteLaunch>),
     /// `ExtensionHost::silent`: the test gets the init data and its end of the host's socket.
     #[cfg(test)]
     Silent(std::sync::mpsc::Sender<(Value, exthost::SilentPeer)>),
+}
+
+/// What a remote window's remote host starts with: the connection's address and the server's environment and
+/// extensions (remoteExtensionHost.ts `IRemoteExtensionHostInitData`).
+pub(crate) struct RemoteLaunch {
+    pub authority: String,
+    pub address: remote::connection::SharedAddress,
+    pub client: remote::connection::Client,
+    pub environment: remote::environment::Environment,
+    /// `ResolvedAuthority.extensionHostEnv` forwarded to the remote extension host (`start_params["env"]`).
+    pub extension_host_env: serde_json::Map<String, Value>,
+    /// The remote extensions this host runs.
+    pub extensions: Vec<ScannedExtension>,
 }
 
 /// A host that does not run yet: what the workbench queues for it waits in `messages`.
@@ -82,11 +97,11 @@ impl Workbench {
         let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
         let extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: self.extensions.clone(), proposed_api: self.proposed_api.clone() };
-        let main_thread = WorkbenchMainThread { events: request_sender, requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+        let main_thread = WorkbenchMainThread { events: request_sender, requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions, remote_ports: self.remote.ports_slot.clone() };
         let window_state = WindowState {
             launch,
             app_root: self.app_root.clone(),
-            extensions: self.extensions.clone(),
+            extensions: self.local_running_extensions().to_vec(),
             settings: self.settings.clone(),
             storage: MainThreadStorage { profile: self.profile_storage.clone(), workspace: self.workspace_storage.clone() },
             workspace_trusted: self.workspace_trust.is_trusted(),
@@ -94,6 +109,8 @@ impl Workbench {
             development,
             host_debug: self.extension_host_debug.clone(),
             watch_errors: self.watch_errors.clone(),
+            remote_authority: self.remote.authority.clone(),
+            remote_slot: self.remote.fs_slot.clone(),
             file_changes: self.file_changes.clone(),
         };
         let shutdown = inbox.shutdown_handle();
@@ -118,7 +135,7 @@ impl Workbench {
             })
             .expect("spawn exthost session thread");
         serve_host_requests(start, requests, reply_sender, window, cx);
-        serve_main_thread_requests(main_thread_requests, window, cx);
+        serve_main_thread_requests(start, main_thread_requests, window, cx);
         let (activated_sender, activated) = oneshot::channel();
         let mut activated_sender = Some(activated_sender);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -136,9 +153,13 @@ impl Workbench {
                 }
                 if line.starts_with(HANDSHAKE_PREFIX) {
                     handshake_done = true;
-                    let _ = workbench.update(cx, |workbench, cx| {
+                    let _ = workbench.update_in(cx, |workbench, window, cx| {
+                        if !workbench.is_current_host(start) {
+                            return;
+                        }
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
+                        workbench.resolve_remote_authority(window, cx);
                         // Restored webviews whose extension is unavailable fail on the next render (webview_panels.rs).
                         cx.notify();
                     });
@@ -174,6 +195,9 @@ struct WindowState {
     host_debug: ExtensionHostDebug,
     /// fileService.ts `onDidWatchError`: the session's watchers report to the workbench's.
     watch_errors: files::watcher::OnError,
+    remote_authority: Option<String>,
+    /// The remote window's `vscode-remote` file system, filled once the connection is up.
+    remote_slot: exthost::main_thread_files::RemoteSlot,
     /// fileService.ts `onDidFilesChange`: the workspace watcher's changes, which the session forwards to the host.
     file_changes: files::watcher::FileChanges,
 }
@@ -197,14 +221,37 @@ fn run_extension_host(
     status: &UnboundedSender<String>,
     shutdown: &exthost::HostShutdown,
 ) -> anyhow::Result<()> {
-    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, file_changes } = window_state;
+    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, remote_authority, remote_slot, file_changes } = window_state;
+    let remote_launch = match &launch.process {
+        HostProcess::Remote(remote) => Some(remote.clone()),
+        _ => None,
+    };
+    // nativeExtensionService.ts: in a remote window the local host runs the extensions whose kinds put them on the
+    // user's machine (the resolver among them), the remote host the remote installation's workspace ones.
+    let extensions: Vec<ScannedExtension> = match (&remote_launch, &remote_authority) {
+        // Restricted Mode applies to the remote host's extensions as to local ones (extensionEnablementService.ts
+        // `_isDisabledByWorkspaceTrust`); a trust granted later restarts the host with them.
+        (Some(remote), _) if !workspace_trusted => {
+            let configured = settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &Overrides::default()).unwrap_or_default();
+            remote.extensions.iter().filter(|extension| !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured)).cloned().collect()
+        }
+        (Some(remote), _) => remote.extensions.clone(),
+        (None, Some(_)) => extensions.iter().filter(|extension| crate::remote_extensions::runs_on_local_host(extension)).cloned().collect(),
+        (None, None) => extensions,
+    };
     let user_data = launch.user_data;
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let mut init = init_data(&paths, &extensions, &crate::VERSION);
     init.fields["quality"] = json!(product::quality());
+    // localProcessExtensionHost.ts: the local host of a remote window knows the authority (`vscode.env.remoteName`) and
+    // is not remote.
+    init.fields["remote"]["authority"] = json!(remote_authority);
     // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
     init.fields["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
+    if let Some(remote) = &remote_launch {
+        crate::remote_extensions::remote_init_data(&mut init.fields, &remote.environment, &remote.authority, &remote.address.current());
+    }
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");
     std::fs::create_dir_all(&global_storage)?;
@@ -223,6 +270,11 @@ fn run_extension_host(
             };
             ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env.into_iter().chain(files::unc::utility_process_env()).collect(), extra_args, inbox }, &init)?
         }
+        // remoteExtensionHost.ts `start`: `IRemoteExtensionHostStartParams` with the display language and resolved env.
+        HostProcess::Remote(remote) => {
+            let start_params = json!({ "language": exthost::language_packs::nls().language, "env": remote.extension_host_env });
+            ExtensionHost::connect_remote(exthost::RemoteHostOptions { address: remote.address.clone(), client: remote.client.clone(), start_params, inbox }, &init)?
+        }
         #[cfg(test)]
         HostProcess::Silent(opened) => {
             let (host, peer) = ExtensionHost::silent(inbox);
@@ -233,7 +285,9 @@ fn run_extension_host(
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.pid()));
     let mut session = Session::new(host);
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
-    session.files = Some(MainThreadFiles::new(&file_changes, &extensions, settings.clone(), waker.clone(), watch_errors));
+    // The workspace's remote folders are watched once, by the workbench, which sends their changes to the host
+    // (remote.rs `watch_remote_folders`), as the renderer's file service does for it.
+    session.files = Some(MainThreadFiles::new(&file_changes, &extensions, settings.clone(), waker.clone(), watch_errors).with_remote(remote_slot, Vec::new()));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);

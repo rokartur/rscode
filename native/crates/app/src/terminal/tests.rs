@@ -56,6 +56,7 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
                 receiver.flow.ack(bytes.len());
             }
             Ok(PtyEvent::Exit(code)) => instance.exited(code),
+            Ok(PtyEvent::Ready(_)) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -313,6 +314,7 @@ fn run_to_exit(instance: &mut TerminalInstance, receiver: Option<PtyReceiver>, c
                 receiver.flow.ack(bytes.len());
             }
             Ok(PtyEvent::Exit(code)) => instance.exited(code),
+            Ok(PtyEvent::Ready(_)) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -356,6 +358,7 @@ fn windows_powershell_reports_its_commands_through_shell_integration() {
                 events.extend(instance.process(&bytes, &colors).shell_events);
                 receiver.flow.ack(bytes.len());
             }
+            Ok(PtyEvent::Ready(_)) => {}
             Ok(PtyEvent::Exit(code)) => panic!("PowerShell exited with {code:?}"),
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
@@ -619,7 +622,8 @@ fn localized_exit_reorders_arguments_without_changing_shell_input() {
 #[test]
 fn the_process_title_is_the_executables_name() {
     assert_eq!(["/usr/bin/bash", "bash", "-bash", "npm run dev", "/opt/my app/run"].map(process_name), ["bash", "bash", "-bash", "npm", "run"]);
-    let (mut instance, _receiver) = TerminalInstance::new(1, shell("sleep 5; true", ""), 20, 5, Config::default());
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("IFS= read -r line", ""), 20, 5, Config::default());
+    let _receiver = receiver.expect("the shell spawned");
     for _ in 0..50 {
         instance.refresh_process();
         if instance.cwd.is_some() {
