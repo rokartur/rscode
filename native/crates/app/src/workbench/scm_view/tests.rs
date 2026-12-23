@@ -637,6 +637,75 @@ fn insert_snippet_in_the_scm_input_takes_lang_id_indentation_and_line_variables(
     assert_eq!(inserted, ("a\n  x12:x:  x\n    item".to_owned(), "item".to_owned()));
 }
 
+/// snippetController2.ts in the SCM input (rscode#1170): Tab and Shift+Tab go through the placeholders of an inserted
+/// snippet and Escape leaves it; `TM_FILENAME` and the like name the input's model; without `snippet` or `name` the picker
+/// lists the `scminput` snippets and inserts the pick into the input.
+#[gpui::test]
+fn a_snippet_in_the_scm_input_runs_a_session(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-input-snippet-session", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let user = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().to_path_buf());
+    std::fs::create_dir_all(user.join("snippets")).unwrap();
+    std::fs::write(user.join("snippets/plaintext.json"), r#"{ "Plain": { "prefix": "plain", "body": "plain" } }"#).unwrap();
+    std::fs::write(user.join("snippets/scminput.json"), r#"{ "Trailer": { "prefix": "trailer", "body": "${1:key}: ${2:value}" } }"#).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+    });
+    cx.run_until_parked();
+    let insert = |args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.insertSnippet", args, window, cx)));
+        cx.run_until_parked();
+    };
+    let input = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let mode = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["inSnippetMode"] == true);
+        workbench.read_with(cx, |workbench, _| (workbench.scm.model.provider(0).unwrap().input.value.clone(), workbench.scm.input.selected_text(), mode))
+    };
+    let state = |value: &str, selected: &str, mode: bool| (value.to_owned(), selected.to_owned(), mode);
+
+    insert(vec![json!({ "snippet": "${1:type}(${2:scope}): ${3:subject}$0" })], cx);
+    assert_eq!(input(cx), state("type(scope): subject", "type", true));
+    cx.simulate_input("feat");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(input(cx), state("feat(scope): subject", "scope", true));
+    cx.simulate_input("scm");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(input(cx), state("feat(scm): subject", "feat", true));
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(input(cx), state("feat(scm): subject", "subject", true));
+    cx.simulate_input("wrap");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(input(cx), state("feat(scm): wrap", "", false), "the final stop ends the session");
+
+    let clear = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx));
+    clear(cx);
+    insert(vec![json!({ "snippet": "${1:a} ${2:b}" })], cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(input(cx), state("a b", "a", false));
+
+    clear(cx);
+    insert(vec![json!({ "snippet": "$TM_FILENAME|$TM_FILENAME_BASE|$TM_DIRECTORY|$TM_FILEPATH" })], cx);
+    let (directory, path) = if cfg!(windows) { (r"git\scm0", r"git\scm0\input") } else { ("git/scm0", "git/scm0/input") };
+    assert_eq!(input(cx).0, format!("input|input|{directory}|{path}"));
+
+    clear(cx);
+    insert(vec![], cx);
+    let labels = workbench.read_with(cx, |workbench, _| {
+        let picker = workbench.quick_inputs.current().expect("the snippet picker");
+        picker.order.iter().map(|row| picker.rows[*row].item.label.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(labels, ["trailer"]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(input(cx), state("key: value", "key", true));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(input(cx).1, "value");
+    std::fs::remove_dir_all(user.parent().unwrap()).unwrap();
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]
@@ -1213,4 +1282,165 @@ fn offscreen_repository_inputs_and_action_buttons_preserve_scroll_height(cx: &mu
     assert!(cx.debug_bounds("scm-action-button-23").is_some(), "the bottom repository's action button is drawn");
     assert!(cx.debug_bounds("scm-input-field-0").is_none(), "the top repository's input is virtualized");
     assert!(cx.debug_bounds("scm-action-button-0").is_none(), "the top repository's action button is virtualized");
+}
+
+/// iconlabel.css `.monaco-icon-label-container` & scm.css `.monaco-decoration-badge-content`: a long resource file name
+/// truncates with an ellipsis instead of pushing the status badge past the right edge of a narrow SCM pane.
+#[gpui::test]
+fn scm_resource_row_keeps_status_badge_aligned_for_long_file_names(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-resource-badge-alignment", cx);
+    let short_path = "/w/repo/short.rs";
+    let long_path = "/w/repo/src/nested/very_long_file_name_that_exceeds_the_narrow_source_control_pane_width_by_far.rs";
+    let resources = vec![
+        json!([1, { "scheme": "file", "path": short_path }, [null, null], "Untracked", false, false, "", null, null, null]),
+        json!([2, { "scheme": "file", "path": long_path }, [null, null], "Untracked", false, false, "", null, null, null]),
+    ];
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        let untracked = crate::decorations::DecorationData::from_reply(&json!([false, "Untracked", "U", { "id": "gitDecoration.untrackedResourceForeground" }]));
+        {
+            let mut decorations = workbench.decorations.borrow_mut();
+            decorations.set(7, &crate::uri::fs_path("file", "", short_path), untracked.clone());
+            decorations.set(7, &crate::uri::fs_path("file", "", long_path), untracked);
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+
+    let list = cx.debug_bounds("scm-list").expect("the SCM list is drawn");
+    let short_badge = cx.debug_bounds("scm-resource-badge-0-1-1").expect("short filename row draws its U badge");
+    let long_badge = cx.debug_bounds("scm-resource-badge-0-1-2").expect("long filename row draws its U badge");
+    assert!(short_badge.right() <= list.right(), "short row badge stays inside pane: badge={short_badge:?} list={list:?}");
+    assert!(long_badge.right() <= list.right(), "long row badge stays inside pane: badge={long_badge:?} list={list:?}");
+    assert_eq!(short_badge.origin.x, long_badge.origin.x, "both status badges share the same right-aligned x coordinate");
+}
+
+/// Issue #1259: stopping the extension host resets per-session SCM focus, selection and input state so
+/// repositories re-registering from handle 0 become visible and send `ExtHostSCM.$setSelectedSourceControl`.
+#[gpui::test]
+fn extension_host_restart_resets_scm_selection_and_focus_for_reregistered_repositories(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-restart-reset", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let stored = json!({ "all": ["git:Git:file:///w/alpha", "git:Git:file:///w/beta"], "visible": [0] });
+        workbench.workspace_storage.lock().unwrap().set("scm:view:visibleRepositories", stored.to_string());
+        workbench.restore_scm_view_state();
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/alpha"), window, cx));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(1, "/w/beta"), window, cx));
+        assert!(workbench.scm.did_select_repository);
+        assert_eq!(workbench.scm.focused, Some(0));
+        assert_eq!(shown(workbench), [0]);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    assert_eq!(selections(&receiver), [json!(0)]);
+
+    // Restart with the previously hidden repository registering first at handle 0: `did_select_repository` and
+    // `focused` were reset, so `visible_scm_providers()` cannot stay empty and handle 0 notifies the restarted host.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.scm_extension_host_stopping();
+        workbench.scm.model = Default::default();
+        assert!(!workbench.scm.did_select_repository);
+        assert_eq!(workbench.scm.focused, None);
+        assert_eq!(workbench.scm.active, None);
+        assert_eq!(workbench.scm.shown_input, None);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/beta"), window, cx));
+        assert_eq!(shown(workbench), [0]);
+        assert_eq!(workbench.scm.focused, Some(0));
+    });
+    assert_eq!(selections(&receiver), [json!(0)]);
+}
+
+/// Issue #571: the Repositories pane virtualizes rows outside the viewport and keeps exact scroll height with
+/// spacers so 100+ repositories do not build every row on every frame.
+#[gpui::test]
+fn scm_repositories_pane_virtualizes_offscreen_rows(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-virtualized", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        for repo in 0..60u64 {
+            let root = format!("/w/nested/repo-{repo:02}");
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(repo, &root), window, cx));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", Vec::new(), window, cx));
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("scm-repositories-row-0").is_some(), "top repository row is drawn");
+    assert!(cx.debug_bounds("scm-repositories-row-59").is_none(), "offscreen bottom repository row is virtualized");
+
+    workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("scm-repositories"), gpui::point(0., 1e6), cx));
+    draw(cx);
+    let list = workbench.read_with(cx, |workbench, _| workbench.scrollable_handle("scm-repositories").bounds());
+    let last = cx.debug_bounds("scm-repositories-row-59").expect("bottom repository row is drawn after scrolling");
+    assert_eq!(last.bottom(), list.bottom(), "virtualized spacers preserve exact scroll height");
+    assert!(cx.debug_bounds("scm-repositories-row-0").is_none(), "offscreen top repository row is virtualized after scrolling");
+}
+
+/// scmViewPane.ts `shouldAlignSCMTreeIconsAndTwisties` and abstractTree.ts `indentSize`:
+/// in tree mode with folder icons, file rows keep their 16px twistie space so sibling folder and file icons align
+/// and child file icons indent by `workbench.tree.indent` past their parent's icon instead of colliding with indent
+/// guides; with a theme without folder icons (Seti), file icons align with folder twisties.
+#[gpui::test]
+fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-tree-indentation", cx);
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let modern = exthost::scan::scan_extension(&app_root.join("extensions/theme-modern-icons"), true).unwrap();
+    let seti = exthost::scan::scan_extension(&app_root.join("extensions/theme-seti"), true).unwrap();
+    let modern_icons = crate::file_icons::FileIconTheme::load(&[modern], "vscode-modern-icons").unwrap();
+    let seti_icons = crate::file_icons::FileIconTheme::load(&[seti], "vs-seti").unwrap();
+
+    let resources = vec![
+        json!([1, { "scheme": "file", "path": "/w/repo/src/nested/child.ts" }, [null, null], "Modified", false, false, "", null, null, null]),
+        json!([2, { "scheme": "file", "path": "/w/repo/src/sibling.ts" }, [null, null], "Modified", false, false, "", null, null, null]),
+    ];
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.file_icons = Some(modern_icons);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(1, "/w/other"), window, cx));
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+
+    let nested_folder_icon = cx.debug_bounds("scm-folder-0-1-src/nested-icon").expect("folder icon drawn");
+    let sibling_file_icon = cx.debug_bounds("scm-resource-icon-0-1-2").expect("sibling file icon drawn");
+    let child_file_icon = cx.debug_bounds("scm-resource-icon-0-1-1").expect("child file icon drawn");
+    assert_eq!(sibling_file_icon.origin.x, nested_folder_icon.origin.x, "sibling file and folder icons align when theme has folder icons");
+    assert_eq!(child_file_icon.origin.x - nested_folder_icon.origin.x, gpui::px(8.), "child file icon indents one tree level past its parent folder icon");
+
+    // Changing `workbench.tree.indent` moves both folder and child file icons by the new step.
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("workbench.tree.indent", Some(&json!(16))).unwrap();
+        cx.notify();
+    });
+    draw(cx);
+    let nested_16 = cx.debug_bounds("scm-folder-0-1-src/nested-icon").unwrap();
+    let child_16 = cx.debug_bounds("scm-resource-icon-0-1-1").unwrap();
+    assert_eq!(child_16.origin.x - nested_16.origin.x, gpui::px(16.), "tree indentation follows workbench.tree.indent");
+
+    // A theme without folder icons (Seti) aligns file icons with folder twisties (`align-icons-and-twisties`).
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("workbench.tree.indent", Some(&json!(8))).unwrap();
+        workbench.file_icons = Some(seti_icons);
+        cx.notify();
+    });
+    draw(cx);
+    let seti_sibling_icon = cx.debug_bounds("scm-resource-icon-0-1-2").unwrap();
+    let seti_child_icon = cx.debug_bounds("scm-resource-icon-0-1-1").unwrap();
+    assert_eq!(seti_child_icon.origin.x - seti_sibling_icon.origin.x, gpui::px(8.));
+    assert!(seti_sibling_icon.origin.x < sibling_file_icon.origin.x, "Seti aligns file icon into the twistie column");
 }
