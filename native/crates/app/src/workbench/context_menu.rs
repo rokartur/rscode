@@ -162,6 +162,7 @@ impl Workbench {
         self.context_menus_shown += 1;
         self.editor_groups.title_menu_group = None;
         self.keybindings_editor.more_menu_open = false;
+        self.webview_panels.menu_over = None;
         self.context_menu = Some(ContextMenu {
             levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None }],
             keybindings,
@@ -338,6 +339,8 @@ impl Workbench {
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
     pub(super) fn hide_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else { return };
+        #[cfg(target_os = "windows")]
+        let menu_over = self.webview_panels.menu_over.take();
         self.extensions_viewlet.menu_store = None;
         self.appearance_editor.menu_terminal = None;
         self.webview_context_menu_hidden();
@@ -345,7 +348,13 @@ impl Workbench {
         if menu.focus.contains_focused(window, cx) {
             match &menu.focus_to_return {
                 Some(focus) => window.focus(focus, cx),
-                None => window.blur(cx),
+                None => {
+                    window.blur(cx);
+                    #[cfg(target_os = "windows")]
+                    if let Some(handle) = menu_over {
+                        self.focus_webview_under_menu(&handle);
+                    }
+                }
             }
         }
         if menu.menubar {
