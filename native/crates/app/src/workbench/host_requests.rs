@@ -174,10 +174,17 @@ impl Workbench {
             serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)))
         };
         let requested = options["encoding"].as_str();
-        if let Some(model) = self.editors.model_mut(scheme, path) {
-            if accept_text_only && matches!(model.document().open_error, Some(OpenError::Binary(_))) {
+        if accept_text_only && self.editors.model(scheme, path).is_some_and(|model| matches!(model.document().open_error, Some(OpenError::Binary(_)))) {
+            // `files_changed` leaves this placeholder alone: the file may be text by now.
+            let document = self.read_file_editor_document(scheme, path, false, false);
+            if document.open_error.is_some() {
                 return Err(binary());
             }
+            self.editors.resolve_placeholder(document);
+            self.editors_changed(cx);
+            cx.notify();
+        }
+        if let Some(model) = self.editors.model_mut(scheme, path) {
             if model.document().too_large_for_syncing {
                 return Err(too_large());
             }

@@ -704,6 +704,46 @@ fn open_document_rejects_a_binary_file(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `files_changed` leaves the placeholder of a binary file alone, so a file that became text is read again when an
+/// extension asks for it. Its tabs show the text without coming to the front.
+#[gpui::test]
+fn open_document_reads_a_binary_placeholder_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-became-text", cx);
+    let (file, other) = (dir.join("data.txt"), dir.join("other.txt"));
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    std::fs::write(&other, "other").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        for path in [&file, &other] {
+            let document = workbench.read_file_editor_document("file", path, false, false);
+            workbench.editors.open(document, false);
+        }
+        workbench.editors_changed(cx);
+    });
+    // A second group shows the placeholder too, behind the other file.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.activate(0);
+        drop(workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx));
+        let document = workbench.read_file_editor_document("file", &other, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    let ask = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx))
+    };
+    assert!(ask(cx).is_err());
+
+    std::fs::write(&file, "one\ntwo").unwrap();
+    assert_eq!(ask(cx).unwrap(), file_uri(&file));
+    workbench.read_with(cx, |workbench, _| {
+        let tabs: Vec<_> = workbench.editors.all_tabs().map(|tab| (tab.document().path.clone(), tab.document().lines.clone(), tab.document().open_error.is_some())).collect();
+        let group = [(file.clone(), vec!["one".to_string(), "two".to_string()], false), (other.clone(), vec!["other".to_string()], false)];
+        assert_eq!(tabs, [group.clone(), group].concat());
+        assert_eq!(workbench.editors.active().unwrap().document().path, other);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The diff editor opens its sides itself: a changed binary file still gets its diff instead of an error.
 #[gpui::test]
 fn a_diff_of_a_binary_file_still_opens(cx: &mut TestAppContext) {
