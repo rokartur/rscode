@@ -163,7 +163,7 @@ impl Workbench {
 
     /// The stores of `extensions.stores`; an entry they leave out is a warning in settings.json.
     pub(super) fn configured_stores(&self) -> Stores {
-        Stores::from_configuration(&self.settings.lock().unwrap().configuration, &crate::VERSION).0
+        Stores::from_configuration(&self.settings.lock().unwrap().configuration, &crate::VERSION).0.with_allowed(self.extensions_viewlet.allowed.clone())
     }
 
     /// `extensions.stores` changed: the stores follow, an update found in a store that is gone or disabled is dropped,
@@ -852,6 +852,12 @@ fn install_error(error: &anyhow::Error) -> String {
         Some(InstallError::NoRelease(name)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundReleaseExtension", "Can't install release version of '{0}' extension because it has no release version.", &[name]),
         Some(InstallError::Incompatible(id, version)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundCompatibleDependency", "Can't install '{0}' extension because it is not compatible with the current version of {1} (version {2}).", &[id, exthost::product_name(), version]),
         Some(InstallError::Signature(code)) => crate::nls::localize_args("vs/platform/extensionManagement/node/extensionManagementService#signature verification failed", "Signature verification failed with '{0}' error.", &[code]),
+        // abstractExtensionManagementService.ts `canInstall` and extensionManagementService.ts `install(vsix)`.
+        Some(InstallError::NotAllowed(reason)) => {
+            let (key, english) = reason.text();
+            let reason = crate::nls::localize_args(&format!("vs/platform/extensionManagement/common/allowedExtensionsService#{key}"), english, &reason.arguments());
+            crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#not allowed to install", exthost::allowed_extensions::CANNOT_INSTALL, &[&reason])
+        }
         None => format!("{error:#}"),
     }
 }

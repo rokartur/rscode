@@ -50,6 +50,33 @@ fn installs_a_vsix_into_the_profile() {
     assert_eq!(scanned.iter().map(|extension| extension.id.as_str()).collect::<Vec<_>>(), ["Port.Sample"]);
 }
 
+/// extensionManagementService.ts `install(vsix)`: a VSIX whose id or version `extensions.allowed` leaves out is
+/// refused before anything is written, also in the copy of the list another thread holds.
+#[test]
+fn refuses_a_vsix_the_allowed_list_leaves_out() {
+    use serde_json::json;
+    let fixture = Fixture::new("allowed");
+    let session = fixture.extensions.clone_for_profile();
+    let install = |version: &str| session.install_vsix(&fixture.vsix(version, "^1.80.0"));
+
+    fixture.extensions.allowed.set(Some(&json!({ "other": true })));
+    let refused = install("1.0.0").unwrap_err();
+    assert_eq!(refused.to_string(), "This extension cannot be installed because it is not in the [allowed list](command:workbench.action.openSettings?%255B%257B%2522query%2522%253A%2522%2540id%253Aextensions.allowed%2522%257D%255D)");
+    assert!(!fixture.extensions.folder.join("port.sample-1.0.0").exists());
+    assert!(fixture.extensions.scan().unwrap().is_empty());
+
+    fixture.extensions.allowed.set(Some(&json!({ "Port.Sample": ["1.0.0"] })));
+    let version = install("1.1.0").unwrap_err();
+    assert!(version.to_string().starts_with("This extension cannot be installed because the version 1.1.0 of this extension is not in the [allowed list]("), "{version}");
+    assert_eq!(install("1.0.0").unwrap().id, "Port.Sample");
+
+    fixture.extensions.allowed.set(Some(&json!({ "port": false, "*": true })));
+    let publisher = install("1.1.0").unwrap_err();
+    assert!(publisher.to_string().starts_with("This extension cannot be installed because the extensions from this publisher are not in the [allowed list]("), "{publisher}");
+    fixture.extensions.allowed.set(Some(&json!("*")));
+    assert_eq!(install("1.1.0").unwrap().id, "Port.Sample");
+}
+
 #[test]
 fn installs_another_editors_extension_folder_without_its_metadata() {
     let fixture = Fixture::new("folder");

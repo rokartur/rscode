@@ -1343,6 +1343,8 @@ impl Workbench {
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
+        let allowed = workbench.settings.lock().unwrap().get_value(Some(exthost::allowed_extensions::SETTING), &config::configuration::Overrides::default());
+        workbench.extensions_viewlet.allowed.set(allowed.as_ref());
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
         workbench.customize_theme();

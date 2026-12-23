@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use serde_json::{Map, Value};
 
+use crate::allowed_extensions::AllowedExtensions;
 use crate::scan::ScannedExtension;
 use vscode::Gallery;
 
@@ -176,12 +177,12 @@ impl Store {
         Value::Object(entry)
     }
 
-    fn client(&self, product_version: &str, cache: &static_registry::Cache) -> Client {
+    fn client(&self, product_version: &str, cache: &static_registry::Cache, allowed: &AllowedExtensions) -> Client {
         match self.kind {
             StoreKind::Static => {
                 Client::Static(static_registry::Registry::new(self, product_version, cache))
             }
-            StoreKind::VsCode => Client::VsCode(Gallery::new(self, product_version)),
+            StoreKind::VsCode => Client::VsCode(Gallery::new(self, product_version).with_allowed(allowed.clone())),
             StoreKind::Zed => Client::Zed(zed::ZedStore { id: self.id.clone(), publisher_authority: self.publisher_authority(), url: self.url.clone(), product_version: product_version.into() }),
         }
     }
@@ -365,11 +366,13 @@ pub struct Stores {
     lock: Option<Lock>,
     product_version: String,
     registry_cache: static_registry::Cache,
+    /// `extensions.allowed`: what a lookup for an install or an update leaves out.
+    allowed: AllowedExtensions,
 }
 
 impl Stores {
     pub fn new(stores: Vec<Store>, product_version: &str) -> Stores {
-        Stores { stores, lock: None, product_version: product_version.into(), registry_cache: Default::default() }
+        Stores { stores, lock: None, product_version: product_version.into(), registry_cache: Default::default(), allowed: Default::default() }
     }
 
     /// The list of the settings. The `ExtensionStores` policy is the whole list; else `extensions.gallery.serviceUrl` is
@@ -379,7 +382,7 @@ impl Stores {
         if let Some(policy) = settings.policy {
             let (stores, problems) = full_entries(policy, Origin::Policy);
             report("policy", problems);
-            return (Stores { stores, lock: Some(Lock::Policy), product_version: product_version.into(), registry_cache: Default::default() }, Vec::new());
+            return (Stores { stores, lock: Some(Lock::Policy), product_version: product_version.into(), registry_cache: Default::default(), allowed: Default::default() }, Vec::new());
         }
         if let Some((url, policy)) = settings.service_url {
             let origin = if policy { Origin::Policy } else { Origin::User };
@@ -388,12 +391,12 @@ impl Stores {
             let entry = serde_json::json!({ "id": store_id_from_host(&host, |_| false), "name": host, "type": "vscode", "url": url });
             let (stores, problems) = full_entries(&Value::Array(vec![entry]), origin);
             report(SERVICE_URL_SETTING, problems);
-            return (Stores { stores, lock: Some(Lock::ServiceUrl), product_version: product_version.into(), registry_cache: Default::default() }, Vec::new());
+            return (Stores { stores, lock: Some(Lock::ServiceUrl), product_version: product_version.into(), registry_cache: Default::default(), allowed: Default::default() }, Vec::new());
         }
         let (product, problems) = settings.product.map(|product| full_entries(product, Origin::Product)).unwrap_or_default();
         report("product", problems);
         let (stores, problems) = merge(product, settings.user);
-        (Stores { stores, lock: None, product_version: product_version.into(), registry_cache: Default::default() }, problems)
+        (Stores { stores, lock: None, product_version: product_version.into(), registry_cache: Default::default(), allowed: Default::default() }, problems)
     }
 
     /// `from_settings` of a window's configuration: the setting's default, the user's value, and the policies.
@@ -416,6 +419,21 @@ impl Stores {
         Stores::from_settings(&settings, product_version)
     }
 
+    /// `extensions.allowed` as these stores ask it.
+    pub fn allowed(&self) -> &AllowedExtensions {
+        &self.allowed
+    }
+
+    /// The stores with the window's or the CLI's `extensions.allowed` list.
+    pub fn with_allowed(mut self, allowed: AllowedExtensions) -> Stores {
+        self.allowed = allowed;
+        self
+    }
+
+    fn client(&self, store: &Store) -> Client {
+        store.client(&self.product_version, &self.registry_cache, &self.allowed)
+    }
+
     /// Add Store's probe: the kind whose protocol the URL answers; None when it answers none.
     pub fn probe(url: &str, product_version: &str) -> Option<Probe> {
         let kinds = [StoreKind::VsCode, StoreKind::Zed];
@@ -431,7 +449,7 @@ impl Stores {
                 origin: Origin::User,
             };
             store
-                .client(product_version, &Default::default())
+                .client(product_version, &Default::default(), &Default::default())
                 .probe()
                 .map(|signs| Probe { kind, signs })
         })
@@ -469,12 +487,12 @@ impl Stores {
     /// The stores of `@store:<text>`: the store `find` gives when it is enabled; empty when there is none.
     pub fn only(&self, text: &str) -> Stores {
         let store = self.find(text).filter(|store| store.enabled);
-        Stores { stores: store.cloned().into_iter().collect(), lock: self.lock, product_version: self.product_version.clone(), registry_cache: self.registry_cache.clone() }
+        Stores { stores: store.cloned().into_iter().collect(), lock: self.lock, product_version: self.product_version.clone(), registry_cache: self.registry_cache.clone(), allowed: self.allowed.clone() }
     }
 
     /// The VS Code galleries of the enabled stores, in order, for what only that protocol offers.
     pub fn galleries(&self) -> impl Iterator<Item = Gallery> + '_ {
-        self.enabled().filter_map(|store| store.client(&self.product_version, &self.registry_cache).into_gallery())
+        self.enabled().filter_map(|store| self.client(store).into_gallery())
     }
 
     /// Whether the store of `extension` requires its signature (`Signing::requires`).
@@ -564,7 +582,7 @@ impl Stores {
     }
 
     fn search_store(&self, store: &Store, options: &QueryOptions, mut snapshot: Option<PageSnapshot>) -> StorePage {
-        let result = store.client(&self.product_version, &self.registry_cache).query(options, &mut snapshot);
+        let result = self.client(store).query(options, &mut snapshot);
         StorePage { store: store.id.clone(), snapshot, result: result.map_err(|error| format!("{error:#}")) }
     }
 
@@ -592,8 +610,9 @@ impl Stores {
 
     /// `getExtensions` in one store, its answer kept to the ids asked: a store never answers for another's extension.
     fn ask(&self, store: &Store, infos: &[ExtensionInfo], compatible: bool) -> anyhow::Result<Vec<GalleryExtension>> {
-        let extensions = store.client(&self.product_version, &self.registry_cache).get_extensions(infos, compatible).map_err(|error| anyhow::anyhow!("{}: {error:#}", store.name))?;
-        Ok(extensions.into_iter().filter(|extension| infos.iter().any(|info| info.id.eq_ignore_ascii_case(&extension.id))).collect())
+        let extensions = self.client(store).get_extensions(infos, compatible).map_err(|error| anyhow::anyhow!("{}: {error:#}", store.name))?;
+        // `isValidVersion` with `compatible`: a version the allowed list refuses is no answer, in a store of any kind.
+        Ok(extensions.into_iter().filter(|extension| infos.iter().any(|info| info.id.eq_ignore_ascii_case(&extension.id)) && (!compatible || self.allowed.gallery(extension).is_ok())).collect())
     }
 
     /// `installable_extension` in `store`, else in the first enabled store that has the extension.
@@ -604,8 +623,25 @@ impl Stores {
             if skip_zed && store.kind == StoreKind::Zed {
                 continue;
             }
-            match store.client(&self.product_version, &self.registry_cache).installable(id, version, pre_release) {
-                Ok(extension) => return Ok(extension),
+            let client = self.client(store);
+            match client.installable(id, version, pre_release) {
+                // `canInstall`: the store of any kind answers an extension the allowed list refuses.
+                Ok(extension) => match self.allowed.gallery(&extension) {
+                    Ok(()) => return Ok(extension),
+                    Err(reason) => {
+                        // A gallery picks a version the list allows (`Gallery::is_valid_version`). A Zed or a static
+                        // store answers its newest one: when the list names other versions, it is asked for those.
+                        if version.is_none() && matches!(reason, crate::allowed_extensions::NotAllowed::Version(_)) {
+                            let listed = self.allowed.listed_versions(id);
+                            let found = listed.iter().filter_map(|listed| client.installable(id, Some(listed), pre_release).ok()).find(|extension| self.allowed.gallery(extension).is_ok());
+                            if let Some(extension) = found {
+                                return Ok(extension);
+                            }
+                        }
+                        // A later store may have a version the list allows.
+                        last_error = Some(vscode::InstallError::NotAllowed(reason).into());
+                    }
+                },
                 Err(error) => last_error = Some(error),
             }
         }
@@ -618,7 +654,12 @@ impl Stores {
             return Ok(Vec::new());
         }
         let store = self.stores_for(id, store)?[0];
-        store.client(&self.product_version, &self.registry_cache).dependencies(id, dependencies, pack, installed, pre_release)
+        let found = self.client(store).dependencies(id, dependencies, pack, installed, pre_release)?;
+        // A dependency or pack member the allowed list refuses fails the install before anything downloads.
+        match found.iter().find_map(|extension| self.allowed.gallery(extension).err()) {
+            Some(reason) => Err(vscode::InstallError::NotAllowed(reason).into()),
+            None => Ok(found),
+        }
     }
 
     /// `getAllCompatibleVersions` in `store`, else in the first enabled store that knows the extension; an earlier
@@ -626,7 +667,7 @@ impl Stores {
     pub fn get_all_compatible_versions(&self, id: &str, uuid: Option<&str>, include_pre_release: bool, store: Option<&str>) -> anyhow::Result<Vec<GalleryVersion>> {
         let mut last: anyhow::Result<Vec<GalleryVersion>> = Ok(Vec::new());
         for store in self.stores_for(id, store)? {
-            let versions = store.client(&self.product_version, &self.registry_cache).versions(id, uuid, include_pre_release);
+            let versions = self.client(store).versions(id, uuid, include_pre_release);
             match versions {
                 Ok(versions) if versions.is_empty() && last.is_err() => {}
                 Ok(versions) if !versions.is_empty() => return Ok(versions),
@@ -684,7 +725,7 @@ impl Stores {
             {
                 bail!("The source of '{}' changed or was disabled.", extension.id)
             }
-            Some(store) => Ok(store.client(&self.product_version, &self.registry_cache)),
+            Some(store) => Ok(self.client(store)),
             None => bail!("The store '{}' of '{}' was removed.", extension.store, extension.id),
         }
     }

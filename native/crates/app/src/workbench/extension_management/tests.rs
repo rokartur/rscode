@@ -409,3 +409,64 @@ fn a_zed_package_s_contributions_come_and_go_with_it(cx: &mut TestAppContext) {
         assert!(!workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id));
     });
 }
+
+/// `onDidChangeAllowedExtensionsConfigValue` in a running window: an extension the new `extensions.allowed` leaves out
+/// stops and cannot be enabled, a VSIX and a gallery install of it are refused with upstream's message, its Install
+/// button is disabled; once the list names it, it starts again.
+#[gpui::test]
+fn the_allowed_list_follows_the_setting_in_a_running_window(cx: &mut TestAppContext) {
+    use crate::extension_enablement::EnablementState;
+    let (fixture, workbench, cx) = workbench_on_gallery("allowed-setting", &[("b.yaml", &[], &[]), ("c.tool", &[], &[])], cx);
+    let user = UserExtensions::new(fixture.dir.join("extensions"), &crate::VERSION);
+    let vsix = write_vsix(&fixture.dir, &[], &[]);
+    let installed = user.install_vsix(&vsix).unwrap();
+    let set_allowed = |workbench: &mut Workbench, value: serde_json::Value, cx: &mut gpui::Context<Workbench>| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(exthost::allowed_extensions::SETTING, Some(&value), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    };
+    let state = |workbench: &Workbench| workbench.find_extension("a.root").unwrap().enablement;
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("extensions.autoCheckUpdates", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        workbench.stores = workbench.stores.clone().with_allowed(workbench.extensions_viewlet.allowed.clone());
+        workbench.set_installed_extensions(Vec::new(), user, Vec::new(), cx);
+        workbench.extensions = vec![installed.clone()];
+        assert_eq!(state(workbench), EnablementState::EnabledGlobally);
+        set_allowed(workbench, json!({ "b": "stable" }), cx);
+        assert_eq!(state(workbench), EnablementState::DisabledByAllowlist);
+        assert!(!workbench.can_change_enablement("a.root"));
+    });
+    cx.run_until_parked();
+    assert_eq!(sent_deltas(&fixture.messages), [(Vec::new(), vec!["a.root".to_owned()])], "the extension the list leaves out stops");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.extensions.clear();
+        // The window's installs and its store lookups ask the same list.
+        let refused = workbench.extensions_viewlet.user.as_ref().unwrap().install_vsix(&vsix).unwrap_err();
+        assert!(refused.to_string().starts_with("This extension cannot be installed because it is not in the [allowed list]("), "{refused:#}");
+        assert!(workbench.stores.installable_extension("a.root", None, false, None).is_err());
+        let offered = workbench.stores.installable_extension("b.yaml", None, true, None).unwrap();
+        assert!(!offered.is_pre_release_version, "\"stable\" offers the release under a pre-release");
+
+        let extension = |id: &str| crate::extensions_model::Extension { local: None, gallery: Some(GalleryExtension { id: id.into(), has_pre_release_version: true, store: "open-vsx".into(), ..GalleryExtension::default() }), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
+        assert_eq!(workbench.extension_allowed(&extension("a.other")), (false, false));
+        assert_eq!(workbench.extension_allowed(&extension("b.yaml")), (true, false));
+        let buttons = workbench.extension_buttons(&extension("a.other"), false);
+        assert!(buttons[0].command.is_empty() && buttons[0].dropdown.is_empty(), "Install is disabled for an extension the list leaves out");
+        let buttons = workbench.extension_buttons(&extension("b.yaml"), false);
+        assert_eq!(buttons[0].command, "extensions.install");
+        assert!(buttons[0].dropdown.is_empty(), "no pre-release choice where the list allows stable versions only");
+
+        drop(workbench.install_from_gallery("c.tool".into(), None, false, None, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+        assert!(messages.iter().any(|message| message.starts_with("This extension cannot be installed because it is not in the [allowed list](command:workbench.action.openSettings?")), "{messages:?}");
+        let _ = sent_deltas(&fixture.messages);
+        set_allowed(workbench, json!({ "b": "stable", "A.Root": ["1.0.0"] }), cx);
+        assert_eq!(state(workbench), EnablementState::EnabledGlobally);
+    });
+    cx.run_until_parked();
+    assert_eq!(sent_deltas(&fixture.messages), [(vec!["a.root".to_owned()], Vec::new())], "the extension the list names again starts");
+}

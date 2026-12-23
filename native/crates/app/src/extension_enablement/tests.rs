@@ -6,7 +6,7 @@ use storage::Storage;
 use super::*;
 
 fn input<'a>(id: &str, manifest: &'a Value) -> EnablementInput<'a> {
-    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, virtual_workspace_support: VirtualWorkspaceSupport::Supported }
+    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, disallowed: false, virtual_workspace_support: VirtualWorkspaceSupport::Supported }
 }
 
 struct Fixture {
@@ -174,4 +174,27 @@ fn identifiers_match_by_uuid_first() {
     assert!(a.same(&Identifier { id: "PUB.A".into(), uuid: None }));
     assert!(!a.same(&Identifier { id: "pub.a".into(), uuid: Some("2".into()) }));
     assert!(a.same(&Identifier { id: "pub.renamed".into(), uuid: Some("1".into()) }));
+}
+
+/// `_computeEnablementState`: an enabled extension the allowed list leaves out is `DisabledByAllowlist` before any
+/// other reason, one the user disabled keeps the user's state, and its enablement cannot be changed
+/// (`throwErrorIfCannotChangeEnablement`).
+#[test]
+fn an_extension_the_allowed_list_leaves_out_is_disabled_and_cannot_be_enabled() {
+    let mut fixture = Fixture::new();
+    let manifest = json!({ "displayName": "A" });
+    let dependent = json!({ "extensionDependencies": ["pub.a"] });
+    let extensions = [
+        EnablementInput { disallowed: true, is_valid: false, disabled_in_env: true, ..input("pub.a", &manifest) },
+        input("pub.b", &dependent),
+        EnablementInput { disallowed: true, ..input("pub.c", &manifest) },
+    ];
+    assert_eq!(fixture.enablement().state(&extensions, 0), EnablementState::DisabledByAllowlist);
+    assert!(!EnablementState::DisabledByAllowlist.is_enabled());
+    assert_eq!(fixture.enablement().state(&extensions, 1), EnablementState::DisabledByExtensionDependency);
+    assert_eq!(fixture.enablement().cannot_change(&extensions, 2).as_deref(), Some("Cannot change enablement of A extension because it is disallowed"));
+    assert_eq!(fixture.enablement().set_enablement(&extensions, 2, EnablementState::DisabledGlobally), Err("Cannot change enablement of A extension because it is disallowed".to_owned()));
+    // What the user disabled stays the user's: `isEnabled &&` in upstream's check.
+    fixture.enablement().set_user_state(&id("pub.c"), EnablementState::DisabledGlobally);
+    assert_eq!(fixture.enablement().state(&extensions, 2), EnablementState::DisabledGlobally);
 }

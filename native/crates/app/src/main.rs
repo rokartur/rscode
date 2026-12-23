@@ -604,7 +604,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
         (profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone())
     });
-    let user_extensions = UserExtensions { global_storage: Some(user_data.join("User/globalStorage")), extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), ..UserExtensions::new(user_extensions_folder, &VERSION) };
+    let user_extensions = UserExtensions { global_storage: Some(user_data.join("User/globalStorage")), extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), allowed: extension_enablement::allowed_extensions(), ..UserExtensions::new(user_extensions_folder, &VERSION) };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
     if let Some(development) = &development {
@@ -658,7 +658,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), None)
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), None, &user_extensions.allowed)
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     if extensions.len() != installed.len() {
@@ -701,11 +701,15 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         }
         settings.update_workspace_trust(false);
     }
-    // extensionEnablementService.ts `_isDisabledByVirtualWorkspace`, read once the settings hold the user's value.
-    if let Some(configured) = &virtual_workspace {
+    // `extensions.allowed` and its policy, which the settings hold only now: until here every extension was allowed.
+    user_extensions.allowed.set(settings.get_value(Some(exthost::allowed_extensions::SETTING), &Overrides::default()).as_ref());
+    // extensionEnablementService.ts `_isDisabledByVirtualWorkspace` and `DisabledByAllowlist`, read once the settings
+    // hold the user's value: what they disable never reaches the host nor the registries.
+    if virtual_workspace.is_some() || user_extensions.allowed.restricts() {
         let disabled = {
             let mut profile = storage.profile.lock().unwrap();
-            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), Some(configured))
+            let mut workspace_storage = storage.workspace.lock().unwrap();
+            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), virtual_workspace.as_ref(), &user_extensions.allowed)
         };
         if !disabled.is_empty() {
             extensions.retain(|extension| !disabled.contains(&extension.id));

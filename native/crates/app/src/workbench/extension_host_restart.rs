@@ -200,6 +200,7 @@ impl Workbench {
                 &developed,
                 self.extensions_viewlet.bisect.as_ref(),
                 virtual_workspace.as_ref(),
+                &self.extensions_viewlet.allowed,
             )
         };
         installed.retain(|extension| !disabled.contains(&extension.id));

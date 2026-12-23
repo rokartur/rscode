@@ -219,10 +219,42 @@ fn the_command_line_flags_disable_extensions_at_startup() {
         exthost::scan::scan_extension(&folder, is_builtin).unwrap()
     };
     let extensions = [scan("one", false), scan("two", false), scan("builtin", true)];
-    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None);
+    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None, &AllowedExtensions::default());
     assert!(disabled(&[], false).is_empty(), "no flag leaves every extension enabled");
     assert_eq!(disabled(&[], true), ["test.one", "test.two"], "--disable-extensions keeps the built-in extensions");
     assert_eq!(disabled(&["test.TWO".to_owned()], false), ["test.two"], "--disable-extension matches the id ignoring case");
     assert_eq!(disabled(&["test.builtin".to_owned()], false), ["test.builtin"], "--disable-extension names a built-in extension too");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// extensionEnablementService.ts `DisabledByAllowlist`: a user extension `extensions.allowed` leaves out stays out of
+/// the host at startup; a built-in extension and the one under development are never asked about, and the version
+/// and the pre-release flag of the installed copy are what the list is asked.
+#[test]
+fn the_allowed_list_disables_user_extensions_at_startup() {
+    let dir = std::env::temp_dir().join(format!("rscode-allowed-at-startup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let scan = |name: &str, version: &str, is_builtin: bool| {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({ "name": name, "publisher": "test", "version": version, "engines": { "vscode": "*" } });
+        std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+        exthost::scan::scan_extension(&folder, is_builtin).unwrap()
+    };
+    let mut pre_release = scan("pre", "2.0.0", false);
+    Arc::make_mut(&mut pre_release.description)["preRelease"] = json!(true);
+    let extensions = [scan("one", "1.0.0", false), scan("two", "1.0.0", false), scan("builtin", "1.0.0", true), scan("dev", "1.0.0", false), pre_release];
+    let disabled = |value: Value| {
+        let allowed = AllowedExtensions::new(Some(&value), &[]);
+        disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, &[], false, &["test.dev".to_owned()], None, None, &allowed)
+    };
+    assert!(disabled(json!("*")).is_empty(), "the setting's default allows every extension");
+    assert!(disabled(json!({ "*": true })).is_empty());
+    assert_eq!(disabled(json!({})), ["test.one", "test.two", "test.pre"], "an empty list allows no user extension");
+    assert_eq!(disabled(json!({ "test.one": true })), ["test.two", "test.pre"]);
+    assert_eq!(disabled(json!({ "test": true, "test.TWO": false })), ["test.two"], "the extension's entry wins over its publisher's");
+    assert_eq!(disabled(json!({ "test": "stable" })), ["test.pre"], "an installed pre-release is not a stable version");
+    assert_eq!(disabled(json!({ "test": true, "test.one": ["1.0.1"] })), ["test.one"], "the installed version is not in the list");
+    assert!(disabled(json!({ "test": true, "test.one": ["1.0.0"] })).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
