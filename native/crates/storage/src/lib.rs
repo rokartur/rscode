@@ -39,14 +39,25 @@ pub struct Storage {
     pending_writes: BTreeMap<String, PendingWrite>,
 }
 
-/// A change the database refused: the value the storage wants the row to hold and, when the handle could read the
-/// database, the committed value the row held before the write was attempted. A replay applies it only while the row
-/// still holds that baseline, so a queued write never overwrites a row another handle changed since. A baseline of
-/// `None` is a handle that never read the row (opened while the database was locked, or the read before the write
-/// failed): its queued changes replay unconditionally.
+/// What the database held before a refused change was queued.
+#[derive(Clone)]
+enum Baseline {
+    /// A handle that opened while the database was locked never read the row: its queued changes replay
+    /// unconditionally.
+    Unread,
+    /// The committed row read before the write: a replay applies the change only while the row still holds it, so
+    /// a queued write never overwrites a row another handle changed since.
+    Committed(Option<String>),
+    /// The read before the write failed: whether another handle changed the row since is unknown, so the replay
+    /// drops the change and takes the committed row for the cache.
+    Unknown,
+}
+
+/// A change the database refused: the value the storage wants the row to hold and what the row held before the
+/// write was attempted (`Baseline`).
 struct PendingWrite {
     value: Option<String>,
-    baseline: Option<Option<String>>,
+    baseline: Baseline,
 }
 
 impl Storage {
@@ -115,14 +126,14 @@ impl Storage {
         self.items.insert(key.to_owned(), value);
         if self.in_memory_fallback {
             if self.opened_busy {
-                self.queue(key, Some(self.items[key].clone()), None);
+                self.queue(key, Some(self.items[key].clone()), Baseline::Unread);
             }
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
         // The row the database commits as the baseline, not the cache: this handle's cache can be older than a row
         // another handle already wrote, and replaying against the stale cache would drop the queued change.
-        let baseline = stored_item(connection, key).ok();
+        let baseline = baseline_of(connection, key);
         let value = &self.items[key];
         let result = write_item(connection, key, value);
         if let Err(error) = result {
@@ -145,12 +156,12 @@ impl Storage {
         }
         if self.in_memory_fallback {
             if self.opened_busy {
-                self.queue(key, None, None);
+                self.queue(key, None, Baseline::Unread);
             }
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
-        let baseline = stored_item(connection, key).ok();
+        let baseline = baseline_of(connection, key);
         let result = delete_item(connection, key);
         if let Err(error) = result {
             self.queue(key, None, baseline);
@@ -189,12 +200,12 @@ impl Storage {
         }
         if self.in_memory_fallback {
             if self.opened_busy {
-                self.queue(key, value, None);
+                self.queue(key, value, Baseline::Unread);
             }
             return false;
         }
         let Some(connection) = self.connection.as_ref() else { return false };
-        let baseline = stored_item(connection, key).ok();
+        let baseline = baseline_of(connection, key);
         let result = match &value {
             Some(value) => write_item(connection, key, value),
             None => delete_item(connection, key),
@@ -210,15 +221,17 @@ impl Storage {
     }
 
     /// Queues a change the database refused. A change queued behind a live connection remembers the committed row it
-    /// replaced (`stored_item` before the write, never this handle's cache): the replay applies it only while the
-    /// database still holds that baseline, so a queued write cannot overwrite a row another handle changed since. A
-    /// handle that could not read the row (`baseline: None`: opened while the database was locked, or the read
-    /// failed) replays its queued changes unconditionally. A key that already has a queued change keeps that entry's
-    /// baseline: the baseline of the first change the database refused.
-    fn queue(&mut self, key: &str, value: Option<String>, baseline: Option<Option<String>>) {
+    /// replaced (`baseline_of`, `stored_item` before the write, never this handle's cache): the replay applies it
+    /// only while the database still holds that baseline, so a queued write cannot overwrite a row another handle
+    /// changed since. A handle that could not read the row (`Baseline::Unread`: opened while the database was locked)
+    /// replays its queued changes unconditionally, while a failed read (`Baseline::Unknown`) drops the change on
+    /// replay and takes the committed row. A key that already has a queued change takes the newest request's
+    /// baseline, so a later change replayed after another handle committed against it is not skipped, and keeps the
+    /// older baseline only when that read failed.
+    fn queue(&mut self, key: &str, value: Option<String>, baseline: Baseline) {
         let baseline = match self.pending_writes.get(key) {
-            Some(queued) => queued.baseline.clone(),
-            None => baseline,
+            Some(queued) if matches!(baseline, Baseline::Unknown) => queued.baseline.clone(),
+            _ => baseline,
         };
         self.pending_writes.insert(key.to_owned(), PendingWrite { value, baseline });
     }
@@ -470,16 +483,24 @@ fn delete_item(connection: &Connection, key: &str) -> rusqlite::Result<usize> {
 }
 
 /// Replays the queued changes a matching baseline still allows and answers the rows it skipped with the value the
-/// file holds for them, so the caller can reconcile its cache with the committed state.
+/// file holds for them, so the caller can reconcile its cache with the committed state. A change whose baseline
+/// read failed (`Baseline::Unknown`) is skipped too: what it would overwrite is unknown.
 fn replay_writes(connection: &mut Connection, pending: &BTreeMap<String, PendingWrite>) -> rusqlite::Result<Vec<(String, Option<String>)>> {
     let transaction = connection.transaction()?;
     let mut conflicts = Vec::new();
     for (key, queued) in pending {
-        if let Some(baseline) = &queued.baseline {
-            let stored = stored_item(&transaction, key)?;
-            if stored != *baseline {
-                // Another handle changed the row since this change was queued: the queued change is stale.
-                conflicts.push((key.clone(), stored));
+        match &queued.baseline {
+            Baseline::Unread => {}
+            Baseline::Committed(baseline) => {
+                let stored = stored_item(&transaction, key)?;
+                if stored != *baseline {
+                    // Another handle changed the row since this change was queued: the queued change is stale.
+                    conflicts.push((key.clone(), stored));
+                    continue;
+                }
+            }
+            Baseline::Unknown => {
+                conflicts.push((key.clone(), stored_item(&transaction, key)?));
                 continue;
             }
         }
@@ -515,6 +536,15 @@ fn read_items(connection: &Connection) -> rusqlite::Result<BTreeMap<String, Stri
 fn stored_item(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     connection.query_row("SELECT value FROM ItemTable WHERE key = ?1", params![key], |row| row.get_ref(0).map(text)).optional()
+}
+
+/// The baseline a refused write is queued with: the committed row `stored_item` reads, or `Baseline::Unknown` when
+/// that read fails — the replay then drops the change instead of overwriting a row another handle may have changed.
+fn baseline_of(connection: &Connection, key: &str) -> Baseline {
+    match stored_item(connection, key) {
+        Ok(stored) => Baseline::Committed(stored),
+        Err(_) => Baseline::Unknown,
+    }
 }
 
 /// Upstream writes strings, which SQLite stores as TEXT; a BLOB written by another tool is read as UTF-8.
@@ -769,8 +799,11 @@ mod tests {
         assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
     }
 
+    /// A change queued while another connection's exclusive lock refused both the row read and the write cannot
+    /// know what it would overwrite: once the lock clears, the replay drops it and keeps the row the concurrent
+    /// connection committed.
     #[test]
-    fn busy_set_and_delete_replay_on_drop_preserving_concurrent_writes() {
+    fn busy_set_and_delete_are_dropped_when_the_baseline_read_failed() {
         let dir = test_dir("busy-write-replay");
         let path = dir.join("storage.db");
         insert(&mut Storage::open(&path), &sample_items());
@@ -791,9 +824,7 @@ mod tests {
 
         let mut expected = expected_sample_map();
         expected.insert("concurrent".into(), "kept".into());
-        expected.insert("blocked".into(), "value".into());
-        expected.remove("foo");
-        assert_eq!(read_file_items(&path), expected);
+        assert_eq!(read_file_items(&path), expected, "a change queued without a baseline is not replayed over the committed rows");
         assert_eq!(read_file_items(&backup_path(&path)), expected);
     }
 
@@ -1021,13 +1052,14 @@ mod tests {
         blocker.execute_batch("ROLLBACK").unwrap();
         drop(blocker);
 
-        // Next successful write opportunistically flushes pending writes too.
+        // Next successful write opportunistically flushes pending writes too. The queued set had no baseline to
+        // replay against (the exclusive lock refused its read), so the flush drops it instead of writing blind.
         storage.set("flush_trigger", "ok".into());
         assert!(storage.pending_writes.is_empty());
-        assert_eq!(read_file_items(&path).get("queued").map(String::as_str), Some("val"));
+        assert_eq!(read_file_items(&path).get("queued").map(String::as_str), None, "a set queued without a baseline is not replayed");
         assert_eq!(read_file_items(&path).get("flush_trigger").map(String::as_str), Some("ok"));
         drop(storage);
-        assert_eq!(read_item(&backup_path(&path), "queued").as_deref(), Some("val"));
+        assert_eq!(read_item(&backup_path(&path), "queued").as_deref(), None);
     }
 
     #[test]
@@ -1225,6 +1257,56 @@ mod tests {
         drop(blocker);
         assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
         assert_eq!(read_item(&path, "key").as_deref(), Some("12"), "the queued 12 replays over the row it was queued against");
+        assert_eq!(first.get("key"), Some("12"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A refused write whose committed-row read also failed (another connection's exclusive lock) is not replayed
+    /// unconditionally: what it would overwrite is unknown, so the replay drops it and the cache takes the row
+    /// another handle committed meanwhile.
+    #[test]
+    fn a_refused_write_whose_baseline_read_failed_is_dropped_not_replayed() {
+        let dir = test_dir("refused-unknown-baseline");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        assert!(first.set_durable("key", "8".into()));
+        let mut second = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(!first.set_durable("key", "12".into()), "the exclusive lock refuses the read and the write");
+        assert_eq!(first.get("key"), Some("12"), "the cache holds what the file does not");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(second.set_durable("key", "10".into()), "the other handle commits a newer row");
+        assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
+        assert_eq!(read_item(&path, "key").as_deref(), Some("10"), "the change queued without a baseline does not overwrite the newer row");
+        assert_eq!(first.get("key"), Some("10"), "the cache takes the committed row the dropped change never replaced");
+        assert_eq!(read_item(&path, "other").as_deref(), Some("x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A key that already has a queued change takes the newest refused write's committed baseline: after the first
+    /// refusal was queued, another handle commits 10; the queued 8 is replaced by a 12 queued against 10, and the
+    /// replay persists 12 instead of skipping it against the first refusal's baseline.
+    #[test]
+    fn a_refused_write_keeps_the_newest_committed_baseline_when_the_key_is_already_queued() {
+        let dir = test_dir("refused-newest-baseline");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        let mut second = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(!first.set_durable("key", "8".into()), "the lock refuses the write and queues it");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(second.set_durable("key", "10".into()), "the other handle commits the row");
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(!first.set_durable("key", "12".into()), "the lock refuses the newer write too");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
+        assert_eq!(read_item(&path, "key").as_deref(), Some("12"), "the newest request replays against the row it was queued against");
         assert_eq!(first.get("key"), Some("12"));
         let _ = fs::remove_dir_all(&dir);
     }

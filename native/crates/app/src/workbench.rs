@@ -356,6 +356,13 @@ const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR
 
 pub struct Workbench {
     pub theme: Theme,
+    /// Whether the rendered theme is a color theme the picker previewed and the user has not accepted: a preview
+    /// paints the window but is not the theme the settings name, so it never touches KWin's blur request.
+    theme_preview: bool,
+    /// The color theme the picker accepted, when the settings keep no value for it: accepting the theme a default
+    /// contributes writes no setting (`update_value_derived` drops a user value equal to the default), so the pick
+    /// is kept here and decides KWin's blur request as an explicit choice would.
+    picked_theme: Option<String>,
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
     window_glass: bool,
@@ -891,6 +898,8 @@ impl Workbench {
         let window_glass = theme.glass();
         let mut workbench = Workbench {
             theme,
+            theme_preview: false,
+            picked_theme: None,
             window_glass,
             color_themes: Vec::new(),
             extensions: Vec::new(),
