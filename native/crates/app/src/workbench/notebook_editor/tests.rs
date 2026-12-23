@@ -1329,7 +1329,7 @@ fn a_code_cell_editor_fits_its_lines_at_a_fractional_display_scale(cx: &mut Test
     for scale in [1.25, 1.5, 1.75] {
         cx.simulate_scale_factor_change(scale);
         for index in 0..5 {
-            // The focused cell's editor lays out in the box the canvas measures; the others keep a parked height.
+            // Each cell in turn takes the focus and lays out at the height its body gives it.
             workbench.update_in(cx, |workbench, window, cx| {
                 let tab = workbench.host.notebooks.editors[0].tab_model_id;
                 let handle = workbench.host.notebooks.models[0].cells[index].handle;

@@ -85,7 +85,6 @@ impl Workbench {
     pub(super) fn drop_code_editor(&mut self, model_id: u32) {
         self.code_editor_focus_moved();
         self.code_editors.parked.remove(&(self.editors.id, model_id));
-        self.code_editors.heights.borrow_mut().remove(&(self.editors.id, model_id));
     }
 
     /// Runs `run` with `model_id`, a code editor of the group without the focus, as the active editor in its own area.
@@ -137,6 +136,11 @@ impl Workbench {
             true => !matches!(instance, Instance::Stacked(id) if editors.editor_by_id(*id).is_none()),
             false => editors.group(*owner_group).is_some(),
         });
+        // Notebook cells never reach `drop_code_editor`: the heights of closed ones go here.
+        self.code_editors.heights.borrow_mut().retain(|(owner_group, id), _| match *owner_group == group {
+            true => editors.editor_by_id(*id).is_some(),
+            false => editors.group(*owner_group).is_some(),
+        });
     }
 
     fn active_code_editor_instance(&self) -> Option<(u32, Instance)> {
@@ -180,7 +184,7 @@ impl Workbench {
 
     fn first_area(&mut self, group: u32, model_id: u32) -> Area {
         let mut area = self.new_area();
-        if let Some(height) = self.code_editors.heights.borrow().get(&(group, model_id)).copied() {
+        if let Some(height) = self.code_editor_height(group, model_id) {
             area.viewport.height = height;
         }
         area
@@ -191,9 +195,9 @@ impl Workbench {
         self.code_editors.heights.borrow_mut().insert((self.editors.id, model_id), height);
     }
 
-    /// The height a body gave code editor `model_id` of the group, `None` for one that takes the height of its box.
-    pub(super) fn code_editor_height(&self, model_id: u32) -> Option<f32> {
-        self.code_editors.heights.borrow().get(&(self.editors.id, model_id)).copied()
+    /// The height a body gave code editor `model_id` of `group`, `None` for one that takes the height of its box.
+    pub(super) fn code_editor_height(&self, group: u32, model_id: u32) -> Option<f32> {
+        self.code_editors.heights.borrow().get(&(group, model_id)).copied()
     }
 
     fn swap_area(&mut self, area: Area) -> Area {
