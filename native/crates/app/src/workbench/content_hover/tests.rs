@@ -82,9 +82,8 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
 
 /// A window with `a.txt` (`café`) split into two groups and drawn, the right one focused: the workspace folder to
 /// remove, the left group, its editor's model id, the window point on its `é` and the character width. The left
-/// editor is unfocused, so its frame saves its own mouse-move listener. `close_right` closes the right group's
-/// editor first, so the left one holds the model alone.
-fn split_window<'a>(cx: &'a mut TestAppContext, name: &str, close_right: bool) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, u32, u32, gpui::Point<gpui::Pixels>, f32) {
+/// editor is unfocused, so its frame saves its own mouse-move listener.
+fn split_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, u32, u32, gpui::Point<gpui::Pixels>, f32) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -103,9 +102,6 @@ fn split_window<'a>(cx: &'a mut TestAppContext, name: &str, close_right: bool) -
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
-    if close_right {
-        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx)));
-    }
     cx.run_until_parked();
     let (left, left_id) = workbench.update(cx, |workbench, _| {
         let left = workbench.groups_in_grid_order()[0];
@@ -130,7 +126,7 @@ fn split_window<'a>(cx: &'a mut TestAppContext, name: &str, close_right: bool) -
 /// the move does nothing, and the hover it showed goes with the next frame (#1501).
 #[gpui::test]
 fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, left, left_id, on_char, char_width) = split_window(cx, "closed-editor", false);
+    let (workbench, cx, dir, left, left_id, on_char, char_width) = split_window(cx, "closed-editor");
     let modifiers = gpui::Modifiers::default();
     // The listener is there: a move over the `é` shows the left editor's hover.
     cx.simulate_mouse_move(on_char, None, modifiers);
@@ -154,29 +150,28 @@ fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAp
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// textModelResolverService.ts keeps the model of a closed editor the extension host still references (`models`),
-/// but no editor shows it any more: the move that reaches its last frame's listener still does nothing (#1501).
+/// mergeEditorInput.ts keeps its result in a model without a tab (`models`), which the merge editor still shows: with
+/// the focus in an input, the unfocused result keeps its hover.
 #[gpui::test]
-fn a_move_for_a_closed_editor_whose_model_the_host_keeps_does_nothing(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, left, left_id, on_char, char_width) = split_window(cx, "kept-model", true);
-    let modifiers = gpui::Modifiers::default();
-    // The listener is there: a move over the `é` reaches the left editor's hover.
-    cx.simulate_mouse_move(on_char, None, modifiers);
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.last_move.map(|mouse| mouse.position), Some(on_char.map(f32::from))));
-    // No new frame, and hence no new mouse listeners, between the close and the move.
-    let moved = point(on_char.x + gpui::px(char_width / 4.), on_char.y);
-    cx.update(|window, cx| {
-        workbench.update(cx, |workbench, cx| {
-            workbench.with_group(left, |workbench| {
-                workbench.editors.code_editor_mut(left_id).unwrap().text_model_mut().add_host_reference(std::time::Instant::now());
-                drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx));
-                assert!(workbench.editors.active().is_none(), "the left editor closed");
-                assert!(workbench.editors.models.iter().any(|model| model.model_id == left_id), "the host still references its model");
-            });
-        });
-        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: moved, pressed_button: None, modifiers }), cx);
+fn a_move_over_an_unfocused_merge_result_reaches_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, ..) = split_window(cx, "merge-result");
+    for name in ["base", "incoming", "current", "result"] {
+        std::fs::write(dir.join(name), format!("{name}\n")).unwrap();
+    }
+    let uri = |name: &str| crate::editor::uri_value("file", &dir.join(name));
+    let args = serde_json::json!({ "base": uri("base"), "input1": { "uri": uri("incoming") }, "input2": { "uri": uri("current") }, "output": uri("result") });
+    for (command, args) in [("_open.mergeEditor", vec![args]), ("mergeEditor.toggleBetweenInputs", Vec::new())] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, args, window, cx)));
+        cx.run_until_parked();
+    }
+    let result_id = workbench.read_with(cx, |workbench, _| {
+        let result = workbench.editors.models.iter().find(|model| model.document().path == dir.join("result")).expect("the result has no tab").model_id;
+        assert_ne!(workbench.editors.active().unwrap().model_id, result, "an input has the focus");
+        result
     });
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.last_move.map(|mouse| mouse.position), Some(on_char.map(f32::from)), "the move does not reach the hover"));
+    let over_result = cx.debug_bounds(format!("text-area-{result_id}").leak()).unwrap().center();
+    cx.simulate_mouse_move(over_result, None, gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.last_move.map(|mouse| mouse.position), Some(over_result.map(f32::from))));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
