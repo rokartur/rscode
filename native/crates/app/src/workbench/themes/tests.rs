@@ -601,13 +601,13 @@ struct FakeKwin {
     durable_clear: bool,
     writes: std::cell::RefCell<Vec<Option<i64>>>,
     record: std::cell::RefCell<Option<Option<i64>>>,
-    target: std::cell::Cell<Option<i64>>,
+    targets: std::cell::RefCell<Vec<i64>>,
     ops: std::cell::RefCell<Vec<&'static str>>,
 }
 
 impl FakeKwin {
     fn new(key: Option<i64>) -> Self {
-        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, writes: Default::default(), record: Default::default(), target: Default::default(), ops: Default::default() }
+        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, writes: Default::default(), record: Default::default(), targets: Default::default(), ops: Default::default() }
     }
 
     fn record(&self) -> Option<Option<i64>> {
@@ -634,18 +634,18 @@ impl super::KwinBlurIo for FakeKwin {
         self.reconfigures
     }
 
-    fn save_original(&self, original: Option<i64>, target: i64) -> bool {
+    fn save_original(&self, original: Option<i64>, targets: &[i64]) -> bool {
         self.ops.borrow_mut().push("save");
         if !self.durable_save {
             return false;
         }
         *self.record.borrow_mut() = Some(original);
-        self.target.set(Some(target));
+        *self.targets.borrow_mut() = targets.to_vec();
         true
     }
 
-    fn saved_target(&self) -> Result<Option<i64>, ()> {
-        Ok(self.target.get())
+    fn saved_targets(&self) -> Result<Vec<i64>, ()> {
+        Ok(self.targets.borrow().clone())
     }
 
     fn clear_original(&self) -> bool {
@@ -654,7 +654,7 @@ impl super::KwinBlurIo for FakeKwin {
             return false;
         }
         *self.record.borrow_mut() = None;
-        self.target.set(None);
+        self.targets.borrow_mut().clear();
         true
     }
 }
@@ -870,9 +870,52 @@ fn kwin_sync_keeps_the_previous_record_when_a_retarget_save_is_refused() {
     let failed = kwin_sync(started.original, Some(6), &io);
     assert_eq!(failed, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
     assert_eq!(io.record(), Some(Some(8)), "the record of the override in force stays");
-    assert_eq!(io.target.get(), Some(4), "with the target it was made for");
+    assert_eq!(*io.targets.borrow(), [4], "with the target it was made for");
     assert_eq!(io.key.get(), Some(4), "KWin keeps the old override");
     assert_eq!(&io.ops.borrow()[..], ["save"], "a refused retarget does not clear the applied override's record");
+}
+
+/// A retarget whose KWin write never lands leaves the previous override in force: the record keeps the strength KWin
+/// holds next to the pending target, so a withdrawal (or a restart after a crash between the save and the write)
+/// restores the desktop's own value instead of leaving the previous override behind.
+#[test]
+fn kwin_sync_keeps_the_previous_override_recoverable_until_the_retarget_lands() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(started.original, Some(Some(8)));
+    io.writable = false;
+    let failed = kwin_sync(started.original, Some(6), &io);
+    assert_eq!(failed, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.key.get(), Some(4), "the write failed, KWin keeps the previous override");
+    assert_eq!(*io.targets.borrow(), [4, 6], "the record keeps the strength KWin holds and the pending target");
+    io.writable = true;
+    let ended = kwin_sync(failed.original, None, &io);
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(8), "the desktop's own strength is restored from the previous target");
+    assert_eq!(io.record(), None);
+    // A crash between saving the pending target and writing KWin leaves the same record on file.
+    let crashed = FakeKwin::new(Some(4));
+    *crashed.targets.borrow_mut() = vec![4, 6];
+    assert_eq!(kwin_sync(Some(Some(8)), None, &crashed), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(crashed.key.get(), Some(8), "either recorded target is restored from");
+}
+
+/// Once KWin confirmed the retarget, the previous target can no longer be in force: the record keeps the confirmed
+/// target alone, so a later strength picked in Plasma that happens to equal the old target is left alone.
+#[test]
+fn a_confirmed_retarget_drops_the_previous_target_from_the_record() {
+    use super::{KwinOutcome, kwin_sync};
+    let io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    let retargeted = kwin_sync(started.original, Some(6), &io);
+    assert_eq!(retargeted, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)), reconciled: true });
+    assert_eq!(*io.targets.borrow(), [6], "the confirmed target is recorded alone");
+    io.key.set(Some(4));
+    let cleared = kwin_sync(retargeted.original, None, &io);
+    assert_eq!(cleared, KwinOutcome { available: true, in_force: Some(4), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(4), "a later Plasma strength equal to the old target is left alone");
+    assert_eq!(*io.writes.borrow(), [Some(4), Some(6)], "no write after the user picked 4");
 }
 
 /// A KWin whose `Effect-blur/BlurStrength` key is simulated but whose record lives in a real storage file, so a
@@ -908,12 +951,12 @@ impl super::KwinBlurIo for FileKwin {
         true
     }
 
-    fn save_original(&self, original: Option<i64>, target: i64) -> bool {
-        self.backend().save_original(original, target)
+    fn save_original(&self, original: Option<i64>, targets: &[i64]) -> bool {
+        self.backend().save_original(original, targets)
     }
 
-    fn saved_target(&self) -> Result<Option<i64>, ()> {
-        self.backend().saved_target()
+    fn saved_targets(&self) -> Result<Vec<i64>, ()> {
+        self.backend().saved_targets()
     }
 
     fn clear_original(&self) -> bool {
@@ -963,8 +1006,40 @@ fn a_refused_capture_leaves_no_queued_record_and_a_refused_retarget_keeps_the_ol
     drop(blocker);
     assert!(storage.lock().unwrap().set_durable("flush", "ok".into()));
     assert_eq!(read_record(&storage), Ok(Some(Some(8))), "the record of the override in force survives the refused retarget");
-    assert_eq!(io.backend().saved_target(), Ok(Some(4)), "with the target it was made for, not the refused 6");
+    assert_eq!(io.backend().saved_targets(), Ok(vec![4]), "with the target it was made for, not the refused 6");
     let ended = kwin_sync(refused.original, None, &io);
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(8));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A database lock that outlasts a retarget and the rollback of its refused save keeps the record of the override
+/// in force: two refused attempts while the lock stays held leave KWin's baseline on file, not a queued delete, and
+/// the override still restores once the lock clears.
+#[test]
+fn a_retarget_refused_twice_keeps_the_record_until_the_lock_clears() {
+    use super::{KwinBlurIo, KwinOutcome, kwin_sync, read_record};
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-locked-retwice-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("storage.db");
+    let storage = Arc::new(Mutex::new(storage::Storage::open(&path)));
+    let io = FileKwin::new(Some(8), storage.clone());
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(started.original, Some(Some(8)));
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for attempt in 1..=2 {
+        let refused = kwin_sync(started.original, Some(6), &io);
+        assert_eq!(refused, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false }, "attempt {attempt}");
+        assert_eq!(io.key.get(), Some(4), "KWin keeps the applied override");
+    }
+    blocker.execute_batch("COMMIT").unwrap();
+    drop(blocker);
+    assert!(storage.lock().unwrap().set_durable("flush", "ok".into()), "a later write flushes the queued storage effects");
+    assert_eq!(read_record(&storage), Ok(Some(Some(8))), "the record of the override in force survives the repeated refusals");
+    assert_eq!(io.backend().saved_targets(), Ok(vec![4]), "with the target it was made for");
+    let ended = kwin_sync(started.original, None, &io);
     assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.key.get(), Some(8));
     let _ = std::fs::remove_dir_all(dir);
@@ -1180,6 +1255,43 @@ fn an_unconfirmed_sync_clears_the_strength_in_force() {
     assert!(!desktop.adjustable());
 }
 
+/// A sync that could not reach KWin's blur effect while an override's recovery record is held does not spend
+/// `KWIN_BLUR_ATTEMPTS`: it waits `KWIN_BLUR_RECHECK` and probes again, so a restore stranded by the effect being
+/// switched off runs once the effect answers again. A desktop with no record to restore still gives up after the
+/// bounded attempts.
+#[test]
+fn a_restore_waiting_for_the_blur_effect_rechecks_until_the_effect_returns() {
+    use super::{KWIN_BLUR_ATTEMPTS, KWIN_BLUR_RECHECK, KwinDesktop, KwinOutcome};
+    let storage = std::sync::Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let mut desktop = KwinDesktop::default();
+    desktop.application_storage = Some(storage.clone());
+    desktop.requested = Some(None);
+    let (_, _, record_storage, generation) = desktop.snapshot().expect("the restore is pending");
+    let (retry, rerun) = desktop.complete(generation, Some(KwinOutcome { available: false, in_force: None, original: Some(Some(8)), reconciled: false }), record_storage);
+    assert_eq!(retry, Some(KWIN_BLUR_RECHECK));
+    assert!(!rerun);
+    assert_eq!(desktop.attempts, 0, "the absent effect does not spend the bounded retries");
+    assert!(!desktop.settled());
+    assert_eq!(desktop.original, Some(Some(8)), "the record is retained while the effect is off");
+    // The effect answers on the next recheck: the restore reconciles and the desktop settles.
+    let (_, _, record_storage, generation) = desktop.snapshot().expect("the recheck runs");
+    let (retry, _) = desktop.complete(generation, Some(KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }), record_storage);
+    assert!(retry.is_none());
+    assert_eq!(desktop.attempts, 0);
+    assert!(desktop.settled());
+    // No record to restore: an absent effect is retried the bounded number of times and then left alone.
+    let mut desktop = KwinDesktop::default();
+    desktop.application_storage = Some(storage);
+    desktop.requested = Some(None);
+    for attempt in 0..KWIN_BLUR_ATTEMPTS {
+        let (_, _, record_storage, generation) = desktop.snapshot().expect("a retry is pending");
+        let (retry, _) = desktop.complete(generation, Some(KwinOutcome { available: false, in_force: None, original: None, reconciled: false }), record_storage);
+        assert_eq!(retry.is_some(), attempt + 1 < KWIN_BLUR_ATTEMPTS, "attempt {}", attempt + 1);
+        assert_eq!(desktop.attempts, attempt + 1);
+    }
+    assert!(desktop.settled());
+}
+
 /// A cached record whose save the storage did not acknowledge is no recovery record: the retry stays blocked behind
 /// `save_original` instead of trusting the cache and writing the override.
 #[test]
@@ -1219,7 +1331,7 @@ fn the_worker_reads_the_recovery_record_before_syncing() {
     let outcome = sync_on_worker(original, want, record_storage).expect("the durable record is read");
     assert_eq!(outcome.original, Some(Some(8)), "the saved original is what the restore writes back");
     let io = FakeKwin::new(Some(4));
-    io.target.set(Some(4));
+    *io.targets.borrow_mut() = vec![4];
     assert_eq!(kwin_sync(outcome.original, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.key.get(), Some(8));
     // A record value that is no record is not an absent record: the worker skips the sync.

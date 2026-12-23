@@ -36,7 +36,16 @@ pub struct Storage {
     /// The corrupt connection has retired. Only the local cache remains accessible.
     erroneous: bool,
     /// Unpersisted writes (including those made during a busy-open fallback), replayed on a later write or close.
-    pending_writes: BTreeMap<String, Option<String>>,
+    pending_writes: BTreeMap<String, PendingWrite>,
+}
+
+/// A change the database refused: the value the storage wants the row to hold and, when the handle could see the
+/// database, the value the row held when the change was queued. A replay applies it only while the row still holds
+/// that baseline, so a queued write never overwrites a row another handle changed since. A baseline of `None` is a
+/// handle that opened while the database was locked and never read the row: its queued changes replay unconditionally.
+struct PendingWrite {
+    value: Option<String>,
+    baseline: Option<Option<String>>,
 }
 
 impl Storage {
@@ -102,10 +111,10 @@ impl Storage {
             }
             return;
         }
-        self.items.insert(key.to_owned(), value);
+        let previous = self.items.insert(key.to_owned(), value);
         if self.in_memory_fallback {
             if self.opened_busy {
-                self.pending_writes.insert(key.to_owned(), Some(self.items[key].clone()));
+                self.queue(key, Some(self.items[key].clone()), None);
             }
             return;
         }
@@ -113,7 +122,7 @@ impl Storage {
         let value = &self.items[key];
         let result = write_item(connection, key, value);
         if let Err(error) = result {
-            self.pending_writes.insert(key.to_owned(), Some(value.clone()));
+            self.queue(key, Some(value.clone()), Some(previous));
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -122,7 +131,8 @@ impl Storage {
     }
 
     pub fn delete(&mut self, key: &str) {
-        if self.items.remove(key).is_none() && !self.opened_busy {
+        let previous = self.items.remove(key);
+        if previous.is_none() && !self.opened_busy {
             // A queued delete that failed is retried even though the item is already out of the cache.
             if self.pending_writes.contains_key(key) {
                 self.flush_pending_writes();
@@ -131,14 +141,14 @@ impl Storage {
         }
         if self.in_memory_fallback {
             if self.opened_busy {
-                self.pending_writes.insert(key.to_owned(), None);
+                self.queue(key, None, None);
             }
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
         let result = delete_item(connection, key);
         if let Err(error) = result {
-            self.pending_writes.insert(key.to_owned(), None);
+            self.queue(key, None, Some(previous));
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -164,17 +174,13 @@ impl Storage {
     /// the file refused (replayed on a later successful write or close), and answers whether the file holds the
     /// result.
     fn write_durable(&mut self, key: &str, value: Option<String>) -> bool {
-        match &value {
-            Some(value) => {
-                self.items.insert(key.to_owned(), value.clone());
-            }
-            None => {
-                self.items.remove(key);
-            }
-        }
+        let previous = match &value {
+            Some(value) => self.items.insert(key.to_owned(), value.clone()),
+            None => self.items.remove(key),
+        };
         if self.in_memory_fallback {
             if self.opened_busy {
-                self.pending_writes.insert(key.to_owned(), value);
+                self.queue(key, value, None);
             }
             return false;
         }
@@ -184,7 +190,7 @@ impl Storage {
             None => delete_item(connection, key),
         };
         if let Err(error) = result {
-            self.pending_writes.insert(key.to_owned(), value);
+            self.queue(key, value, Some(previous));
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -193,30 +199,47 @@ impl Storage {
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
     }
 
-    /// The item the storage file holds, read back from the database: the cached value only while the database holds
-    /// it (not an in-memory fallback, and no queued write or delete for the key). `Err` when the database could not
-    /// be read or the on-disk storage is unavailable (its open fell back to memory, or a corrupt read retired the
-    /// connection) — a failed read is not an absent item; the cache stays as it was, so the caller can retry
-    /// instead of trusting a value the file may no longer hold. A storage that lives in memory by request has no
-    /// file and holds no durable item: `Ok(None)`.
-    pub fn get_durable(&mut self, key: &str) -> Result<Option<&str>, ()> {
+    /// Queues a change the database refused. A change queued behind a live connection remembers the cached value it
+    /// replaced: the replay applies it only while the database still holds that baseline, so a queued write cannot
+    /// overwrite a row another handle changed since. A handle that opened while the database was locked never read
+    /// the row (`baseline: None`) and replays its queued changes unconditionally. A key that already has a queued
+    /// change keeps that entry's baseline: the baseline of the first change the database refused.
+    fn queue(&mut self, key: &str, value: Option<String>, baseline: Option<Option<String>>) {
+        let baseline = match self.pending_writes.get(key) {
+            Some(queued) => queued.baseline.clone(),
+            None => baseline,
+        };
+        self.pending_writes.insert(key.to_owned(), PendingWrite { value, baseline });
+    }
+
+    /// The item the storage file holds, read back from the database: the committed value, never this handle's cache
+    /// or a change it queued and the database refused (`pending_writes`) — a pending write is no committed value and
+    /// a pending delete is no committed absence, so the row reads as the database holds it (and the cache keeps the
+    /// pending change). `Err` when the database could not be read or the on-disk storage is unavailable (its open
+    /// fell back to memory, or a corrupt read retired the connection) — a failed read is not an absent item; the
+    /// cache stays as it was, so the caller can retry instead of trusting a value the file may no longer hold. A
+    /// storage that lives in memory by request has no file and holds no durable item: `Ok(None)`.
+    pub fn get_durable(&mut self, key: &str) -> Result<Option<String>, ()> {
         if self.in_memory_fallback || (self.connection.is_none() && self.path.is_some()) {
             return Err(());
         }
-        if self.connection.is_none() || self.pending_writes.contains_key(key) {
-            return Ok(None);
-        }
-        let result = stored_item(self.connection.as_ref().expect("a connection"), key);
-        match self.check(result, "getDurable()") {
-            Some(Some(value)) => {
-                self.items.insert(key.to_owned(), value);
-            }
-            Some(None) => {
-                self.items.remove(key);
-            }
+        let Some(connection) = self.connection.as_ref() else { return Ok(None) };
+        let result = stored_item(connection, key);
+        let stored = match self.check(result, "getDurable()") {
+            Some(stored) => stored,
             None => return Err(()),
+        };
+        if !self.pending_writes.contains_key(key) {
+            match &stored {
+                Some(value) => {
+                    self.items.insert(key.to_owned(), value.clone());
+                }
+                None => {
+                    self.items.remove(key);
+                }
+            }
         }
-        Ok(self.get(key))
+        Ok(stored)
     }
 
     /// The database file; `None` for a storage in memory.
@@ -237,8 +260,8 @@ impl Storage {
             return;
         }
         if let Some(mut items) = self.read_stored_items() {
-            for (key, value) in &self.pending_writes {
-                match value {
+            for (key, queued) in &self.pending_writes {
+                match &queued.value {
                     Some(value) => {
                         items.insert(key.clone(), value.clone());
                     }
@@ -423,10 +446,16 @@ fn delete_item(connection: &Connection, key: &str) -> rusqlite::Result<usize> {
     connection.execute("DELETE FROM ItemTable WHERE key = ?1", params![key])
 }
 
-fn replay_writes(connection: &mut Connection, pending: &BTreeMap<String, Option<String>>) -> rusqlite::Result<()> {
+fn replay_writes(connection: &mut Connection, pending: &BTreeMap<String, PendingWrite>) -> rusqlite::Result<()> {
     let transaction = connection.transaction()?;
-    for (key, value) in pending {
-        match value {
+    for (key, queued) in pending {
+        if let Some(baseline) = &queued.baseline {
+            if stored_item(&transaction, key)? != *baseline {
+                // Another handle changed the row since this change was queued: the queued change is stale.
+                continue;
+            }
+        }
+        match &queued.value {
             Some(value) => {
                 write_item(&transaction, key, value)?;
             }
@@ -1003,7 +1032,7 @@ mod tests {
         let dir = test_dir("durable");
         let mut storage = Storage::open(&dir.join("storage.db"));
         assert!(storage.set_durable("key", "value".into()));
-        assert_eq!(storage.get_durable("key"), Ok(Some("value")));
+        assert_eq!(storage.get_durable("key"), Ok(Some("value".to_string())));
         assert_eq!(storage.stored_items().get("key").map(String::as_str), Some("value"));
         assert!(storage.delete_durable("key"));
         assert_eq!(storage.get_durable("key"), Ok(None));
@@ -1043,7 +1072,7 @@ mod tests {
         let mut first = Storage::open(&path);
         assert!(first.set_durable("key", "8".into()));
         let mut second = Storage::open_with_busy_timeout(&path, Duration::from_millis(50));
-        assert_eq!(second.get_durable("key"), Ok(Some("8")), "the second opener sees the record");
+        assert_eq!(second.get_durable("key"), Ok(Some("8".to_string())), "the second opener sees the record");
         assert!(first.delete_durable("key"));
         let blocker = Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -1068,7 +1097,9 @@ mod tests {
     }
 
     /// A durable write or delete the database lock refused stays in the cache and the pending queue; repeating the
-    /// durable call retries the queued operation (the cache already holds the value) once the lock is gone.
+    /// durable call retries the queued operation (the cache already holds the value) once the lock is gone. While
+    /// the lock is held the durable read fails; once it clears the read reports the committed row — the queued
+    /// change never reached the file — until the retry applies it.
     #[test]
     fn durable_retries_queued_writes_after_the_lock_clears() {
         let dir = test_dir("durable-retry");
@@ -1080,20 +1111,68 @@ mod tests {
 
         assert!(!storage.set_durable("blocked", "value".into()), "the lock refuses the write");
         assert_eq!(storage.get("blocked"), Some("value"), "the cache holds what the file does not");
-        assert_eq!(storage.get_durable("blocked"), Ok(None), "a queued write is not a durable item");
+        assert_eq!(storage.get_durable("blocked"), Err(()), "a queued write is no durable item and the locked read fails");
         assert!(!storage.delete_durable("foo"));
-        assert_eq!(storage.get_durable("foo"), Ok(None), "a queued delete is not a durable drop");
+        assert_eq!(storage.get_durable("foo"), Err(()), "a queued delete is no durable drop and the locked read fails");
         assert_eq!(storage.pending_writes.len(), 2);
 
         blocker.execute_batch("COMMIT").unwrap();
         drop(blocker);
+        assert_eq!(storage.get_durable("blocked"), Ok(None), "the queued write never reached the file");
+        assert_eq!(storage.get_durable("foo"), Ok(Some("bar".to_string())), "the queued delete never reached the file");
         assert!(storage.set_durable("blocked", "value".into()), "the retry flushes the queued write");
         assert!(storage.pending_writes.is_empty());
         assert!(storage.delete_durable("foo"), "the retry flushes the queued delete");
-        assert_eq!(storage.get_durable("blocked"), Ok(Some("value")));
+        assert_eq!(storage.get_durable("blocked"), Ok(Some("value".to_string())));
         assert_eq!(storage.get_durable("foo"), Ok(None));
         assert_eq!(read_item(&path, "blocked").as_deref(), Some("value"));
         assert_eq!(read_item(&path, "foo"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// While another connection's write lock refuses the write (the file still readable), a refused delete still
+    /// reads as the committed row and a refused write as the committed absence: a queued change is a pending local
+    /// state, not the database's answer.
+    #[test]
+    fn get_durable_reports_the_committed_row_not_a_queued_change() {
+        let dir = test_dir("durable-queued-read");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        let mut storage = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(!storage.delete_durable("foo"), "the lock refuses the delete");
+        assert_eq!(storage.get("foo"), None, "the cache took the delete");
+        assert_eq!(storage.get_durable("foo"), Ok(Some("bar".to_string())), "the file still holds the row");
+        assert!(!storage.set_durable("fresh", "value".into()), "the lock refuses the write");
+        assert_eq!(storage.get_durable("fresh"), Ok(None), "the file holds no such row yet");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(storage.set_durable("flush", "ok".into()), "the write flushes the queue");
+        assert_eq!(storage.get_durable("foo"), Ok(None), "the queued delete applied");
+        assert_eq!(storage.get_durable("fresh"), Ok(Some("value".to_string())), "the queued write applied");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A queued write replays only while the database still holds the value it replaced: a row another handle
+    /// changed since is not overwritten by the stale queued value, and the durable setter's answer stays true for
+    /// the key it wrote.
+    #[test]
+    fn a_stale_queued_write_does_not_overwrite_a_row_another_handle_changed() {
+        let dir = test_dir("durable-stale-replay");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        let mut second = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(!first.set_durable("key", "8".into()), "the lock refuses the write and queues it");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(second.set_durable("key", "10".into()), "the other handle writes the row");
+        assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
+        assert_eq!(read_item(&path, "key").as_deref(), Some("10"), "the stale queued 8 is dropped, not replayed over 10");
+        assert_eq!(read_item(&path, "other").as_deref(), Some("x"));
+        assert_eq!(first.get_durable("key"), Ok(Some("10".to_string())), "the durable read sees the row the other handle wrote");
         let _ = fs::remove_dir_all(&dir);
     }
 }
