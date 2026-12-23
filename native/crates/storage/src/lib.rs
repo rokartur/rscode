@@ -39,10 +39,11 @@ pub struct Storage {
     pending_writes: BTreeMap<String, PendingWrite>,
 }
 
-/// A change the database refused: the value the storage wants the row to hold and, when the handle could see the
-/// database, the value the row held when the change was queued. A replay applies it only while the row still holds
-/// that baseline, so a queued write never overwrites a row another handle changed since. A baseline of `None` is a
-/// handle that opened while the database was locked and never read the row: its queued changes replay unconditionally.
+/// A change the database refused: the value the storage wants the row to hold and, when the handle could read the
+/// database, the committed value the row held before the write was attempted. A replay applies it only while the row
+/// still holds that baseline, so a queued write never overwrites a row another handle changed since. A baseline of
+/// `None` is a handle that never read the row (opened while the database was locked, or the read before the write
+/// failed): its queued changes replay unconditionally.
 struct PendingWrite {
     value: Option<String>,
     baseline: Option<Option<String>>,
@@ -111,7 +112,7 @@ impl Storage {
             }
             return;
         }
-        let previous = self.items.insert(key.to_owned(), value);
+        self.items.insert(key.to_owned(), value);
         if self.in_memory_fallback {
             if self.opened_busy {
                 self.queue(key, Some(self.items[key].clone()), None);
@@ -119,10 +120,13 @@ impl Storage {
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
+        // The row the database commits as the baseline, not the cache: this handle's cache can be older than a row
+        // another handle already wrote, and replaying against the stale cache would drop the queued change.
+        let baseline = stored_item(connection, key).ok();
         let value = &self.items[key];
         let result = write_item(connection, key, value);
         if let Err(error) = result {
-            self.queue(key, Some(value.clone()), Some(previous));
+            self.queue(key, Some(value.clone()), baseline);
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -146,9 +150,10 @@ impl Storage {
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
+        let baseline = stored_item(connection, key).ok();
         let result = delete_item(connection, key);
         if let Err(error) = result {
-            self.queue(key, None, Some(previous));
+            self.queue(key, None, baseline);
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -174,10 +179,14 @@ impl Storage {
     /// the file refused (replayed on a later successful write or close), and answers whether the file holds the
     /// result.
     fn write_durable(&mut self, key: &str, value: Option<String>) -> bool {
-        let previous = match &value {
-            Some(value) => self.items.insert(key.to_owned(), value.clone()),
-            None => self.items.remove(key),
-        };
+        match &value {
+            Some(value) => {
+                self.items.insert(key.to_owned(), value.clone());
+            }
+            None => {
+                self.items.remove(key);
+            }
+        }
         if self.in_memory_fallback {
             if self.opened_busy {
                 self.queue(key, value, None);
@@ -185,12 +194,13 @@ impl Storage {
             return false;
         }
         let Some(connection) = self.connection.as_ref() else { return false };
+        let baseline = stored_item(connection, key).ok();
         let result = match &value {
             Some(value) => write_item(connection, key, value),
             None => delete_item(connection, key),
         };
         if let Err(error) = result {
-            self.queue(key, value, Some(previous));
+            self.queue(key, value, baseline);
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -199,11 +209,12 @@ impl Storage {
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
     }
 
-    /// Queues a change the database refused. A change queued behind a live connection remembers the cached value it
-    /// replaced: the replay applies it only while the database still holds that baseline, so a queued write cannot
-    /// overwrite a row another handle changed since. A handle that opened while the database was locked never read
-    /// the row (`baseline: None`) and replays its queued changes unconditionally. A key that already has a queued
-    /// change keeps that entry's baseline: the baseline of the first change the database refused.
+    /// Queues a change the database refused. A change queued behind a live connection remembers the committed row it
+    /// replaced (`stored_item` before the write, never this handle's cache): the replay applies it only while the
+    /// database still holds that baseline, so a queued write cannot overwrite a row another handle changed since. A
+    /// handle that could not read the row (`baseline: None`: opened while the database was locked, or the read
+    /// failed) replays its queued changes unconditionally. A key that already has a queued change keeps that entry's
+    /// baseline: the baseline of the first change the database refused.
     fn queue(&mut self, key: &str, value: Option<String>, baseline: Option<Option<String>>) {
         let baseline = match self.pending_writes.get(key) {
             Some(queued) => queued.baseline.clone(),
@@ -291,7 +302,19 @@ impl Storage {
         }
         let Some(connection) = self.connection.as_mut() else { return };
         let result = replay_writes(connection, &self.pending_writes);
-        if self.check(result, "updateItems()").is_some() {
+        if let Some(conflicts) = self.check(result, "updateItems()") {
+            // A queued change skipped because another handle changed the row is not in the file: the cache takes
+            // the committed value, so a read or an equal-value fast path cannot answer with the discarded change.
+            for (key, stored) in conflicts {
+                match stored {
+                    Some(value) => {
+                        self.items.insert(key, value);
+                    }
+                    None => {
+                        self.items.remove(&key);
+                    }
+                }
+            }
             self.pending_writes.clear();
         }
     }
@@ -446,12 +469,17 @@ fn delete_item(connection: &Connection, key: &str) -> rusqlite::Result<usize> {
     connection.execute("DELETE FROM ItemTable WHERE key = ?1", params![key])
 }
 
-fn replay_writes(connection: &mut Connection, pending: &BTreeMap<String, PendingWrite>) -> rusqlite::Result<()> {
+/// Replays the queued changes a matching baseline still allows and answers the rows it skipped with the value the
+/// file holds for them, so the caller can reconcile its cache with the committed state.
+fn replay_writes(connection: &mut Connection, pending: &BTreeMap<String, PendingWrite>) -> rusqlite::Result<Vec<(String, Option<String>)>> {
     let transaction = connection.transaction()?;
+    let mut conflicts = Vec::new();
     for (key, queued) in pending {
         if let Some(baseline) = &queued.baseline {
-            if stored_item(&transaction, key)? != *baseline {
+            let stored = stored_item(&transaction, key)?;
+            if stored != *baseline {
                 // Another handle changed the row since this change was queued: the queued change is stale.
+                conflicts.push((key.clone(), stored));
                 continue;
             }
         }
@@ -464,7 +492,8 @@ fn replay_writes(connection: &mut Connection, pending: &BTreeMap<String, Pending
             }
         }
     }
-    transaction.commit()
+    transaction.commit()?;
+    Ok(conflicts)
 }
 
 fn is_busy_error(error: &rusqlite::Error) -> bool {
@@ -1171,8 +1200,32 @@ mod tests {
         assert!(second.set_durable("key", "10".into()), "the other handle writes the row");
         assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
         assert_eq!(read_item(&path, "key").as_deref(), Some("10"), "the stale queued 8 is dropped, not replayed over 10");
+        assert_eq!(first.get("key"), Some("10"), "the cache takes the committed row the skipped queued write never replaced");
         assert_eq!(read_item(&path, "other").as_deref(), Some("x"));
         assert_eq!(first.get_durable("key"), Ok(Some("10".to_string())), "the durable read sees the row the other handle wrote");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The baseline a refused change is queued with is the committed row read before the write, not this handle's
+    /// stale cache: A caches 8, B commits 10, and A's write of 12 is refused — once the lock clears, replay sees the
+    /// committed 10 it was queued against and persists 12.
+    #[test]
+    fn a_refused_write_replays_against_the_committed_row_not_a_stale_cache() {
+        let dir = test_dir("refused-committed-baseline");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        assert!(first.set_durable("key", "8".into()));
+        let mut second = Storage::open(&path);
+        assert!(second.set_durable("key", "10".into()));
+        assert_eq!(first.get("key"), Some("8"), "the first handle's cache still holds 8");
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(!first.set_durable("key", "12".into()), "the lock refuses the write and queues it");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
+        assert_eq!(read_item(&path, "key").as_deref(), Some("12"), "the queued 12 replays over the row it was queued against");
+        assert_eq!(first.get("key"), Some("12"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

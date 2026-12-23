@@ -599,6 +599,9 @@ struct FakeKwin {
     unreadable: bool,
     durable_save: bool,
     durable_clear: bool,
+    /// How many saves the storage still accepts (`None`: as many as `durable_save` allows): a bounded count fails
+    /// the saves after it, so one retarget can save its record and have the pruned save refused.
+    allowed_saves: std::cell::Cell<Option<u32>>,
     writes: std::cell::RefCell<Vec<Option<i64>>>,
     record: std::cell::RefCell<Option<Option<i64>>>,
     targets: std::cell::RefCell<Vec<i64>>,
@@ -607,7 +610,7 @@ struct FakeKwin {
 
 impl FakeKwin {
     fn new(key: Option<i64>) -> Self {
-        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, writes: Default::default(), record: Default::default(), targets: Default::default(), ops: Default::default() }
+        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, allowed_saves: Default::default(), writes: Default::default(), record: Default::default(), targets: Default::default(), ops: Default::default() }
     }
 
     fn record(&self) -> Option<Option<i64>> {
@@ -638,6 +641,12 @@ impl super::KwinBlurIo for FakeKwin {
         self.ops.borrow_mut().push("save");
         if !self.durable_save {
             return false;
+        }
+        if let Some(allowed) = self.allowed_saves.get() {
+            if allowed == 0 {
+                return false;
+            }
+            self.allowed_saves.set(Some(allowed - 1));
         }
         *self.record.borrow_mut() = Some(original);
         *self.targets.borrow_mut() = targets.to_vec();
@@ -916,6 +925,48 @@ fn a_confirmed_retarget_drops_the_previous_target_from_the_record() {
     assert_eq!(cleared, KwinOutcome { available: true, in_force: Some(4), original: None, reconciled: true });
     assert_eq!(io.key.get(), Some(4), "a later Plasma strength equal to the old target is left alone");
     assert_eq!(*io.writes.borrow(), [Some(4), Some(6)], "no write after the user picked 4");
+}
+
+/// A retarget whose reconfiguration keeps failing retries with the same target on record: the record holds distinct
+/// targets only, so it never grows past the two `decode_record` reads and stays decodable on every attempt.
+#[test]
+fn repeated_reconfiguration_failures_keep_a_decodable_record() {
+    use super::{KwinOutcome, decode_record, encode_record, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    io.reconfigures = false;
+    let mut failed = started;
+    for attempt in 1..=4 {
+        failed = kwin_sync(failed.original, Some(4), &io);
+        assert_eq!(failed, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false }, "attempt {attempt}");
+        assert_eq!(*io.targets.borrow(), [4], "the same target is recorded once on attempt {attempt}");
+        let encoded = encode_record(Some(8), &io.targets.borrow());
+        assert_eq!(decode_record(&encoded), Some((Some(8), vec![4])), "the record the attempt saved decodes on attempt {attempt}");
+    }
+    io.reconfigures = true;
+    let recovered = kwin_sync(failed.original, Some(4), &io);
+    assert_eq!(recovered, KwinOutcome { available: true, in_force: Some(4), original: Some(Some(8)), reconciled: true });
+    assert_eq!(*io.targets.borrow(), [4]);
+}
+
+/// A confirmed retarget whose pruned single-target record the storage refuses is not reconciled: both targets stay
+/// on record for recovery and the next sync saves the pruned record again.
+#[test]
+fn a_confirmed_retarget_keeps_the_old_target_until_the_pruned_record_is_saved() {
+    use super::{KwinOutcome, kwin_sync};
+    let io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(*io.targets.borrow(), [4]);
+    // The retarget's own save lands; the prune after KWin confirms 6 is refused.
+    io.allowed_saves.set(Some(1));
+    let retargeted = kwin_sync(started.original, Some(6), &io);
+    assert_eq!(retargeted, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.key.get(), Some(6), "KWin holds the new target");
+    assert_eq!(*io.targets.borrow(), [4, 6], "the two-target record stays for recovery");
+    io.allowed_saves.set(None);
+    let retried = kwin_sync(retargeted.original, Some(6), &io);
+    assert_eq!(retried, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)), reconciled: true });
+    assert_eq!(*io.targets.borrow(), [6], "the confirmed target is recorded alone on the retry");
 }
 
 /// A KWin whose `Effect-blur/BlurStrength` key is simulated but whose record lives in a real storage file, so a
@@ -1464,12 +1515,21 @@ fn the_glass_button_action_bar_holds_one_item_after_repeated_draws(cx: &mut Test
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `KwinDesktop::shared` is one per test process while every `TestAppContext` numbers its entities from the start:
+/// two tests' workbenches can share an `EntityId`, so tests that register into or read the shared desktop take this
+/// lock instead of withdrawing each other's windows.
+fn shared_desktop_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// KWin reconciliation is gated on the real profile storage: the placeholder storage of `Workbench::new` takes no
 /// snapshot and records no request, and `restore_profile_state` opens the gate before `start_kwin_blur` hands the
 /// window's request in.
 #[gpui::test]
 fn kwin_reconciliation_starts_only_once_the_profile_storage_is_installed(cx: &mut TestAppContext) {
     use super::KwinDesktop;
+    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
     let dir = std::env::temp_dir().join(format!("code-gpui-themes-kwin-start-{}", std::process::id()));
@@ -1530,6 +1590,7 @@ fn a_request_after_spent_retries_rearms_the_restore(cx: &mut TestAppContext) {
 fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx: &mut TestAppContext) {
     use super::KwinDesktop;
     use config::workspace::Workspace;
+    let _desktop = shared_desktop_test_lock();
     let repo = Path::new(env!("VSCODE_SRC")).parent().unwrap().to_path_buf();
     let extensions = vec![scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
     let theme = load_theme(&extensions, "Liquid Glass").unwrap();
@@ -1565,6 +1626,51 @@ fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A theme previewed in the color theme picker paints the window but is not a theme the user's settings name: it
+/// takes no KWin request, so cancelling the picker leaves no desktop blur write behind. Accepting a previewed theme
+/// writes the setting without a theme change, and the desktop's blur then follows the picked theme.
+#[gpui::test]
+fn a_previewed_theme_does_not_take_the_desktop_blur_until_it_is_picked(cx: &mut gpui::TestAppContext) {
+    use super::{KwinDesktop, SettingTarget};
+    let _desktop = shared_desktop_test_lock();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let repo = app_root.parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let theme = load_theme(&extensions, "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.glass.blur": 4 }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext| {
+        let id = workbench.entity_id();
+        KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want)
+    };
+    assert_eq!(request(cx), Some(None), "the opaque theme asks for no override");
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Liquid Glass", SettingTarget::Preview, cx));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.theme.settings_id.clone()), "Liquid Glass");
+    assert_eq!(request(cx), Some(None), "a preview is not a theme the user picked: no override is requested");
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark 2026", SettingTarget::Auto, cx));
+    assert_eq!(request(cx), Some(None), "cancelling the picker leaves the desktop's blur alone");
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Liquid Glass", SettingTarget::Preview, cx));
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Liquid Glass", SettingTarget::Auto, cx));
+    assert_eq!(request(cx), Some(Some(4)), "the picked glass theme asks for the user's blur strength");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The blur steps belong to a window whose own glass asks for the blur: an opaque theme, or a workspace that picks
 /// the glass theme, cannot change KWin now, so a step would only save `window.glass.blur` for a later glass window
 /// to activate. Such a window takes no step, while a window with the user's own glass theme steps the confirmed
@@ -1573,6 +1679,7 @@ fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx
 fn blur_steps_are_only_for_a_window_whose_own_glass_asks_for_the_blur(cx: &mut TestAppContext) {
     use super::KwinDesktop;
     use config::workspace::Workspace;
+    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = app_root.parent().unwrap().to_path_buf();
     let extensions = vec![scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];

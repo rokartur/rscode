@@ -511,6 +511,13 @@ impl Workbench {
     /// The window's background appearance follows in `render`: a theme or a customization can turn the glass on or off,
     /// and a handle update from here cannot reach the window that is running this.
     pub(crate) fn customize_theme(&mut self, cx: &mut Context<Self>) {
+        self.apply_theme_customizations();
+        self.sync_kwin_blur(cx);
+    }
+
+    /// The customization half of `customize_theme`. A previewed theme paints the window with the user's settings but
+    /// is not the theme their settings name, so it takes no KWin request until it is accepted.
+    fn apply_theme_customizations(&mut self) {
         let settings = self.settings.lock().unwrap();
         let value = |key| settings.get_value(Some(key), &Default::default()).unwrap_or_default();
         let (colors, token_colors) = (value("workbench.colorCustomizations"), value("editor.tokenColorCustomizations"));
@@ -525,7 +532,6 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
-        self.sync_kwin_blur(cx);
     }
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.
@@ -574,9 +580,11 @@ impl Workbench {
 
     /// `WorkbenchThemeService.setColorTheme`: applies the theme, tells the extension host its kind, and writes
     /// `workbench.colorTheme` unless previewing (`ThemeConfiguration.writeConfiguration`). A theme that fails to
-    /// load leaves the current one, as the picker's error path does.
+    /// load leaves the current one, as the picker's error path does. A previewed theme is not one the user picked:
+    /// it paints the window without asking KWin for the blur until the theme is accepted.
     pub fn set_color_theme(&mut self, settings_id: &str, target: SettingTarget, cx: &mut Context<Self>) {
-        if self.theme.settings_id != settings_id {
+        let changed = self.theme.settings_id != settings_id;
+        if changed {
             let Some(entry) = self.color_themes.iter().find(|entry| entry.settings_id == settings_id) else { return };
             let theme = match entry.load() {
                 Ok(theme) => theme,
@@ -586,7 +594,11 @@ impl Workbench {
                 }
             };
             self.theme = theme;
-            self.customize_theme(cx);
+            if target == SettingTarget::Preview {
+                self.apply_theme_customizations();
+            } else {
+                self.customize_theme(cx);
+            }
             self.semantic_tokens_settings_changed(true, cx);
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
@@ -601,6 +613,12 @@ impl Workbench {
             Ok(change) if !change.is_empty() => self.host.send_configuration_change(&settings, &change),
             Ok(_) => {}
             Err(error) => eprintln!("writing {key}: {error}"),
+        }
+        drop(settings);
+        if !changed {
+            // Accepting the previewed theme writes the setting without a theme change; the desktop's blur follows
+            // the theme the settings now name.
+            self.sync_kwin_blur(cx);
         }
     }
 }
@@ -1116,12 +1134,16 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         let saved = original.or(Some(before));
         // The strength KWin holds now, when the record wrote it, stays recoverable next to the target being written:
         // a retarget whose write never lands leaves KWin on the previous override, and the restoration must still
-        // write the desktop's own value back instead of taking that strength for a later Plasma choice.
+        // write the desktop's own value back instead of taking that strength for a later Plasma choice. Distinct
+        // targets only: a repeated failed reconciliation must not grow the record past the two `decode_record` reads.
         let mut targets: Vec<i64> = match io.saved_targets() {
             Ok(targets) => targets.into_iter().filter(|target| before == Some(*target)).collect(),
             Err(()) => return pending(original),
         };
-        targets.push(target);
+        targets.dedup();
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
         // On record before the key changes: a crash between the two can still be undone. The record is written again
         // with every override — the storage may have lost it or still queue a delete from a restore that failed,
         // and a later replay of that delete would leave the override with no baseline. A record the storage did not
@@ -1136,11 +1158,12 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         match io.read() {
             Ok(after) => {
                 let reconciled = configured && after == Some(target);
-                if reconciled && targets.len() > 1 {
+                if reconciled && targets.len() > 1 && !io.save_original(saved.flatten(), &[target]) {
                     // KWin confirmed the new target: the previous one can no longer be in force, so the record drops
                     // it and a later Plasma strength equal to it is not taken for the override. A save the storage
-                    // refuses leaves both recorded, which recovery still restores from either.
-                    let _ = io.save_original(saved.flatten(), &[target]);
+                    // refuses keeps both targets recorded (recovery still restores from either) and leaves the
+                    // reconciliation pending, so the next sync saves the pruned record again.
+                    return KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original: saved, reconciled: false };
                 }
                 KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original: saved, reconciled }
             }
