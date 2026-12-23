@@ -206,6 +206,26 @@ fn osc99_pending_notifications_do_not_follow_a_reused_terminal(cx: &mut gpui::Te
     });
 }
 
+/// terminal.clipboard.contribution.ts `copyAndClearSelection`, Windows' Ctrl+C with a selection: the selection goes to the
+/// clipboard and is cleared, so the next Ctrl+C reaches the shell; a selection of blank cells is cleared too.
+#[gpui::test]
+fn copy_and_clear_selection_copies_the_selection_and_clears_it(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    for (output, copied) in [(&b"abc"[..], Some("abc")), (&b""[..], None)] {
+        workbench.update_in(cx, |w, window, cx| {
+            let id = w.add_terminal(crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() }, None, window, cx);
+            w.terminal_view.set_active(id);
+            w.terminal_data(id, output, window, cx);
+            w.terminal_view.instance_mut(id).unwrap().select_all();
+            w.execute_command("workbench.action.terminal.copyAndClearSelection", Vec::new(), window, cx);
+            assert!(!w.terminal_view.instance(id).unwrap().term.has_selection(), "{output:?}: the selection is cleared");
+        });
+        if let Some(copied) = copied {
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref().map(str::trim_end), Some(copied));
+        }
+    }
+}
+
 /// xterm.js SelectionService: in mouse mode Shift starts a fresh local selection on Windows and Linux.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
