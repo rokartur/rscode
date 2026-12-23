@@ -200,11 +200,114 @@ impl Workbench {
             cx.open_url(href);
             return;
         }
-        // The `open` package runs `open -a <app> <url>` on macOS; a path that does not exist falls back to the shell.
-        if (browser.contains('/') && !std::path::Path::new(browser).exists()) || std::process::Command::new("open").args(["-a", browser, href]).status().map_or(true, |status| !status.success()) {
-            eprintln!("[opener] cannot open {href} in {browser}");
-            cx.open_url(href);
+        let target = external_browser_target(browser, std::env::consts::OS).to_owned();
+        let browser = browser.to_owned();
+        let href = href.to_owned();
+        cx.spawn(async move |_, cx| {
+            let launch_target = target.clone();
+            let launch_href = href.clone();
+            let launched = cx
+                .background_executor()
+                .spawn(async move { !browser_path_missing(&launch_target) && launch_external_browser(&launch_target, &launch_href) })
+                .await;
+            if !launched {
+                eprintln!("[opener] cannot open {href} in {browser}");
+                let _ = cx.update(|cx| cx.open_url(&href));
+            }
+        })
+        .detach();
+    }
+}
+
+/// nativeHostMainService.ts `openExternalBrowser`: resolves cross-platform browser aliases from the `open` package.
+fn external_browser_target<'a>(browser: &'a str, os: &str) -> &'a str {
+    match (browser, os) {
+        ("edge", "macos") => "Microsoft Edge",
+        ("edge", "windows") => "msedge",
+        ("edge", _) => "microsoft-edge",
+        ("chrome", "macos") => "Google Chrome",
+        ("chrome", "windows") => "chrome",
+        ("chrome", _) => "google-chrome",
+        ("firefox", _) => "firefox",
+        _ => browser,
+    }
+}
+
+/// Returns true when `browser` looks like an explicit path that does not exist on disk.
+fn browser_path_missing(browser: &str) -> bool {
+    (browser.contains('/') || browser.contains('\\')) && !std::path::Path::new(browser).exists()
+}
+
+/// Quotes one Windows command-line argument per `CommandLineToArgvW` rules for `Start-Process -ArgumentList`.
+#[cfg(any(target_os = "windows", test))]
+fn quote_windows_argument(arg: &str) -> String {
+    let needs_quotes = arg.is_empty() || arg.bytes().any(|byte| matches!(byte, b' ' | b'\t' | b'"'));
+    if !needs_quotes {
+        return arg.to_owned();
+    }
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => {
+                backslashes += 1;
+                quoted.push('\\');
+            }
+            '"' => {
+                // Double every immediately preceding backslash before escaping the embedded quote.
+                for _ in 0..backslashes {
+                    quoted.push('\\');
+                }
+                backslashes = 0;
+                quoted.push('\\');
+                quoted.push('"');
+            }
+            _ => {
+                backslashes = 0;
+                quoted.push(ch);
+            }
         }
+    }
+    // Double trailing backslashes so they do not escape the closing quote.
+    for _ in 0..backslashes {
+        quoted.push('\\');
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn launch_external_browser(target: &str, href: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").args(["-a", target, href]).status().is_ok_and(|status| status.success())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if std::process::Command::new(target).arg(href).spawn().is_ok() {
+            return true;
+        }
+        // Windows browser names (`chrome`, `msedge`, `firefox`) often resolve via App Paths rather than PATH.
+        if target.contains('/') || target.contains('\\') {
+            return false;
+        }
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", "Start-Process -FilePath $env:RSCODE_BROWSER -ArgumentList $env:RSCODE_URL"])
+            .env("RSCODE_BROWSER", target)
+            .env("RSCODE_URL", quote_windows_argument(href));
+        exthost::hide_console(&mut command);
+        command.status().is_ok_and(|status| status.success())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let Ok(mut child) = std::process::Command::new(target).arg(href).spawn() else {
+            return false;
+        };
+        let _ = std::thread::Builder::new().name("reap-browser".into()).spawn(move || {
+            let _ = child.wait();
+        });
+        true
     }
 }
 
@@ -894,5 +997,32 @@ mod tests {
             assert!(!workbench.editors.has_several_groups());
         });
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn external_browser_aliases_and_missing_paths_resolve_per_platform() {
+        assert_eq!(external_browser_target("edge", "windows"), "msedge");
+        assert_eq!(external_browser_target("edge", "macos"), "Microsoft Edge");
+        assert_eq!(external_browser_target("edge", "linux"), "microsoft-edge");
+        assert_eq!(external_browser_target("chrome", "windows"), "chrome");
+        assert_eq!(external_browser_target("chrome", "macos"), "Google Chrome");
+        assert_eq!(external_browser_target("chrome", "linux"), "google-chrome");
+        assert_eq!(external_browser_target("firefox", "windows"), "firefox");
+        assert_eq!(external_browser_target(r"C:\Browser\custom.exe", "windows"), r"C:\Browser\custom.exe");
+
+        assert!(browser_path_missing(r"C:\definitely-missing\browser.exe"));
+        assert!(browser_path_missing("/definitely-missing/browser"));
+        assert!(!browser_path_missing("chrome"));
+    }
+
+    #[test]
+    fn windows_argument_quoting_preserves_spaces_quotes_and_trailing_backslashes() {
+        assert_eq!(quote_windows_argument("https://example.org/path?a=1&b=2"), "https://example.org/path?a=1&b=2");
+        assert_eq!(quote_windows_argument("https://example.org/a b"), r#""https://example.org/a b""#);
+        assert_eq!(quote_windows_argument("https://example.org/a\tb"), "\"https://example.org/a\tb\"");
+        assert_eq!(quote_windows_argument(r#"https://example.org/a"b"#), r#""https://example.org/a\"b""#);
+        assert_eq!(quote_windows_argument(r#"https://example.org/a b\"#), r#""https://example.org/a b\\""#);
+        assert_eq!(quote_windows_argument(r#"https://example.org/a\\"b"#), r#""https://example.org/a\\\\\"b""#);
+        assert_eq!(quote_windows_argument(""), r#""""#);
     }
 }

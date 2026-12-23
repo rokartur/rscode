@@ -58,7 +58,7 @@ impl Workbench {
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.background_executor()
             .spawn(async move {
-                let _ = sender.send(Ok(json!(read_mac_ca_certificates())));
+                let _ = sender.send(Ok(json!(read_system_ca_certificates())));
             })
             .detach();
         Outcome::Pending(receiver)
@@ -335,23 +335,47 @@ fn configured_proxy_credentials(proxy_setting: &str, env: &dyn Fn(&str) -> Optio
 }
 
 /// @vscode/proxy-agent `loadSystemCertificates` without `http.systemCertificatesNode`, the only case the extension
-/// host asks the window (proxyResolver.ts `loadAdditionalCertificates`): `readMacCaCertificates`, then
-/// `filterExpiredCertificates`.
-fn read_mac_ca_certificates() -> Vec<String> {
-    let Ok(output) = std::process::Command::new("/usr/bin/security").args(["find-certificate", "-a", "-p"]).output() else { return Vec::new() };
-    unexpired_certificates(&String::from_utf8_lossy(&output.stdout), chrono::Utc::now().naive_utc())
+/// host asks the window (proxyResolver.ts `loadAdditionalCertificates`): `readMacCaCertificates` on macOS,
+/// CryptoAPI `ROOT`/`CA` stores on Windows, then `filterExpiredCertificates`.
+fn read_system_ca_certificates() -> Vec<String> {
+    let now = chrono::Utc::now().naive_utc();
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(output) = std::process::Command::new("/usr/bin/security").args(["find-certificate", "-a", "-p"]).output() else { return Vec::new() };
+        unexpired_certificates(&String::from_utf8_lossy(&output.stdout), now)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::win32::system_root_certificates_der()
+            .into_iter()
+            .filter(|der| is_unexpired_der(der, now))
+            .map(|der| format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----", base64::engine::general_purpose::STANDARD.encode(&der)))
+            .collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = now;
+        Vec::new()
+    }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn unexpired_certificates(dump: &str, now: chrono::NaiveDateTime) -> Vec<String> {
     split_pem_certificates(dump).into_iter().filter(|pem| is_unexpired(pem, now)).collect()
 }
 
 /// `filterExpiredCertificates`: a certificate that does not parse is dropped; one whose `validTo` does not parse as a
 /// date is kept.
+#[cfg(any(target_os = "macos", test))]
 fn is_unexpired(pem: &str, now: chrono::NaiveDateTime) -> bool {
     let body: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
     let Ok(der) = base64::engine::general_purpose::STANDARD.decode(body.trim()) else { return false };
-    let Some((tag, not_after)) = certificate_not_after(&der) else { return false };
+    is_unexpired_der(&der, now)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn is_unexpired_der(der: &[u8], now: chrono::NaiveDateTime) -> bool {
+    let Some((tag, not_after)) = certificate_not_after(der) else { return false };
     let text = String::from_utf8_lossy(not_after);
     let text = match tag {
         // UTCTime: years 50 to 99 are 19xx (RFC 5280 4.1.2.5.1).
@@ -363,6 +387,7 @@ fn is_unexpired(pem: &str, now: chrono::NaiveDateTime) -> bool {
 
 /// The `notAfter` time of a DER certificate, with its tag: Certificate > TBSCertificate > [version], serialNumber,
 /// signature, issuer, validity.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn certificate_not_after(der: &[u8]) -> Option<(u8, &[u8])> {
     let (_, certificate, _) = der_element(der)?;
     let (_, mut tbs, _) = der_element(certificate)?;
@@ -380,6 +405,7 @@ fn certificate_not_after(der: &[u8]) -> Option<(u8, &[u8])> {
 }
 
 /// One DER element: its tag, its content and the bytes after it.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn der_element(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, rest) = bytes.split_first()?;
     let (&first, mut rest) = rest.split_first()?;
@@ -398,6 +424,7 @@ fn der_element(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 }
 
 /// `stdout.split(/(?=-----BEGIN CERTIFICATE-----)/g)` without empty parts, duplicates dropped in first-seen order.
+#[cfg(any(target_os = "macos", test))]
 pub fn split_pem_certificates(text: &str) -> Vec<String> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     let mut certificates: Vec<String> = Vec::new();

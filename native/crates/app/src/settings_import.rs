@@ -29,9 +29,13 @@ pub fn sources(home: &Path) -> Vec<Source> {
     // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config.
     #[cfg(target_os = "linux")]
     let support = home.join(".config");
-    // %APPDATA% is FOLDERID_RoamingAppData, moved folder included, set at logon.
+    // %APPDATA% is FOLDERID_RoamingAppData, moved folder included, set at logon; use it only for the active user's home.
     #[cfg(target_os = "windows")]
-    let support = std::env::var_os("APPDATA").map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from);
+    let support = if crate::home_dir().is_some_and(|current| config::workspace::paths_equal(home, &current)) {
+        std::env::var_os("APPDATA").map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from)
+    } else {
+        home.join("AppData").join("Roaming")
+    };
     sources_in(home, &support)
 }
 

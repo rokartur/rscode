@@ -157,15 +157,31 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
     0
 }
 
+fn env_key_matches(key: &str, expected: &str, case_insensitive: bool) -> bool {
+    if case_insensitive { key.eq_ignore_ascii_case(expected) } else { key == expected }
+}
+
+#[cfg(test)]
 fn child_env(vars: impl IntoIterator<Item = (String, String)>, cwd: &Path) -> Vec<(String, String)> {
+    child_env_for(vars, cwd, false, cfg!(windows))
+}
+
+fn child_env_for(vars: impl IntoIterator<Item = (String, String)>, cwd: &Path, shows_output: bool, case_insensitive: bool) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = vars
         .into_iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "ELECTRON_RUN_AS_NODE" | "_" | "VSCODE_CWD" | "VSCODE_CLI" | "ELECTRON_NO_ATTACH_CONSOLE"))
+        .filter(|(key, _)| {
+            key != "_"
+                && !["ELECTRON_RUN_AS_NODE", "VSCODE_CWD", "VSCODE_CLI", "ELECTRON_NO_ATTACH_CONSOLE"]
+                    .iter()
+                    .any(|name| env_key_matches(key, name, case_insensitive))
+        })
         .collect();
     env.push(("VSCODE_CLI".into(), "1".into()));
     // Always pass the CLI's working directory so a stale inherited VSCODE_CWD (e.g. from a parent IDE) does not override `rscode .`.
     env.push(("VSCODE_CWD".into(), cwd.to_string_lossy().into_owned()));
-    env.push(("ELECTRON_NO_ATTACH_CONSOLE".into(), "1".into()));
+    if !shows_output {
+        env.push(("ELECTRON_NO_ATTACH_CONSOLE".into(), "1".into()));
+    }
     env
 }
 
@@ -174,7 +190,7 @@ fn child_env(vars: impl IntoIterator<Item = (String, String)>, cwd: &Path) -> Ve
 /// and `--status` print the app's output: upstream redirects `open`'s to temp files, the port runs the binary.
 fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::process::Child> {
     let exe = std::env::current_exe()?;
-    let env = child_env(std::env::vars(), &std::env::current_dir()?);
+    let env = child_env_for(std::env::vars(), &std::env::current_dir()?, shows_output, cfg!(windows));
     let bundled = exe.parent().and_then(Path::parent).is_some_and(|contents| contents.join("Info.plist").is_file());
     let mut command = match bundled && !shows_output {
         true => {
@@ -191,9 +207,11 @@ fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::proces
             command.args(argv).env_clear().envs(env);
             #[cfg(unix)]
             command.process_group(0);
-            // Node's `detached: true` on Windows: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP.
+            // Node's `detached: true` on Windows: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP when not printing to caller's console.
             #[cfg(windows)]
-            command.creation_flags(0x8 | 0x200);
+            if !shows_output {
+                command.creation_flags(0x8 | 0x200);
+            }
             command
         }
     };
@@ -288,22 +306,19 @@ fn terminal_encoding(verbose: bool) -> String {
         }
         #[cfg(windows)]
         None => {
-            if verbose {
-                println!("Running \"chcp\" to detect terminal encoding...");
+            // SAFETY: GetConsoleOutputCP takes no arguments and returns the current console code page (0 if none).
+            let console_cp = unsafe { windows_sys::Win32::System::Console::GetConsoleOutputCP() };
+            let oem_cp = if console_cp == 0 {
+                // SAFETY: GetOEMCP takes no arguments and returns the system default OEM code page.
+                unsafe { windows_sys::Win32::Globalization::GetOEMCP() }
+            } else {
+                0
+            };
+            let cp = resolve_windows_code_page(console_cp, oem_cp);
+            if verbose && cp != 0 {
+                println!("Console output code page is: {cp}");
             }
-            // Node's `exec` runs it through cmd.exe, which finds chcp.com; Command only adds `.exe`.
-            let mut command = Command::new("chcp.com");
-            // chcp reports the code page of the console it runs in, so with one attached it must inherit it;
-            // without one, CREATE_NO_WINDOW stops a console window flashing.
-            // SAFETY: GetConsoleWindow takes no arguments and returns a handle or null; no pointers pass.
-            if unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }.is_null() {
-                exthost::hide_console(&mut command);
-            }
-            let stdout = command.output().map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
-            if verbose && !stdout.is_empty() {
-                println!("Output from \"chcp\" command is: {stdout}");
-            }
-            windows_terminal_encoding(&stdout).unwrap_or_default().to_owned()
+            windows_terminal_encoding_for_code_page(cp).to_owned()
         }
         #[cfg(unix)]
         None => {
@@ -318,6 +333,20 @@ fn terminal_encoding(verbose: bool) -> String {
         println!("Detected raw terminal encoding: {raw}");
     }
     to_iconv_lite_encoding(&raw)
+}
+
+/// Returns `console_cp` when a console is attached, falling back to the system OEM code page when redirected.
+#[cfg(any(windows, test))]
+fn resolve_windows_code_page(console_cp: u32, oem_cp: u32) -> u32 {
+    if console_cp != 0 { console_cp } else { oem_cp }
+}
+
+#[cfg(any(windows, test))]
+fn windows_terminal_encoding_for_code_page(cp: u32) -> &'static str {
+    if cp == 0 {
+        return "";
+    }
+    windows_terminal_encoding(&cp.to_string()).unwrap_or_default()
 }
 
 /// terminalEncoding.ts `windowsTerminalEncodings`: the first code page, in key order, that `chcp`'s output contains.
@@ -385,7 +414,9 @@ pub fn route_stdio_to_console() {
         let handle = unsafe { GetStdHandle(id) };
         !handle.is_null() && handle != INVALID_HANDLE_VALUE
     };
-    if redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE) {
+    let out_redirected = redirected(STD_OUTPUT_HANDLE);
+    let err_redirected = redirected(STD_ERROR_HANDLE);
+    if out_redirected && err_redirected {
         return;
     }
     // SAFETY: AttachConsole takes a process id constant; no pointers pass.
@@ -398,10 +429,14 @@ pub fn route_stdio_to_console() {
     if console == INVALID_HANDLE_VALUE {
         return;
     }
-    // SAFETY: a console handle that lives until the process ends.
+    // SAFETY: a console handle that lives until the process ends; only non-redirected handles are routed.
     unsafe {
-        SetStdHandle(STD_OUTPUT_HANDLE, console);
-        SetStdHandle(STD_ERROR_HANDLE, console);
+        if !out_redirected {
+            SetStdHandle(STD_OUTPUT_HANDLE, console);
+        }
+        if !err_redirected {
+            SetStdHandle(STD_ERROR_HANDLE, console);
+        }
     }
 }
 
@@ -434,8 +469,30 @@ mod tests {
     fn chcp_output_maps_to_the_windows_terminal_encoding() {
         assert_eq!(super::windows_terminal_encoding("Active code page: 852\r\n"), Some("cp852"));
         assert_eq!(super::windows_terminal_encoding("Aktywna strona kodowa: 1252"), Some("cp1252"));
+        assert_eq!(super::windows_terminal_encoding("437"), Some("cp437"));
         assert_eq!(super::windows_terminal_encoding("Active code page: 65001"), None);
+        assert_eq!(super::windows_terminal_encoding("65001"), None);
         assert_eq!(super::windows_terminal_encoding(""), None);
+    }
+
+    #[test]
+    fn windows_unattached_console_falls_back_to_oem_code_page_for_piped_stdin() {
+        // Redirected stdout/stderr: GetConsoleOutputCP returns 0, so OEM CP437 is used to decode piped bytes.
+        let redirected_cp = super::resolve_windows_code_page(0, 437);
+        let redirected_encoding = super::to_iconv_lite_encoding(super::windows_terminal_encoding_for_code_page(redirected_cp));
+        assert_eq!(redirected_encoding, "cp437");
+        let path = std::env::temp_dir().join(format!("rscode-cli-cp437-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        super::copy_stdin(&[0x82][..], file, &redirected_encoding);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "é");
+        std::fs::remove_file(&path).unwrap();
+
+        // Attached console controls keep the console output code page over the OEM default.
+        let utf8_cp = super::resolve_windows_code_page(65001, 437);
+        assert_eq!(super::to_iconv_lite_encoding(super::windows_terminal_encoding_for_code_page(utf8_cp)), "utf8");
+        let cp850 = super::resolve_windows_code_page(850, 437);
+        assert_eq!(super::to_iconv_lite_encoding(super::windows_terminal_encoding_for_code_page(cp850)), "cp850");
+        assert_eq!(super::to_iconv_lite_encoding(super::windows_terminal_encoding_for_code_page(super::resolve_windows_code_page(0, 0))), "utf8");
     }
 
     #[test]
@@ -518,5 +575,32 @@ mod tests {
         assert!(!env.iter().any(|(key, _)| key == "ELECTRON_RUN_AS_NODE"));
         let cwds: Vec<&str> = env.iter().filter(|(key, _)| key == "VSCODE_CWD").map(|(_, value)| value.as_str()).collect();
         assert_eq!(cwds, [r"D:\projects\rscode"]);
+    }
+
+    #[test]
+    fn child_env_matches_names_case_insensitively_only_on_windows() {
+        let base = || {
+            vec![
+                ("vscode_cwd".to_owned(), "/unrelated".to_owned()),
+                ("electron_run_as_node".to_owned(), "1".to_owned()),
+                ("ELECTRON_RUN_AS_NODE".to_owned(), "1".to_owned()),
+            ]
+        };
+        let cwd = Path::new("/cli/dir");
+
+        // Unix: lowercase `vscode_cwd` and `electron_run_as_node` are distinct from the uppercase variables.
+        let unix_env = super::child_env_for(base(), cwd, true, false);
+        assert!(unix_env.iter().any(|(key, value)| key == "VSCODE_CWD" && value == "/cli/dir"));
+        assert!(unix_env.iter().any(|(key, value)| key == "vscode_cwd" && value == "/unrelated"));
+        assert!(unix_env.iter().any(|(key, _)| key == "electron_run_as_node"));
+        assert!(!unix_env.iter().any(|(key, _)| key == "ELECTRON_RUN_AS_NODE"));
+        assert!(!unix_env.iter().any(|(key, _)| key == "ELECTRON_NO_ATTACH_CONSOLE"));
+
+        // Windows: case-insensitive matching replaces `vscode_cwd` with `VSCODE_CWD` and drops any casing of `ELECTRON_RUN_AS_NODE`.
+        let win_env = super::child_env_for(base(), cwd, false, true);
+        let cwds: Vec<&str> = win_env.iter().filter(|(key, _)| key.eq_ignore_ascii_case("VSCODE_CWD")).map(|(_, value)| value.as_str()).collect();
+        assert_eq!(cwds, ["/cli/dir"]);
+        assert!(!win_env.iter().any(|(key, _)| key.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")));
+        assert!(win_env.iter().any(|(key, _)| key == "ELECTRON_NO_ATTACH_CONSOLE"));
     }
 }

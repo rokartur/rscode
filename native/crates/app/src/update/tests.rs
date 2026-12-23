@@ -145,7 +145,7 @@ fn serve(replies: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver
 }
 
 fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAppContext) -> (Entity<UpdateService>, std::rc::Rc<std::cell::RefCell<Vec<State>>>) {
-    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, metered: false, deferred: false });
+    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, download_attempt: 0, metered: false, deferred: false });
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|cx| cx.subscribe(&service, move |_, state: &State, _| seen.borrow_mut().push(state.clone())).detach());
@@ -404,4 +404,64 @@ fn fetch_feed_reads_the_status_and_body_of_a_local_feed() {
     assert_eq!(fetch_feed(&url).unwrap(), (404, b"Not Found".to_vec()));
     assert_eq!(fetch_feed(&url).unwrap(), (200, b"{\n}\n".to_vec()));
     server.join().unwrap();
+}
+
+#[gpui::test]
+fn a_cancelled_download_awaiting_proxy_resolution_does_not_overwrite_a_newer_download(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("download-attempt");
+    let staging = bundle.with_file_name("staging");
+    let _ = std::fs::remove_dir_all(&staging);
+    let (service, _) = service_with(Ok(Config { in_place: true, ..config("http://127.0.0.1:9".into(), &bundle) }), cx);
+    let update_a = Update { version: "aaaa".into(), product_version: "1.149.0".into(), timestamp: 2_000, url: "http://127.0.0.1:9/a.zip".into(), sha256hash: "aa".repeat(32) };
+    let update_b = Update { version: "bbbb".into(), product_version: "1.150.0".into(), timestamp: 3_000, url: "http://127.0.0.1:9/b.zip".into(), sha256hash: "bb".repeat(32) };
+
+    let (release_a, await_a) = futures::channel::oneshot::channel::<anyhow::Result<CurlCommand>>();
+    let (release_b, await_b) = futures::channel::oneshot::channel::<anyhow::Result<CurlCommand>>();
+
+    // Start download A; it suspends while awaiting proxy resolution.
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.download_with(update_a.clone(), true, move |_: &mut AsyncApp| async move { await_a.await.unwrap() }, cx);
+    });
+    cx.run_until_parked();
+    let attempt_a = service.read_with(cx, |service, _| service.download_attempt);
+
+    // Disable updates, re-enable them, and start download B while A is still awaiting proxy resolution.
+    service.update(cx, |service, cx| {
+        service.reconfigure("none", "latest", cx);
+        service.reconfigure("manual", "latest", cx);
+        service.download_with(update_b.clone(), true, move |_: &mut AsyncApp| async move { await_b.await.unwrap() }, cx);
+    });
+    cx.run_until_parked();
+    let attempt_b = service.read_with(cx, |service, _| service.download_attempt);
+    assert!(attempt_b > attempt_a);
+
+    // Plant a marker in staging representing download B's staging state; cancelled A must not touch it.
+    std::fs::create_dir_all(&staging).unwrap();
+    let marker = staging.join("b-marker");
+    std::fs::write(&marker, "keep").unwrap();
+
+    // Stale progress updates from attempt A must be rejected while B is active.
+    assert!(!service.update(cx, |service, cx| service.set_progress(attempt_a, 123, Some(456), cx)));
+
+    // Release download A's proxy resolution; A must bail without touching B's staging folder or state.
+    release_a.send(Ok(CurlCommand { command: Command::new(CURL), _config: None })).unwrap();
+    cx.run_until_parked();
+
+    assert!(marker.exists(), "cancelled download A must not clear or overwrite download B's staging folder");
+    let state = service.read_with(cx, |service, _| service.state().clone());
+    match state {
+        State::Downloading { update, downloaded_bytes, .. } => {
+            assert_eq!(update.version, "bbbb");
+            assert_eq!(downloaded_bytes, 0);
+        }
+        other => panic!("expected download B to remain Downloading, got {other:?}"),
+    }
+
+    // Current attempt B progress updates still succeed; cancel B cleanly before finishing the test.
+    assert!(service.update(cx, |service, cx| service.set_progress(attempt_b, 50, Some(100), cx)));
+    service.update(cx, |service, cx| service.reconfigure("none", "latest", cx));
+    release_b.send(Err(anyhow::anyhow!("cancelled in test"))).unwrap();
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(bundle.parent().unwrap());
 }

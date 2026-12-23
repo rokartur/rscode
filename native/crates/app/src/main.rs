@@ -187,7 +187,17 @@ use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
 
-fn main() -> anyhow::Result<()> {
+fn main() {
+    let mut main_log = None;
+    if let Err(error) = run(&mut main_log) {
+        let message = format!("{error:#}");
+        eprintln!("{message}");
+        log_fatal_error(main_log.as_deref(), &message);
+        std::process::exit(1);
+    }
+}
+
+fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
@@ -233,6 +243,7 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(cli::main(args, &working_dir, &app_root));
     }
     let user_data = prepare_user_data(argv::user_data_dir(&args[1..]).as_deref())?;
+    *main_log = Some(main_log_path(&user_data));
     workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     zed_extensions::set_cache_directory(user_data.join("CachedData/zed-extensions"));
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
@@ -250,8 +261,6 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let launches = launch::listen(&socket);
-    #[cfg(unix)]
-    let listening = launches.is_some();
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
@@ -372,7 +381,10 @@ fn main() -> anyhow::Result<()> {
             open_window_or_log(restored_request(window), cx);
         }
         if opens_startup && let Err(error) = open_window(startup, cx) {
-            eprintln!("{error:#}");
+            let message = format!("{error:#}");
+            eprintln!("{message}");
+            let log_path = main_log_path(&cx.global::<AppState>().user_data);
+            log_fatal_error(Some(&log_path), &message);
             std::process::exit(1);
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
@@ -395,10 +407,7 @@ fn main() -> anyhow::Result<()> {
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
     // `deactivate` and exit before the process does. A launch meanwhile starts an instance of its own (main.ts unlinks
     // the instance lockfile on shutdown too).
-    #[cfg(unix)]
-    if listening {
-        let _ = std::fs::remove_file(&socket);
-    }
+    launch::shutdown();
     exthost::wait_for_exits();
     Ok(())
 }
@@ -1004,6 +1013,25 @@ fn log_panics_to(main_log: PathBuf) {
     }));
 }
 
+fn main_log_path(user_data: &Path) -> PathBuf {
+    exthost::session::window_logs_path(user_data).parent().expect("a session folder").join("main.log")
+}
+
+fn log_fatal_error(main_log: Option<&Path>, message: &str) {
+    let path = main_log.map_or_else(|| std::env::temp_dir().join("rscode-startup.log"), Path::to_path_buf);
+    output::logger::LogFile { path, rotating: true, formatted: true }.append(5, message);
+}
+
+#[test]
+fn a_fatal_startup_error_is_written_to_the_main_log() {
+    let main_log = std::env::temp_dir().join(format!("rscode-fatal-log-{}/main.log", std::process::id()));
+    let _ = std::fs::remove_dir_all(main_log.parent().unwrap());
+    log_fatal_error(Some(&main_log), "failed to open storage");
+    let text = std::fs::read_to_string(&main_log).unwrap();
+    std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
+    assert!(text.contains("[error] failed to open storage"), "{text}");
+}
+
 #[test]
 fn a_panic_is_written_to_the_main_log() {
     let main_log = std::env::temp_dir().join(format!("rscode-panic-log-{}/main.log", std::process::id()));
@@ -1311,9 +1339,39 @@ fn a_checkout_run_scans_the_port_extensions() {
     assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
 }
 
-/// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
+/// `os.homedir()`: on Windows prefer `USERPROFILE` (then `HOMEDRIVE`+`HOMEPATH`, then `HOME`) so Git Bash/MSYS2
+/// `HOME` overrides do not split user data from native Windows launches.
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    home_dir_from(cfg!(windows), |key| std::env::var_os(key))
+}
+
+fn home_dir_from(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let non_empty = |key: &str| var(key).filter(|value| !value.is_empty());
+    if windows {
+        if let Some(profile) = non_empty("USERPROFILE") {
+            return Some(PathBuf::from(profile));
+        }
+        if let (Some(drive), Some(path)) = (non_empty("HOMEDRIVE"), non_empty("HOMEPATH")) {
+            let mut combined = drive;
+            combined.push(path);
+            return Some(PathBuf::from(combined));
+        }
+        non_empty("HOME").map(PathBuf::from)
+    } else {
+        non_empty("HOME").or_else(|| non_empty("USERPROFILE")).map(PathBuf::from)
+    }
+}
+
+#[test]
+fn home_dir_prefers_userprofile_on_windows() {
+    use std::ffi::OsString;
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
+    }
+    assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("USERPROFILE", r"C:\Users\Ann")])), Some(PathBuf::from(r"C:\Users\Ann")));
+    assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\Ann")])), Some(PathBuf::from(r"C:\Users\Ann")));
+    assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("USERPROFILE", "")])), Some(PathBuf::from("/c/msys")));
+    assert_eq!(home_dir_from(false, env(&[("HOME", "/home/ann"), ("USERPROFILE", r"C:\Users\Ann")])), Some(PathBuf::from("/home/ann")));
 }
 
 fn prepare_user_data(override_dir: Option<&str>) -> anyhow::Result<PathBuf> {

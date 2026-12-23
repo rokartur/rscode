@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use futures::channel::oneshot;
 use gpui::App;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -41,12 +41,39 @@ fn show<T: Default + 'static>(dialog: FileDialog, cx: &App, run: fn(&FileDialog,
     let open = crate::dialog::OpenDialog::new();
     cx.foreground_executor()
         .spawn(async move {
-            let picked = run(&dialog, owner).unwrap_or_default();
+            let picked = match run(&dialog, owner) {
+                Ok(picked) => picked,
+                Err(error) => {
+                    if error.code() != ERROR_CANCELLED.to_hresult() {
+                        eprintln!("[file_dialog] Windows file dialog failed: {error}");
+                    }
+                    T::default()
+                }
+            };
             drop((lock, open));
             let _ = sender.send(picked);
         })
         .detach();
     receiver
+}
+
+struct ComApartment(bool);
+
+impl ComApartment {
+    fn enter() -> Self {
+        // SAFETY: ensures STA initialization on this thread; balanced by CoUninitialize when S_OK or S_FALSE.
+        let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        ComApartment(ok)
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: pairs with the successful CoInitializeEx in `enter`.
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 fn open(dialog: &FileDialog, owner: Option<HWND>) -> windows::core::Result<Vec<PathBuf>> {
@@ -57,7 +84,8 @@ fn open(dialog: &FileDialog, owner: Option<HWND>) -> windows::core::Result<Vec<P
     if dialog.multiple {
         options |= FOS_ALLOWMULTISELECT;
     }
-    // SAFETY: COM calls on the main thread, which GPUI's platform initialized with OleInitialize.
+    let _com = ComApartment::enter();
+    // SAFETY: COM calls on an STA thread initialized above (or earlier by GPUI's OleInitialize).
     unsafe {
         let picker: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
         picker.SetOptions(options)?;
@@ -73,6 +101,7 @@ fn open(dialog: &FileDialog, owner: Option<HWND>) -> windows::core::Result<Vec<P
 }
 
 fn save(dialog: &FileDialog, owner: Option<HWND>) -> windows::core::Result<Option<PathBuf>> {
+    let _com = ComApartment::enter();
     // SAFETY: as in `open`.
     unsafe {
         let picker: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
@@ -100,9 +129,11 @@ unsafe fn apply_settings(picker: &IFileDialog, dialog: &FileDialog) {
         }
         let _ = picker.SetFileTypes(&filter_specs);
         if let Some(index) = default_filter(&specs) {
-            // SetFileTypeIndex is one-based.
+            // SetFileTypeIndex is one-based; SetDefaultExtension takes a bare extension without `*.` or `;`.
             let _ = picker.SetFileTypeIndex(index as u32 + 1);
-            let _ = picker.SetDefaultExtension(&wide[index].1);
+            if let Some(ext) = default_extension(&specs[index].1) {
+                let _ = picker.SetDefaultExtension(&HSTRING::from(ext));
+            }
         }
         if let Some(folder) = folder
             && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder.as_path()), None)
@@ -110,6 +141,13 @@ unsafe fn apply_settings(picker: &IFileDialog, dialog: &FileDialog) {
             let _ = picker.SetFolder(&item);
         }
     }
+}
+
+fn default_extension(spec: &str) -> Option<&str> {
+    spec.split(';')
+        .next()
+        .map(|part| part.trim().trim_start_matches('*').trim_start_matches('.'))
+        .filter(|ext| !ext.is_empty() && *ext != "*" && !ext.contains('*'))
 }
 
 unsafe fn item_path(item: &IShellItem) -> windows::core::Result<PathBuf> {
@@ -176,5 +214,14 @@ mod tests {
         let (label, saved) = accept(dialog("Save Test", folder.join("b.txt")), save);
         assert_eq!((label, saved.map(|path| path.parent().map(real).unwrap().join(path.file_name().unwrap()))), ("&Pick".to_owned(), Some(real(&folder).join("b.txt"))));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn default_extension_strips_wildcards_and_extra_patterns() {
+        assert_eq!(default_extension("*.txt"), Some("txt"));
+        assert_eq!(default_extension("*.ts;*.tsx"), Some("ts"));
+        assert_eq!(default_extension("*.*"), None);
+        assert_eq!(default_extension(""), None);
+        assert_eq!(default_extension("*.tar.gz"), Some("tar.gz"));
     }
 }

@@ -21,8 +21,220 @@ use serde_json::Value;
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
-/// Windows 10 1803 and later ship curl.exe in System32.
+/// Windows 10 1803 and later ship curl.exe in System32 (searched before PATH by `Command`).
 const CURL: &str = if cfg!(windows) { "curl" } else { "/usr/bin/curl" };
+
+#[derive(Debug, PartialEq, Eq)]
+enum CurlProxy {
+    /// Let curl read its matching environment proxy directly (preserving credentials and implicit default port).
+    UseEnv,
+    /// Pass `--proxy <url>` for settings overrides or WinHTTP/PAC proxies.
+    Flag(String),
+    /// Pass the environment proxy via the child environment when curl would not read `HTTP_PROXY` for `https://`.
+    Env { key: &'static str, value: String },
+}
+
+/// A temporary curl config file holding sensitive headers (such as `Proxy-Authorization`) so they never appear on
+/// curl's command line. Removed when dropped.
+#[derive(Debug)]
+struct CurlConfigFile(PathBuf);
+
+impl CurlConfigFile {
+    fn write_proxy_authorization(authorization: &str) -> anyhow::Result<Self> {
+        let line = format_proxy_authorization_config(authorization)?;
+        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(std::env::temp_dir);
+        let path = folder.join(format!("rscode-update-curl-{:016x}.cfg", getrandom::u64().context("reading OS entropy")?));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path).with_context(|| format!("creating {}", path.display()))?;
+        let config_file = Self(path);
+        std::io::Write::write_all(&mut file, line.as_bytes()).with_context(|| format!("writing {}", config_file.0.display()))?;
+        Ok(config_file)
+    }
+}
+
+impl Drop for CurlConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn format_proxy_authorization_config(authorization: &str) -> anyhow::Result<String> {
+    let trimmed = authorization.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n', '\0']) {
+        bail!("Invalid character in proxy authorization header");
+    }
+    let escaped = format!("Proxy-Authorization: {trimmed}").replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("proxy-header = \"{escaped}\"\n"))
+}
+
+#[derive(Debug)]
+struct CurlCommand {
+    command: Command,
+    _config: Option<CurlConfigFile>,
+}
+
+fn attach_proxy_authorization(command: &mut Command, authorization: &str) -> anyhow::Result<CurlConfigFile> {
+    let config_file = CurlConfigFile::write_proxy_authorization(authorization)?;
+    // A relative ASCII name: a curl.exe built without Unicode reads arguments in the ANSI code page.
+    command.current_dir(config_file.0.parent().expect("the curl config file is in a folder"));
+    command.arg("-K").arg(config_file.0.file_name().expect("the curl config file has a name"));
+    Ok(config_file)
+}
+
+fn apply_curl_proxy(
+    command: &mut Command,
+    url: &str,
+    resolved: &str,
+    session_rules: Option<&str>,
+    proxy_authorization: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<CurlConfigFile>> {
+    match select_curl_proxy(url, resolved, session_rules, env) {
+        Some(CurlProxy::Flag(proxy)) => {
+            command.args(["--proxy", &proxy]);
+            if let Some(auth) = proxy_authorization {
+                return Ok(Some(attach_proxy_authorization(command, auth)?));
+            }
+        }
+        Some(CurlProxy::Env { key, value }) => {
+            command.env(key, value);
+            if let Some(auth) = proxy_authorization {
+                return Ok(Some(attach_proxy_authorization(command, auth)?));
+            }
+        }
+        Some(CurlProxy::UseEnv) => {
+            if let Some(auth) = proxy_authorization {
+                return Ok(Some(attach_proxy_authorization(command, auth)?));
+            }
+        }
+        None => {}
+    }
+    Ok(None)
+}
+
+fn curl_command(url: &str) -> anyhow::Result<CurlCommand> {
+    let mut command = Command::new(CURL);
+    let mut config = None;
+    if cfg!(windows) {
+        command.arg("--ssl-revoke-best-effort");
+        let session = exthost::request::current_session_proxy();
+        if let Some(resolved) = exthost::request::resolve_proxy(url) {
+            let env = |key: &str| std::env::var(key).ok();
+            let auth = exthost::request::current_proxy_authorization();
+            config = apply_curl_proxy(&mut command, url, &resolved, session.as_ref().map(|proxy| proxy.rules.as_str()), auth.as_deref(), &env)?;
+        }
+    }
+    Ok(CurlCommand { command, _config: config })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ProxyEndpoint {
+    scheme: &'static str,
+    host: String,
+    port: u16,
+    explicit_port: bool,
+    has_auth: bool,
+}
+
+fn canonical_proxy_endpoint(raw: &str) -> Option<ProxyEndpoint> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") { trimmed.to_owned() } else { format!("http://{trimmed}") };
+    let parsed = url::Url::parse(&with_scheme).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let scheme = match parsed.scheme().to_ascii_lowercase().as_str() {
+        "http" => "http",
+        "https" => "https",
+        "socks4" | "socks4a" => "socks4",
+        "socks" | "socks5" | "socks5h" => "socks5",
+        _ => return None,
+    };
+    let default_port = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => 1080,
+    };
+    // `url::Url::port()` normalizes default ports (`:80` for http, `:443` for https) to `None`, so check the raw authority.
+    let explicit_port = has_explicit_port(&with_scheme);
+    let port = parsed.port().unwrap_or(default_port);
+    let has_auth = !parsed.username().is_empty() || parsed.password().is_some();
+    Some(ProxyEndpoint { scheme, host, port, explicit_port, has_auth })
+}
+
+fn has_explicit_port(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let port_part = if let Some(after_bracket) = hostport.strip_prefix('[') {
+        after_bracket.split_once("]:").map(|(_, port)| port)
+    } else {
+        hostport.rsplit_once(':').map(|(_, port)| port)
+    };
+    port_part.is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn matches_env_proxy(selected: &ProxyEndpoint, env_endpoint: &ProxyEndpoint, session_endpoint: Option<&ProxyEndpoint>) -> bool {
+    if (selected.scheme, selected.host.as_str(), selected.port) != (env_endpoint.scheme, env_endpoint.host.as_str(), env_endpoint.port) {
+        return false;
+    }
+    if let Some(session) = session_endpoint {
+        return (session.scheme, session.host.as_str(), session.port, session.explicit_port)
+            == (env_endpoint.scheme, env_endpoint.host.as_str(), env_endpoint.port, env_endpoint.explicit_port);
+    }
+    // Without a session proxy, `resolved` came from WinHTTP/PAC; only defer to env when the port is explicit and auth is present.
+    env_endpoint.has_auth && env_endpoint.explicit_port
+}
+
+fn select_curl_proxy(url: &str, resolved: &str, session_rules: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<CurlProxy> {
+    let selected = proxy_arg_from_pac_result(resolved)?;
+    let selected_endpoint = canonical_proxy_endpoint(&selected);
+    let session_endpoint = session_rules.and_then(canonical_proxy_endpoint);
+    let first_env = |keys: &[&str]| keys.iter().find_map(|key| env(key).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()));
+    let is_https = url.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+    let native_keys: &[&str] = if is_https {
+        &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
+    } else {
+        &["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
+    };
+    if let Some(native_env) = first_env(native_keys) {
+        if let (Some(selected_ep), Some(env_ep)) = (&selected_endpoint, canonical_proxy_endpoint(&native_env))
+            && matches_env_proxy(selected_ep, &env_ep, session_endpoint.as_ref())
+        {
+            return Some(CurlProxy::UseEnv);
+        }
+        return Some(CurlProxy::Flag(selected));
+    }
+    if is_https
+        && let Some(http_env) = first_env(&["http_proxy", "HTTP_PROXY"])
+        && let (Some(selected_ep), Some(env_ep)) = (&selected_endpoint, canonical_proxy_endpoint(&http_env))
+        && matches_env_proxy(selected_ep, &env_ep, session_endpoint.as_ref())
+    {
+        return Some(CurlProxy::Env { key: "HTTPS_PROXY", value: http_env });
+    }
+    Some(CurlProxy::Flag(selected))
+}
+
+fn proxy_arg_from_pac_result(resolved: &str) -> Option<String> {
+    let first = resolved.split(';').map(str::trim).find(|entry| !entry.is_empty())?;
+    let (kind, host) = first.split_once(char::is_whitespace)?;
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let scheme = match kind.to_ascii_uppercase().as_str() {
+        "PROXY" | "HTTP" => "http",
+        "HTTPS" => "https",
+        "SOCKS" | "SOCKS4" => "socks4",
+        "SOCKS5" => "socks5h",
+        _ => return None,
+    };
+    Some(format!("{scheme}://{host}"))
+}
 
 /// update.ts `State` of the darwin flow. Not reached on macOS: `Updating` (Windows), `Overwriting` and `Cancelling`.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,10 +362,11 @@ pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> an
 
 /// GETs the feed through curl (redirects followed, as a GitHub `releases/latest/download` URL needs): status and body.
 pub fn fetch_feed(url: &str) -> anyhow::Result<(u16, Vec<u8>)> {
-    let mut command = Command::new(CURL);
-    command.args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (curl, _job) = exthost::BackgroundJob::spawn_leaf(&mut command)?;
+    let mut curl_cmd = curl_command(url)?;
+    curl_cmd.command.args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (curl, _job) = exthost::BackgroundJob::spawn_leaf(&mut curl_cmd.command)?;
     let output = curl.wait_with_output()?;
+    drop(curl_cmd);
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -203,6 +416,8 @@ pub struct UpdateService {
     channel: String,
     /// Bumped to cancel the scheduled checks.
     schedule: u64,
+    /// Monotonic counter bumped on each download start and cancellation so stale downloads cannot act on a newer one.
+    download_attempt: u64,
     /// `meteredConnectionService.isConnectionMetered`, which the windows report.
     metered: bool,
     /// An automatic check or download skipped on a metered connection, resumed once it is not metered.
@@ -230,7 +445,7 @@ pub fn service(cx: &mut App) -> Entity<UpdateService> {
             })
             .detach();
         }
-        UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, metered: false, deferred: false }
+        UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, download_attempt: 0, metered: false, deferred: false }
     });
     cx.set_global(GlobalUpdateService(entity.clone()));
     entity
@@ -245,6 +460,9 @@ impl UpdateService {
         if self.state.type_name() != state.type_name() {
             eprintln!("[update] update#setState {}", state.type_name());
         }
+        if matches!(self.state, State::Downloading { .. }) && !matches!(state, State::Downloading { .. }) {
+            self.download_attempt = self.download_attempt.wrapping_add(1);
+        }
         self.state = state.clone();
         self.deferred = false;
         cx.emit(state);
@@ -252,6 +470,10 @@ impl UpdateService {
         if let State::Idle { .. } = self.state {
             self.state = State::Idle { error: None, not_available: false };
         }
+    }
+
+    fn is_current_download(&self, attempt: u64) -> bool {
+        self.download_attempt == attempt && matches!(self.state, State::Downloading { .. })
     }
 
     /// `doReconfigure` for an `update.mode` value: `none` disables (cancelling a download or a pending update),
@@ -274,6 +496,7 @@ impl UpdateService {
         };
         self.schedule += 1;
         if mode == "none" {
+            self.download_attempt = self.download_attempt.wrapping_add(1);
             let _ = std::fs::remove_dir_all(staging);
             self.set_state(State::Disabled(DisablementReason::ManuallyDisabled), cx);
             return;
@@ -425,7 +648,22 @@ impl UpdateService {
     }
 
     fn download(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
+        let url = update.url.clone();
+        self.download_with(update, explicit, move |cx: &mut AsyncApp| cx.background_spawn(async move { curl_command(&url) }), cx);
+    }
+
+    fn download_with<F>(
+        &mut self,
+        update: Update,
+        explicit: bool,
+        resolve_curl: impl FnOnce(&mut AsyncApp) -> F + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        F: std::future::Future<Output = anyhow::Result<CurlCommand>> + 'static,
+    {
         let Ok(config) = self.config.clone() else { return };
+        self.download_attempt = self.download_attempt.wrapping_add(1);
+        let attempt = self.download_attempt;
         self.set_state(State::Downloading { update: update.clone(), explicit, downloaded_bytes: 0, total_bytes: None, started_at: std::time::Instant::now() }, cx);
         cx.spawn(async move |this, cx| {
             // App Nap throttles a background app's timers and the processes it starts; the download and its
@@ -437,14 +675,14 @@ impl UpdateService {
                 let activity = process.beginActivityWithOptions_reason(objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &reason);
                 (process, activity)
             };
-            let downloaded = download_and_verify(&this, &update, &config, cx).await;
+            let downloaded = download_and_verify(&this, attempt, &update, &config, resolve_curl, cx).await;
             // SAFETY: `activity` is the token beginActivityWithOptions returned.
             #[cfg(target_os = "macos")]
             unsafe {
                 process.endActivity(&activity)
             };
             let _ = this.update(cx, |this, cx| {
-                if !matches!(this.state, State::Downloading { .. }) {
+                if !this.is_current_download(attempt) {
                     return;
                 }
                 match downloaded {
@@ -460,8 +698,11 @@ impl UpdateService {
         .detach();
     }
 
-    /// The download's progress; false once the state left Downloading (updates were disabled).
-    fn set_progress(&mut self, downloaded: u64, total: Option<u64>, cx: &mut Context<Self>) -> bool {
+    /// The download's progress; false once the state left Downloading or another download started.
+    fn set_progress(&mut self, attempt: u64, downloaded: u64, total: Option<u64>, cx: &mut Context<Self>) -> bool {
+        if !self.is_current_download(attempt) {
+            return false;
+        }
         let State::Downloading { update, explicit, started_at, .. } = &self.state else { return false };
         let state = State::Downloading { update: update.clone(), explicit: *explicit, downloaded_bytes: downloaded, total_bytes: total, started_at: *started_at };
         self.set_state(state, cx);
@@ -514,15 +755,28 @@ fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>>
 
 /// Downloads the zip into `<ShipIt>/update` with curl, reporting its progress, then verifies it
 /// (`install::verify_download`); answers the verified bundle. On Windows the setup, checked against the feed's hash.
-async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, config: &Config, cx: &mut AsyncApp) -> anyhow::Result<PathBuf> {
+async fn download_and_verify<F>(
+    this: &WeakEntity<UpdateService>,
+    attempt: u64,
+    update: &Update,
+    config: &Config,
+    resolve_curl: impl FnOnce(&mut AsyncApp) -> F,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<PathBuf>
+where
+    F: std::future::Future<Output = anyhow::Result<CurlCommand>>,
+{
+    let mut curl_cmd = resolve_curl(cx).await?;
+    if !this.update(cx, |this, _| this.is_current_download(attempt)).unwrap_or(false) {
+        bail!("The download was cancelled");
+    }
     let staging = config.staging.clone();
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
     let name = if cfg!(windows) { format!("{}Setup-{}.exe", crate::product::name_short(), update.version) } else { "update.zip".to_owned() };
     let (zip, headers) = (staging.join(name), staging.join("headers"));
-    let mut command = Command::new(CURL);
-    command.args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let (mut curl, _job) = exthost::BackgroundJob::spawn_leaf(&mut command)?;
+    curl_cmd.command.args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let (mut curl, _job) = exthost::BackgroundJob::spawn_leaf(&mut curl_cmd.command)?;
     let status = loop {
         cx.background_executor().timer(PROGRESS_INTERVAL).await;
         if let Some(status) = curl.try_wait()? {
@@ -530,15 +784,20 @@ async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, 
         }
         let downloaded = std::fs::metadata(&zip).map_or(0, |metadata| metadata.len());
         let total = content_length(&std::fs::read_to_string(&headers).unwrap_or_default());
-        if !this.update(cx, |this, cx| this.set_progress(downloaded, total, cx))? {
+        if !this.update(cx, |this, cx| this.set_progress(attempt, downloaded, total, cx))? {
             let _ = curl.kill();
+            let _ = curl.wait();
             bail!("The download was cancelled");
         }
     };
+    drop(curl_cmd);
     if !status.success() {
         let mut stderr = String::new();
         curl.stderr.take().context("curl's stderr")?.read_to_string(&mut stderr)?;
         bail!("Could not download the update: {}", stderr.trim());
+    }
+    if !this.update(cx, |this, _| this.is_current_download(attempt)).unwrap_or(false) {
+        bail!("The download was cancelled");
     }
     let (sha256hash, bundle) = (update.sha256hash.clone(), config.bundle.clone());
     if cfg!(windows) {
@@ -561,3 +820,108 @@ fn content_length(headers: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod win_tests {
+    use super::CurlProxy;
+
+    #[test]
+    fn pac_results_map_to_curl_proxy_urls() {
+        assert_eq!(super::proxy_arg_from_pac_result("DIRECT"), None);
+        assert_eq!(super::proxy_arg_from_pac_result("PROXY 127.0.0.1:8080; DIRECT"), Some("http://127.0.0.1:8080".into()));
+        assert_eq!(super::proxy_arg_from_pac_result("HTTPS proxy.corp:443"), Some("https://proxy.corp:443".into()));
+        assert_eq!(super::proxy_arg_from_pac_result("SOCKS 10.0.0.1:1080"), Some("socks4://10.0.0.1:1080".into()));
+        assert_eq!(super::proxy_arg_from_pac_result("SOCKS5 10.0.0.1:1080"), Some("socks5h://10.0.0.1:1080".into()));
+    }
+
+    #[test]
+    fn authenticated_env_proxy_is_preserved_without_leaking_to_settings_override() {
+        let env = |key: &str| match key {
+            "HTTPS_PROXY" => Some("http://user:secret@Proxy.Corp:8080/".to_owned()),
+            _ => None,
+        };
+        let url = "https://github.com/rokartur/rscode/releases/latest/download/win32-x64.json";
+        // Selected proxy matches HTTPS_PROXY (after session_proxy stripped userinfo): keep env credentials.
+        assert_eq!(super::select_curl_proxy(url, "PROXY proxy.corp:8080", Some("http://Proxy.Corp:8080"), &env), Some(CurlProxy::UseEnv));
+        // Settings override (`http.proxy`) selects a different proxy: pass `--proxy` and do not use env credentials.
+        assert_eq!(super::select_curl_proxy(url, "PROXY other.corp:3128", Some("http://other.corp:3128"), &env), Some(CurlProxy::Flag("http://other.corp:3128".into())));
+        // DIRECT bypasses any proxy flag.
+        assert_eq!(super::select_curl_proxy(url, "DIRECT", Some("http://Proxy.Corp:8080"), &env), None);
+        // Authenticated HTTP_PROXY selected for an HTTPS URL is passed via child env, not argv.
+        let http_only = |key: &str| match key {
+            "HTTP_PROXY" => Some("http://user:secret@proxy.corp:8080".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            super::select_curl_proxy(url, "PROXY proxy.corp:8080", Some("http://proxy.corp:8080"), &http_only),
+            Some(CurlProxy::Env { key: "HTTPS_PROXY", value: "http://user:secret@proxy.corp:8080".into() })
+        );
+    }
+
+    #[test]
+    fn unauthenticated_env_proxy_without_port_preserves_curl_implicit_port_while_settings_override_wins() {
+        let env = |key: &str| match key {
+            "HTTPS_PROXY" => Some("http://proxy.corp".to_owned()),
+            _ => None,
+        };
+        let url = "https://github.com/rokartur/rscode/releases/latest/download/win32-x64.json";
+        // Environment proxy without an explicit port must let curl read HTTPS_PROXY directly (curl default port 1080).
+        assert_eq!(super::select_curl_proxy(url, "PROXY proxy.corp:80", Some("http://proxy.corp"), &env), Some(CurlProxy::UseEnv));
+        // Explicit settings override specifying port 80 must still pass `--proxy http://proxy.corp:80`.
+        assert_eq!(super::select_curl_proxy(url, "PROXY proxy.corp:80", Some("http://proxy.corp:80"), &env), Some(CurlProxy::Flag("http://proxy.corp:80".into())));
+        // Explicit settings override specifying another host must pass `--proxy`.
+        assert_eq!(super::select_curl_proxy(url, "PROXY other.corp:3128", Some("http://other.corp:3128"), &env), Some(CurlProxy::Flag("http://other.corp:3128".into())));
+        // PAC / WinHTTP result (no session proxy) resolving port 80 must not be overridden by portless HTTPS_PROXY.
+        assert_eq!(super::select_curl_proxy(url, "PROXY proxy.corp:80", None, &env), Some(CurlProxy::Flag("http://proxy.corp:80".into())));
+        // Unauthenticated portless HTTP_PROXY selected for HTTPS preserves the portless value via child env.
+        let http_only = |key: &str| match key {
+            "HTTP_PROXY" => Some("http://proxy.corp".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            super::select_curl_proxy(url, "PROXY proxy.corp:80", Some("http://proxy.corp"), &http_only),
+            Some(CurlProxy::Env { key: "HTTPS_PROXY", value: "http://proxy.corp".into() })
+        );
+    }
+
+    #[test]
+    fn proxy_flag_passes_proxy_authorization_via_curl_config_file_and_cleans_up() {
+        let env = |_: &str| None;
+        let url = "https://github.com/rokartur/rscode/releases/latest/download/win32-x64.json";
+        let auth = r#"Basic dTpw"quoted"\val"#;
+        let mut command = std::process::Command::new(super::CURL);
+        let config = super::apply_curl_proxy(
+            &mut command,
+            url,
+            "PROXY proxy.corp:8080",
+            Some("http://proxy.corp:8080"),
+            Some(auth),
+            &env,
+        )
+        .unwrap()
+        .expect("expected a curl config file for proxy authorization");
+
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--proxy", "http://proxy.corp:8080"]), "args: {args:?}");
+        assert!(!args.iter().any(|arg| arg.contains("dTpw") || arg.contains("Proxy-Authorization")), "proxy authorization must not appear in argv: {args:?}");
+
+        let config_path = config.0.clone();
+        let file_name = config_path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(args.windows(2).any(|pair| pair == ["-K", file_name.as_str()]), "args: {args:?}");
+        assert_eq!(command.get_current_dir(), config_path.parent());
+
+        let contents = std::fs::read_to_string(&config_path).unwrap();
+        assert_eq!(contents, "proxy-header = \"Proxy-Authorization: Basic dTpw\\\"quoted\\\"\\\\val\"\n");
+
+        drop(config);
+        assert!(!config_path.exists(), "curl config file must be removed on drop");
+
+        // DIRECT must not emit a config file or proxy authorization header.
+        let mut direct = std::process::Command::new(super::CURL);
+        assert!(super::apply_curl_proxy(&mut direct, url, "DIRECT", Some("http://proxy.corp:8080"), Some(auth), &env).unwrap().is_none());
+
+        // Control characters (CR/LF/NUL) must be rejected instead of injecting curl config directives.
+        let mut injected = std::process::Command::new(super::CURL);
+        assert!(super::apply_curl_proxy(&mut injected, url, "PROXY proxy.corp:8080", Some("http://proxy.corp:8080"), Some("Basic abc\r\nheader = \"X: 1\""), &env).is_err());
+    }
+}

@@ -215,8 +215,10 @@ pub fn ui_state(window: &Window, cx: &App) -> UiState {
 pub fn is_minimized(window: &Window) -> bool {
     #[cfg(target_os = "macos")]
     return crate::dialog::app_kit_window(window).is_some_and(|window| window.isMiniaturized());
+    #[cfg(target_os = "windows")]
+    return crate::win32::is_minimized(window);
     // shortcut: GPUI has no minimized state on Linux, upgrade when gpui_platform_linux exposes one.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
         false
@@ -226,17 +228,64 @@ pub fn is_minimized(window: &Window) -> bool {
 /// `validateWindowState`: the display and bounds to open a restored window with, none when its display is gone or
 /// the bounds lie off it.
 pub fn window_bounds(ui: UiState, cx: &App) -> Option<(DisplayId, WindowBounds)> {
-    let display = cx.find_display(DisplayId::new(ui.display?))?;
-    let bounds = Bounds::new(point(px(ui.x as f32), px(ui.y as f32)), size(px(ui.width as f32), px(ui.height as f32)));
-    if !Bounds::new(point(px(0.), px(0.)), display.bounds().size).intersects(&bounds) {
+    let displays: Vec<(DisplayId, Bounds<Pixels>, Bounds<Pixels>)> = cx
+        .displays()
+        .into_iter()
+        .map(|display| (display.id(), display.bounds(), display.visible_bounds()))
+        .collect();
+    validate_window_bounds(cfg!(target_os = "windows"), ui, &displays)
+}
+
+fn validate_window_bounds(windows: bool, mut ui: UiState, displays: &[(DisplayId, Bounds<Pixels>, Bounds<Pixels>)]) -> Option<(DisplayId, WindowBounds)> {
+    if ui.width <= 0. || ui.height <= 0. || !ui.x.is_finite() || !ui.y.is_finite() || !ui.width.is_finite() || !ui.height.is_finite() {
         return None;
     }
-    let window_bounds = match ui.mode {
-        MAXIMIZED => WindowBounds::Maximized(bounds),
-        FULLSCREEN => WindowBounds::Fullscreen(bounds),
-        _ => WindowBounds::Windowed(bounds),
+    let to_bounds = |ui: &UiState| Bounds::new(point(px(ui.x as f32), px(ui.y as f32)), size(px(ui.width as f32), px(ui.height as f32)));
+    let wrap = |ui: &UiState| {
+        let bounds = to_bounds(ui);
+        match ui.mode {
+            MAXIMIZED => WindowBounds::Maximized(bounds),
+            FULLSCREEN => WindowBounds::Fullscreen(bounds),
+            _ => WindowBounds::Windowed(bounds),
+        }
     };
-    Some((display.id(), window_bounds))
+    if windows {
+        if let [(id, full_bounds, work_area)] = displays {
+            let area = if f32::from(work_area.size.width) > 0. && f32::from(work_area.size.height) > 0. { *work_area } else { *full_bounds };
+            let (ax, ay, aw, ah) = (
+                f64::from(f32::from(area.origin.x)),
+                f64::from(f32::from(area.origin.y)),
+                f64::from(f32::from(area.size.width)),
+                f64::from(f32::from(area.size.height)),
+            );
+            ui.width = ui.width.min(aw);
+            ui.height = ui.height.min(ah);
+            ui.x = ui.x.max(ax);
+            ui.y = ui.y.max(ay);
+            if aw > 128. && ui.x > ax + aw - 128. {
+                ui.x = ax + aw - ui.width;
+            }
+            if ah > 128. && ui.y > ay + ah - 128. {
+                ui.y = ay + ah - ui.height;
+            }
+            ui.x = ui.x.max(ax);
+            ui.y = ui.y.max(ay);
+            return Some((*id, wrap(&ui)));
+        }
+        let bounds = to_bounds(&ui);
+        let (id, _, _) = ui
+            .display
+            .and_then(|id| displays.iter().find(|(did, display_bounds, _)| u64::from(*did) == id && display_bounds.intersects(&bounds)))
+            .or_else(|| displays.iter().find(|(_, display_bounds, _)| display_bounds.intersects(&bounds)))?;
+        return Some((*id, wrap(&ui)));
+    }
+    let wanted = DisplayId::new(ui.display?);
+    let (_, display_bounds, _) = displays.iter().find(|(id, _, _)| *id == wanted)?;
+    let bounds = to_bounds(&ui);
+    if !Bounds::new(point(px(0.), px(0.)), display_bounds.size).intersects(&bounds) {
+        return None;
+    }
+    Some((wanted, wrap(&ui)))
 }
 
 pub(crate) fn storage_file(user_data: &Path) -> PathBuf {
@@ -424,5 +473,20 @@ mod tests {
         assert_eq!(load(&dir).0, Some(memfs.clone()));
         assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_restores_negative_multimonitor_coords_and_clamps_single_monitor() {
+        let primary = (DisplayId::new(1), Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.))), Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.))));
+        let left = (DisplayId::new(2), Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1080.))), Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1080.))));
+        let left_ui = UiState { mode: NORMAL, display: Some(999), x: -1600., y: 100., width: 1024., height: 768., minimized: false };
+        let (id, restored) = validate_window_bounds(true, left_ui, &[primary, left]).unwrap();
+        assert_eq!((id, restored.get_bounds()), (DisplayId::new(2), Bounds::new(point(px(-1600.), px(100.)), size(px(1024.), px(768.)))));
+
+        // Disconnected left monitor falls back to single-monitor visibility clamping.
+        let (_, clamped) = validate_window_bounds(true, UiState { x: -1600., y: 1200., width: 2400., height: 1200., ..left_ui }, &[primary]).unwrap();
+        assert_eq!(clamped.get_bounds(), Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.))));
+        let (_, right_clamped) = validate_window_bounds(true, UiState { x: 1850., y: 50., width: 800., height: 600., ..left_ui }, &[primary]).unwrap();
+        assert_eq!(right_clamped.get_bounds(), Bounds::new(point(px(1120.), px(50.)), size(px(800.), px(600.))));
     }
 }
