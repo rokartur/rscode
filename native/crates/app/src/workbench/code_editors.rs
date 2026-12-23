@@ -141,11 +141,6 @@ impl Workbench {
             true => !matches!(instance, Instance::Stacked(id) if editors.editor_by_id(*id).is_none()),
             false => editors.group(*owner_group).is_some(),
         });
-        // Notebook cells never reach `drop_code_editor`: the heights of closed ones go here.
-        self.code_editors.heights.borrow_mut().retain(|(owner_group, id), _| match *owner_group == group {
-            true => editors.editor_by_id(*id).is_some(),
-            false => editors.group(*owner_group).is_some(),
-        });
     }
 
     fn active_code_editor_instance(&self) -> Option<(u32, Instance)> {
@@ -257,6 +252,8 @@ impl Workbench {
             self.code_editors.drawn.borrow_mut().insert(id, area);
         }
         self.editor_groups.drawing_inactive = was_inactive;
+        // The body that draws next gives the heights again, so those of closed cells go.
+        self.code_editors.heights.borrow_mut().retain(|&(owner, _), _| owner != group);
     }
 
     /// The body drew: what it did not place is dropped.
