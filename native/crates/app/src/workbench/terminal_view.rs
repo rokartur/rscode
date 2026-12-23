@@ -657,8 +657,9 @@ impl Workbench {
         // the selection so the next Ctrl+C reaches the shell as SIGINT.
         self.commands.register("workbench.action.terminal.copyAndClearSelection", |workbench, _, _, cx| {
             let Some(instance) = workbench.terminal_view.active_instance_mut() else { return Outcome::done() };
-            let Some(text) = instance.selection_text() else { return Outcome::done() };
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if let Some(text) = instance.selection_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             instance.term.clear_selection();
             workbench.sync_terminals_to_host();
             cx.notify();

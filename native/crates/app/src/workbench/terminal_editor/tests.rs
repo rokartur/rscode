@@ -647,6 +647,25 @@ fn a_paste_tells_the_host_the_selection_is_cleared(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// terminal.clipboard.contribution.ts `copyAndClearSelection`: the selection is copied and gone, so the next Ctrl+C
+/// interrupts. A selection of blank cells has no text and is cleared too.
+#[gpui::test]
+fn copy_and_clear_selection_copies_the_text_and_clears(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "copy-and-clear", "");
+    let id = workbench.read_with(cx, |workbench, _| workbench.active_terminal_editor().unwrap());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    for (output, copied) in [("", "before"), ("some output", "some output")] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.terminal_data(id, output.as_bytes(), window, cx);
+            workbench.terminal_view.instance_mut(id).unwrap().select_all();
+            workbench.execute_command("workbench.action.terminal.copyAndClearSelection", Vec::new(), window, cx);
+            assert!(!workbench.terminal_view.instance(id).unwrap().term.has_selection(), "{output:?} is still selected");
+        });
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref().map(str::trim_end), Some(copied));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminal.clipboard.contribution.ts `handleMouseEvent`: `middleClickBehavior: paste` pastes the clipboard through
 /// the paste checks; `default` does not.
 #[gpui::test]
