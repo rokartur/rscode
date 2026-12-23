@@ -556,6 +556,10 @@ fn a_zed_store_installs_the_version_the_allowed_list_names() {
     let offered: Vec<String> = stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().into_iter().map(|version| version.version).collect();
     assert_eq!(offered, ["1.1.0", "1.0.0"], "Install Specific Version offers what the list allows");
     assert!(stores.updates(&[update_query(&installed("zed.toml", Some("zed-local")))]).unwrap().is_empty());
+    // A version listed for one platform does not allow a Zed package, which has none: it is neither offered nor installed.
+    list.set(Some(&json!({ "zed.toml": ["1.1.0@linux-x64"] })));
+    assert!(stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().is_empty());
+    assert!(stores.installable_extension("zed.toml", Some("1.1.0"), false, None).is_err());
     list.set(Some(&json!({ "zed.toml": ["9.9.9"] })));
     let refused = stores.installable_extension("zed.toml", None, false, None).unwrap_err();
     assert!(refused.to_string().starts_with("This extension cannot be installed because the version 1.2.0 of this extension is not in the [allowed list]("), "{refused:#}");

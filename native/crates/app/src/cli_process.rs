@@ -178,7 +178,7 @@ impl Installer<'_> {
             return Ok(());
         }
         // A VSIX the allowed list refuses brings nothing along: asked before its dependencies install.
-        if let Err(reason) = self.user.allowed.is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: Some(new_version), ..Default::default() }) {
+        if let Err(reason) = self.user.allowed.is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: Some(new_version), target_platform: Some(exthost::stores::UNDEFINED), ..Default::default() }) {
             bail!(exthost::stores::vscode::InstallError::NotAllowed(reason));
         }
         let dependencies = string_list(&manifest["extensionDependencies"]);

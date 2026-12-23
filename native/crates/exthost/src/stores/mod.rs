@@ -679,7 +679,7 @@ impl Stores {
             // do not know the list, so theirs are asked about here.
             let versions = match store.kind {
                 StoreKind::VsCode => versions,
-                _ => versions.map(|versions| versions.into_iter().filter(|version| self.allowed.is_allowed(&crate::allowed_extensions::Candidate { id, version: Some(&version.version), pre_release: version.is_pre_release_version, ..Default::default() }).is_ok()).collect()),
+                _ => versions.map(|versions| versions.into_iter().filter(|version| version.target_platforms.iter().any(|platform| self.allowed.is_allowed(&crate::allowed_extensions::Candidate { id, version: Some(&version.version), pre_release: version.is_pre_release_version, target_platform: Some(platform), ..Default::default() }).is_ok())).collect()),
             };
             match versions {
                 Ok(versions) if versions.is_empty() && last.is_err() => {}

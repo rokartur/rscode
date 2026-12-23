@@ -121,7 +121,7 @@ impl Workbench {
                 let Ok(manifest) = exthost::extension_management::vsix_manifest(vsix) else { continue };
                 let id = exthost::extension_management::gallery_extension_id(&manifest);
                 // A VSIX the allowed list refuses fails in its own install job, and brings nothing along.
-                if stores.allowed().is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: manifest["version"].as_str(), ..Default::default() }).is_err() {
+                if stores.allowed().is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: manifest["version"].as_str(), target_platform: Some(exthost::stores::UNDEFINED), ..Default::default() }).is_err() {
                     continue;
                 }
                 let dependencies = crate::cli_process::string_list(&manifest["extensionDependencies"]);

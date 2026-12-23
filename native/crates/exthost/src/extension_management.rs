@@ -159,7 +159,9 @@ impl UserExtensions {
         // flag and platform.
         let asked = match gallery {
             Some(gallery) => self.allowed.gallery(gallery),
-            None => self.allowed.is_allowed(&Candidate { id: &id, version: Some(version), ..Candidate::default() }),
+            // A VSIX is installed without a target platform, so `AllowedExtensions::local` asks about it as
+            // `TargetPlatform.UNDEFINED` from the next scan on: the same question here, so what installs stays enabled.
+            None => self.allowed.is_allowed(&Candidate { id: &id, version: Some(version), target_platform: Some(crate::stores::UNDEFINED), ..Candidate::default() }),
         };
         if let Err(reason) = asked {
             bail!(crate::stores::vscode::InstallError::NotAllowed(reason));

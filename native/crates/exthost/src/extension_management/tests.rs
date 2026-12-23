@@ -69,6 +69,10 @@ fn refuses_a_vsix_the_allowed_list_leaves_out() {
     let version = install("1.1.0").unwrap_err();
     assert!(version.to_string().starts_with("This extension cannot be installed because the version 1.1.0 of this extension is not in the [allowed list]("), "{version}");
     assert_eq!(install("1.0.0").unwrap().id, "Port.Sample");
+    // A VSIX is installed without a target platform: a version listed for one platform would disable it at the next
+    // scan (`AllowedExtensions::local`), so it does not install.
+    fixture.extensions.allowed.set(Some(&json!({ "port.sample": ["1.1.0@linux-x64"] })));
+    assert!(install("1.1.0").unwrap_err().to_string().contains("the version 1.1.0 of this extension is not in the"));
 
     fixture.extensions.allowed.set(Some(&json!({ "port": false, "*": true })));
     let publisher = install("1.1.0").unwrap_err();
