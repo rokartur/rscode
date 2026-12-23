@@ -190,8 +190,8 @@ pub const OPTIONS: &[Opt] = &[
     string("crash-reporter-directory"),
     string("crash-reporter-id"),
     boolean("skip-add-to-recently-opened"),
-    // The port's `--open-url <url>` hands an unbundled build the url (main.rs); upstream's is a boolean.
-    string("open-url"),
+    // The port's `--open-url <url>` (or `--open-url -- <url>` from Windows protocol handlers) hands an unbundled build the url (main.rs); upstream's is a boolean.
+    string("open-url").allow_empty(),
     boolean("file-write"),
     boolean("file-chmod"),
     strings("install-builtin-extension"),
@@ -398,7 +398,8 @@ fn parse_args(args: &[String], options: &[&Opt], reporter: &mut Reporter) -> Par
         Kind::Subcommand(command_options) if option.id == arg.as_str() => Some(command_options),
         _ => None,
     });
-    let first_possible_command = args.iter().find_map(|arg| subcommand(arg).filter(|_| !arg.starts_with('-')).map(|command_options| (arg, command_options)));
+    let before_separator = args.split(|arg| arg == "--").next().unwrap_or(args);
+    let first_possible_command = before_separator.iter().find_map(|arg| subcommand(arg).filter(|_| !arg.starts_with('-')).map(|command_options| (arg, command_options)));
     if let Some((command, command_options)) = first_possible_command {
         let mut merged: Vec<&Opt> = options.iter().copied().filter(|option| option.global).collect();
         for option in command_options {
@@ -429,16 +430,26 @@ fn parse_options(args: &[String], options: &[&Opt], reporter: &mut Reporter) -> 
             minimist.add_alias(option.id, alias);
         }
     }
-    // argv.ts: `--no-KEY` of a declared `no-KEY` boolean is that boolean, not minimist's `KEY=false`.
+    // argv.ts: `--no-KEY` of a declared `no-KEY` boolean is that boolean, not minimist's `KEY=false` (before `--` only).
     let mut extracted_no_booleans = Vec::new();
+    let mut after_separator = false;
     let filtered: Vec<String> = args
         .iter()
-        .filter(|arg| match arg.strip_prefix("--").filter(|key| key.starts_with("no-") && minimist.bools.iter().any(|bool| bool == key)) {
-            Some(key) => {
-                extracted_no_booleans.push(key.to_owned());
-                false
+        .filter(|arg| {
+            if after_separator {
+                return true;
             }
-            None => true,
+            if *arg == "--" {
+                after_separator = true;
+                return true;
+            }
+            match arg.strip_prefix("--").filter(|key| key.starts_with("no-") && minimist.bools.iter().any(|bool| bool == key)) {
+                Some(key) => {
+                    extracted_no_booleans.push(key.to_owned());
+                    false
+                }
+                None => true,
+            }
         })
         .cloned()
         .collect();

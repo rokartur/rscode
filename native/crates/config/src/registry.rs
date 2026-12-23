@@ -164,6 +164,11 @@ impl Registry {
             if let Some(schema) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
                 schema["default"] = json!("on");
             }
+            // terminalConfiguration.ts: `isMacintosh ? 'selectWord' : isWindows ? 'copyPaste' : 'default'`.
+            if let Some(schema) = settings.get_mut("terminal.integrated.rightClickBehavior") {
+                let default = if cfg!(windows) { "copyPaste" } else { "default" };
+                schema["default"] = json!(default);
+            }
         }
         // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
         for (key, default) in [

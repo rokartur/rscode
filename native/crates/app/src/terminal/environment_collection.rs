@@ -115,13 +115,22 @@ impl EnvironmentCollections {
     /// `MergedEnvironmentVariableCollection.applyToProcessEnvironment` for a terminal in the workspace folder
     /// with this index.
     pub fn apply(&self, env: &mut HashMap<String, String>, workspace_folder: Option<u64>) {
+        self.apply_for(env, workspace_folder, cfg!(windows));
+    }
+
+    pub fn apply_for(&self, env: &mut HashMap<String, String>, workspace_folder: Option<u64>, windows: bool) {
         for (variable, mutators) in self.variable_map(workspace_folder) {
             for mutator in mutators {
                 let value = mutator["value"].as_str().unwrap_or_default();
                 let kind = mutator["type"].as_u64();
                 // Default: true
                 if mutator["options"]["applyAtProcessCreation"].as_bool() != Some(false) {
-                    let current = env.get(&variable).cloned().unwrap_or_default();
+                    let target_key = if windows {
+                        env.keys().find(|key| key.eq_ignore_ascii_case(&variable)).cloned().unwrap_or_else(|| variable.clone())
+                    } else {
+                        variable.clone()
+                    };
+                    let current = env.get(&target_key).cloned().unwrap_or_default();
                     let next = match kind {
                         Some(APPEND) => Some(current + value),
                         Some(PREPEND) => Some(format!("{value}{current}")),
@@ -129,7 +138,7 @@ impl EnvironmentCollections {
                         _ => None,
                     };
                     if let Some(next) = next {
-                        env.insert(variable.clone(), next);
+                        env.insert(target_key, next);
                     }
                 }
                 // Default: false
@@ -286,5 +295,15 @@ mod tests {
         assert_eq!(restored.serialized(), json!([["ext", scoped]]));
         collections.set("ext", true, None, &Value::Null);
         assert_eq!(collections.serialized(), json!([["transient", [mutator("B", "b", REPLACE)]]]));
+    }
+
+    #[test]
+    fn windows_mutators_match_existing_variable_case_insensitively() {
+        let mut collections = EnvironmentCollections::default();
+        collections.set("ext", true, Some(&json!([mutator("PATH", r"C:\Tools;", PREPEND)])), &Value::Null);
+        let mut env = HashMap::from([("Path".to_owned(), r"C:\Windows".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env.len(), 1);
+        assert_eq!(env["Path"], r"C:\Tools;C:\Windows");
     }
 }

@@ -204,8 +204,9 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
         return update::install::apply_update(&args[2..]);
     }
-    let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
-    let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
+    let cli_flags = flags_before_separator(&args);
+    let runtime = if cli_flags.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
+    let flag_value = |flag: &str| flag_value_before_separator(&args, flag);
     // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     #[cfg(target_os = "macos")]
@@ -237,12 +238,12 @@ fn main() -> anyhow::Result<()> {
     zed_extensions::set_cache_directory(user_data.join("CachedData/zed-extensions"));
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
-    if args.iter().any(|arg| arg == "--version" || arg == "-v") {
+    if cli_flags.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
     }
     let socket = launch::socket_path(&user_data);
-    if args.iter().any(|arg| arg == "--status" || arg == "-s") {
+    if cli_flags.iter().any(|arg| arg == "--status" || arg == "-s") {
         diagnostics::print_status(&socket);
         return Ok(());
     }
@@ -277,23 +278,27 @@ fn main() -> anyhow::Result<()> {
         }
         Err(error) => anyhow::bail!(error),
     };
-    let positional = &parsed.positional;
+    // An unbundled build gets no `open-url` event: `--open-url <url>` or `--open-url -- <url>` hands the url in.
+    let open_url = open_url_arg(&args);
+    let positional = if open_url.is_some() { &[][..] } else { parsed.positional.as_slice() };
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
-    let mut command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
-    // The first start has no window to remove from: windowsMainService.ts opens the folders instead.
-    command_line.without_window();
-    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
-    let files = command_line.files;
+    let (workspace, files) = if open_url.is_some() {
+        (None, workbench::command_line::FilesToOpen { wait_marker: workbench::command_line::wait_marker_from_args(&parsed), ..Default::default() })
+    } else {
+        let mut command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
+        // The first start has no window to remove from: windowsMainService.ts opens the folders instead.
+        command_line.without_window();
+        let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
+        (workspace, command_line.files)
+    };
     let development = ExtensionDevelopment::from_args(&args)?;
-    // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
-    let open_url = flag_value("--open-url");
-    let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
+    let shell_env_error = apply_shell_env(cli_flags.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
     #[cfg(target_os = "linux")]
     use_shared_memory_webview_frames();
     // main.ts: `--export-default-keybindings [folder]`, a folder relative to the working directory, else `<appRoot>/doc`.
     // keybindingsExport.contribution.ts ignores it on a stable build.
-    let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
+    let export_default_keybindings = (cli_flags.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
         flag_value("--export-default-keybindings").filter(|folder| !folder.starts_with("--")).map_or_else(|| app_root.join("doc"), |folder| working_dir.join(folder))
     });
     perf::mark("code/willLoadExtensions");
@@ -316,7 +321,7 @@ fn main() -> anyhow::Result<()> {
     // app.ts: a start with a forced profile opens only its new empty window.
     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     // Read once: a change of argv.json needs a restart, as upstream.
-    let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
+    let window_args = exthost::proposed_api::merge_argv_json_arguments(&args, &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home)));
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
     #[cfg(target_os = "macos")]
@@ -465,13 +470,14 @@ pub(crate) struct CliProfile {
 impl CliProfile {
     /// `args` with the program first, as `std::env::args`.
     pub fn from_args(args: &[String], launched_from_cli: bool) -> CliProfile {
-        let name = args.iter().position(|arg| arg == "--profile").and_then(|i| args.get(i + 1)).cloned();
+        let flags = flags_before_separator(args);
+        let name = flag_value_before_separator(args, "--profile");
         let parsed = argv::parse_and_validate(args.get(1..).unwrap_or_default()).map(|(parsed, _)| parsed).unwrap_or_default();
         let session_arguments = workbench::unattended_restart::SESSION_ARGUMENTS.iter().any(|id| parsed.flag(id));
         let disable_extensions = parsed.flag("disable-extensions");
         let disabled_extensions = parsed.strings("disable-extension").into_iter().map(str::to_owned).collect();
         let disable_workspace_trust = parsed.flag("disable-workspace-trust");
-        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions, disable_workspace_trust }
+        CliProfile { name, temp: flags.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions, disable_workspace_trust }
     }
 
     pub fn is_forced(&self) -> bool {
@@ -504,7 +510,11 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
 
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
 pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
+    let wait_marker = request.files.wait_marker.clone();
     if let Err(error) = open_window(request, cx) {
+        if let Some(marker) = wait_marker {
+            let _ = std::fs::remove_file(marker);
+        }
         eprintln!("[windows] opening a window: {error:#}");
     }
 }
@@ -598,7 +608,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry, native_title_bar } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
-    let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
+    let flag_value = |flag: &str| flag_value_before_separator(&args, flag);
     let user_extensions_folder = app.user_extensions_folder.clone();
     let (profile, default_profile, profiles_home) = cx.update_global(|service: &mut user_data_profile::UserDataProfilesService, _| {
         let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
@@ -679,12 +689,12 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
     // `noRecentEntry` keep them out.
-    if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
+    if !no_recent_entry && !has_flag_before_separator(&args, "--skip-add-to-recently-opened") {
         add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), files.open.iter().map(|file| file.path.as_path()));
     }
     let workspace_trust = workspace_trust::WorkspaceTrust::new(shared_storage.clone(), workspace_trust::Startup {
         // workspaceTrust.ts isWorkspaceTrustEnabled: only an explicit false turns the setting off.
-        enabled: !(cli_profile.disable_workspace_trust || args.iter().any(|arg| arg == "--disable-workspace-trust")) && setting("security.workspace.trust.enabled") != Some(json!(false)),
+        enabled: workspace_trust_enabled(&cli_profile, &args, setting("security.workspace.trust.enabled")),
         workspace: workspace.as_ref(),
         empty_window_trusted: setting("security.workspace.trust.emptyWindow") == Some(json!(true)),
         workspace_storage: &mut storage.workspace.lock().unwrap(),
@@ -800,7 +810,7 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
 fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui::Context<Workbench>) -> Workbench {
     let PreparedWindow {
         workspace,
-        files,
+        mut files,
         development,
         host_debug,
         open_url,
@@ -922,6 +932,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     if !editors_known {
         workbench.set_restored_editor_type_controls();
     }
+    let url_wait_marker = if open_url.is_some() { files.wait_marker.take() } else { None };
     let restores_parts = files.is_empty();
     workbench.open_command_line_files(files, Some((&resolver_cache, editors_known)), window, cx);
     if restores_parts && workbench.editors.active().is_some() && window.focused(cx).is_none() {
@@ -934,12 +945,12 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         workbench.restore_auxiliary_windows(cx);
     }
     workbench.revive_terminals(window, cx);
-    workbench.run_startup_page(args.iter().any(|arg| arg == "--skip-welcome"), window, cx);
-    workbench.show_release_notes_after_update(args.iter().any(|arg| arg == "--skip-release-notes"), window, cx);
+    workbench.run_startup_page(has_flag_before_separator(&args, "--skip-welcome"), window, cx);
+    workbench.show_release_notes_after_update(has_flag_before_separator(&args, "--skip-release-notes"), window, cx);
     perf::set_startup_editors(workbench.visible_editor_ids());
     perf::mark("code/didRestoreEditors");
     if let Some(url) = &open_url {
-        workbench.open_protocol_url(url, window, cx);
+        workbench.open_protocol_url_with_wait(url, url_wait_marker, window, cx);
     }
     let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
     workbench.host_launch = Some(launch.clone());
@@ -991,6 +1002,105 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
+
+fn flags_before_separator(args: &[String]) -> &[String] {
+    args.split(|arg| arg == "--").next().unwrap_or(args)
+}
+
+fn has_flag_before_separator(args: &[String], flag: &str) -> bool {
+    flags_before_separator(args).iter().any(|arg| arg == flag)
+}
+
+fn workspace_trust_enabled(cli_profile: &CliProfile, args: &[String], setting: Option<serde_json::Value>) -> bool {
+    !(cli_profile.disable_workspace_trust || has_flag_before_separator(args, "--disable-workspace-trust")) && setting != Some(json!(false))
+}
+
+fn flag_value_before_separator(args: &[String], flag: &str) -> Option<String> {
+    let flags = flags_before_separator(args);
+    flags.iter().position(|arg| arg == flag).and_then(|i| flags.get(i + 1)).cloned()
+}
+
+/// Reads the protocol URL from `--open-url <url>`, `--open-url=<url>`, or `--open-url -- <url>` (code.iss).
+/// Never scans flags past `--`, preventing CVE-2018-1000006 flag injection via crafted protocol URLs.
+pub(crate) fn open_url_arg(args: &[String]) -> Option<String> {
+    let (before, after) = match args.iter().position(|arg| arg == "--") {
+        Some(index) => (&args[..index], &args[index + 1..]),
+        None => (args, &[][..]),
+    };
+    if let Some(value) = before.iter().find_map(|arg| arg.strip_prefix("--open-url=")).filter(|value| !value.is_empty()) {
+        return Some(value.to_owned());
+    }
+    let index = before.iter().position(|arg| arg == "--open-url")?;
+    if let Some(value) = before.get(index + 1).filter(|value| !value.is_empty() && !value.starts_with('-')) {
+        return Some(value.clone());
+    }
+    after.first().filter(|value| !value.is_empty()).cloned()
+}
+
+#[test]
+fn open_url_after_double_dash_blocks_flag_injection() {
+    let args: Vec<String> = ["rscode", "--open-url", "--", "rscode://x", "--extensionDevelopmentPath=\\\\host\\share", "--disable-workspace-trust", "--profile", "evil"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(open_url_arg(&args).as_deref(), Some("rscode://x"));
+    assert_eq!(flag_value_before_separator(&args, "--profile"), None);
+    let profile = CliProfile::from_args(&args, false);
+    assert!(!profile.disable_workspace_trust);
+    assert!(profile.name.is_none());
+    assert!(ExtensionDevelopment::from_args(&args).unwrap().is_none());
+    assert!(exthost::proposed_api::enabled_proposed_api(&args).is_none());
+    let untrusted_folder = Workspace::folder(PathBuf::from("/tmp/untrusted"));
+    let mut workspace_storage = storage::Storage::in_memory();
+    let trust = workspace_trust::WorkspaceTrust::new(
+        Arc::new(Mutex::new(storage::Storage::in_memory())),
+        workspace_trust::Startup {
+            enabled: workspace_trust_enabled(&profile, &args, None),
+            workspace: Some(&untrusted_folder),
+            empty_window_trusted: false,
+            workspace_storage: &mut workspace_storage,
+            user_data: Path::new("/tmp/user-data"),
+        },
+    );
+    assert!(trust.enabled, "--disable-workspace-trust after `--` must not disable workspace trust");
+    assert!(!trust.is_trusted());
+    assert!(!has_flag_before_separator(&args, "--disable-workspace-trust"));
+    let disabled_args: Vec<String> = ["rscode", "--disable-workspace-trust", "--open-url", "--", "rscode://x"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let disabled_profile = CliProfile::from_args(&disabled_args, false);
+    let mut disabled_storage = storage::Storage::in_memory();
+    let disabled_trust = workspace_trust::WorkspaceTrust::new(
+        Arc::new(Mutex::new(storage::Storage::in_memory())),
+        workspace_trust::Startup {
+            enabled: workspace_trust_enabled(&disabled_profile, &disabled_args, None),
+            workspace: Some(&untrusted_folder),
+            empty_window_trusted: false,
+            workspace_storage: &mut disabled_storage,
+            user_data: Path::new("/tmp/user-data"),
+        },
+    );
+    assert!(!disabled_trust.enabled, "--disable-workspace-trust before `--` still disables workspace trust");
+    assert!(disabled_trust.is_trusted());
+
+    let direct: Vec<String> = ["rscode", "--open-url", "rscode://file/tmp/a"].into_iter().map(String::from).collect();
+    assert_eq!(open_url_arg(&direct).as_deref(), Some("rscode://file/tmp/a"));
+
+    // Trusted argv.json flags stay before `--` while untrusted flags after `--` remain ignored.
+    let argv_json = ["--enable-proposed-api", "pub.trusted"].map(String::from);
+    let merged = exthost::proposed_api::merge_argv_json_arguments(&args, &argv_json);
+    assert_eq!(exthost::proposed_api::enabled_proposed_api(&merged), Some(vec!["pub.trusted".into()]));
+
+    // `--wait --waitMarkerFilePath` before `--` is preserved alongside `--open-url -- <url>`.
+    let waited: Vec<String> = ["rscode", "--wait", "--waitMarkerFilePath", "/tmp/url.marker", "--open-url", "--", "rscode://file/tmp/a", "--waitMarkerFilePath", "/tmp/evil"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let (parsed, _) = argv::parse_and_validate(&waited[1..]).unwrap();
+    assert_eq!(open_url_arg(&waited).as_deref(), Some("rscode://file/tmp/a"));
+    assert_eq!(workbench::command_line::wait_marker_from_args(&parsed), Some(PathBuf::from("/tmp/url.marker")));
+}
 
 /// A panic in an AppKit or Win32 callback cannot unwind and aborts the app, and the crash report has no message
 /// (rscode#539): the message and its backtrace go to the session's main.log too, as Electron's main process logs there.

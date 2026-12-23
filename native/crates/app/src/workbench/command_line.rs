@@ -117,9 +117,14 @@ impl CommandLine {
                 _ => eprintln!("[windows] Invalid URI input string, scheme missing: {raw}"),
             }
         }
-        command_line.files.wait_marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from);
+        command_line.files.wait_marker = wait_marker_from_args(args);
         command_line
     }
+}
+
+/// Extracts `--waitMarkerFilePath` when `--wait` is present on the command line.
+pub(crate) fn wait_marker_from_args(args: &ParsedArgs) -> Option<PathBuf> {
+    args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from)
 }
 
 /// The user data folder whose backups and workspace storage `sanitize_file_path` moves; main.rs sets it.
@@ -295,6 +300,12 @@ impl Workbench {
         for wait in done {
             let _ = std::fs::remove_file(&wait.marker);
         }
+    }
+
+    /// Completes a single wait marker early when its request did not open anything (e.g. a rejected protocol URL).
+    pub(super) fn complete_wait_marker(&mut self, marker: &Path) {
+        self.wait_markers.retain(|existing| existing != marker);
+        let _ = std::fs::remove_file(marker);
     }
 
     /// windowsMainService.ts `handleWaitMarkerFile`: the window used for `--wait` closed, so every marker it holds is

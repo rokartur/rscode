@@ -237,12 +237,7 @@ impl Workbench {
                 (profile.path, profile.args, profile.env)
             }
         };
-        let cwd = match &config["cwd"] {
-            Value::String(cwd) => Some(PathBuf::from(cwd)),
-            Value::Object(uri) => uri.get("path").and_then(Value::as_str).map(PathBuf::from),
-            _ => None,
-        };
-        let cwd = cwd.unwrap_or_else(|| self.terminal_cwd_without_setting());
+        let cwd = extension_cwd(&config["cwd"], cfg!(windows)).unwrap_or_else(|| self.terminal_cwd_without_setting());
         let env = if config["strictEnv"] == true {
             launch_env.iter().filter_map(|(key, value)| Some((key.clone(), value.clone()?))).collect()
         } else {
@@ -270,7 +265,7 @@ impl Workbench {
     /// `getCwd` with `ignoreConfigurationCwd`: the workspace folder, else the home directory.
     pub(super) fn terminal_cwd_without_setting(&self) -> PathBuf {
         let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
-        root.unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")))
+        root.unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" })))
     }
 
     /// `_deserializeParentTerminal`: `{ parentTerminal }` or `{ splitActiveTerminal: true }` split beside it.
@@ -341,9 +336,9 @@ impl Workbench {
             return;
         }
         let scripts = self.app_root.join(injection::SCRIPTS_DIR);
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = std::env::home_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
-        let user = std::env::var("USER").unwrap_or_default();
+        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
         // terminalProcess.ts: `${tmpdir}/${username}-${applicationName}-zsh`.
         let zdotdir = std::env::temp_dir().join(format!("{user}-rscode-zsh"));
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
@@ -583,4 +578,37 @@ fn shell_integration_timeout(setting: &Value, injection_enabled: bool) -> Durati
         _ => 2000.,
     };
     Duration::from_millis(millis as u64)
+}
+
+/// Resolves `TerminalOptions.cwd` (string path or serialized `UriComponents`) to a filesystem path.
+fn extension_cwd(value: &Value, windows: bool) -> Option<PathBuf> {
+    match value {
+        Value::String(cwd) if !cwd.is_empty() => Some(PathBuf::from(cwd)),
+        Value::Object(uri) => {
+            let path = uri.get("path").and_then(Value::as_str)?;
+            let scheme = uri.get("scheme").and_then(Value::as_str).unwrap_or("file");
+            let authority = uri.get("authority").and_then(Value::as_str).unwrap_or_default();
+            Some(PathBuf::from(config::uri::fs_path_on(scheme, authority, path, windows)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_cwd_converts_file_uris_on_windows_and_unix() {
+        let drive_uri = json!({ "scheme": "file", "authority": "", "path": "/c:/Users/dev/project" });
+        assert_eq!(extension_cwd(&drive_uri, true), Some(PathBuf::from(r"c:\Users\dev\project")));
+        assert_eq!(extension_cwd(&drive_uri, false), Some(PathBuf::from("c:/Users/dev/project")));
+
+        let unix_uri = json!({ "scheme": "file", "authority": "", "path": "/home/dev/project" });
+        assert_eq!(extension_cwd(&unix_uri, false), Some(PathBuf::from("/home/dev/project")));
+
+        let unc_uri = json!({ "scheme": "file", "authority": "fileserver", "path": "/share/repo" });
+        assert_eq!(extension_cwd(&unc_uri, true), Some(PathBuf::from(r"\\fileserver\share\repo")));
+        assert_eq!(extension_cwd(&Value::String(String::new()), true), None);
+    }
 }

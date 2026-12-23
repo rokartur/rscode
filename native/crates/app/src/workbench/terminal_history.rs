@@ -252,7 +252,7 @@ impl Workbench {
                 let Some(handle) = self.quick_inputs.get(quick_input).and_then(|input| input.active_handles().first().copied()) else { return };
                 let pick = &picks[handle as usize];
                 let text = match kind {
-                    RecentKind::Cwd => format!("cd {}", self.terminal_view.instance(instance).map_or(pick.raw_label.clone(), |terminal| terminal.prepare_path_for_shell(&pick.raw_label))),
+                    RecentKind::Cwd => recent_directory_command(self.terminal_view.instance(instance), &pick.raw_label, crate::keybindings::OS),
                     RecentKind::Command => pick.raw_label.clone(),
                 };
                 // Option held: the command is typed, not run, and the terminal takes the focus.
@@ -360,6 +360,10 @@ impl Workbench {
     }
 }
 
+fn recent_directory_command(terminal: Option<&crate::terminal::TerminalInstance>, dir: &str, os: crate::keybindings::Os) -> String {
+    format!("cd {}", terminal.map_or_else(|| dir.to_owned(), |terminal| terminal.prepare_cd_path_for_shell_for(dir, os)))
+}
+
 fn keys(kind: RecentKind) -> (&'static str, &'static str) {
     match kind {
         RecentKind::Command => (history::ENTRIES_KEY_COMMANDS, history::TIMESTAMP_KEY_COMMANDS),
@@ -434,5 +438,27 @@ mod tests {
         assert_eq!(collapse_tilde_path(Some("/Users/a/src"), "/Users/a"), "~/src");
         assert_eq!(collapse_tilde_path(Some("/Users/ab"), "/Users/a"), "/Users/ab");
         assert_eq!(collapse_tilde_path(None, "/Users/a"), "");
+    }
+
+    #[test]
+    fn recent_directory_escapes_windows_shell_metacharacters() {
+        use crate::keybindings::Os;
+        use crate::terminal::{ShellLaunchConfig, TerminalInstance};
+        use ghostty_vt::Config;
+
+        let launch = ShellLaunchConfig {
+            executable: PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            extension_pty: true,
+            cwd: std::env::temp_dir(),
+            ..Default::default()
+        };
+        let (mut ps, _) = TerminalInstance::new(1, launch.clone(), 20, 3, Config::default());
+        ps.shell_type = Some("pwsh");
+        assert_eq!(recent_directory_command(Some(&ps), r"C:\repo\x;Get-Location", Os::Windows), r"cd 'C:\repo\x;Get-Location'");
+
+        let cmd_launch = ShellLaunchConfig { executable: PathBuf::from(r"C:\Windows\System32\cmd.exe"), ..launch };
+        let (mut cmd, _) = TerminalInstance::new(2, cmd_launch, 20, 3, Config::default());
+        cmd.shell_type = Some("cmd");
+        assert_eq!(recent_directory_command(Some(&cmd), r"C:\repo\x;Get-Location", Os::Windows), r#"cd "C:\repo\x;Get-Location""#);
     }
 }

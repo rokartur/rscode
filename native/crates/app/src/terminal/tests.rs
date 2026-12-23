@@ -564,8 +564,8 @@ fn paths_are_quoted_for_the_shell_that_reads_them() {
 fn a_power_shell_terminal_runs_a_path_with_its_call_operator() {
     let launch = ShellLaunchConfig { executable: "/usr/local/bin/pwsh".into(), cwd: std::env::temp_dir(), extension_pty: true, ..Default::default() };
     let (instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
-    assert_eq!(instance.prepare_path_for_shell("/a/b c.ps1"), "& '/a/b c.ps1'");
-    assert_eq!(instance.prepare_path_for_shell("/a/b\u{7}.ps1"), "'/a/b.ps1'");
+    assert_eq!(instance.prepare_path_for_shell_for("/a/b c.ps1", crate::keybindings::Os::Macintosh), "& '/a/b c.ps1'");
+    assert_eq!(instance.prepare_path_for_shell_for("/a/b\u{7}.ps1", crate::keybindings::Os::Macintosh), "'/a/b.ps1'");
 }
 
 /// terminalClipboard.ts `shouldPasteTerminalText`.

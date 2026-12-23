@@ -1,9 +1,15 @@
+#[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::{STOPPED, output, wait};
+#[cfg(unix)]
+use super::output;
+use super::{STOPPED, wait};
 
 #[cfg(unix)]
 #[test]

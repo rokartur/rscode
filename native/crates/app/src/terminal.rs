@@ -331,21 +331,46 @@ impl TerminalInstance {
         self.spawn(self.term.columns() as u16, self.term.screen_lines() as u16, true)
     }
 
-    /// terminalEnvironment.ts `preparePathForShell` off Windows: the path as this terminal's shell reads it back.
+    /// terminalEnvironment.ts `preparePathForShell`: the path as this terminal's shell reads it back.
     pub fn prepare_path_for_shell(&self, path: &str) -> String {
+        self.prepare_path_for_shell_for(path, crate::keybindings::OS)
+    }
+
+    fn is_power_shell(&self, os: crate::keybindings::Os) -> bool {
+        let executable = self.launch.executable.to_string_lossy();
+        let file_name = match os {
+            crate::keybindings::Os::Windows => executable.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default(),
+            _ => executable.trim_end_matches('/').rsplit('/').next().unwrap_or_default(),
+        }
+        .to_ascii_lowercase();
+        let basename = file_name.strip_suffix(".exe").unwrap_or(&file_name);
+        let title = self.title().to_ascii_lowercase();
+        ["pwsh", "powershell"].iter().any(|name| basename == *name || title == *name)
+    }
+
+    /// Quotes `path` as an argument to `cd` in this terminal (without PowerShell's call operator `& `).
+    pub(crate) fn prepare_cd_path_for_shell_for(&self, path: &str, os: crate::keybindings::Os) -> String {
+        let prepared = self.prepare_path_for_shell_for(path, os);
+        if self.is_power_shell(os) {
+            prepared.strip_prefix("& ").unwrap_or(&prepared).to_owned()
+        } else {
+            prepared
+        }
+    }
+
+    pub(crate) fn prepare_path_for_shell_for(&self, path: &str, os: crate::keybindings::Os) -> String {
         let path: String = path.chars().filter(|char| !matches!(*char as u32, 0x00..=0x1F | 0x7F..=0x9F)).collect();
-        let executable = &self.launch.executable;
-        if executable.as_os_str().is_empty() {
+        if self.launch.executable.as_os_str().is_empty() {
             return path;
         }
-        let basename = executable.file_name().map(|name| name.to_string_lossy().trim_end_matches(".exe").to_owned()).unwrap_or_default();
-        let title = self.title();
-        let is_power_shell = ["pwsh", "powershell"].iter().any(|name| basename == *name || title == *name);
-        if is_power_shell && (path.contains(' ') || path.contains('\'')) {
-            return format!("& '{}'", path.replace('\'', "''"));
+        if self.is_power_shell(os) && needs_powershell_quoting(&path) {
+            return format!("& '{}'", escape_powershell_single_quoted(&path));
         }
-        if is_power_shell && path.contains(['(', ')']) {
-            return format!("& '{path}'");
+        if os == crate::keybindings::Os::Windows {
+            if matches!(self.shell_type, Some("bash" | "gitbash" | "sh" | "zsh")) {
+                return escape_non_windows_path(&path.replace('\\', "/"), self.shell_type);
+            }
+            return escape_windows_cmd_path(&path);
         }
         escape_non_windows_path(&path, self.shell_type)
     }
@@ -865,6 +890,42 @@ pub fn task_initial_text(cwd: &std::path::Path, message: Option<&str>, command_l
     text
 }
 
+/// PowerShell metacharacters that require literal single-quoting even when the path contains no spaces.
+fn needs_powershell_quoting(path: &str) -> bool {
+    path.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}'
+                    | '"' | '\u{201c}' | '\u{201d}' | '\u{201e}'
+                    | '(' | ')' | '{' | '}' | ';' | '&' | '|' | '$' | '`' | ',' | '<' | '>' | '#' | '@' | '^' | '%' | '!' | '~'
+            )
+    })
+}
+
+/// Doubles ASCII and Unicode single-quote delimiters that PowerShell recognizes inside `'...'`.
+fn escape_powershell_single_quoted(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len());
+    for c in path.chars() {
+        escaped.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            escaped.push(c);
+        }
+    }
+    escaped
+}
+
+/// Quotes Windows cmd.exe metacharacters even without spaces, stripping `"` which cannot appear in Windows paths and
+/// would break out of cmd.exe double quotes.
+fn escape_windows_cmd_path(path: &str) -> String {
+    let sanitized: String = path.chars().filter(|&c| c != '"').collect();
+    let needs_quoting = sanitized.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(c, '&' | '|' | '<' | '>' | '(' | ')' | '^' | ';' | ',' | '=' | '%' | '!' | '$' | '`' | '{' | '}')
+    });
+    if needs_quoting { format!("\"{sanitized}\"") } else { sanitized }
+}
+
 /// terminalProcess.ts `posixShellTypeMap` and `generalShellTypeMap` (AI agent CLIs left out) over the process name.
 /// platform terminalEnvironment.ts `escapeNonWindowsPath`: the characters a shell would expand are dropped, then the
 /// path is quoted the way the shell type closes and reopens its quotes.
@@ -893,10 +954,12 @@ fn process_name(process: &str) -> &str {
 }
 
 pub fn shell_type(process: &str) -> Option<&'static str> {
-    // `_updateTitle` drops a leading `-` of a login shell and the path.
-    let name = process.trim_start_matches('-').rsplit('/').next().unwrap_or_default();
+    // `_updateTitle` drops a leading `-` of a login shell, the path (`/` or `\`) and `.exe` on Windows.
+    let base = process.trim_start_matches('-').rsplit(['/', '\\']).next().unwrap_or_default();
+    let lower = base.to_ascii_lowercase();
+    let name = lower.strip_suffix(".exe").unwrap_or(&lower);
     let types = [
-        ("bash", "bash"), ("csh", "csh"), ("fish", "fish"), ("ksh", "ksh"), ("sh", "sh"), ("zsh", "zsh"), ("pwsh", "pwsh"), ("powershell", "pwsh"),
+        ("bash", "bash"), ("csh", "csh"), ("fish", "fish"), ("ksh", "ksh"), ("sh", "sh"), ("zsh", "zsh"), ("pwsh", "pwsh"), ("powershell", "pwsh"), ("cmd", "cmd"),
         ("python", "python"), ("julia", "julia"), ("nu", "nu"), ("node", "node"), ("xonsh", "xonsh"),
     ];
     types.iter().find(|(process, _)| *process == name).map(|(_, kind)| *kind)
@@ -1024,8 +1087,12 @@ fn paste_data(text: &str, bracketed: bool) -> String {
 }
 
 /// terminalEnvironment.ts `createTerminalEnvironment` for a local terminal: the window's environment, the
-/// `terminal.integrated.env.osx` and profile overrides (a null value unsets), then `addTerminalEnvironmentKeys`.
+/// `terminal.integrated.env.*` and profile overrides (a null value unsets), then `addTerminalEnvironmentKeys`.
 pub fn create_environment(base: impl Iterator<Item = (String, String)>, overrides: &[HashMap<String, Option<String>>], version: &str, locale: &str, detect_locale: &str) -> HashMap<String, String> {
+    create_environment_for(base, overrides, version, locale, detect_locale, cfg!(windows))
+}
+
+pub(crate) fn create_environment_for(base: impl Iterator<Item = (String, String)>, overrides: &[HashMap<String, Option<String>>], version: &str, locale: &str, detect_locale: &str, windows: bool) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = base.collect();
     for (from, to) in [("VSCODE_NODE_OPTIONS", "NODE_OPTIONS"), ("VSCODE_NODE_REPL_EXTERNAL_MODULE", "NODE_REPL_EXTERNAL_MODULE")] {
         if let Some(value) = env.remove(from) {
@@ -1036,8 +1103,21 @@ pub fn create_environment(base: impl Iterator<Item = (String, String)>, override
     for layer in overrides {
         for (key, value) in layer {
             match value {
-                Some(value) => env.insert(key.clone(), value.clone()),
-                None => env.remove(key),
+                Some(value) => {
+                    let target = if windows {
+                        env.keys().find(|existing| existing.eq_ignore_ascii_case(key)).cloned().unwrap_or_else(|| key.clone())
+                    } else {
+                        key.clone()
+                    };
+                    env.insert(target, value.clone());
+                }
+                None => {
+                    if windows {
+                        env.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+                    } else {
+                        env.remove(key);
+                    }
+                }
             };
         }
     }
@@ -1090,3 +1170,70 @@ fn lang_variable(locale: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+    use crate::keybindings::Os;
+
+    #[test]
+    fn shell_type_handles_windows_paths_exe_and_cmd() {
+        assert_eq!(shell_type(r"C:\Windows\System32\cmd.exe"), Some("cmd"));
+        assert_eq!(shell_type(r"C:\Windows\System32\CMD.EXE"), Some("cmd"));
+        assert_eq!(shell_type(r"C:\Program Files\PowerShell\7\pwsh.exe"), Some("pwsh"));
+        assert_eq!(shell_type(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"), Some("pwsh"));
+        assert_eq!(shell_type(r"C:\Program Files\Git\bin\bash.exe"), Some("bash"));
+        assert_eq!(shell_type("-zsh"), Some("zsh"));
+    }
+
+    #[test]
+    fn prepare_path_for_shell_handles_windows_shells() {
+        let mut launch = ShellLaunchConfig { executable: PathBuf::from(r"C:\Windows\System32\cmd.exe"), extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let (mut cmd, _) = TerminalInstance::new(1, launch.clone(), 20, 3, Config::default());
+        cmd.shell_type = Some("cmd");
+        assert_eq!(cmd.prepare_path_for_shell_for(r"c:\foo\bar", Os::Windows), r"c:\foo\bar");
+        assert_eq!(cmd.prepare_path_for_shell_for(r"c:\foo\bar'baz", Os::Windows), r"c:\foo\bar'baz");
+        assert_eq!(cmd.prepare_path_for_shell_for(r"c:\foo\bar$(echo evil)baz", Os::Windows), r#""c:\foo\bar$(echo evil)baz""#);
+        assert_eq!(cmd.prepare_path_for_shell_for(r"C:\repo\x;Get-Location", Os::Windows), r#""C:\repo\x;Get-Location""#);
+        assert_eq!(cmd.prepare_path_for_shell_for(r#"C:\repo\x"&whoami"#, Os::Windows), r#""C:\repo\x&whoami""#);
+
+        launch.executable = PathBuf::from(r"C:\Program Files\PowerShell\7\PWSH.EXE");
+        let (mut pwsh, _) = TerminalInstance::new(2, launch.clone(), 20, 3, Config::default());
+        pwsh.shell_type = Some("pwsh");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"c:\foo\bar", Os::Windows), r"c:\foo\bar");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"c:\foo\bar'baz", Os::Windows), r"& 'c:\foo\bar''baz'");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"c:\foo\bar$(echo evil)baz", Os::Windows), r"& 'c:\foo\bar$(echo evil)baz'");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"C:\repo\x;Get-Location", Os::Windows), r"& 'C:\repo\x;Get-Location'");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"C:\repo\x&whoami", Os::Windows), r"& 'C:\repo\x&whoami'");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"C:\repo\x|whoami", Os::Windows), r"& 'C:\repo\x|whoami'");
+        assert_eq!(pwsh.prepare_path_for_shell_for(r"C:\repo\x$env:PATH", Os::Windows), r"& 'C:\repo\x$env:PATH'");
+        assert_eq!(pwsh.prepare_path_for_shell_for("C:\\repo\\x`whoami", Os::Windows), "& 'C:\\repo\\x`whoami'");
+        assert_eq!(pwsh.prepare_path_for_shell_for("C:\\repo\\x\u{201c}abc\u{201d}.ps1", Os::Windows), "& 'C:\\repo\\x\u{201c}abc\u{201d}.ps1'");
+        assert_eq!(pwsh.prepare_path_for_shell_for("C:\\repo\\x\u{201e}abc.ps1", Os::Windows), "& 'C:\\repo\\x\u{201e}abc.ps1'");
+        assert_eq!(pwsh.prepare_cd_path_for_shell_for(r"C:\repo\x;Get-Location", Os::Windows), r"'C:\repo\x;Get-Location'");
+
+        launch.executable = PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let (mut win_ps, _) = TerminalInstance::new(3, launch.clone(), 20, 3, Config::default());
+        win_ps.shell_type = Some("pwsh");
+        assert_eq!(win_ps.prepare_path_for_shell_for(r"c:\foo\bar'baz", Os::Windows), r"& 'c:\foo\bar''baz'");
+        assert_eq!(win_ps.prepare_path_for_shell_for(r"C:\repo\x;Get-Location", Os::Windows), r"& 'C:\repo\x;Get-Location'");
+
+        launch.executable = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+        let (mut git_bash, _) = TerminalInstance::new(4, launch, 20, 3, Config::default());
+        git_bash.shell_type = Some("gitbash");
+        assert_eq!(git_bash.prepare_path_for_shell_for(r"c:\foo\bar", Os::Windows), "'c:/foo/bar'");
+        assert_eq!(git_bash.prepare_path_for_shell_for(r"c:\foo\bar'baz", Os::Windows), r"'c:/foo/bar'\''baz'");
+        assert_eq!(git_bash.prepare_path_for_shell_for(r"c:\foo\bar$(echo evil)baz", Os::Windows), "'c:/foo/bar(echo evil)baz'");
+        assert_eq!(git_bash.prepare_path_for_shell_for(r"C:\repo\x;Get-Location", Os::Windows), "'C:/repo/xGet-Location'");
+    }
+
+    #[test]
+    fn create_environment_overrides_windows_keys_case_insensitively() {
+        let base = [("Path".to_owned(), r"C:\Windows".to_owned()), ("Keep".to_owned(), "1".to_owned())];
+        let overrides = [HashMap::from([("PATH".to_owned(), Some(r"C:\Tools".to_owned())), ("keep".to_owned(), None)])];
+        let env = create_environment_for(base.into_iter(), &overrides, "1.151.0", "en", "auto", true);
+        assert_eq!(env.get("Path").map(String::as_str), Some(r"C:\Tools"));
+        assert!(!env.contains_key("PATH"));
+        assert!(!env.contains_key("Keep"));
+    }
+}

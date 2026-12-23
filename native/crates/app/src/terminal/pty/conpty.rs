@@ -165,7 +165,7 @@ fn process_name(file: &str) -> String {
 }
 
 fn size(cols: u16, rows: u16) -> COORD {
-    COORD { X: cols as i16, Y: rows as i16 }
+    COORD { X: cols.clamp(1, i16::MAX as u16) as i16, Y: rows.clamp(1, i16::MAX as u16) as i16 }
 }
 
 /// A read end and a write end, neither inherited.
@@ -186,15 +186,34 @@ fn check_hresult(result: i32) -> io::Result<()> {
     }
 }
 
-/// conpty.cc `PtyConnect`: CreateProcessW with the console in the startup attributes, the environment as a sorted
-/// UTF-16 block (libuv's `make_program_env`).
-fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>) -> io::Result<(OwnedHandle, u32)> {
-    let mut command_line = wide(OsStr::new(&args_to_command_line(&executable.to_string_lossy(), args)));
-    let cwd = wide(cwd.as_os_str());
-    let mut variables: Vec<_> = env.iter().collect();
-    variables.sort_by_key(|(name, _)| name.to_uppercase());
+/// Simple 1:1 uppercase UTF-16 key for Windows environment variable comparison and sorting:
+/// keeps multi-character uppercase expansions (such as U+00DF -> "SS") unexpanded so names of
+/// different UTF-16 lengths remain distinct, matching Windows per-code-unit case folding.
+fn env_sort_key(name: &str) -> Vec<u16> {
+    let mut key = Vec::with_capacity(name.len());
+    let mut utf16 = [0u16; 2];
+    for ch in name.chars() {
+        let mut upper = ch.to_uppercase();
+        let mapped = match (upper.next(), upper.next()) {
+            (Some(single), None) if single.len_utf16() == ch.len_utf16() => single,
+            _ => ch,
+        };
+        key.extend_from_slice(mapped.encode_utf16(&mut utf16));
+    }
+    key
+}
+
+fn build_environment_block(env: &HashMap<String, String>) -> Vec<u16> {
+    // Deduplicate Windows environment keys case-insensitively (e.g. `PATH` vs `Path`) and sort by simple
+    // uppercase UTF-16 code units as CreateProcessW requires.
+    let mut variables: Vec<(Vec<u16>, &str, &str)> = env
+        .iter()
+        .map(|(name, value)| (env_sort_key(name), name.as_str(), value.as_str()))
+        .collect();
+    variables.sort_by(|(a_upper, a_name, _), (b_upper, b_name, _)| a_upper.cmp(b_upper).then_with(|| a_name.cmp(b_name)));
+    variables.dedup_by(|a, b| a.0 == b.0);
     let mut block: Vec<u16> = Vec::new();
-    for (name, value) in variables {
+    for (_, name, value) in variables {
         block.extend(OsStr::new(&format!("{name}={value}")).encode_wide());
         block.push(0);
     }
@@ -203,11 +222,22 @@ fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path,
         block.push(0);
     }
     block.push(0);
+    block
+}
+
+/// conpty.cc `PtyConnect`: CreateProcessW with the console in the startup attributes, the environment as a sorted
+/// UTF-16 block (libuv's `make_program_env`).
+fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>) -> io::Result<(OwnedHandle, u32)> {
+    let mut command_line = wide(OsStr::new(&args_to_command_line(&executable.to_string_lossy(), args)));
+    let cwd = wide(cwd.as_os_str());
+    let block = build_environment_block(env);
 
     let mut list_size = 0;
     // SAFETY: the size query with a null list, as documented.
     unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut list_size) };
-    let mut list = vec![0u8; list_size];
+    // `usize` words satisfy the pointer alignment required by LPPROC_THREAD_ATTRIBUTE_LIST.
+    let mut list = vec![0usize; list_size.div_ceil(size_of::<usize>())];
+    let mut list_bytes = list.len() * size_of::<usize>();
     // SAFETY: STARTUPINFOEXW is integers and pointers, valid when zeroed.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
@@ -218,8 +248,8 @@ fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path,
     startup.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
     startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
     startup.lpAttributeList = list.as_mut_ptr().cast();
-    // SAFETY: `list` has the size the query gave and outlives the attribute list, deleted below.
-    if unsafe { InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &mut list_size) } == 0 {
+    // SAFETY: `list` is pointer-aligned, holds at least `list_size` bytes and outlives the attribute list deleted below.
+    if unsafe { InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &mut list_bytes) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the attribute value is the HPCON itself, as conpty.cc passes it.
@@ -259,4 +289,32 @@ fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path,
 
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_clamps_zero_and_oversized_dimensions() {
+        assert_eq!((size(0, 0).X, size(0, 0).Y), (1, 1));
+        assert_eq!((size(80, 24).X, size(80, 24).Y), (80, 24));
+        assert_eq!((size(u16::MAX, u16::MAX).X, size(u16::MAX, u16::MAX).Y), (i16::MAX, i16::MAX));
+    }
+
+    #[test]
+    fn environment_block_deduplicates_case_insensitively_and_sorts_utf16() {
+        let env = HashMap::from([
+            ("Path".to_owned(), r"C:\Windows".to_owned()),
+            ("PATH".to_owned(), r"C:\Tools".to_owned()),
+            ("alpha".to_owned(), "1".to_owned()),
+            ("RSCODE_REVIEW_Straße".to_owned(), "sharp".to_owned()),
+            ("RSCODE_REVIEW_STRASSE".to_owned(), "double".to_owned()),
+        ]);
+        assert_eq!(
+            build_environment_block(&env),
+            "alpha=1\0PATH=C:\\Tools\0RSCODE_REVIEW_STRASSE=double\0RSCODE_REVIEW_Straße=sharp\0\0".encode_utf16().collect::<Vec<_>>()
+        );
+        assert_eq!(build_environment_block(&HashMap::new()), [0, 0]);
+    }
 }

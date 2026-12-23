@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::opener::UriOpener;
-use super::workspace_actions::Openable;
+use super::workspace_actions::{OpenWindowOutcome, Openable};
 use crate::commands::Outcome;
 use crate::dialog;
 use crate::quick_input::path_label;
@@ -58,13 +58,37 @@ impl Workbench {
     }
 
     /// `ElectronURLListener`: a url the system hands the app, or `--open-url`.
+    #[cfg(test)]
     pub fn open_protocol_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(uri) = Uri::parse(url) else { return };
+        self.open_protocol_url_with_wait(url, None, window, cx);
+    }
+
+    /// Routes a protocol URL and keeps `wait_marker` attached to this window while it is open, completing the
+    /// marker immediately if URL parsing or handling is rejected.
+    pub(crate) fn open_protocol_url_with_wait(&mut self, url: &str, wait_marker: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(uri) = Uri::parse(url) else {
+            if let Some(marker) = wait_marker {
+                let _ = std::fs::remove_file(marker);
+            }
+            return;
+        };
         if uri.scheme != URL_PROTOCOL {
+            if let Some(marker) = wait_marker {
+                let _ = std::fs::remove_file(marker);
+            }
             return;
         }
+        if let Some(marker) = &wait_marker {
+            self.wait_markers.push(marker.clone());
+        }
         cx.spawn_in(window, async move |workbench, cx| {
-            handle_url(&workbench, uri, false, cx).await;
+            let outcome = handle_url_outcome(&workbench, uri, false, cx).await;
+            if outcome != UrlOutcome::Accepted
+                && let Some(marker) = wait_marker
+                && workbench.update(cx, |workbench, _| workbench.complete_wait_marker(&marker)).is_err()
+            {
+                let _ = std::fs::remove_file(&marker);
+            }
         }).detach();
     }
 }
@@ -102,19 +126,48 @@ pub(crate) fn open_system_urls(urls: Vec<String>, cx: &mut gpui::App) {
 /// electron-main app.ts `open-url`: the last active window handles a url the system hands the running app; with no
 /// window, a new one opens with it.
 pub(crate) fn open_system_url(url: String, cx: &mut gpui::App) {
+    open_system_url_with_wait(url, None, cx);
+}
+
+pub(crate) fn open_system_url_with_wait(url: String, wait_marker: Option<PathBuf>, cx: &mut gpui::App) {
     // The stack is ordered front to back but can be empty (no window ordered in yet): any window then.
     let last_active = cx.window_stack().unwrap_or_default().into_iter().chain(cx.windows()).find_map(|window| window.downcast::<Workbench>());
     match last_active {
-        Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
-            window.activate_window();
-            workbench.open_protocol_url(&url, window, cx);
-        })),
-        None => crate::open_window_or_log(crate::WindowRequest { open_url: Some(url), ..crate::WindowRequest::default() }, cx),
+        Some(handle) => {
+            let updated = handle.update(cx, |workbench, window, cx| {
+                window.activate_window();
+                workbench.open_protocol_url_with_wait(&url, wait_marker.clone(), window, cx);
+            });
+            if updated.is_err()
+                && let Some(marker) = wait_marker
+            {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+        None => crate::open_window_or_log(
+            crate::WindowRequest {
+                open_url: Some(url),
+                files: super::command_line::FilesToOpen { wait_marker, ..Default::default() },
+                ..crate::WindowRequest::default()
+            },
+            cx,
+        ),
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UrlOutcome {
+    Accepted,
+    Rejected,
+    Unhandled,
 }
 
 /// urlService.ts `open`: answers whether a handler took the url.
 pub(super) async fn handle_url(workbench: &WeakEntity<Workbench>, uri: Uri, trusted: bool, cx: &mut AsyncWindowContext) -> bool {
+    !matches!(handle_url_outcome(workbench, uri, trusted, cx).await, UrlOutcome::Unhandled)
+}
+
+async fn handle_url_outcome(workbench: &WeakEntity<Workbench>, uri: Uri, trusted: bool, cx: &mut AsyncWindowContext) -> UrlOutcome {
     let mut uri = uri;
     // Support 'workspace' URLs (https://github.com/microsoft/vscode/issues/124263)
     if uri.path == "workspace" {
@@ -124,7 +177,7 @@ pub(super) async fn handle_url(workbench: &WeakEntity<Workbench>, uri: Uri, trus
             uri.path = path;
             uri.query.clear();
         }) else {
-            return false;
+            return UrlOutcome::Unhandled;
         };
         uri = file_url;
     }
@@ -138,7 +191,7 @@ pub(super) async fn handle_url(workbench: &WeakEntity<Workbench>, uri: Uri, trus
 }
 
 /// `getWindowOpenableFromProtocolUrl` and `shouldBlockOpenable` for a `file` url, opened in `gotoLineMode`.
-async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_window: bool, cx: &mut AsyncWindowContext) -> bool {
+async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_window: bool, cx: &mut AsyncWindowContext) -> UrlOutcome {
     let (path, line) = parse_line_and_column(raw_path);
     // `URI.file(uri.fsPath)`: `/C:/a` is `c:\a` on Windows.
     let path = PathBuf::from(Uri::file(&path).fs_path());
@@ -153,9 +206,9 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
         let no = crate::nls::localize_key(Some("vs/code/electron-main/app#cancel"), "&&No");
         let checkbox = crate::nls::localize_key(Some("vs/code/electron-main/app#doNotAskAgainLocal"), "Allow opening local paths without asking");
         let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &[&yes, &no], Some(&checkbox), cx)) else {
-            return true;
+            return UrlOutcome::Rejected;
         };
-        let Ok((0, checked)) = answer.await else { return true };
+        let Ok((0, checked)) = answer.await else { return UrlOutcome::Rejected };
         if checked {
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false));
@@ -163,11 +216,20 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
             });
         }
     }
-    let _ = workbench.update_in(cx, |workbench, window, cx| {
-        let at = line.map(|(line, column)| (line as u32, column as u32));
-        workbench.open_window(vec![openable], at, new_window, window, cx);
-    });
-    true
+    let outcome = workbench
+        .update_in(cx, |workbench, window, cx| {
+            let at = line.map(|(line, column)| (line as u32, column as u32));
+            workbench.open_window_outcome(vec![openable], at, new_window, window, cx)
+        })
+        .unwrap_or(OpenWindowOutcome::Rejected);
+    match outcome {
+        OpenWindowOutcome::Opened => UrlOutcome::Accepted,
+        OpenWindowOutcome::Rejected => UrlOutcome::Rejected,
+        OpenWindowOutcome::Pending(pending) => match pending.await {
+            Ok(true) => UrlOutcome::Accepted,
+            _ => UrlOutcome::Rejected,
+        },
+    }
 }
 
 fn file_open_message(workspace: bool, label: &str) -> String {
@@ -200,9 +262,9 @@ pub(super) fn parse_line_and_column(raw_path: &str) -> (String, Option<(f64, f64
 }
 
 /// `ExtensionUrlHandler.handleURL` followed by the extension's own handler.
-async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trusted: bool, cx: &mut AsyncWindowContext) -> bool {
+async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trusted: bool, cx: &mut AsyncWindowContext) -> UrlOutcome {
     if !is_extension_id(&uri.authority) {
-        return false;
+        return UrlOutcome::Unhandled;
     }
     let extension = uri.authority.to_lowercase();
     let Ok((handler, display_name, confirmed)) = workbench.update(cx, |workbench, _| {
@@ -212,13 +274,13 @@ async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trust
         let display_name = handler.map(|handler| handler.display_name.clone()).or(installed_name);
         (handler.map(|handler| handler.handle), display_name, workbench.did_user_trust_extension(&extension))
     }) else {
-        return false;
+        return UrlOutcome::Unhandled;
     };
     let Some(display_name) = display_name else {
         if install(workbench, &uri, cx).await {
-            Box::pin(handle_extension_url(workbench, uri, true, cx)).await;
+            return Box::pin(handle_extension_url(workbench, uri, true, cx)).await;
         }
-        return true;
+        return UrlOutcome::Rejected;
     };
     if !trusted && !confirmed {
         let text = uri.to_string(false);
@@ -229,9 +291,9 @@ async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trust
         };
         let message = crate::nls::localize_args("vs/workbench/services/extensions/browser/extensionUrlHandler#confirmUrl", "Allow '{0}' extension to open this URI?", &[&display_name]);
         let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&label), &[&localize_key(Some("vs/workbench/services/extensions/browser/extensionUrlHandler#open"), "&&Open"), &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&localize_key(Some("vs/workbench/services/extensions/browser/extensionUrlHandler#rememberConfirmUrl"), "Do not ask me again for this extension")), cx)) else {
-            return true;
+            return UrlOutcome::Rejected;
         };
-        let Ok((0, checked)) = answer.await else { return true };
+        let Ok((0, checked)) = answer.await else { return UrlOutcome::Rejected };
         if checked {
             let _ = workbench.update(cx, |workbench, _| workbench.confirm_extension(&extension));
         }
@@ -244,7 +306,7 @@ async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trust
             drop(workbench.host.call("ExtHostExtensionService", "$activateByEvent", vec![json!(format!("onUri:{extension}")), json!(1)]));
         }
     });
-    true
+    UrlOutcome::Accepted
 }
 
 /// `handleUnhandledURL` up to the install: true once the extension runs, so the URI is handled again as trusted.
@@ -485,5 +547,116 @@ mod tests {
         assert!(!is_extension_id("file"));
         assert!(!is_extension_id("a.b.c"));
         assert!(!is_extension_id("-a.b"));
+    }
+
+    #[gpui::test]
+    fn open_url_preserves_wait_marker_and_completes_it_when_rejected(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-open-url-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update(cx, |workbench, _| {
+            workbench.update_setting("window.dialogStyle", json!("custom"));
+            workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false));
+        });
+
+        // Accepted forwarded `--wait --open-url`: keeps the marker attached to the window handling the URL.
+        let accepted_marker = dir.join("accepted.marker");
+        std::fs::write(&accepted_marker, "").unwrap();
+        let url = format!("{URL_PROTOCOL}://file{}", url_path(&file));
+        let args = ["rscode", "--wait", "--waitMarkerFilePath", &accepted_marker.to_string_lossy(), "--open-url", "--", &url]
+            .map(String::from)
+            .to_vec();
+        cx.cx.update(|cx| super::super::host::start_open_window(args, dir.clone(), false, true, cx));
+        cx.run_until_parked();
+        assert!(accepted_marker.exists(), "accepted URL keeps its wait marker alive while the window is open");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.wait_markers.clone()), [accepted_marker.clone()]);
+
+        // Rejected scheme completes and removes the marker immediately.
+        let bad_scheme_marker = dir.join("bad-scheme.marker");
+        std::fs::write(&bad_scheme_marker, "").unwrap();
+        let args = ["rscode", "--wait", "--waitMarkerFilePath", &bad_scheme_marker.to_string_lossy(), "--open-url", "--", "https://example.com/file"]
+            .map(String::from)
+            .to_vec();
+        cx.cx.update(|cx| super::super::host::start_open_window(args, dir.clone(), false, true, cx));
+        cx.run_until_parked();
+        assert!(!bad_scheme_marker.exists(), "rejected scheme deletes the wait marker immediately");
+
+        // User declining the local file protocol prompt completes and removes the marker.
+        workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(true)));
+        let declined_marker = dir.join("declined.marker");
+        std::fs::write(&declined_marker, "").unwrap();
+        let args = ["rscode", "--wait", "--waitMarkerFilePath", &declined_marker.to_string_lossy(), "--open-url", "--", &url]
+            .map(String::from)
+            .to_vec();
+        cx.cx.update(|cx| super::super::host::start_open_window(args, dir.clone(), false, true, cx));
+        cx.run_until_parked();
+        assert!(declined_marker.exists(), "marker stays while the confirmation dialog is open");
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+        cx.run_until_parked();
+        assert!(!declined_marker.exists(), "declined URL deletes the wait marker");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.wait_markers.clone()), [accepted_marker.clone()]);
+
+        // Closing the window deletes the remaining accepted marker.
+        workbench.update(cx, |workbench, _| workbench.delete_wait_markers());
+        assert!(!accepted_marker.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn open_url_keeps_wait_marker_until_unc_prompt_is_decided(cx: &mut gpui::TestAppContext) {
+        struct UncGuard;
+        impl Drop for UncGuard {
+            fn drop(&mut self) {
+                files::unc::restrict_unc_access_on_this_thread(None);
+            }
+        }
+
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-open-url-unc-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update(cx, |workbench, _| {
+            workbench.update_setting("window.dialogStyle", json!("custom"));
+            workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false));
+        });
+
+        let _unc = UncGuard;
+        files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+        let unc_marker = dir.join("unc.marker");
+        std::fs::write(&unc_marker, "").unwrap();
+        let unc_url = format!("{URL_PROTOCOL}://file//disallowed.invalid/share/notes.txt");
+        let args = ["rscode", "--wait", "--waitMarkerFilePath", &unc_marker.to_string_lossy(), "--open-url", "--", &unc_url]
+            .map(String::from)
+            .to_vec();
+        cx.cx.update(|cx| super::super::host::start_open_window(args, dir.clone(), false, true, cx));
+        cx.run_until_parked();
+
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "UNC host confirmation dialog is open");
+        assert!(unc_marker.exists(), "wait marker stays alive while UNC confirmation prompt is open");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.wait_markers.clone()), [unc_marker.clone()]);
+
+        // Learn More re-shows the UNC prompt and must keep the wait marker alive.
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "Learn More keeps the UNC dialog open");
+        assert!(unc_marker.exists(), "wait marker stays alive after Learn More");
+
+        // Cancel rejects the UNC request and removes the wait marker.
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()));
+        assert!(!unc_marker.exists(), "cancelling the UNC prompt deletes the wait marker");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.wait_markers.is_empty()));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

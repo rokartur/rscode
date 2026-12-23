@@ -1,7 +1,8 @@
 //! decorationsService.ts with mainThreadDecorations.ts: the file decorations extensions provide (git's status
 //! letters and colors), fetched per resource on demand, cached, merged across providers and bubbled to folders.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound;
 
 use serde_json::Value;
 
@@ -47,15 +48,24 @@ pub const EXPLORER_PROVIDER: u64 = u64::MAX - 1;
 pub struct Decorations {
     /// Provider handles, the newest first (`_provider.unshift`).
     providers: Vec<u64>,
-    /// By resource path (case-insensitive, as the TernarySearchTree's `ignorePathCasingKeyFn`), then provider.
-    cache: HashMap<String, HashMap<u64, Entry>>,
+    /// By normalized resource path (case-insensitive, `/` separators, as TernarySearchTree's `ignorePathCasingKeyFn`),
+    /// stored ordered so folder bubbling scans only descendants in `O(log N + descendants)`.
+    cache: BTreeMap<String, HashMap<u64, Entry>>,
     /// Resources a label asked for that are not requested yet, per provider.
     wanted: HashSet<(u64, String)>,
     next_id: u64,
 }
 
 fn key(path: &str) -> String {
-    path.to_lowercase()
+    key_with(path, cfg!(windows))
+}
+
+fn key_with(path: &str, windows: bool) -> String {
+    if windows {
+        path.replace('\\', "/").to_lowercase()
+    } else {
+        path.to_lowercase()
+    }
 }
 
 impl Decorations {
@@ -115,12 +125,12 @@ impl Decorations {
         }
         let mut bubbled = false;
         if include_children {
-            let separators = ['/', std::path::MAIN_SEPARATOR];
             let folder = key(path);
-            let folder = folder.trim_end_matches(separators);
-            for (child, entries) in &self.cache {
-                if !child.strip_prefix(folder).is_some_and(|rest| rest.starts_with(separators)) {
-                    continue;
+            let folder = folder.trim_end_matches('/');
+            let prefix = format!("{folder}/");
+            for (child, entries) in self.cache.range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded)) {
+                if !child.starts_with(&prefix) {
+                    break;
                 }
                 for (handle, entry) in entries {
                     if let Some(Some(child_data)) = entry.as_ref().map(Option::as_ref).filter(|data| data.is_some_and(|data| data.bubble)) {
@@ -239,5 +249,16 @@ mod tests {
         assert_eq!(decorations.take_requests().len(), 1);
         decorations.unregister(2);
         assert_eq!(decorations.decoration("/w/a.ts", false), None, "provider 1 is pending again");
+    }
+
+    #[test]
+    fn folder_bubbling_scans_only_descendants_and_windows_keys_normalize_separators() {
+        let mut decorations = Decorations::default();
+        decorations.register(1);
+        decorations.set(1, "/w/src2/b.ts", Some(DecorationData { weight: 10, bubble: true, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None }));
+        assert_eq!(decorations.decoration("/w/src", true), None, "sibling prefix src2 must not bubble into src");
+        decorations.set(1, "/w/src/a.ts", Some(DecorationData { weight: 10, bubble: true, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None }));
+        assert!(decorations.decoration("/w/src", true).unwrap().bubbled);
+        assert_eq!(key_with(r"C:\Repo\Src\A.ts", true), "c:/repo/src/a.ts");
     }
 }
