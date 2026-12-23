@@ -630,10 +630,17 @@ impl Stores {
                     Ok(()) => return Ok(extension),
                     Err(reason) => {
                         // A gallery picks a version the list allows (`Gallery::is_valid_version`). A Zed or a static
-                        // store answers its newest one: when the list names other versions, it is asked for those.
-                        if version.is_none() && matches!(reason, crate::allowed_extensions::NotAllowed::Version(_)) {
-                            let listed = self.allowed.listed_versions(id);
-                            let found = listed.iter().filter_map(|listed| client.installable(id, Some(listed), pre_release).ok()).find(|extension| self.allowed.gallery(extension).is_ok());
+                        // store answers its newest one: it is asked for a release when the list refuses its
+                        // pre-release, and for the versions the list names when it names others. A store answers an
+                        // exact version of either kind, so the kind that was asked for is checked here.
+                        if version.is_none() {
+                            use crate::allowed_extensions::NotAllowed;
+                            let fits = |extension: &GalleryExtension| (pre_release || !extension.is_pre_release_version) && self.allowed.gallery(extension).is_ok();
+                            let found = match &reason {
+                                NotAllowed::PreRelease | NotAllowed::PublisherPreRelease(_) if pre_release => client.installable(id, None, false).ok().filter(|extension| fits(extension)),
+                                NotAllowed::Version(_) => self.allowed.listed_versions(id).iter().filter_map(|listed| client.installable(id, Some(listed), pre_release).ok()).find(|extension| fits(extension)),
+                                _ => None,
+                            };
                             if let Some(extension) = found {
                                 return Ok(extension);
                             }
@@ -655,7 +662,7 @@ impl Stores {
         }
         let store = self.stores_for(id, store)?[0];
         let found = self.client(store).dependencies(id, dependencies, pack, installed, pre_release)?;
-        // A dependency or pack member the allowed list refuses fails the install before anything downloads.
+        // A dependency or pack member the allowed list refuses fails the lookup, before any of them downloads.
         match found.iter().find_map(|extension| self.allowed.gallery(extension).err()) {
             Some(reason) => Err(vscode::InstallError::NotAllowed(reason).into()),
             None => Ok(found),
@@ -668,6 +675,12 @@ impl Stores {
         let mut last: anyhow::Result<Vec<GalleryVersion>> = Ok(Vec::new());
         for store in self.stores_for(id, store)? {
             let versions = self.client(store).versions(id, uuid, include_pre_release);
+            // A gallery leaves out the versions the allowed list refuses (`Gallery::get_versions`); the other stores
+            // do not know the list, so theirs are asked about here.
+            let versions = match store.kind {
+                StoreKind::VsCode => versions,
+                _ => versions.map(|versions| versions.into_iter().filter(|version| self.allowed.is_allowed(&crate::allowed_extensions::Candidate { id, version: Some(&version.version), pre_release: version.is_pre_release_version, ..Default::default() }).is_ok()).collect()),
+            };
             match versions {
                 Ok(versions) if versions.is_empty() && last.is_err() => {}
                 Ok(versions) if !versions.is_empty() => return Ok(versions),

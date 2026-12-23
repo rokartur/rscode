@@ -212,7 +212,7 @@ pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExt
 /// `isPublisherTrusted`, "Check if the extension is allowed by publisher or extension id": with a list in
 /// `extensions.allowed`, an extension it allows needs no trust dialog. Only for a product store: the list names ids and
 /// publishers, and a store the user added is not believed about either (`GalleryExtension::publisher_trust_key`).
-fn trusted_by_list(allowed: &exthost::allowed_extensions::AllowedExtensions, extension: &GalleryExtension) -> bool {
+pub(super) fn trusted_by_list(allowed: &exthost::allowed_extensions::AllowedExtensions, extension: &GalleryExtension) -> bool {
     extension.publisher_authority.is_none() && allowed.restricts() && allowed.gallery(extension).is_ok()
 }
 

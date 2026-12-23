@@ -26,7 +26,8 @@ impl Fixture {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         let (parsed, _) = crate::argv::parse_and_validate(&args).unwrap();
         let mut out = Vec::new();
-        super::run(&parsed, &self.root, &self.root, system, &mut out)?;
+        // Without the machine's policies: a managed `AllowedExtensions` would decide these tests.
+        super::run_with_policies(&parsed, &self.root, &self.root, system, &mut out, |_| Default::default())?;
         Ok(String::from_utf8(out).unwrap())
     }
 }
@@ -135,6 +136,7 @@ fn the_command_line_reads_the_allowed_list_of_the_policy_then_the_settings() {
     let no_policy = config::model::ConfigurationModel::default();
     assert_eq!(super::allowed_extensions(&settings, &no_policy), Some(serde_json::json!({ "mine": true })));
     assert_eq!(super::allowed_extensions(&serde_json::json!({}), &no_policy), None);
+    assert_eq!(super::allowed_extensions(&serde_json::json!({ "extensions": { "allowed": { "nested": true } } }), &no_policy), Some(serde_json::json!({ "nested": true })));
     let mut policy = config::model::ConfigurationModel::default();
     policy.set_value("extensions.allowed", serde_json::json!({ "company": true }));
     assert_eq!(super::allowed_extensions(&settings, &policy), Some(serde_json::json!({ "company": true })));

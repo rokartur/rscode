@@ -120,6 +120,10 @@ impl Workbench {
                 // A VSIX without a readable manifest fails in its own install job, with its error.
                 let Ok(manifest) = exthost::extension_management::vsix_manifest(vsix) else { continue };
                 let id = exthost::extension_management::gallery_extension_id(&manifest);
+                // A VSIX the allowed list refuses fails in its own install job, and brings nothing along.
+                if stores.allowed().is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: manifest["version"].as_str(), ..Default::default() }).is_err() {
+                    continue;
+                }
                 let dependencies = crate::cli_process::string_list(&manifest["extensionDependencies"]);
                 let pack = crate::cli_process::string_list(&manifest["extensionPack"]);
                 let others = match stores.dependencies_and_packs(None, &id, &dependencies, &pack, &installed, false) {
@@ -319,8 +323,13 @@ impl Workbench {
                             return Outcome::Ready(Err(serialized_error(error)));
                         }
                     }
-                    // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher.
-                    workbench.trust_publishers(&[publisher]);
+                    // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher, unless
+                    // `isPublisherTrusted` already holds, which an extension the allowed list names makes true: the
+                    // list is no consent that outlives it.
+                    let by_list = jobs.last().is_some_and(|job| matches!(job, Job::InstallGallery(_, extension) if super::trusted_publishers::trusted_by_list(&workbench.extensions_viewlet.allowed, extension)));
+                    if !by_list {
+                        workbench.trust_publishers(&[publisher]);
+                    }
                     workbench.run_extension_jobs(jobs, None, cx, |error| error)
                 }),
                 Err(error) => workbench.update(cx, |workbench, cx| {

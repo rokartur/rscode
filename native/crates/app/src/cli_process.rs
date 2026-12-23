@@ -23,6 +23,11 @@ pub fn handles(args: &ParsedArgs) -> bool {
 
 /// `system` is what `getInstalled` adds to the user extensions: the built-ins.
 pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[ScannedExtension], out: &mut dyn Write) -> anyhow::Result<()> {
+    run_with_policies(args, user_data, working_dir, system, out, |registry| crate::policy::read_native_policies(registry, crate::policy::BUNDLE_IDENTIFIER))
+}
+
+/// `run` with the machine's policies read by `policies`, which a test replaces with its own.
+fn run_with_policies(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[ScannedExtension], out: &mut dyn Write, policies: impl FnOnce(&config::registry::Registry) -> config::policy::PolicyValues) -> anyhow::Result<()> {
     let extensions_folder = args.non_empty_string("extensions-dir").map_or_else(|| crate::portable::extensions_folder(user_data), PathBuf::from);
     let profiles = UserDataProfilesService::load(user_data, &extensions_folder).profiles;
     let profile = match args.string("profile") {
@@ -40,7 +45,7 @@ pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[Sc
     // cliProcessMain.ts reads the default profile's settings whatever `--profile` is.
     let default_settings = default_profile_settings(&profiles.default_profile().settings_resource);
     let registry = config::registry::Registry::core();
-    let policy = config::policy::policy_model(&registry, &crate::policy::read_native_policies(&registry, crate::policy::BUNDLE_IDENTIFIER));
+    let policy = config::policy::policy_model(&registry, &policies(&registry));
     // `extensions.allowed` bounds what the command line installs and updates, as it does in a window.
     user.allowed.set(allowed_extensions(&default_settings, &policy).as_ref());
     let installer = Installer {
@@ -80,9 +85,12 @@ fn verify_signature(settings: &serde_json::Value) -> bool {
 }
 
 /// `extensions.allowed` as cliProcessMain.ts reads it: the `AllowedExtensions` policy when there is one, else the
-/// default profile's setting. Without either every extension is allowed, the setting's default.
+/// default profile's setting. Without either every extension is allowed, the setting's default. The setting is read
+/// under its key or as the tree `{ "extensions": { "allowed": .. } }`, which configurationModels.ts `toValuesTree`
+/// reads as the same setting.
 fn allowed_extensions(settings: &serde_json::Value, policy: &config::model::ConfigurationModel) -> Option<serde_json::Value> {
-    policy.get_value(Some(exthost::allowed_extensions::SETTING)).or_else(|| settings.get(exthost::allowed_extensions::SETTING).cloned())
+    let key = exthost::allowed_extensions::SETTING;
+    policy.get_value(Some(key)).or_else(|| settings.get(key).or_else(|| key.split('.').try_fold(settings, |value, part| value.get(part))).cloned())
 }
 
 /// The stores of the default profile's settings, the setting's default and the policies, as cliProcessMain.ts reads
@@ -168,6 +176,10 @@ impl Installer<'_> {
         {
             writeln!(out, "A newer version of extension '{}' v{} is already installed. Use '--force' option to downgrade to older version.", existing.id.to_lowercase(), version(existing))?;
             return Ok(());
+        }
+        // A VSIX the allowed list refuses brings nothing along: asked before its dependencies install.
+        if let Err(reason) = self.user.allowed.is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: Some(new_version), ..Default::default() }) {
+            bail!(exthost::stores::vscode::InstallError::NotAllowed(reason));
         }
         let dependencies = string_list(&manifest["extensionDependencies"]);
         let pack = string_list(&manifest["extensionPack"]);

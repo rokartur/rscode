@@ -553,6 +553,8 @@ fn a_zed_store_installs_the_version_the_allowed_list_names() {
     let stores = Stores::new(vec![zed_store(&url)], VERSION).with_allowed(list.clone());
     assert_eq!(stores.installable_extension("zed.toml", None, false, None).unwrap().version, "1.1.0");
     assert!(stores.installable_extension("zed.toml", Some("1.2.0"), false, None).is_err());
+    let offered: Vec<String> = stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().into_iter().map(|version| version.version).collect();
+    assert_eq!(offered, ["1.1.0", "1.0.0"], "Install Specific Version offers what the list allows");
     assert!(stores.updates(&[update_query(&installed("zed.toml", Some("zed-local")))]).unwrap().is_empty());
     list.set(Some(&json!({ "zed.toml": ["9.9.9"] })));
     let refused = stores.installable_extension("zed.toml", None, false, None).unwrap_err();
