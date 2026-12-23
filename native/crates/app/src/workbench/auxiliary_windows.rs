@@ -55,6 +55,8 @@ struct AuxiliaryWindowState {
     /// The new window's empty group took the focus in Chromium, which scrolled the split view over the overflowing
     /// watermark wrapper (editorgroupview.css) 16px: the group draws 16px up until it is clicked or gets an editor.
     focus_scrolled: bool,
+    /// The window's zoom level (window_zoom.rs).
+    zoom_level: f64,
 }
 
 /// What the title bar of an editor window shows of the window's state.
@@ -71,6 +73,22 @@ impl AuxiliaryWindows {
 
     pub(super) fn active(&self) -> Option<u32> {
         self.active
+    }
+
+    /// Every open window of the workbench, its own first.
+    pub(super) fn handles(&self) -> Vec<AnyWindowHandle> {
+        self.main_window.into_iter().chain(self.windows.iter().filter_map(|window| window.handle.map(AnyWindowHandle::from))).collect()
+    }
+
+    pub(super) fn zoom_level(&self, part: u32) -> Option<f64> {
+        self.windows.iter().find(|window| window.part == part).map(|window| window.zoom_level)
+    }
+
+    /// The level of the window of `part`, of every editor window without one.
+    pub(super) fn set_zoom_level(&mut self, part: Option<u32>, level: f64) {
+        for window in self.windows.iter_mut().filter(|window| part.is_none_or(|part| window.part == part)) {
+            window.zoom_level = level;
+        }
     }
 
     fn part_of_window(&self, handle: AnyWindowHandle) -> Option<u32> {
@@ -290,7 +308,9 @@ impl Workbench {
         let group = self.editors.add_group(false);
         let layout = PartLayout::auxiliary(group, f32::from(bounds.size.width), f32::from(bounds.size.height));
         self.editor_groups.parked.push((part, layout));
-        self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false });
+        // auxiliaryWindowService.ts `createContainer`: a new window takes the active window's zoom level.
+        let zoom_level = self.part_zoom_level(self.auxiliary_windows.active);
+        self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false, zoom_level });
         self.auxiliary_windows.active = Some(part);
         self.open_auxiliary_window(part, bounds, cx);
         group
@@ -307,6 +327,9 @@ impl Workbench {
             // window.ts `WindowMinimumSize`.
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), window_decorations, ..Default::default() };
             let opened = cx.open_window_sync(options, |window, cx| {
+                if let Some(level) = workbench.upgrade().and_then(|workbench| workbench.read(cx).auxiliary_windows.zoom_level(part)) {
+                    super::window_zoom::apply_zoom(level, window);
+                }
                 let closing = workbench.clone();
                 window.on_window_should_close(cx, move |_, cx| {
                     let _ = closing.update(cx, |workbench, cx| {
@@ -547,7 +570,7 @@ impl Workbench {
             .text_size(px(12.))
             // statusbarpart.css: the focused part's 1px `statusBar.focusBorder` outline, as in the main window.
             .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
-                let radius = px(if super::is_tahoe_or_newer() { 16. } else { 10. });
+                let radius = px(super::window_corner_radius(window));
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
             .child(self.status_bar_side(self.editor_status_items(foreground, window, cx)).h(px(22.)))
@@ -579,13 +602,16 @@ impl Workbench {
         }
         let parts: Vec<(u32, Bounds<Pixels>)> = self.auxiliary_windows.windows.iter().map(|window| (window.part, window.bounds.get())).collect();
         let mut auxiliary = Vec::new();
+        // Match `set_main_zoom_level`: persist only an explicit per-window override, never a shared or reset default.
+        let per_window_default = self.zoom_per_window().then(|| self.configured_zoom_level());
         for (part, bounds) in &parts {
             let state = self.in_part(*part, |workbench| workbench.part_state(*part));
             let value = |pixels: Pixels| f32::from(pixels).round() as i64;
+            let zoom_level = per_window_default.and_then(|default| self.auxiliary_windows.zoom_level(*part).filter(|level| *level != default));
             auxiliary.push(json!({
                 "state": state,
                 "bounds": { "x": value(bounds.origin.x), "y": value(bounds.origin.y), "width": value(bounds.size.width), "height": value(bounds.size.height) },
-                "zoomLevel": 0,
+                "zoomLevel": zoom_level,
                 "compact": self.is_compact_part(*part),
             }));
         }
@@ -614,7 +640,19 @@ impl Workbench {
             let part = self.auxiliary_windows.last_part;
             let group = self.editors.add_group(false);
             self.editor_groups.parked.push((part, PartLayout::auxiliary(group, f32::from(bounds.size.width), f32::from(bounds.size.height))));
-            self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false });
+            // Before window zoom every editor window was stored with the integer 0; a level of its own is a float (or nonzero).
+            // A stored `null`/absent default marker follows the configured setting rather than the main window's override;
+            // when `window.zoomPerWindow` is off, restored editor windows always follow the configured setting.
+            let zoom_level = if self.zoom_per_window() {
+                match stored.get("zoomLevel") {
+                    Some(Value::Number(number)) if !number.is_f64() && number.as_i64() == Some(0) => self.current_zoom_level(),
+                    Some(Value::Number(number)) => number.as_f64().map_or_else(|| self.configured_zoom_level(), crate::windows_state::clamp_zoom_level),
+                    _ => self.configured_zoom_level(),
+                }
+            } else {
+                self.configured_zoom_level()
+            };
+            self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false, zoom_level });
             self.activate_group(group);
             self.restore_part_state(part, &stored["state"]);
             self.set_compact(part, stored["compact"] == true);
@@ -682,7 +720,7 @@ impl Workbench {
                             forward(handle, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: event.modifiers, click_count: 1 }), cx);
                         }
                         None => {
-                            let screen = window.bounds().origin + event.position;
+                            let screen = window.bounds().origin + event.position * window.zoom_factor();
                             if let Ok(Some(dragged)) = dragged {
                                 cx.stop_propagation();
                                 let _ = released.update(cx, |workbench, cx| workbench.drop_tab_outside_windows(&dragged, screen, event.modifiers, window, cx));
@@ -709,7 +747,7 @@ impl Workbench {
             return;
         }
         self.editors.activate(dragged.index);
-        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset));
+        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset * window.zoom_factor()));
         self.transfer_to_new_window(Transfer::MoveEditor, bounds, cx);
     }
 }
@@ -724,12 +762,13 @@ fn outside(window: &Window, position: Point<Pixels>) -> bool {
 
 /// The app's frontmost other window under `position` of `window`, with the position in it.
 fn window_under(window: &Window, position: Point<Pixels>, cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)> {
-    let screen = window.bounds().origin + position;
+    // The dragged window's pixels become display pixels, then the target window's own pixels.
+    let screen = window.bounds().origin + position * window.zoom_factor();
     let own = window.window_handle();
     let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
     stack.into_iter().filter(|handle| *handle != own).find_map(|handle| {
-        let bounds = handle.update(cx, |_, window, _| window.bounds()).ok()?;
-        bounds.contains(&screen).then(|| (handle, screen - bounds.origin))
+        let (bounds, zoom) = handle.update(cx, |_, window, _| (window.bounds(), window.zoom_factor())).ok()?;
+        bounds.contains(&screen).then(|| (handle, (screen - bounds.origin) * (1.0 / zoom)))
     })
 }
 

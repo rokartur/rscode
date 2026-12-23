@@ -402,7 +402,7 @@ impl Settings {
             if parsed.is_some_and(|workspace| workspace.get("settings").is_none()) {
                 let options = formatting_options(&content, &self.configuration, &path);
                 let edits = set_property(&content, &[Segment::Key("settings".into())], Some(&Value::Object(Map::new())), &options);
-                if let Err(error) = write_file(&path, &crate::json_edit::apply_edits(&content, &edits)) {
+                if let Err(error) = self.write_settings_file(&path, &crate::json_edit::apply_edits(&content, &edits)) {
                     return Some(Err(format!("Unable to create '{}' ({error}).", path.display())));
                 }
             }
@@ -721,9 +721,10 @@ impl Settings {
         Ok(())
     }
 
-    /// A profile's settings and tasks files are written atomically (`updateAtomicReadWritesResources`), the rest in place.
+    /// A profile's settings and tasks files and a workspace descriptor are written atomically
+    /// (`updateAtomicReadWritesResources`), the rest in place.
     fn write_settings_file(&self, path: &Path, content: &str) -> std::io::Result<()> {
-        let atomic = path.starts_with(&self.user_home) && path.file_name().is_some_and(|name| name == "settings.json" || name == "tasks.json");
+        let atomic = (path.starts_with(&self.user_home) && path.file_name().is_some_and(|name| name == "settings.json" || name == "tasks.json")) || self.is_workspace_file(Some(path));
         match atomic {
             true => write_user_data_file(path, content.as_bytes()),
             false => write_file(path, content),
@@ -846,6 +847,7 @@ fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
 /// fileUserDataProvider.ts `enforceAtomicWriteFile` (`.vsctmp`) through diskFileSystemProvider.ts `doWriteFileAtomic`:
 /// a temporary file renamed over the target; a symbolic link is written in place (`canWriteFileAtomic`).
 pub fn write_user_data_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -853,10 +855,12 @@ pub fn write_user_data_file(path: &Path, content: &[u8]) -> std::io::Result<()> 
         return std::fs::write(path, content);
     }
     let temporary = PathBuf::from(format!("{}.vsctmp", path.display()));
-    std::fs::write(&temporary, content)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
+    let written = std::fs::File::create(&temporary).and_then(|mut file| file.write_all(content).and_then(|()| file.sync_all()));
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, path)) {
         let _ = std::fs::remove_file(&temporary);
-    })
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// `getFormattingOptions(model)`: the indentation of the file's text model (language `jsonc`) and its line
@@ -1006,6 +1010,33 @@ mod tests {
         fixture.write("configurationEditing.service.testSettingTwo", Some(json!("value")), Target::UserLocal).unwrap();
         assert!(std::fs::symlink_metadata(fixture.user("settings.json")).unwrap().file_type().is_symlink());
         assert_eq!(parsed(&target)["configurationEditing.service.testSettingTwo"], json!("value"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn workspace_descriptor_is_written_atomically() {
+        use std::os::unix::fs::MetadataExt;
+        let mut fixture = Fixture::with_workspace("atomic-workspace", |root| {
+            let file = root.join("test.code-workspace");
+            write_file(&file, r#"{ "folders": [{ "path": "folder" }], "settings": { "configurationEditing.service.windowSetting": "old" } }"#);
+            Some(Workspace::from_file(file))
+        });
+        let file = fixture.root.join("test.code-workspace");
+        let temp = PathBuf::from(format!("{}.vsctmp", file.display()));
+        let before = std::fs::metadata(&file).unwrap().ino();
+        fixture.settings.update_value_derived("configurationEditing.service.windowSetting", Some(&json!("new"))).unwrap();
+        assert_ne!(std::fs::metadata(&file).unwrap().ino(), before, "renamed over");
+        assert!(!temp.exists());
+        let saved = parsed(&file);
+        assert_eq!(saved["folders"], json!([{ "path": "folder" }]));
+        assert_eq!(saved["settings"]["configurationEditing.service.windowSetting"], json!("new"));
+
+        let target = fixture.root.join("linked.code-workspace");
+        std::fs::rename(&file, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        fixture.settings.update_value_derived("configurationEditing.service.windowSetting", Some(&json!("linked"))).unwrap();
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert_eq!(parsed(&target)["settings"]["configurationEditing.service.windowSetting"], json!("linked"));
     }
 
     #[test]

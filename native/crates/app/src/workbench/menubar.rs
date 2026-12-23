@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::{Workbench, output_view};
 use super::auxiliary_windows::{AuxiliaryWindow, window_workbench};
+use super::window_zoom::{counter_zoomed, title_bar_counter_zoom};
 use crate::keybindings::Chord;
 use super::workspace_actions::recent_openable;
 use crate::menus::{MenuAction, MenuId, menu_actions, mnemonic_menu_label};
@@ -39,7 +40,7 @@ const MENU_TITLE_FONT_SIZE: f32 = 13.;
 const MENU_TITLE_PADDING: f32 = 8.;
 
 fn menu_title_width(label: &str, window: &Window) -> Pixels {
-    px(super::panel::text_width(label, MENU_TITLE_FONT_SIZE, window).ceil() + 2. * MENU_TITLE_PADDING)
+    px((super::panel::text_width(label, MENU_TITLE_FONT_SIZE, window).ceil() + 2. * MENU_TITLE_PADDING) * title_bar_counter_zoom(window))
 }
 
 actions!(menubar, [Hide, HideOthers, ShowAll]);
@@ -257,6 +258,7 @@ impl Workbench {
     }
 
     pub(super) fn title_bar_left_min_width(&self, window: &Window) -> Pixels {
+        let px = counter_zoomed(window);
         let icon = if crate::full_screen::is_full_screen(window) { px(0.) } else { px(APP_ICON_WIDTH) };
         let menu = match menubar_visibility(&self.setting("window.menuBarVisibility")) {
             "hidden" => px(0.),
@@ -271,6 +273,7 @@ impl Workbench {
     /// product icon at 16px (titlebarpart.css `.window-appicon`, none in full screen), then the main window's menu bar.
     /// The icon drags the window, or with `window.doubleClickIconToClose` closes it on a double click instead.
     pub(super) fn title_bar_left(&self, auxiliary: bool, foreground: Rgba, context: Option<&crate::contextkey::KeyContext>, width: Option<Pixels>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let px = counter_zoomed(window);
         let close_on_double_click = self.setting("window.doubleClickIconToClose") == true;
         let icon = div()
             .id("window-appicon")
@@ -308,12 +311,14 @@ impl Workbench {
         }
         let foreground = self.color("menu.foreground");
         let menubar = self.custom_menubar(foreground, None, None, window, cx)?;
-        Some(div().debug_selector(|| "native-menubar".into()).w_full().h(px(NATIVE_MENU_BAR_HEIGHT)).flex_none().bg(self.color("menu.background")).child(menubar.h_full()))
+        Some(div().debug_selector(|| "native-menubar".into()).w_full().h(px(NATIVE_MENU_BAR_HEIGHT * title_bar_counter_zoom(window))).flex_none().bg(self.color("menu.background")).child(menubar.h_full()))
     }
 
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
     /// a title per top-level menu, or one `menu` button under `compact`.
     pub(super) fn custom_menubar(&self, foreground: Rgba, context: Option<&crate::contextkey::KeyContext>, width: Option<Pixels>, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let px = counter_zoomed(window);
+        let icon_size = 16. * title_bar_counter_zoom(window);
         let setting = self.setting("window.menuBarVisibility");
         let visibility = menubar_visibility(&setting);
         // menubar.ts `HIDDEN`: `toggle` shows the bar only while Alt has focused it or a menu is open.
@@ -351,7 +356,7 @@ impl Workbench {
                 .w(px(APP_ICON_WIDTH))
                 .justify_center()
                 .hover(|menu| menu.bg(selection))
-                .child(self.icon("menu", 16., 16., foreground));
+                .child(self.icon("menu", icon_size, icon_size, foreground));
             return Some(menubar.child(menu));
         }
         let focused_bar = self.menubar_focus.state == MenubarState::Focused;
@@ -412,7 +417,7 @@ impl Workbench {
             let highlighted = self.menubar_focus.highlighted(index);
             let label = if overflow {
                 let icon_color = if highlighted { selection_foreground.unwrap_or(foreground) } else { foreground };
-                self.icon("menubar-more", 16., 16., icon_color).into_any_element()
+                self.icon("menubar-more", icon_size, icon_size, icon_color).into_any_element()
             } else if self.menubar_focus.show_mnemonics {
                 underlined_mnemonic(&title).into_any_element()
             } else {
@@ -462,6 +467,8 @@ impl Workbench {
     /// from their hit test areas; a frameless Linux window from their clicks (electron-browser titlebarPart.ts
     /// `minimizeWindow`, `maximizeWindow` or `unmaximizeWindow`, `closeWindow`, which asks the lifecycle first).
     pub(super) fn window_controls(&self, foreground: Rgba, background: Option<Rgba>, window: &Window, cx: &mut Context<Self>) -> Div {
+        // titlebarpart.css: the controls keep their size at every zoom, `calc(138px / var(--zoom-factor, 1))`.
+        let unzoomed = 1. / window.zoom_factor();
         let linux = cfg!(target_os = "linux");
         // titlebarpart.css `.window-icon:hover`: dark on a `.light` bar. On Linux titlebarPart.ts `updateStyles` sets
         // `.light` when the bar's background `isLighter` (YIQ brightness of 128 or more); Windows keeps the theme's kind.
@@ -475,14 +482,14 @@ impl Workbench {
                 .id(id)
                 .debug_selector(move || id.to_owned())
                 .h_full()
-                .w(px(46.))
+                .w(px(46. * unzoomed))
                 .flex()
                 .items_center()
                 .justify_center()
                 .occlude()
                 .window_control_area(area)
                 .hover(move |control| control.bg(hover))
-                .child(self.styled_icon(icon, 16., 16., |svg| {
+                .child(self.styled_icon(icon, 16. * unzoomed, 16. * unzoomed, |svg| {
                     svg.text_color(foreground).when(linux && id == "window-close", |svg| svg.group_hover(id, |svg| svg.text_color(gpui::white())))
                 }))
         };

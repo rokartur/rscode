@@ -3,7 +3,7 @@
 //! answers what the service worker answers there (the host page files and `https://*.vscode-resource.vscode-cdn.net`
 //! resources), every other request goes to the network; `chrome.webview.postMessage` stands in for the window
 //! `message` event. WebView2 makes its controller asynchronously on GPUI's message loop: until it arrives, the child
-//! window holds the frame and visibility the controller takes on.
+//! window holds the frame, zoom and visibility the controller takes on.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -68,6 +68,10 @@ pub struct Host {
     webview: RefCell<Option<ICoreWebView2>>,
     /// The frame last set, in the parent's physical pixels.
     frame: Cell<Option<RECT>>,
+    /// Requested zoom, readback factor, and bounded backoff retry state (`webview.rs::ZoomState`).
+    zoom: Cell<super::ZoomState>,
+    /// Last window and app handle used to place this view, so a failed `attach()` can schedule a retry.
+    retry_target: RefCell<Option<(gpui::AnyWindowHandle, gpui::AsyncApp)>>,
     /// The webview was dropped: a controller arriving later is closed at once.
     closed: Cell<bool>,
 }
@@ -83,6 +87,91 @@ impl Host {
         if let Some(controller) = &*self.controller.borrow() {
             fit(controller, frame);
         }
+    }
+
+    /// Zooms the page with its window (window_zoom.rs), as Chromium zooms an iframe: a CSS pixel stays a GPUI pixel.
+    fn set_zoom(&self, zoom: f64) {
+        let mut state = self.zoom.get();
+        let should_apply = state.request(zoom);
+        self.zoom.set(state);
+        if !should_apply {
+            return;
+        }
+        if let Some(controller) = &*self.controller.borrow() {
+            self.apply_zoom_to_controller(controller, state.requested());
+        }
+    }
+
+    /// Applies `zoom` to `controller`, reads back the actual factor to detect clamping, and updates retry state.
+    fn apply_zoom_to_controller(&self, controller: &ICoreWebView2Controller, zoom: f64) -> bool {
+        let mut state = self.zoom.get();
+        state.begin_attempt();
+        // SAFETY: a live controller of this host, on its thread.
+        let succeeded = match unsafe { controller.SetZoomFactor(zoom) } {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("[webview] WebView2: SetZoomFactor({zoom}) failed: {error}");
+                false
+            }
+        };
+        let mut actual = state.applied();
+        // SAFETY: a live controller of this host, on its thread.
+        let readback = unsafe { controller.ZoomFactor(&mut actual) }.ok().map(|()| actual);
+        let applied = state.record_result(zoom, readback, succeeded);
+        self.zoom.set(state);
+        if applied {
+            if (state.applied() - zoom).abs() > 1e-4 {
+                eprintln!("[webview] WebView2: SetZoomFactor({zoom}) clamped to {}", state.applied());
+            }
+            self.retry_target.borrow_mut().take();
+        }
+        applied
+    }
+
+    fn applied_zoom(&self) -> Option<f64> {
+        self.controller.borrow().is_some().then(|| self.zoom.get().applied())
+    }
+
+    fn sync_zoom_retry(self: &Rc<Self>, window: &Window, cx: &mut gpui::App) {
+        if self.closed.get() {
+            return;
+        }
+        let waiting_for_controller = self.controller.borrow().is_none();
+        let can_retry = self.zoom.get().can_schedule_retry();
+        if waiting_for_controller || can_retry {
+            *self.retry_target.borrow_mut() = Some((window.window_handle(), cx.to_async()));
+        } else {
+            self.retry_target.borrow_mut().take();
+        }
+        if can_retry {
+            self.schedule_zoom_retry();
+        }
+    }
+
+    fn schedule_zoom_retry(self: &Rc<Self>) {
+        if self.closed.get() || !self.zoom.get().can_schedule_retry() {
+            return;
+        }
+        let Some((handle, async_cx)) = self.retry_target.borrow().clone() else { return };
+        let mut state = self.zoom.get();
+        let Some(delay) = state.begin_retry() else { return };
+        self.zoom.set(state);
+        let host = Rc::downgrade(self);
+        async_cx
+            .spawn(async move |cx| {
+                cx.background_executor().timer(delay).await;
+                cx.update(|cx| {
+                    let Some(host) = host.upgrade() else { return };
+                    let mut state = host.zoom.get();
+                    let should_refresh = state.retry_timer_fired() && !host.closed.get();
+                    host.zoom.set(state);
+                    if !should_refresh {
+                        return;
+                    }
+                    let _ = handle.update(cx, |_, window, _| window.refresh());
+                });
+            })
+            .detach();
     }
 
     /// The child style is independent of whether an ancestor clip is currently shown.
@@ -124,7 +213,15 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
+        let host = Rc::new(Host {
+            hwnd: child_window(parent),
+            controller: RefCell::default(),
+            webview: RefCell::default(),
+            frame: Cell::default(),
+            zoom: Cell::default(),
+            retry_target: RefCell::default(),
+            closed: Cell::default(),
+        });
         create(host.clone(), resources, url);
         Native { host, parent }
     }
@@ -136,6 +233,10 @@ impl Native {
     pub(super) fn hide(&self) {
         self.release_keyboard();
         self.host.set_visible(false);
+    }
+
+    pub(super) fn applied_zoom(&self) -> Option<f64> {
+        self.host.applied_zoom()
     }
 
     /// Gives the WebView2 the keyboard, as a click into it does.
@@ -188,6 +289,7 @@ impl Drop for Native {
     fn drop(&mut self) {
         self.release_keyboard();
         self.host.closed.set(true);
+        self.host.retry_target.borrow_mut().take();
         self.host.webview.take();
         if let Some(controller) = self.host.controller.take() {
             // SAFETY: the controller is this webview's; Close releases its handlers and browser process share.
@@ -245,7 +347,7 @@ fn data_folder() -> HSTRING {
     }
 }
 
-fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String) -> windows::core::Result<()> {
+fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String) -> windows::core::Result<()> {
     // SAFETY: WebView2 calls on GPUI's main thread, the thread of every object here.
     unsafe {
         if host.closed.get() {
@@ -344,9 +446,14 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         if let Some(frame) = host.frame.get() {
             fit(&controller, frame);
         }
+        // Keep SetZoomFactor non-fatal so controller and webview handles are never stranded.
+        let zoom_applied = host.apply_zoom_to_controller(&controller, host.zoom.get().requested());
         controller.SetIsVisible(host.requested_visible())?;
         *host.webview.borrow_mut() = Some(webview);
         *host.controller.borrow_mut() = Some(controller);
+        if !zoom_applied {
+            host.schedule_zoom_retry();
+        }
     }
     Ok(())
 }
@@ -395,8 +502,10 @@ fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResour
 }
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
+pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, cx: &mut gpui::App) {
     view.move_to(physical(window, bounds));
+    view.set_zoom(f64::from(window.zoom_factor()));
+    view.sync_zoom_retry(window, cx);
     view.set_visible(true);
 }
 
@@ -443,7 +552,7 @@ impl ClipView {
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, _cx: &mut gpui::App) {
+    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut gpui::App) {
         let frame = physical(window, bounds);
         // SAFETY: the clip window is this clip view's.
         unsafe {
@@ -451,6 +560,8 @@ impl ClipView {
             let _ = ShowWindow(self.hwnd, SW_SHOWNA);
         }
         webview.move_to(physical(window, webview_frame));
+        webview.set_zoom(f64::from(window.zoom_factor()));
+        webview.sync_zoom_retry(window, cx);
         let rects: Vec<RECT> = hit_rects.into_iter().map(|rect| physical(window, rect)).collect();
         let hole = hole.map(|hole| physical(window, hole));
         if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {
@@ -481,10 +592,8 @@ impl ClipView {
 
 /// `bounds` in GPUI's logical pixels as the physical pixels Win32 places child windows in.
 fn physical(window: &Window, bounds: Bounds<Pixels>) -> RECT {
-    let scale = window.scale_factor();
-    let value = |pixels: Pixels| (f32::from(pixels) * scale).round() as i32;
-    let (left, top) = (value(bounds.origin.x), value(bounds.origin.y));
-    RECT { left, top, right: left + value(bounds.size.width).max(1), bottom: top + value(bounds.size.height).max(1) }
+    let [left, top, right, bottom] = super::physical_rect(f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height), window.scale_factor());
+    RECT { left, top, right, bottom }
 }
 
 /// A hidden child window of `parent`.

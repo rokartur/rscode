@@ -264,6 +264,10 @@ impl Chord {
     /// menubarControl.ts `getElectronMenuAccelerator` as the native menu's key equivalent: a key whose key code
     /// depends on the macOS layout is the character it types there (`cmd-+` for `cmd+=` on Portuguese).
     pub fn menu_keystroke(&self) -> Option<String> {
+        // keyCodes.ts `toElectronAccelerator`: a menu draws a numpad key as the regular one, so it shows as a label.
+        if KEY_CODES[self.key].0.starts_with("NumPad") {
+            return None;
+        }
         match keyboard_mapper::current() {
             Some(mapper) => self.menu_keystroke_in(&mapper),
             None => self.gpui_keystroke(),
@@ -981,10 +985,6 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let mut items = Vec::new();
     let mut weighted = Vec::new();
     for row in &rows {
-        // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.
-        if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
-            continue;
-        }
         let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
         match row.get("weight").and_then(Value::as_u64) {
             None => items.push(item),

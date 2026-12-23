@@ -934,6 +934,89 @@ impl PlatformInput {
             | PlatformInput::FileDrop(_) => None,
         }
     }
+
+    /// Scales every window-space position by `factor`. The platform reports positions in the
+    /// display's logical pixels; a window with a UI zoom factor lays out in pixels shrunk by it.
+    /// Scroll distances scale too, so content moves as far on the screen at every zoom factor, as
+    /// Chromium's `WheelEvent` divides its deltas by `devicePixelRatio`. A page step is relative to
+    /// the viewport, which is scaled already, and a pinch delta is a ratio.
+    pub(crate) fn scale_positions(self, factor: f32) -> Self {
+        if factor == 1.0 {
+            return self;
+        }
+        let scale_point = |point: Point<Pixels>| point * factor;
+        match self {
+            PlatformInput::KeyDown(_)
+            | PlatformInput::KeyUp(_)
+            | PlatformInput::ModifiersChanged(_) => self,
+            PlatformInput::MouseDown(mut event) => {
+                event.position = scale_point(event.position);
+                PlatformInput::MouseDown(event)
+            }
+            PlatformInput::MouseUp(mut event) => {
+                event.position = scale_point(event.position);
+                PlatformInput::MouseUp(event)
+            }
+            PlatformInput::MousePressure(mut event) => {
+                event.position = scale_point(event.position);
+                PlatformInput::MousePressure(event)
+            }
+            PlatformInput::MouseMove(mut event) => {
+                event.position = scale_point(event.position);
+                PlatformInput::MouseMove(event)
+            }
+            PlatformInput::MouseExited(mut event) => {
+                event.position = scale_point(event.position);
+                PlatformInput::MouseExited(event)
+            }
+            PlatformInput::Scroll(mut event) => {
+                event.position = scale_point(event.position);
+                event.delta = match event.delta {
+                    ScrollDelta::Pixels(delta) => ScrollDelta::Pixels(scale_point(delta)),
+                    ScrollDelta::Lines(delta) => ScrollDelta::Lines(delta * factor),
+                    ScrollDelta::Pages(delta) => ScrollDelta::Pages(delta),
+                };
+                PlatformInput::Scroll(event)
+            }
+            PlatformInput::Pinch(mut event) => {
+                event.position = scale_point(event.position);
+                PlatformInput::Pinch(event)
+            }
+            PlatformInput::LongPress(mut event) => {
+                event.start_position = scale_point(event.start_position);
+                event.position = scale_point(event.position);
+                PlatformInput::LongPress(event)
+            }
+            PlatformInput::TouchDrag(mut event) => {
+                event.start_position = scale_point(event.start_position);
+                event.position = scale_point(event.position);
+                PlatformInput::TouchDrag(event)
+            }
+            PlatformInput::BackGesture(mut event) => {
+                event.start_position = scale_point(event.start_position);
+                PlatformInput::BackGesture(event)
+            }
+            PlatformInput::FileDrop(event) => PlatformInput::FileDrop(match event {
+                FileDropEvent::Entered { position, paths } => FileDropEvent::Entered {
+                    position: scale_point(position),
+                    paths,
+                },
+                FileDropEvent::Pending { position } => FileDropEvent::Pending {
+                    position: scale_point(position),
+                },
+                FileDropEvent::Submit { position } => FileDropEvent::Submit {
+                    position: scale_point(position),
+                },
+                FileDropEvent::Exited => FileDropEvent::Exited,
+                FileDropEvent::Ended => FileDropEvent::Ended,
+            }),
+            PlatformInput::Touch(mut event) => {
+                event.position = scale_point(event.position);
+                event.predicted_position = event.predicted_position.map(scale_point);
+                PlatformInput::Touch(event)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1035,5 +1118,369 @@ mod test {
         cx.simulate_modifiers_change(Modifiers::shift());
         cx.simulate_modifiers_change(Modifiers::none());
         assert!(test_view.read_with(cx, |test_view, _| test_view.saw_action));
+    }
+
+    fn assert_non_position_variants(factor: f32) {
+        use crate::{Capslock, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, PlatformInput};
+
+        let keystroke = Keystroke::parse("ctrl-a").unwrap();
+        let key_down = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: true,
+            prefer_character_input: true,
+        };
+        match PlatformInput::KeyDown(key_down.clone()).scale_positions(factor) {
+            PlatformInput::KeyDown(event) => assert_eq!(event, key_down),
+            other => panic!("expected KeyDown, got {other:?}"),
+        }
+
+        match PlatformInput::KeyUp(KeyUpEvent {
+            keystroke: keystroke.clone(),
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::KeyUp(event) => assert_eq!(event.keystroke, keystroke),
+            other => panic!("expected KeyUp, got {other:?}"),
+        }
+
+        let modifiers = Modifiers::shift();
+        let capslock = Capslock { on: true };
+        match PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+            modifiers,
+            capslock,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::ModifiersChanged(event) => {
+                assert_eq!(event.modifiers, modifiers);
+                assert_eq!(event.capslock, capslock);
+            }
+            other => panic!("expected ModifiersChanged, got {other:?}"),
+        }
+    }
+
+    fn assert_mouse_variants(factor: f32) {
+        use crate::{
+            MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
+            MouseUpEvent, PlatformInput, PressureStage, point, px,
+        };
+
+        let pos = point(px(12.0), px(34.0));
+        let expected = pos * factor;
+        let modifiers = Modifiers::shift();
+
+        match PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position: pos,
+            modifiers,
+            click_count: 2,
+            first_mouse: true,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::MouseDown(event) => {
+                assert_eq!(event.position, expected);
+                assert_eq!(event.button, MouseButton::Right);
+                assert_eq!(event.modifiers, modifiers);
+                assert_eq!(event.click_count, 2);
+                assert!(event.first_mouse);
+            }
+            other => panic!("expected MouseDown, got {other:?}"),
+        }
+
+        match PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Middle,
+            position: pos,
+            modifiers,
+            click_count: 3,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::MouseUp(event) => {
+                assert_eq!(event.position, expected);
+                assert_eq!(event.button, MouseButton::Middle);
+                assert_eq!(event.modifiers, modifiers);
+                assert_eq!(event.click_count, 3);
+            }
+            other => panic!("expected MouseUp, got {other:?}"),
+        }
+
+        match PlatformInput::MousePressure(MousePressureEvent {
+            pressure: 0.75,
+            stage: PressureStage::Force,
+            position: pos,
+            modifiers,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::MousePressure(event) => {
+                assert_eq!(event.position, expected);
+                assert_eq!(event.pressure, 0.75);
+                assert_eq!(event.stage, PressureStage::Force);
+                assert_eq!(event.modifiers, modifiers);
+            }
+            other => panic!("expected MousePressure, got {other:?}"),
+        }
+
+        match PlatformInput::MouseMove(MouseMoveEvent {
+            position: pos,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::MouseMove(event) => {
+                assert_eq!(event.position, expected);
+                assert_eq!(event.pressed_button, Some(MouseButton::Left));
+                assert_eq!(event.modifiers, modifiers);
+            }
+            other => panic!("expected MouseMove, got {other:?}"),
+        }
+
+        match PlatformInput::MouseExited(MouseExitEvent {
+            position: pos,
+            pressed_button: Some(MouseButton::Right),
+            modifiers,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::MouseExited(event) => {
+                assert_eq!(event.position, expected);
+                assert_eq!(event.pressed_button, Some(MouseButton::Right));
+                assert_eq!(event.modifiers, modifiers);
+            }
+            other => panic!("expected MouseExited, got {other:?}"),
+        }
+    }
+
+    fn assert_scroll_variants(factor: f32) {
+        use crate::{PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px};
+
+        let pos = point(px(10.0), px(20.0));
+        let expected_pos = pos * factor;
+        let modifiers = Modifiers::alt();
+        let make = |delta| {
+            PlatformInput::Scroll(ScrollEvent {
+                position: pos,
+                delta,
+                modifiers,
+                touch_phase: TouchPhase::Ended,
+                source: ScrollSource::Touch,
+            })
+            .scale_positions(factor)
+        };
+
+        let pixel_delta = point(px(6.0), px(-10.0));
+        match make(ScrollDelta::Pixels(pixel_delta)) {
+            PlatformInput::Scroll(event) => {
+                assert_eq!(event.position, expected_pos);
+                assert_eq!(event.modifiers, modifiers);
+                assert_eq!(event.touch_phase, TouchPhase::Ended);
+                assert_eq!(event.source, ScrollSource::Touch);
+                match event.delta {
+                    ScrollDelta::Pixels(delta) => assert_eq!(delta, pixel_delta * factor),
+                    other => panic!("expected ScrollDelta::Pixels, got {other:?}"),
+                }
+            }
+            other => panic!("expected Scroll, got {other:?}"),
+        }
+
+        let line_delta = point(1.5_f32, -3.0_f32);
+        match make(ScrollDelta::Lines(line_delta)) {
+            PlatformInput::Scroll(event) => {
+                assert_eq!(event.position, expected_pos);
+                match event.delta {
+                    ScrollDelta::Lines(delta) => assert_eq!(delta, line_delta * factor),
+                    other => panic!("expected ScrollDelta::Lines, got {other:?}"),
+                }
+            }
+            other => panic!("expected Scroll, got {other:?}"),
+        }
+
+        let page_delta = point(0.5_f32, -1.0_f32);
+        match make(ScrollDelta::Pages(page_delta)) {
+            PlatformInput::Scroll(event) => {
+                assert_eq!(event.position, expected_pos);
+                match event.delta {
+                    ScrollDelta::Pages(delta) => assert_eq!(delta, page_delta),
+                    other => panic!("expected ScrollDelta::Pages, got {other:?}"),
+                }
+            }
+            other => panic!("expected Scroll, got {other:?}"),
+        }
+    }
+
+    fn assert_gesture_variants(factor: f32) {
+        use crate::{
+            BackGestureEvent, BackGesturePhase, LongPressEvent, PinchEvent, PlatformInput,
+            TouchDragEvent, TouchPhase, point, px,
+        };
+
+        let start = point(px(4.0), px(8.0));
+        let pos = point(px(16.0), px(32.0));
+        let modifiers = Modifiers::shift();
+
+        match PlatformInput::Pinch(PinchEvent {
+            position: pos,
+            delta: 0.25,
+            modifiers,
+            phase: TouchPhase::Moved,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::Pinch(event) => {
+                assert_eq!(event.position, pos * factor);
+                assert_eq!(event.delta, 0.25);
+                assert_eq!(event.modifiers, modifiers);
+                assert_eq!(event.phase, TouchPhase::Moved);
+            }
+            other => panic!("expected Pinch, got {other:?}"),
+        }
+
+        match PlatformInput::LongPress(LongPressEvent {
+            phase: TouchPhase::Started,
+            start_position: start,
+            position: pos,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::LongPress(event) => {
+                assert_eq!(event.phase, TouchPhase::Started);
+                assert_eq!(event.start_position, start * factor);
+                assert_eq!(event.position, pos * factor);
+            }
+            other => panic!("expected LongPress, got {other:?}"),
+        }
+
+        match PlatformInput::TouchDrag(TouchDragEvent {
+            phase: TouchPhase::Moved,
+            start_position: start,
+            position: pos,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::TouchDrag(event) => {
+                assert_eq!(event.phase, TouchPhase::Moved);
+                assert_eq!(event.start_position, start * factor);
+                assert_eq!(event.position, pos * factor);
+            }
+            other => panic!("expected TouchDrag, got {other:?}"),
+        }
+
+        match PlatformInput::BackGesture(BackGestureEvent {
+            phase: BackGesturePhase::Progressed,
+            start_position: start,
+            progress: 0.4,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::BackGesture(event) => {
+                assert_eq!(event.phase, BackGesturePhase::Progressed);
+                assert_eq!(event.start_position, start * factor);
+                assert_eq!(event.progress, 0.4);
+            }
+            other => panic!("expected BackGesture, got {other:?}"),
+        }
+    }
+
+    fn assert_file_drop_and_touch_variants(factor: f32) {
+        use crate::{
+            ExternalPaths, FileDropEvent, PlatformInput, TouchEvent, TouchId, TouchPhase, point, px,
+        };
+
+        let pos = point(px(20.0), px(40.0));
+        let predicted = point(px(24.0), px(48.0));
+        let path = std::env::temp_dir().join("rscode-scale-positions");
+        let paths = ExternalPaths(smallvec::SmallVec::from_vec(vec![path.clone()]));
+
+        match PlatformInput::FileDrop(FileDropEvent::Entered {
+            position: pos,
+            paths,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }) => {
+                assert_eq!(position, pos * factor);
+                assert_eq!(paths.paths(), std::slice::from_ref(&path));
+            }
+            other => panic!("expected FileDrop::Entered, got {other:?}"),
+        }
+        match PlatformInput::FileDrop(FileDropEvent::Pending { position: pos })
+            .scale_positions(factor)
+        {
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }) => {
+                assert_eq!(position, pos * factor);
+            }
+            other => panic!("expected FileDrop::Pending, got {other:?}"),
+        }
+        match PlatformInput::FileDrop(FileDropEvent::Submit { position: pos })
+            .scale_positions(factor)
+        {
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }) => {
+                assert_eq!(position, pos * factor);
+            }
+            other => panic!("expected FileDrop::Submit, got {other:?}"),
+        }
+        assert!(matches!(
+            PlatformInput::FileDrop(FileDropEvent::Exited).scale_positions(factor),
+            PlatformInput::FileDrop(FileDropEvent::Exited)
+        ));
+        assert!(matches!(
+            PlatformInput::FileDrop(FileDropEvent::Ended).scale_positions(factor),
+            PlatformInput::FileDrop(FileDropEvent::Ended)
+        ));
+
+        let timestamp = gpui_scheduler::Instant::now();
+        match PlatformInput::Touch(TouchEvent {
+            id: TouchId(7),
+            phase: TouchPhase::Moved,
+            position: pos,
+            predicted_position: Some(predicted),
+            force: Some(0.5),
+            timestamp: Some(timestamp),
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::Touch(event) => {
+                assert_eq!(event.id, TouchId(7));
+                assert_eq!(event.phase, TouchPhase::Moved);
+                assert_eq!(event.position, pos * factor);
+                assert_eq!(event.predicted_position, Some(predicted * factor));
+                assert_eq!(event.force, Some(0.5));
+                assert_eq!(event.timestamp, Some(timestamp));
+            }
+            other => panic!("expected Touch with prediction, got {other:?}"),
+        }
+        match PlatformInput::Touch(TouchEvent {
+            id: TouchId(8),
+            phase: TouchPhase::Started,
+            position: pos,
+            predicted_position: None,
+            force: None,
+            timestamp: None,
+        })
+        .scale_positions(factor)
+        {
+            PlatformInput::Touch(event) => {
+                assert_eq!(event.id, TouchId(8));
+                assert_eq!(event.phase, TouchPhase::Started);
+                assert_eq!(event.position, pos * factor);
+                assert_eq!(event.predicted_position, None);
+                assert_eq!(event.force, None);
+                assert_eq!(event.timestamp, None);
+            }
+            other => panic!("expected Touch without prediction, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_scale_positions_covers_every_platform_input_variant() {
+        for factor in [2.0, 0.5, 1.0] {
+            assert_non_position_variants(factor);
+            assert_mouse_variants(factor);
+            assert_scroll_variants(factor);
+            assert_gesture_variants(factor);
+            assert_file_drop_and_touch_variants(factor);
+        }
     }
 }

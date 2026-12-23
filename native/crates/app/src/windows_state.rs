@@ -19,6 +19,26 @@ pub const MAXIMIZED: u64 = 0;
 pub const NORMAL: u64 = 1;
 pub const FULLSCREEN: u64 = 3;
 
+/// `MIN_ZOOM_LEVEL` and `MAX_ZOOM_LEVEL` of platform/window/electron-browser/window.ts.
+pub const MIN_ZOOM_LEVEL: f64 = -8.;
+pub const MAX_ZOOM_LEVEL: f64 = 8.;
+
+/// `zoomLevelToZoomFactor` of platform/window/common/window.ts: each level is 20% larger or smaller, down to
+/// Chromium's smallest page zoom (page_zoom.cc `kMinimumBrowserZoomFactor`), which level -8 is past.
+pub fn zoom_level_to_factor(level: f64) -> f32 {
+    1.2_f64.powf(level).max(0.25) as f32
+}
+
+/// `applyZoom` caps every level it applies, also a stored one.
+pub fn clamp_zoom_level(level: f64) -> f64 {
+    level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL)
+}
+
+/// The `window.zoomLevel` setting, capped; `0` when it is not a number.
+pub fn configured_zoom_level(settings: &config::service::Settings) -> f64 {
+    clamp_zoom_level(settings.get_value(Some("window.zoomLevel"), &config::configuration::Overrides::default()).and_then(|value| value.as_f64()).unwrap_or(0.))
+}
+
 /// `IWindowState` of one window: its workspace file, folder (`folderUri`, of any scheme) or empty window backup
 /// folder, and `uiState`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +70,8 @@ pub struct UiState {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The window's own `window.zoomLevel` (`IWindowState.zoomLevel`); `None` follows the setting.
+    pub zoom_level: Option<f64>,
     /// Only recorded and restored when the app restores the windows exactly.
     pub minimized: bool,
 }
@@ -199,8 +221,9 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
     restore
 }
 
-/// `serializeWindowState` of an open window; simple full screen is the full screen mode over the bounds it restores.
-pub fn ui_state(window: &Window, cx: &App) -> UiState {
+/// `serializeWindowState` of an open window, with the level it zoomed itself to (`customZoomLevel`); simple full screen
+/// is the full screen mode over the bounds it restores.
+pub fn ui_state(window: &Window, zoom_level: Option<f64>, cx: &App) -> UiState {
     let (mode, bounds) = match crate::full_screen::window_bounds(window) {
         WindowBounds::Fullscreen(bounds) => (FULLSCREEN, bounds),
         WindowBounds::Maximized(bounds) => (MAXIMIZED, bounds),
@@ -208,7 +231,7 @@ pub fn ui_state(window: &Window, cx: &App) -> UiState {
     };
     let display = window.display(cx).map(|display| u64::from(display.id()));
     let points = |pixels: Pixels| f64::from(f32::from(pixels));
-    UiState { mode, display, x: points(bounds.origin.x), y: points(bounds.origin.y), width: points(bounds.size.width), height: points(bounds.size.height), minimized: false }
+    UiState { mode, display, x: points(bounds.origin.x), y: points(bounds.origin.y), width: points(bounds.size.width), height: points(bounds.size.height), zoom_level, minimized: false }
 }
 
 /// `isMinimized`; none on GPUI's test platform.
@@ -248,7 +271,7 @@ fn parse(window: &Value) -> WindowState {
     let ui = &window["uiState"];
     let number = |key: &str| ui[key].as_f64();
     let ui = match (number("x"), number("y"), number("width"), number("height")) {
-        (Some(x), Some(y), Some(width), Some(height)) => Some(UiState { mode: ui["mode"].as_u64().unwrap_or(NORMAL), display: ui["display"].as_u64(), x, y, width, height, minimized: ui["minimized"] == true }),
+        (Some(x), Some(y), Some(width), Some(height)) => Some(UiState { mode: ui["mode"].as_u64().unwrap_or(NORMAL), display: ui["display"].as_u64(), x, y, width, height, zoom_level: number("zoomLevel").map(clamp_zoom_level), minimized: ui["minimized"] == true }),
         _ => None,
     };
     // `restoreWindowState`: `URI.parse` of the folder, any scheme.
@@ -271,6 +294,9 @@ fn serialize(window: &WindowState) -> Value {
     }
     if let Some(ui) = window.ui {
         state["uiState"] = json!({ "mode": ui.mode, "display": ui.display, "x": ui.x, "y": ui.y, "width": ui.width, "height": ui.height });
+        if let Some(zoom_level) = ui.zoom_level {
+            state["uiState"]["zoomLevel"] = json!(zoom_level);
+        }
         if ui.minimized {
             state["uiState"]["minimized"] = json!(true);
         }
@@ -295,10 +321,25 @@ mod tests {
         Uri::file(&path.to_string_lossy())
     }
 
+    /// `applyZoom` caps the level, so Zoom Out moves a window stored past the limit.
+    #[test]
+    fn a_stored_zoom_level_past_the_limit_is_capped() {
+        let window = parse(&json!({ "uiState": { "x": 0, "y": 0, "width": 800, "height": 600, "zoomLevel": 10 } }));
+        assert_eq!(window.ui.unwrap().zoom_level, Some(MAX_ZOOM_LEVEL));
+    }
+
+    /// VS Code's `devicePixelRatio` over the display's at these levels.
+    #[test]
+    fn the_smallest_zoom_factor_is_chromiums() {
+        assert_eq!(zoom_level_to_factor(MIN_ZOOM_LEVEL), 0.25);
+        assert!((zoom_level_to_factor(-7.) - 0.279_081_65).abs() < 1e-6);
+        assert!((zoom_level_to_factor(MAX_ZOOM_LEVEL) - 4.299_817).abs() < 1e-5);
+    }
+
     #[test]
     fn the_state_round_trips_through_storage_json() {
         let dir = scratch("save");
-        let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768., minimized: true });
+        let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768., zoom_level: Some(1.), minimized: true });
         let folder = WindowState { folder: Some(file_uri(&dir.join("folder"))), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
         let empty = WindowState { backup_path: Some(dir.join("Backups/123")), ..WindowState::default() };
         save(&dir, Some(&folder), &[empty.clone(), folder.clone()], None);
@@ -342,7 +383,7 @@ mod tests {
     fn a_folder_of_another_scheme_does_not_take_a_local_windows_place(cx: &mut gpui::TestAppContext) {
         let dir = scratch("ui-state");
         let local = file_uri(&dir.join("folder"));
-        let ui = UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 800., height: 600., minimized: false };
+        let ui = UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 800., height: 600., zoom_level: None, minimized: false };
         let vfs_ui = UiState { x: 30., ..ui };
         let stored = |folder: Uri, ui: UiState| WindowState { folder: Some(folder), ui: Some(ui), ..WindowState::default() };
         save(&dir, None, &[stored(local.clone(), ui), stored(crate::vfs(&dir.join("vfs")), vfs_ui)], None);

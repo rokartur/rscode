@@ -32,6 +32,14 @@ pub(crate) fn input() -> PlatformInput {
     })
 }
 
+/// Whether `event` is the press [`input`] gives.
+pub(crate) fn is(event: &PlatformInput) -> bool {
+    matches!(
+        event,
+        PlatformInput::MouseDown(press) if press.position == point(px(POSITION), px(POSITION))
+    )
+}
+
 /// Dispatches `event` to the popups' mouse listeners if it is the press
 /// [`input`] gives, and returns what came of it; any other event is left to
 /// the window's dispatch (`None`).
@@ -43,7 +51,7 @@ pub(crate) fn dispatch(
     let PlatformInput::MouseDown(press) = event else {
         return None;
     };
-    if press.position != point(px(POSITION), px(POSITION)) {
+    if !is(event) {
         return None;
     }
     let listeners = &window.rendered_frame.mouse_listeners;

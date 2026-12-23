@@ -176,6 +176,7 @@ mod zen_mode;
 mod activity;
 mod editor_progress;
 mod centered_layout;
+mod window_zoom;
 pub mod output_actions;
 mod output_view;
 mod view_filter;
@@ -658,6 +659,11 @@ pub struct Workbench {
     activities: activity::Activities,
     editor_progress: editor_progress::EditorProgress,
     centered_layout: centered_layout::CenteredLayout,
+    /// This window's own `window.zoomLevel` (`IWindowState.zoomLevel`); `None` follows the setting.
+    pub(crate) zoom_level: Option<f64>,
+    /// Last effective `(window.zoomLevel, window.zoomPerWindow)` seen from configuration, so touching a key without
+    /// changing this workbench's effective value preserves per-window zoom.
+    last_configured_zoom: (f64, bool),
     side_by_side_splits: side_by_side_editor::SideBySideSplits,
     editor_type_picker: editor_type_picker::EditorTypePicker,
     breadcrumbs: breadcrumbs::Breadcrumbs,
@@ -778,9 +784,9 @@ impl Render for Workbench {
         self.close_auxiliary_windows_of_closed_parts(cx);
         // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
-        let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
+        let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, window, cx));
         let native_menu_bar = self.native_menu_bar(window, cx);
-        let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
+        let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, window, cx));
         let grid = div()
             .absolute()
             .left(px(inset))
@@ -867,13 +873,17 @@ impl Render for Workbench {
                 }
             }))
             // style.css: .macos-tahoe windows round 16px, older macOS 10px.
-            .when_some(window_border, |root, border| root.child(div().absolute().inset_0().border_1().rounded(px(if is_tahoe_or_newer() { 16. } else { 10. })).border_color(border)))
+            .when_some(window_border, |root, border| root.child(div().absolute().inset_0().border_1().rounded(px(window_corner_radius(window))).border_color(border)))
     }
 }
 
 impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
+        let last_configured_zoom = {
+            let settings = settings.lock().unwrap();
+            (crate::windows_state::configured_zoom_level(&settings), window_zoom::zoom_per_window_in(&settings))
+        };
         let mut workbench = Workbench {
             theme,
             color_themes: Vec::new(),
@@ -1088,6 +1098,8 @@ impl Workbench {
             activities: Default::default(),
             editor_progress: Default::default(),
             centered_layout: Default::default(),
+            zoom_level: None,
+            last_configured_zoom,
             side_by_side_splits: Default::default(),
             editor_type_picker: Default::default(),
             breadcrumbs: breadcrumbs::Breadcrumbs::new(cx),
@@ -1183,6 +1195,7 @@ impl Workbench {
         workbench.register_zen_mode_actions();
         workbench.register_named_layouts_actions();
         workbench.register_centered_layout_actions();
+        workbench.register_window_zoom_commands();
         workbench.register_editor_group_actions();
         workbench.register_editor_quick_access_commands();
         workbench.register_editor_navigation_actions();
@@ -1529,12 +1542,12 @@ impl Workbench {
 
     /// The command center's Go Back and Go Forward (`MenuId.CommandCenter` orders 1 and 2): enabled by their
     /// `canNavigateBack`/`canNavigateForward` precondition, pointer only then (actionbar.css `.disabled`).
-    fn navigation_button(&self, icon: &'static str, title: &'static str, command: &'static str, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.icon(icon, 22., 16., self.navigation_icon_color(enabled))
+    fn navigation_button(&self, icon: &'static str, title: &'static str, command: &'static str, enabled: bool, zoom: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.icon(icon, 22. * zoom, 16. * zoom, self.navigation_icon_color(enabled))
             .id(command)
             .debug_selector(move || command.to_owned())
             .flex_shrink_0()
-            .rounded(px(4.))
+            .rounded(px(4. * zoom))
             .when(enabled, |button| {
                 button.cursor_pointer().hover(|button| button.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(move |workbench, _, window, cx| {
                     workbench.execute_command(command, Vec::new(), window, cx);
@@ -1565,6 +1578,9 @@ impl Workbench {
     }
 
     fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
+        // Every length here, but the glyphs of the actions other parts share, keeps its size while zoomed out.
+        let zoom = window_zoom::title_bar_counter_zoom(window);
+        let px = window_zoom::counter_zoomed(window);
         let active = window.is_window_active();
         let auxiliary = editor_window.is_some();
         let compact = editor_window.is_some_and(|state| state.compact);
@@ -1619,7 +1635,7 @@ impl Workbench {
                     .pl(px(12.))
                     .pr(px(12.))
                     .child(actions.flex_1().min_w_0().overflow_hidden())
-                    .child(div().debug_selector(|| "command-center-spacer".into()).px(px(8.)).opacity(0.5).child(self.icon("circle-small-filled", 16., 16., self.color("commandCenter.foreground"))))
+                    .child(div().debug_selector(|| "command-center-spacer".into()).px(px(8.)).opacity(0.5).child(self.icon("circle-small-filled", 16. * zoom, 16. * zoom, self.color("commandCenter.foreground"))))
                     .child(div().debug_selector(|| "command-center-label".into()).flex_1().min_w_0().child(div().pl(px(8.)).child(self.command_center_label()))),
                 None => center.child(div().debug_selector(|| "command-center-label".into()).min_w_0().overflow_hidden().whitespace_nowrap().child(self.command_center_label())),
             })
@@ -1644,8 +1660,8 @@ impl Workbench {
             true => {
                 let mut items = Vec::new();
                 if contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))) {
-                    let back = self.navigation_button("arrow-left", "Go Back", "workbench.action.navigateBack", self.can_navigate(true), cx);
-                    let forward = self.navigation_button("arrow-right", "Go Forward", "workbench.action.navigateForward", self.can_navigate(false), cx).ml(px(4.)).mr(px(10.));
+                    let back = self.navigation_button("arrow-left", "Go Back", "workbench.action.navigateBack", self.can_navigate(true), zoom, cx);
+                    let forward = self.navigation_button("arrow-right", "Go Forward", "workbench.action.navigateForward", self.can_navigate(false), zoom, cx).ml(px(4.)).mr(px(10.));
                     items.push(title_item(command_center_bar, "back", back, cx));
                     items.push(title_item(command_center_bar, "forward", forward, cx));
                 }
@@ -1683,7 +1699,8 @@ impl Workbench {
         // titlebarpart.css `.mac .titlebar-container`: line-height 22px.
         // titlebarpart.css `.has-center`: the left and right areas grow equally around the center, whose
         // `min-width: 0` and 10px margins keep it clear of the menu bar and the actions as the window narrows.
-        let center = div().mt(px(top)).mx(px(10.)).h(px(line)).flex().flex_shrink(1.).min_w_0().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
+        // `width: 60%` of the bar, less its share of the 20px that the areas' margins take over 100%.
+        let center = div().max_w(gpui::px(viewport_width * 0.6) - px(12.)).mt(px(top)).mx(px(10.)).h(px(line)).flex().flex_shrink(1.).min_w_0().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
         // titlebarPart.ts `createActionToolBarMenus`: the editor actions and a separator before the layout actions, whose
         // Customize Layout moves into the overflow then (layoutActions.ts `EditorActionsInTitleBar`).
         let editor_actions = !auxiliary && self.title_bar_has_editor_actions();
@@ -1740,7 +1757,7 @@ impl Workbench {
         }
         if !auxiliary && layout_control_enabled {
             for (name, title, command) in layout_actions.into_iter().filter(|(_, _, command)| !editor_actions || *command != "workbench.action.customizeLayout") {
-                let action = self.icon(name, 22., 16., foreground)
+                let action = self.icon(name, 22. * zoom, 16. * zoom, foreground)
                     .id(command)
                     .debug_selector(move || command.to_owned())
                     .cursor_pointer()
@@ -1751,7 +1768,7 @@ impl Workbench {
             if named_layouts_control {
                 // `SubmenuEntryActionViewItem`: a left mouse down opens the menu under the button, as Enter and Space do.
                 let title = self.layout_control_title();
-                let control = self.icon("layout", 22., 16., foreground)
+                let control = self.icon("layout", 22. * zoom, 16. * zoom, foreground)
                     .id("named-layouts-control")
                     .debug_selector(|| "named-layouts-control".to_owned())
                     .cursor_pointer()
@@ -1779,7 +1796,7 @@ impl Workbench {
                 let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
                 workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
             };
-            let manage = self.icon("settings-gear", 22., 16., foreground)
+            let manage = self.icon("settings-gear", 22. * zoom, 16. * zoom, foreground)
                 .id("manage-title")
                 .cursor_pointer()
                 .child(output_view::bounds_tracker(self.manage_bounds.clone()))
@@ -1819,7 +1836,7 @@ impl Workbench {
             // On Windows and in a frameless Linux window the toolbar ends at the window controls. A child, not
             // padding: with the 0 flex basis a padding is the area's floor, so the right area would take that much
             // more than the left and push the center off the middle (titlebarpart.css gives both 20%).
-            .child(div().flex_none().w(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. })));
+            .child(div().flex_none().w(px(12.) + gpui::px(if OS == Os::Windows || linux_controls { 138. / window.zoom_factor() } else { 0. })));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         let left = if OS == Os::Windows && !auxiliary && command_center_visible {
@@ -2537,7 +2554,7 @@ impl Workbench {
             .font_features(FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)]))
             // statusbarpart.css: a 1px `statusBar.focusBorder` outline inside the focused part, its bottom corners rounded on macOS.
             .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
-                let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
+                let radius = px(window_corner_radius(window));
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
             .child(self.status_bar_side(left).h(px(height - 4.)))
@@ -2554,7 +2571,7 @@ impl Workbench {
             return None;
         }
         let border = if self.theme.color("window.activeBorder").is_some() { 1. } else { 0. };
-        let frame = if is_tahoe_or_newer() { 16. } else { 10. } - border;
+        let frame = window_corner_radius(window) - border;
         // floatingPanels.css `--modern-ui-statusbar-block-end-inset`: 2px, and half the 4px gap above a bar in the shell's color.
         let block_end = if matches_shell { 4. } else { 2. };
         let inline = self.status_bar_inline_inset();
@@ -2659,6 +2676,11 @@ fn show_command_center_context_menu(workbench: &mut Workbench, event: &MouseDown
 fn is_tahoe_or_newer() -> bool {
     static TAHOE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26);
     *TAHOE
+}
+
+/// style.css `--window-corner-radius`: the window's own corner, the same on the screen at every zoom.
+fn window_corner_radius(window: &Window) -> f32 {
+    (if is_tahoe_or_newer() { 16. } else { 10. }) / window.zoom_factor()
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

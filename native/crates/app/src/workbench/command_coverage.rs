@@ -118,11 +118,9 @@ const MISSING: &[&str] = &[
     "workbench.action.files.openFolderViaWorkspace", "workbench.action.files.openLocalFile",
     "workbench.action.files.openLocalFileFolder", "workbench.action.files.openLocalFolder",
     "workbench.action.files.saveLocalFile", "workbench.action.remote.showMenu",
-    // Window: UI zoom (`window.zoomLevel`, a GPUI scale for the whole window), developer tools (there is no DOM),
-    // the issue reporter's recording.
+    // Window: developer tools (there is no DOM), the issue reporter's recording.
     "workbench.action.issueReporter.captureScreenshot", "workbench.action.issueReporter.toggleRecording",
-    "workbench.action.toggleDevTools", "workbench.action.zoomIn", "workbench.action.zoomOut",
-    "workbench.action.zoomReset",
+    "workbench.action.toggleDevTools",
     // macOS and Windows native Copy/Cut/Paste (electron's `webContents`); the editor's clipboard actions are
     // bound on every platform.
     "execCopy", "execCut", "execPaste",

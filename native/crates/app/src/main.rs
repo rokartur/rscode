@@ -513,7 +513,7 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     let (prepared, ui) = prepare_window(request, cx)?;
-    let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
+    let (mut options, minimized, simple_full_screen, zoom_level) = window_options(&prepared, ui, cx);
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
     let enters_simple_full_screen = match options.window_bounds {
         Some(WindowBounds::Fullscreen(bounds)) if simple_full_screen => {
@@ -529,7 +529,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         // Once per platform window, not per workbench: the callback has no entity to end with, and a window that
         // loads another workbench (`load_in_window`) keeps it.
         workbench::title_bar_style::refresh_on_decorations_change(window);
-        cx.new(|cx| build_workbench(prepared, window, cx))
+        cx.new(|cx| build_workbench(prepared, zoom_level, window, cx))
     })?;
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
@@ -546,8 +546,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 /// windowsMainService.ts `open` focuses the window it reused.
 #[cfg(not(test))]
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
-    let (prepared, _) = prepare_window(request, cx)?;
-    workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, window, cx))
+    let (prepared, ui) = prepare_window(request, cx)?;
+    let zoom_level = ui.and_then(|ui| ui.zoom_level);
+    workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, zoom_level, window, cx))
 }
 
 /// A window's request with what `prepare_window` read for it: everything its workbench starts from but the platform
@@ -764,8 +765,8 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
 
 /// The platform window of a new workbench window, which reads the other windows: windowsStateHandler.ts
 /// `getNewWindowState`, a restored window's size, place and mode (`ui`), the title bar and the frame. With whether it
-/// opens minimized and whether it uses simple full screen.
-fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>, cx: &mut App) -> (WindowOptions, bool, bool) {
+/// opens minimized, whether it uses simple full screen and its own zoom level.
+fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>, cx: &mut App) -> (WindowOptions, bool, bool, Option<f64>) {
     let PreparedWindow { workspace, backup_folder, user_data, settings, window_decorations, extension_tests, .. } = prepared;
     // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
@@ -776,6 +777,7 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
     // Only a restored window of an exact restore asks for it; it must not take focus (windowImpl.ts `applyState`).
     let minimized = ui.is_some_and(|ui| ui.minimized);
     let ui = ui.or_else(|| windows_state::stored_ui_state(user_data, &location, open_windows.is_empty(), cx).filter(|_| !extension_tests));
+    let zoom_level = ui.and_then(|ui| ui.zoom_level);
     // windowsStateHandler.ts `doGetNewWindowState` for a window without a stored state: `window.newWindowDimensions`.
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| full_screen::window_bounds(window)).ok());
@@ -792,12 +794,12 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
     let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
-    (options, minimized, simple_full_screen)
+    (options, minimized, simple_full_screen, zoom_level)
 }
 
 /// The workbench of a window `prepare_window` read, in a new window (`open_window`) or in one that loads again
 /// (`load_in_window`).
-fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui::Context<Workbench>) -> Workbench {
+fn build_workbench(prepared: PreparedWindow, zoom_level: Option<f64>, window: &mut Window, cx: &mut gpui::Context<Workbench>) -> Workbench {
     let PreparedWindow {
         workspace,
         files,
@@ -844,6 +846,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     if let Some(native_title_bar) = native_title_bar {
         workbench.native_title_bar = native_title_bar;
     }
+    workbench.restore_zoom_level(zoom_level, window);
     perf::mark("code/didCreateWorkbench");
     perf::mark("code/didCreateWorkbenchContributions/2");
     cx.observe_window_appearance(window, |workbench, _, cx| workbench.host_color_scheme_changed(cx)).detach();

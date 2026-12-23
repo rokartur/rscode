@@ -194,6 +194,45 @@ fn a_wheel_listener_updating_an_entity_does_not_composite() {
     }
 }
 
+/// A wheel event moves the content as far on the screen at every zoom factor:
+/// half as many window pixels at zoom 2. A page step stays a page.
+#[test]
+fn a_zoomed_window_scrolls_by_the_distance_the_platform_reports() {
+    let mut cx = TestAppContext::single();
+    let mut scrolled = |zoom: f32, delta: ScrollDelta| {
+        let window = open(&mut cx, false, false);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.set_zoom_factor(zoom);
+            window.draw(cx).clear(cx);
+            let event = ScrollEvent {
+                position: point(px(20.), px(20.)),
+                delta,
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            };
+            window.dispatch_platform_input(PlatformInput::Scroll(event), cx);
+        })
+        .unwrap();
+        window
+            .update(&mut cx, |page, _, _| page.handle.offset().y)
+            .unwrap()
+    };
+    assert_eq!(
+        scrolled(1., ScrollDelta::Pixels(point(px(0.), px(-10.)))),
+        px(-10.)
+    );
+    assert_eq!(
+        scrolled(2., ScrollDelta::Pixels(point(px(0.), px(-10.)))),
+        px(-5.)
+    );
+    let line = scrolled(1., ScrollDelta::Lines(point(0., -1.)));
+    assert!(line < px(0.));
+    assert_eq!(scrolled(2., ScrollDelta::Lines(point(0., -1.))), line * 0.5);
+    let page = ScrollDelta::Pages(point(0., -1.));
+    assert_eq!(scrolled(1., page), px(-100.));
+    assert_eq!(scrolled(2., page), px(-100.));
+}
+
 /// A horizontal scroll container of a fixed width, inside a page. Counts its
 /// renders.
 struct Strip {

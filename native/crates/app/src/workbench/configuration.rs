@@ -276,6 +276,13 @@ impl Workbench {
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
         }
+        if affects(change, "window.zoomLevel") || affects(change, "window.zoomPerWindow") {
+            let current = (self.configured_zoom_level(), self.zoom_per_window());
+            let (previous_level, previous_per_window) = std::mem::replace(&mut self.last_configured_zoom, current);
+            if current.0 != previous_level || (previous_per_window && !current.1) {
+                self.apply_configured_zoom(cx);
+            }
+        }
         if affects(change, exthost::stores::SETTING) || affects(change, exthost::stores::SERVICE_URL_SETTING) {
             self.stores_changed(cx);
         }

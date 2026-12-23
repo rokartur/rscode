@@ -395,11 +395,7 @@ impl Offscreen {
                 return;
             }
             cx.stop_propagation();
-            // GDK's smooth deltas count lines down and right; WebKitGTK scrolls 40 pixels per line.
-            let (x, y) = match event.delta {
-                ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => (-f64::from(lines.x), -f64::from(lines.y)),
-                ScrollDelta::Pixels(pixels) => (-f64::from(f32::from(pixels.x)) / 40., -f64::from(f32::from(pixels.y)) / 40.),
-            };
+            let (x, y) = scroll_delta_for_zoom(event.delta, window.zoom_factor());
             view.send_scroll(event.position - origin, x, y, event.modifiers);
         });
     }
@@ -1351,6 +1347,17 @@ fn is_own_connection(table: &str, client: SocketAddrV4, proxy_port: u16, uid: u3
     })
 }
 
+/// GDK's smooth deltas count lines down and right; WebKitGTK scrolls 40 pixels per line.
+/// GPUI divides scroll distances by the window's zoom factor, and WebKitGTK zooms the page itself.
+fn scroll_delta_for_zoom(delta: ScrollDelta, zoom: f32) -> (f64, f64) {
+    let (x, y) = match delta {
+        ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => (-f64::from(lines.x), -f64::from(lines.y)),
+        ScrollDelta::Pixels(pixels) => (-f64::from(f32::from(pixels.x)) / 40., -f64::from(f32::from(pixels.y)) / 40.),
+    };
+    let zoom = f64::from(zoom);
+    (x * zoom, y * zoom)
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, SocketAddrV4};
@@ -1509,5 +1516,15 @@ mod tests {
         assert!(!super::resize_to(&mut given, (803, 931)), "the same size again");
         assert!(super::resize_to(&mut given, (803, 900)));
         assert_eq!(given, Some((803, 900)));
+    }
+
+    #[test]
+    fn scroll_deltas_scale_back_with_the_windows_zoom_factor() {
+        use gpui::{ScrollDelta, point, px};
+        let approx = |actual: (f64, f64), expected: (f64, f64)| (actual.0 - expected.0).abs() < 1e-6 && (actual.1 - expected.1).abs() < 1e-6;
+        assert!(approx(super::scroll_delta_for_zoom(ScrollDelta::Lines(point(1., -2.)), 1.0), (-1., 2.)));
+        assert!(approx(super::scroll_delta_for_zoom(ScrollDelta::Lines(point(1., -2.)), 1.2), (-1.2, 2.4)));
+        assert!(approx(super::scroll_delta_for_zoom(ScrollDelta::Pages(point(0., 1.)), 2.0), (0., -2.)));
+        assert!(approx(super::scroll_delta_for_zoom(ScrollDelta::Pixels(point(px(40.), px(-80.))), 1.5), (-1.5, 3.0)));
     }
 }

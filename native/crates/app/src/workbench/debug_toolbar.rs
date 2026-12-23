@@ -92,24 +92,24 @@ impl Workbench {
         }
     }
 
-    fn debug_toolbar_position(&self) -> (f32, f32) {
+    fn debug_toolbar_position(&self, window: &Window) -> (f32, f32) {
         if let Some(drag) = self.debug_view.toolbar_drag {
             return drag.current;
         }
         let storage = self.profile_storage.lock().unwrap();
         let x = storage.get(POSITION_KEY).and_then(|value| value.parse::<f32>().ok()).filter(|x| !x.is_nan()).unwrap_or(0.5);
-        let y = storage.get(Y_KEY).and_then(|value| value.parse::<f32>().ok()).unwrap_or_else(|| self.debug_toolbar_y_default());
+        let y = storage.get(Y_KEY).and_then(|value| value.parse::<f32>().ok()).unwrap_or_else(|| self.debug_toolbar_y_default(window));
         (x, y)
     }
 
     /// debugToolBar.ts `yDefault`: layout.ts `mainContainerOffset.top`, below the banner and the title bar.
-    fn debug_toolbar_y_default(&self) -> f32 {
-        self.banner_height() + self.title_bar_height(false)
+    fn debug_toolbar_y_default(&self, window: &Window) -> f32 {
+        self.banner_height() + self.title_bar_height(false) * super::window_zoom::title_bar_counter_zoom(window)
     }
 
     /// debugToolBar.ts `yRange`: from the top to the bottom of the title bar and the editor tabs.
-    fn debug_toolbar_y_max(&self) -> f32 {
-        let title_bar = if self.setting("window.commandCenter") != Value::Bool(false) { 35. } else { 28. };
+    fn debug_toolbar_y_max(&self, window: &Window) -> f32 {
+        let title_bar = self.title_bar_height(false) * super::window_zoom::title_bar_counter_zoom(window);
         let tabs = if self.setting("workbench.editor.showTabs") == "none" { 0. } else { 35. };
         title_bar + tabs
     }
@@ -141,8 +141,8 @@ impl Workbench {
             };
         }
         let window_width = f32::from(window.viewport_size().width);
-        let (x, y) = self.debug_toolbar_position();
-        let y = y.clamp(0., self.debug_toolbar_y_max());
+        let (x, y) = self.debug_toolbar_position(window);
+        let y = y.clamp(0., self.debug_toolbar_y_max(window));
         let left = (x * window_width - width / 2.).clamp(0., (window_width - width).max(0.));
         let mut bar = div()
             .id("debug-toolbar")
@@ -164,15 +164,15 @@ impl Workbench {
                     .id("debug-toolbar-drag-area")
                     .opacity(0.5)
                     .cursor_grab()
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         // Double click on the gripper centers the toolbar again (#8250).
                         if event.click_count == 2 {
-                            workbench.store_debug_toolbar_position(0.5, workbench.debug_toolbar_y_default());
+                            workbench.store_debug_toolbar_position(0.5, workbench.debug_toolbar_y_default(window));
                             cx.notify();
                             return;
                         }
-                        let (x, y) = workbench.debug_toolbar_position();
+                        let (x, y) = workbench.debug_toolbar_position(window);
                         workbench.debug_view.toolbar_drag = Some(ToolbarDrag { origin: (f32::from(event.position.x), f32::from(event.position.y)), start: (x, y), current: (x, y) });
                     })),
             );
@@ -401,10 +401,11 @@ impl Workbench {
             return;
         }
         let window_width = f32::from(window.viewport_size().width);
+        let y_max = self.debug_toolbar_y_max(window);
         let drag = self.debug_view.toolbar_drag.as_mut().expect("checked above");
         let x = drag.start.0 + (f32::from(event.position.x) - drag.origin.0) / window_width;
         let y = drag.start.1 + f32::from(event.position.y) - drag.origin.1;
-        drag.current = (x.clamp(0., 1.), y.clamp(0., 28. + 35.));
+        drag.current = (x.clamp(0., 1.), y.clamp(0., y_max));
         cx.notify();
     }
 
@@ -494,5 +495,38 @@ mod tests {
         assert!(without_alt.contains(&"workbench.action.debug.stop".to_owned()), "{without_alt:?}");
         let with_alt = ids(true, cx);
         assert!(with_alt.contains(&"workbench.action.debug.disconnect".to_owned()) && !with_alt.contains(&"workbench.action.debug.stop".to_owned()), "{with_alt:?}");
+    }
+
+    /// With tabs hidden and the window zoomed out, `y_max` and the drag clamp grow with the counter-zoomed title bar
+    /// so the toolbar does not get clamped up into the title bar.
+    #[gpui::test]
+    fn debug_toolbar_y_max_and_drag_clamp_follow_counter_zoomed_title_bar(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("rscode-debug-toolbar-zoom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.showTabs": "none" }"#).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.action.zoomOut", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        let (title_bar, y_default, y_max, dragged_y) = workbench.update_in(cx, |workbench, window, cx| {
+            let expected = workbench.title_bar_height(false) * super::super::window_zoom::title_bar_counter_zoom(window);
+            let y_default = workbench.debug_toolbar_y_default(window);
+            let y_max = workbench.debug_toolbar_y_max(window);
+            workbench.debug_view.toolbar_drag = Some(super::ToolbarDrag { origin: (100., y_default), start: (0.5, y_default), current: (0.5, y_default) });
+            let move_event = gpui::MouseMoveEvent { position: gpui::point(gpui::px(100.), gpui::px(y_default + 100.)), pressed_button: Some(gpui::MouseButton::Left), modifiers: gpui::Modifiers::none() };
+            workbench.drag_debug_toolbar(&move_event, window, cx);
+            let dragged_y = workbench.debug_view.toolbar_drag.unwrap().current.1;
+            (workbench.title_bar_height(false), expected, y_max, dragged_y)
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(y_max > title_bar, "counter-zoomed y_max ({y_max}) must exceed unscaled title bar height ({title_bar})");
+        assert!((y_max - y_default).abs() < 1e-4, "y_max ({y_max}) must match counter-zoomed y_default ({y_default})");
+        assert!((dragged_y - y_max).abs() < 1e-4, "drag clamp ({dragged_y}) must match y_max ({y_max})");
     }
 }

@@ -519,3 +519,18 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
     assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.new"), "Neues Terminal");
     assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.newWithProfile"), "Neues Terminal mit Profil...");
 }
+
+#[test]
+fn appearance_menu_has_zoom_actions_in_5_zoom_group() {
+    let registry = workbench_menus();
+    let mut zoom_items: Vec<_> = registry
+        .iter()
+        .filter(|item| item.menu == MenuId::MenubarAppearanceMenu && item.group == "5_zoom")
+        .filter_map(|item| match &item.entry {
+            Entry::Command { id, .. } => Some((id.as_str(), item.order)),
+            _ => None,
+        })
+        .collect();
+    zoom_items.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(zoom_items, [("workbench.action.zoomIn", 1.), ("workbench.action.zoomOut", 2.), ("workbench.action.zoomReset", 3.)]);
+}

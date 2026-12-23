@@ -2313,7 +2313,11 @@ impl PlatformInputHandler {
 
     pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
         self.cx
-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
+            .update(|window, cx| {
+                self.handler
+                    .bounds_for_range(range_utf16, window, cx)
+                    .map(|bounds| bounds.map(|pixels| pixels * window.rendered_zoom_factor))
+            })
             .ok()
             .flatten()
     }
@@ -2321,8 +2325,12 @@ impl PlatformInputHandler {
     pub fn selection_bounds_for_range(&mut self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
         self.cx
             .update(|window, cx| {
+                let zoom = window.rendered_zoom_factor;
                 self.handler
                     .selection_bounds_for_range(range_utf16, window, cx)
+                    .into_iter()
+                    .map(|bounds| bounds.map(|pixels| pixels * zoom))
+                    .collect()
             })
             .unwrap_or_default()
     }
@@ -2396,7 +2404,13 @@ impl PlatformInputHandler {
     #[allow(unused)]
     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
         self.cx
-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
+            .update(|window, cx| {
+                self.handler.character_index_for_point(
+                    point * (1.0 / window.rendered_zoom_factor),
+                    window,
+                    cx,
+                )
+            })
             .ok()
             .flatten()
     }
@@ -2414,7 +2428,11 @@ impl PlatformInputHandler {
     /// See [`InputHandler::element_bounds`].
     pub fn element_bounds(&mut self) -> Option<Bounds<Pixels>> {
         self.cx
-            .update(|window, cx| self.handler.element_bounds(window, cx))
+            .update(|window, cx| {
+                self.handler
+                    .element_bounds(window, cx)
+                    .map(|bounds| bounds.map(|pixels| pixels * window.rendered_zoom_factor))
+            })
             .ok()
             .flatten()
     }
@@ -4522,5 +4540,156 @@ mod tests {
         let layout = WindowButtonLayout::parse("appmenu:close").unwrap();
         assert_eq!(layout.left, [None, None, None]);
         assert_eq!(layout.right, [Some(WindowButton::Close), None, None]);
+    }
+
+    #[crate::test]
+    fn platform_input_handler_scales_bounds_and_points_with_zoom(cx: &mut crate::TestAppContext) {
+        use crate::{point, px, size};
+        use std::{cell::Cell, rc::Rc};
+
+        struct RecordingHandler {
+            bounds: Bounds<Pixels>,
+            selection: Bounds<Pixels>,
+            element: Bounds<Pixels>,
+            seen_point: Rc<Cell<Option<Point<Pixels>>>>,
+        }
+
+        impl InputHandler for RecordingHandler {
+            fn selected_text_range(
+                &mut self,
+                _: bool,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<UTF16Selection> {
+                Some(UTF16Selection {
+                    range: 1..1,
+                    reversed: false,
+                })
+            }
+
+            fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
+                None
+            }
+
+            fn text_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<String> {
+                None
+            }
+
+            fn replace_text_in_range(
+                &mut self,
+                _: Option<Range<usize>>,
+                _: &str,
+                _: &mut Window,
+                _: &mut App,
+            ) {
+            }
+
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                _: Option<Range<usize>>,
+                _: &str,
+                _: Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut App,
+            ) {
+            }
+
+            fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+
+            fn bounds_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<Bounds<Pixels>> {
+                Some(self.bounds)
+            }
+
+            fn selection_bounds_for_range(
+                &mut self,
+                _: Range<usize>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Vec<Bounds<Pixels>> {
+                vec![self.selection]
+            }
+
+            fn character_index_for_point(
+                &mut self,
+                point: Point<Pixels>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Option<usize> {
+                self.seen_point.set(Some(point));
+                Some(5)
+            }
+
+            fn element_bounds(&mut self, _: &mut Window, _: &mut App) -> Option<Bounds<Pixels>> {
+                Some(self.element)
+            }
+        }
+
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(30.), px(40.)));
+        let selection = Bounds::new(point(px(12.), px(22.)), size(px(32.), px(42.)));
+        let element = Bounds::new(point(px(14.), px(24.)), size(px(34.), px(44.)));
+        let seen_point = Rc::new(Cell::new(None));
+        let window = cx.add_window(|_, _| crate::Empty);
+        let handle: AnyWindowHandle = window.into();
+
+        let mut input_handler = cx
+            .update_window(handle, |_, window, cx| {
+                PlatformInputHandler::new(
+                    window.to_async(cx),
+                    Box::new(RecordingHandler {
+                        bounds,
+                        selection,
+                        element,
+                        seen_point: seen_point.clone(),
+                    }),
+                )
+            })
+            .unwrap();
+
+        for zoom in [2.0_f32, 0.5_f32] {
+            cx.update_window(handle, |_, window, cx| {
+                window.set_zoom_factor(zoom);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert_eq!(
+                input_handler.bounds_for_range(1..1),
+                Some(bounds.map(|pixels| pixels * zoom))
+            );
+            assert_eq!(
+                input_handler.selection_bounds_for_range(1..1),
+                vec![selection.map(|pixels| pixels * zoom)]
+            );
+            assert_eq!(
+                input_handler.element_bounds(),
+                Some(element.map(|pixels| pixels * zoom))
+            );
+            assert_eq!(
+                input_handler.ime_candidate_bounds(),
+                Some(bounds.map(|pixels| pixels * zoom))
+            );
+            let selected = cx
+                .update_window(handle, |_, window, cx| {
+                    input_handler.selected_bounds(window, cx)
+                })
+                .unwrap();
+            assert_eq!(selected, Some(bounds));
+            let platform_point = point(px(100.), px(50.));
+            assert_eq!(
+                input_handler.character_index_for_point(platform_point),
+                Some(5)
+            );
+            assert_eq!(seen_point.get(), Some(platform_point * (1.0 / zoom)));
+        }
     }
 }

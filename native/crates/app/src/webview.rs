@@ -27,7 +27,7 @@ pub use linux::set_test_keyboard_window;
 #[cfg(target_os = "macos")]
 use macos::Native;
 #[cfg(target_os = "macos")]
-pub use macos::{ClipView, Retained, View, place, supported};
+pub use macos::{ClipView, Retained, View, place, supported, zoom_page};
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
@@ -80,6 +80,112 @@ const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
     { "trigger": { "url-filter": "^http://127\\.[0-9.]+(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
     { "trigger": { "url-filter": "^http://\\[::1\\](:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } }
 ]"#;
+
+#[cfg(any(target_os = "windows", test))]
+const MAX_ZOOM_RETRIES: u8 = 3;
+#[cfg(any(target_os = "windows", test))]
+const ZOOM_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Pure state machine for Windows WebView2 zoom application, clamping readback, and bounded backoff retries.
+/// Kept in `webview.rs` so unit tests run on every platform while `windows.rs` drives the live COM controller.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ZoomState {
+    requested: f64,
+    applied: f64,
+    attempted: bool,
+    retry_needed: bool,
+    retry_due: bool,
+    retries: u8,
+    retry_scheduled: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl Default for ZoomState {
+    fn default() -> Self {
+        Self { requested: 1., applied: 1., attempted: false, retry_needed: false, retry_due: false, retries: 0, retry_scheduled: false }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl ZoomState {
+    /// Records the window's desired zoom factor and returns whether the controller should be updated now.
+    fn request(&mut self, zoom: f64) -> bool {
+        let zoom = zoom.max(f64::EPSILON);
+        let changed = self.requested != zoom;
+        if changed {
+            self.requested = zoom;
+            self.retries = 0;
+            self.attempted = false;
+            self.retry_needed = false;
+            self.retry_due = false;
+        }
+        changed || !self.attempted || self.retry_due
+    }
+
+    fn requested(&self) -> f64 {
+        self.requested
+    }
+
+    fn applied(&self) -> f64 {
+        self.applied
+    }
+
+    fn begin_attempt(&mut self) {
+        self.attempted = true;
+        self.retry_due = false;
+    }
+
+    /// Updates applied zoom and retry state after `SetZoomFactor(requested)` and optional `ZoomFactor()` readback.
+    /// Returns whether `SetZoomFactor` succeeded.
+    fn record_result(&mut self, requested: f64, readback: Option<f64>, succeeded: bool) -> bool {
+        let valid_readback = readback.filter(|value| value.is_finite() && *value > 0.);
+        if succeeded {
+            self.applied = valid_readback.unwrap_or(requested);
+            self.retry_needed = false;
+            self.retry_due = false;
+            self.retries = 0;
+            return true;
+        }
+        if let Some(actual) = valid_readback {
+            self.applied = actual;
+        }
+        self.retry_needed = true;
+        false
+    }
+
+    fn can_schedule_retry(&self) -> bool {
+        self.retry_needed && self.retries < MAX_ZOOM_RETRIES
+    }
+
+    /// Reserves the next bounded backoff retry delay, or `None` if no retry is eligible or one is already pending.
+    fn begin_retry(&mut self) -> Option<std::time::Duration> {
+        if !self.can_schedule_retry() || self.retry_scheduled {
+            return None;
+        }
+        self.retries = self.retries.saturating_add(1);
+        self.retry_scheduled = true;
+        Some(ZOOM_RETRY_DELAY * u32::from(self.retries))
+    }
+
+    /// Marks the pending backoff timer complete; returns `true` when the next `set_zoom` should perform a retry.
+    fn retry_timer_fired(&mut self) -> bool {
+        self.retry_scheduled = false;
+        if !self.retry_needed {
+            return false;
+        }
+        self.retry_due = true;
+        true
+    }
+}
+
+/// Converts logical GPUI bounds to rounded Win32 physical `[left, top, right, bottom]` pixels (min size 1).
+#[cfg(any(target_os = "windows", test))]
+fn physical_rect(x: f32, y: f32, width: f32, height: f32, scale: f32) -> [i32; 4] {
+    let value = |pixels: f32| (pixels * scale).round() as i32;
+    let (left, top) = (value(x), value(y));
+    [left, top, left + value(width).max(1), top + value(height).max(1)]
+}
 
 /// What the host page sends the workbench: the `FromWebviewMessage` channels of webviewMessages.d.ts, and
 /// `webview-ready` once the page handed over its port.
@@ -211,6 +317,14 @@ impl Webview {
 
     pub fn hide(&self) {
         self.native.hide();
+    }
+
+    /// The zoom factor reported by the native view when it may differ from `window.zoom_factor()` (Windows WebView2).
+    pub fn applied_zoom(&self) -> Option<f64> {
+        #[cfg(target_os = "windows")]
+        return self.native.applied_zoom();
+        #[cfg(not(target_os = "windows"))]
+        None
     }
 
     /// `webviewElement.ts` `focus`: the view takes the keyboard and the host page focuses its content frame.
@@ -1106,5 +1220,53 @@ mod tests {
             let values: Vec<_> = keys.iter().map(|key| customized[format!("vscode-editor-{key}")].as_str().unwrap().to_owned()).collect();
             assert_eq!(values, ["#123456", "#ffffff", "rgba(35, 69, 103, 0.5)", "#eeeeee"], "{id}");
         }
+    }
+
+    #[test]
+    fn windows_zoom_state_retries_are_bounded_and_track_clamping() {
+        let mut state = ZoomState::default();
+        assert!(state.request(1.5));
+        assert!(!state.can_schedule_retry());
+        assert_eq!(state.applied(), 1.);
+
+        // First attempt fails while WebView2 stays at 1.0: retry 1 (50ms), no retry on unrelated frames before timer.
+        state.begin_attempt();
+        assert!(!state.record_result(1.5, Some(1.0), false));
+        assert_eq!(state.applied(), 1.0);
+        assert!(!state.request(1.5));
+        assert_eq!(state.begin_retry(), Some(ZOOM_RETRY_DELAY));
+        assert_eq!(state.begin_retry(), None, "duplicate pending timer is suppressed");
+        assert!(!state.request(1.5));
+
+        // Exhaust attempts 2 (100ms) and 3 (150ms), then confirm unrelated frames stop retrying until zoom changes.
+        for expected in [ZOOM_RETRY_DELAY * 2, ZOOM_RETRY_DELAY * 3] {
+            assert!(state.retry_timer_fired());
+            assert!(state.request(1.5));
+            state.begin_attempt();
+            assert!(!state.record_result(1.5, Some(1.0), false));
+            assert_eq!(state.begin_retry(), Some(expected));
+        }
+        assert!(state.retry_timer_fired());
+        assert!(state.request(1.5));
+        state.begin_attempt();
+        assert!(!state.record_result(1.5, Some(1.0), false));
+        assert!(!state.can_schedule_retry());
+        assert_eq!(state.begin_retry(), None);
+        assert!(!state.request(1.5), "unrelated frame after exhausting retries must not call SetZoomFactor");
+
+        // Changing zoom resets retry state; a clamped success records readback and ignores stale frames.
+        assert!(state.request(0.25));
+        state.begin_attempt();
+        assert!(state.record_result(0.25, Some(0.5), true));
+        assert_eq!(state.applied(), 0.5);
+        assert!(!state.retry_timer_fired());
+        assert!(!state.request(0.25));
+    }
+
+    #[test]
+    fn physical_rect_scales_by_zoomed_scale_factor_with_min_size_one() {
+        assert_eq!(physical_rect(10., 20., 300., 200., 1.0), [10, 20, 310, 220]);
+        assert_eq!(physical_rect(10., 20., 300., 200., 1.5), [15, 30, 465, 330]);
+        assert_eq!(physical_rect(10.4, 20.6, 0., -5., 2.0), [21, 41, 22, 42]);
     }
 }
