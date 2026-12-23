@@ -504,6 +504,7 @@ impl WindowsWindowInner {
 
     fn handle_paste_msg(self: &Rc<Self>) -> Option<isize> {
         let focus_id = self.with_input_handler(|handler| handler.focus_id())??;
+        let recipient_id = self.with_input_handler(|handler| handler.paste_recipient_id()).flatten();
         let item = read_from_clipboard()?;
 
         // WM_PASTE can be sent while App is mutably borrowed, so defer both the query and the edit
@@ -514,6 +515,7 @@ impl WindowsWindowInner {
                 let Some(this) = this.upgrade() else { return };
                 this.with_input_handler(|handler| {
                     if handler.focus_id() == Some(focus_id)
+                        && handler.paste_recipient_id() == recipient_id
                         && handler.query_accepts_focused_text_input()
                     {
                         handler.paste(item);

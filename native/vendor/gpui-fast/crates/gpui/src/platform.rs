@@ -2234,6 +2234,10 @@ impl PlatformInputHandler {
         self.focus_id
     }
 
+    pub fn paste_recipient_id(&self) -> Option<(u64, u64)> {
+        self.handler.paste_recipient_id()
+    }
+
     pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
         self.cx
             .update(|window, cx| {
@@ -2515,6 +2519,12 @@ pub struct UTF16Selection {
 ///
 /// Text offsets and ranges use UTF-16 code units unless stated otherwise.
 pub trait InputHandler: 'static {
+    /// A platform-stable identity for the recipient, when native input needs to
+    /// distinguish handlers that share a focus handle.
+    fn paste_recipient_id(&self) -> Option<(u64, u64)> {
+        None
+    }
+
     /// Get the range of the user's currently selected text, if any
     /// Corresponds to [selectedRange()](https://developer.apple.com/documentation/appkit/nstextinputclient/1438242-selectedrange)
     ///

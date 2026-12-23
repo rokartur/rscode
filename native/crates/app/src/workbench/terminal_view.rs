@@ -2074,8 +2074,16 @@ impl Workbench {
     /// host (mainThreadTerminalService.ts `$acceptActiveTerminalChanged`) before the text is pasted, bracketed unless
     /// `terminal.integrated.ignoreBracketedPasteMode`. The input clears the selection (xterm `SelectionService.
     /// clearSelection` fires `onSelectionChange` -> `$acceptTerminalSelection`), so the host is synced again after it.
-    fn deliver_paste(&mut self, id: u32, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn deliver_paste(&mut self, id: u32, text: &str, expected_generation: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = expected_generation;
         if self.terminal_view.instance(id).is_none() {
+            return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if expected_generation.is_some_and(|generation| {
+            self.terminal_view.instance(id).is_none_or(|instance| instance.ime_generation != generation)
+        }) {
             return;
         }
         self.terminal_view.set_active(id);
@@ -2094,9 +2102,13 @@ impl Workbench {
     /// terminal `id` gets the text. Pending until the prompt is answered, as `_paste` awaits it.
     fn paste_into_terminal(&mut self, id: u32, text: String, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(bracketed) = self.terminal_view.instance(id).map(|instance| instance.term.mode().contains(TermMode::BRACKETED_PASTE)) else { return Outcome::done() };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let generation = self.terminal_view.instance(id).map(|instance| instance.ime_generation);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let generation = None;
         let (count, preview) = match crate::terminal::check_paste(&text, bracketed, &self.setting("terminal.integrated.enableMultiLinePasteWarning")) {
             crate::terminal::PasteCheck::Paste(text) => {
-                self.deliver_paste(id, &text, window, cx);
+                self.deliver_paste(id, &text, generation, window, cx);
                 return Outcome::done();
             }
             crate::terminal::PasteCheck::Ask { count, preview } => (count, preview),
@@ -2115,7 +2127,7 @@ impl Workbench {
                     if checked {
                         workbench.update_setting("terminal.integrated.enableMultiLinePasteWarning", json!("never"));
                     }
-                    workbench.deliver_paste(id, &text, window, cx);
+                    workbench.deliver_paste(id, &text, generation, window, cx);
                 });
             }
             let _ = done.send(Ok(Value::Null));
@@ -2519,7 +2531,7 @@ impl Workbench {
             if self.setting("terminal.integrated.middleClickBehavior") == "paste" {
                 drop(self.paste_clipboard_into_terminal(id, window, cx));
             } else if let Some(text) = selection_clipboard_text(cx) {
-                self.deliver_paste(id, &text, window, cx);
+                self.deliver_paste(id, &text, None, window, cx);
             } else {
                 // terminalInstance.ts `focus()` tells the host about the active terminal.
                 self.sync_terminals_to_host();

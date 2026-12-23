@@ -129,6 +129,11 @@ pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke, mac_option_is_meta: boo
 }
 
 impl InputHandler for TerminalIme {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn paste_recipient_id(&self) -> Option<(u64, u64)> {
+        Some((self.id.into(), self.generation))
+    }
+
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         let _ = self.workbench.update(cx, |workbench, cx| {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -261,9 +266,14 @@ impl InputHandler for TerminalIme {
                 if !self.focused(workbench, window) {
                     return;
                 }
-                let Some(instance) = workbench.terminal_view.instance(self.id) else { return };
+                let Some(instance) = workbench.terminal_view.instance_mut(self.id) else { return };
                 if !self.current(instance) || instance.waiting_on_exit || instance.exit_code.is_some() {
                     return;
+                }
+                // A paste ends the composition: the pasted text replaces the preedit at the cursor.
+                let had_preedit = instance.preedit.take().is_some();
+                if had_preedit {
+                    workbench.notify_terminal_parts(self.id, cx);
                 }
                 drop(workbench.paste_into_terminal(self.id, text, window, cx));
             });
@@ -830,5 +840,25 @@ mod tests {
         cx.update(|window, cx| ime.replace_text_in_range(None, "世界", window, cx));
         assert_eq!(*received.borrow(), ["你好", "世界"]);
         assert_eq!(preedit(&workbench, ime.id, cx), None);
+    }
+
+    /// A platform paste (Windows `WM_PASTE`) is the terminal's paste (terminal.clipboard.contribution.ts `_paste`):
+    /// line breaks become carriage returns inside the paste brackets, and the composition ends with the paste.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[gpui::test]
+    fn a_platform_paste_takes_the_terminal_paste_and_clears_the_composition(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = preedit_terminal(cx);
+        let id = ime.id;
+        workbench.update(cx, |workbench, _| {
+            let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+            workbench.terminal_view.instance_mut(id).unwrap().process(b"\x1b[?2004h", &colors);
+        });
+        cx.update(|window, cx| {
+            ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
+            ime.paste(ClipboardItem::new_string("a\nb".into()), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*received.borrow(), ["\x1b[200~a\rb\x1b[201~"]);
+        assert_eq!(preedit(&workbench, id, cx), None);
     }
 }
