@@ -601,12 +601,13 @@ struct FakeKwin {
     durable_clear: bool,
     writes: std::cell::RefCell<Vec<Option<i64>>>,
     record: std::cell::RefCell<Option<Option<i64>>>,
+    target: std::cell::Cell<Option<i64>>,
     ops: std::cell::RefCell<Vec<&'static str>>,
 }
 
 impl FakeKwin {
     fn new(key: Option<i64>) -> Self {
-        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, writes: Default::default(), record: Default::default(), ops: Default::default() }
+        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, writes: Default::default(), record: Default::default(), target: Default::default(), ops: Default::default() }
     }
 
     fn record(&self) -> Option<Option<i64>> {
@@ -633,13 +634,18 @@ impl super::KwinBlurIo for FakeKwin {
         self.reconfigures
     }
 
-    fn save_original(&self, original: Option<i64>) -> bool {
+    fn save_original(&self, original: Option<i64>, target: i64) -> bool {
         self.ops.borrow_mut().push("save");
         if !self.durable_save {
             return false;
         }
         *self.record.borrow_mut() = Some(original);
+        self.target.set(Some(target));
         true
+    }
+
+    fn saved_target(&self) -> Result<Option<i64>, ()> {
+        Ok(self.target.get())
     }
 
     fn clear_original(&self) -> bool {
@@ -648,6 +654,7 @@ impl super::KwinBlurIo for FakeKwin {
             return false;
         }
         *self.record.borrow_mut() = None;
+        self.target.set(None);
         true
     }
 }
@@ -833,9 +840,139 @@ fn kwin_sync_records_the_original_again_when_an_override_is_renewed() {
     assert_eq!(io.key.get(), Some(6));
 }
 
-/// The blur controls (`show_glass_menu`, `step_glass_blur`) exist only while KWin's blur effect answered — with a
-/// confirmed strength, KWin's default is no base to step from; and when it has answered, the strength they show is
-/// the confirmed read-back.
+/// A record that outlived a completed restore is stale: a strength the user chose in Plasma afterwards is not
+/// overwritten by writing the recorded original back, only the record is cleared.
+#[test]
+fn kwin_sync_clears_a_stale_record_instead_of_overwriting_a_later_plasma_strength() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    io.durable_clear = false;
+    let stuck = kwin_sync(started.original, None, &io);
+    assert_eq!(stuck.original, Some(Some(8)), "the restore could not clear the record");
+    io.key.set(Some(10));
+    io.durable_clear = true;
+    let cleared = kwin_sync(stuck.original, None, &io);
+    assert_eq!(cleared, KwinOutcome { available: true, in_force: Some(10), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(10), "the stale record does not overwrite the user's later strength");
+    assert_eq!(*io.writes.borrow(), [Some(4), Some(8)], "no write after the user picked 10");
+}
+
+/// A retarget whose save the storage refused keeps the record (and target) of the override already in force, so a
+/// withdrawal still restores the desktop's original instead of a target that never reached KWin.
+#[test]
+fn kwin_sync_keeps_the_previous_record_when_a_retarget_save_is_refused() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    io.durable_save = false;
+    io.ops.borrow_mut().clear();
+    let failed = kwin_sync(started.original, Some(6), &io);
+    assert_eq!(failed, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.record(), Some(Some(8)), "the record of the override in force stays");
+    assert_eq!(io.target.get(), Some(4), "with the target it was made for");
+    assert_eq!(io.key.get(), Some(4), "KWin keeps the old override");
+    assert_eq!(&io.ops.borrow()[..], ["save"], "a refused retarget does not clear the applied override's record");
+}
+
+/// A KWin whose `Effect-blur/BlurStrength` key is simulated but whose record lives in a real storage file, so a
+/// locked database exercises `save_original`'s rollback exactly as KWin runs it.
+struct FileKwin {
+    key: std::cell::Cell<Option<i64>>,
+    storage: Arc<Mutex<storage::Storage>>,
+    writes: std::cell::RefCell<Vec<Option<i64>>>,
+}
+
+impl FileKwin {
+    fn new(key: Option<i64>, storage: Arc<Mutex<storage::Storage>>) -> Self {
+        FileKwin { key: std::cell::Cell::new(key), storage, writes: Default::default() }
+    }
+
+    fn backend(&self) -> super::KwinBackend {
+        super::KwinBackend { storage: self.storage.clone() }
+    }
+}
+
+impl super::KwinBlurIo for FileKwin {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn read(&self) -> Result<Option<i64>, ()> {
+        Ok(self.key.get())
+    }
+
+    fn write(&self, strength: Option<i64>) -> bool {
+        self.writes.borrow_mut().push(strength);
+        self.key.set(strength);
+        true
+    }
+
+    fn save_original(&self, original: Option<i64>, target: i64) -> bool {
+        self.backend().save_original(original, target)
+    }
+
+    fn saved_target(&self) -> Result<Option<i64>, ()> {
+        self.backend().saved_target()
+    }
+
+    fn clear_original(&self) -> bool {
+        self.backend().clear_original()
+    }
+}
+
+/// A first capture whose save the database lock refused is cancelled with it: the queued write cannot replay later
+/// and restore a strength the override never replaced. A refused retarget keeps the record of the override already
+/// in force. Both run against a locked storage file, as the worker does.
+#[test]
+fn a_refused_capture_leaves_no_queued_record_and_a_refused_retarget_keeps_the_old_override() {
+    use super::{KwinBlurIo, KwinOutcome, kwin_sync, read_record};
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-locked-capture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("storage.db");
+    let storage = Arc::new(Mutex::new(storage::Storage::open(&path)));
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let io = FileKwin::new(Some(8), storage.clone());
+    let refused = kwin_sync(None, Some(4), &io);
+    assert_eq!(refused, KwinOutcome { available: true, in_force: None, original: None, reconciled: false });
+    assert!(io.writes.borrow().is_empty(), "no override without a durable record");
+    io.key.set(Some(10));
+    blocker.execute_batch("COMMIT").unwrap();
+    drop(blocker);
+    assert!(storage.lock().unwrap().set_durable("flush", "ok".into()), "a later write flushes the queued storage effects");
+    assert_eq!(read_record(&storage), Ok(None), "the refused first capture left no record to replay");
+    let withdrawn = kwin_sync(refused.original, None, &io);
+    assert_eq!(withdrawn, KwinOutcome { available: true, in_force: Some(10), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(10), "the user's later strength is untouched");
+
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-locked-retarget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("storage.db");
+    let storage = Arc::new(Mutex::new(storage::Storage::open(&path)));
+    let io = FileKwin::new(Some(8), storage.clone());
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(started.original, Some(Some(8)));
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let refused = kwin_sync(started.original, Some(6), &io);
+    assert_eq!(refused, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
+    blocker.execute_batch("COMMIT").unwrap();
+    drop(blocker);
+    assert!(storage.lock().unwrap().set_durable("flush", "ok".into()));
+    assert_eq!(read_record(&storage), Ok(Some(Some(8))), "the record of the override in force survives the refused retarget");
+    assert_eq!(io.backend().saved_target(), Ok(Some(4)), "with the target it was made for, not the refused 6");
+    let ended = kwin_sync(refused.original, None, &io);
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(8));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The blur controls (`show_glass_menu`, `glass.moreBlur`/`glass.lessBlur` through `execute_command`) exist only
+/// while KWin's blur effect answered — with a confirmed strength, KWin's default is no base to step from; and when
+/// it has answered, the strength they show is the confirmed read-back.
 #[test]
 fn kwin_blur_controls_answer_only_with_an_answering_blur_effect() {
     use super::KwinDesktop;
@@ -895,9 +1032,13 @@ fn a_workspaces_theme_or_shell_colour_does_not_take_the_desktop_blur() {
     std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "editor.background": "#101010B0" } }"##).unwrap();
     assert!(!glass_from_workspace(&load(), host, "Dark Modern"), "an unrelated colour customization is not the workspace asking for glass");
     std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": null } }"##).unwrap();
-    assert!(!glass_from_workspace(&load(), host, "Dark Modern"), "a shell entry the theme merger ignores (null) is not the workspace choosing glass");
+    assert!(glass_from_workspace(&load(), host, "Dark Modern"), "a shell entry the theme merger ignores (null) is workspace glass: it masks the user's own shell colour");
     std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "[Dark Modern]": { "modernUI.shellBackground": null } } }"##).unwrap();
-    assert!(!glass_from_workspace(&load(), host, "Dark Modern"), "nor is an ignored shell entry in the rendered theme's block");
+    assert!(glass_from_workspace(&load(), host, "Dark Modern"), "nor is an ignored shell entry in the rendered theme's block neutral: it masks the user's colour too");
+    std::fs::write(&workspace_settings, r#"{ "workbench.colorCustomizations": null }"#).unwrap();
+    assert!(glass_from_workspace(&load(), host, "Dark Modern"), "a non-object value replaces the user's whole customizations and their shell colour with them");
+    std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "[Dark Modern]": null } }"##).unwrap();
+    assert!(glass_from_workspace(&load(), host, "Dark Modern"), "a null block replaces the user's matching block, its shell colour included");
     std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": "#0E1116A6" } }"##).unwrap();
     assert!(glass_from_workspace(&load(), host, "Dark Modern"), "a workspace's own shell colour asks for glass");
     // A theme-scoped block counts only for the theme it names (multi-id and wildcard scopes as in theme customization).
@@ -910,6 +1051,32 @@ fn a_workspaces_theme_or_shell_colour_does_not_take_the_desktop_blur() {
     assert!(glass_from_workspace(&load(), host, "Dark 2026"), "a wildcard block matches the theme");
     std::fs::write(&workspace_settings, r#"{ "workbench.colorTheme": "Dark Modern" }"#).unwrap();
     assert!(glass_from_workspace(&load(), host, "Dark Modern"), "a workspace's own theme decides the look");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A workspace shell entry that masks the user's opaque shell colour in the merged customizations (a value the
+/// theme merger ignores, like `null`) leaves the theme's translucent shell painting; it is workspace glass, so it
+/// does not activate the user's positive KWin blur request on a window the user's own colours kept opaque.
+#[test]
+fn a_workspace_shell_entry_masking_the_users_colour_does_not_take_the_desktop_blur() {
+    use super::{HostColorScheme, glass_from_workspace};
+    use config::workspace::Workspace;
+    let repo = Path::new(env!("VSCODE_SRC")).parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-masked-shell-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": "#0E1116FF" } }"##).unwrap();
+    std::fs::write(dir.join("folder/.vscode/settings.json"), r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": null } }"##).unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), Some(Workspace::folder(dir.join("folder"))));
+    let mut theme = load_theme(&extensions, "Liquid Glass").unwrap();
+    let colors = settings.get_value(Some("workbench.colorCustomizations"), &Default::default()).unwrap_or_default();
+    theme.set_customizations(&colors, &json!({}));
+    assert!(theme.glass(), "the workspace value masks the user's opaque shell, leaving the theme's translucent one");
+    let host = HostColorScheme { dark: true, high_contrast: false };
+    assert!(glass_from_workspace(&settings, host, &theme.settings_id), "the masking entry is workspace glass, so the user's blur request stays off");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1040,7 +1207,7 @@ fn the_worker_reads_the_recovery_record_before_syncing() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut storage = storage::Storage::open(&dir.join("storage.db"));
-    assert!(storage.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8".into()));
+    assert!(storage.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8:4".into()));
     let storage = Arc::new(Mutex::new(storage));
     // The GPUI-side snapshot leaves the record to the worker: it hands over no saved strength.
     let mut desktop = KwinDesktop::default();
@@ -1052,6 +1219,7 @@ fn the_worker_reads_the_recovery_record_before_syncing() {
     let outcome = sync_on_worker(original, want, record_storage).expect("the durable record is read");
     assert_eq!(outcome.original, Some(Some(8)), "the saved original is what the restore writes back");
     let io = FakeKwin::new(Some(4));
+    io.target.set(Some(4));
     assert_eq!(kwin_sync(outcome.original, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.key.get(), Some(8));
     // A record value that is no record is not an absent record: the worker skips the sync.
@@ -1080,7 +1248,7 @@ fn a_later_healthy_storage_handle_replaces_an_unavailable_one() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut healthy = storage::Storage::open(&dir.join("storage.db"));
-    assert!(healthy.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8".into()));
+    assert!(healthy.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8:4".into()));
     let healthy = Arc::new(Mutex::new(healthy));
     let unavailable = Arc::new(Mutex::new(storage::Storage::open(&dir.join("missing/storage.db"))));
     assert_eq!(read_record(&unavailable), Err(()), "an unavailable storage is not an absent record");
@@ -1115,7 +1283,7 @@ fn a_cleared_recovery_record_does_not_come_back_from_another_windows_cache() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("storage.db");
     let mut first = storage::Storage::open(&path);
-    assert!(first.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8".into()));
+    assert!(first.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8:4".into()));
     let stale = storage::Storage::open(&path);
     let first = Arc::new(Mutex::new(first));
     let mut desktop = KwinDesktop::default();
@@ -1322,13 +1490,17 @@ fn blur_steps_are_only_for_a_window_whose_own_glass_asks_for_the_blur(cx: &mut T
     let controls = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.controls_kwin_blur());
     let blur = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.setting("window.glass.blur"));
     assert!(controls(cx), "the user's own glass theme takes the blur steps");
-    workbench.update(cx, |workbench, cx| workbench.step_glass_blur(1, cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("glass.moreBlur", Vec::new(), window, cx));
+    });
     assert_eq!(blur(cx), serde_json::json!(7), "the step moves the desktop's blur strength");
     // A workspace that picks the glass theme draws glass but cannot change the desktop's blur.
     std::fs::write(&workspace_settings, r#"{ "workbench.colorTheme": "Liquid Glass" }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert!(!controls(cx), "a workspace's glass does not take the blur steps");
-    workbench.update(cx, |workbench, cx| workbench.step_glass_blur(1, cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("glass.moreBlur", Vec::new(), window, cx));
+    });
     assert_eq!(blur(cx), serde_json::json!(7), "a step from a workspace-glass window saves no preference");
     // An opaque theme cannot change the desktop's blur either.
     let opaque = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
@@ -1336,7 +1508,9 @@ fn blur_steps_are_only_for_a_window_whose_own_glass_asks_for_the_blur(cx: &mut T
     let (sender, _messages) = std::sync::mpsc::channel();
     let (opaque_workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(opaque, app_root.clone(), None, Languages::new(&[]), opaque_settings, HostSync::new(sender), cx));
     assert!(!opaque_workbench.read_with(cx, |workbench, _| workbench.controls_kwin_blur()), "an opaque theme takes no blur steps");
-    opaque_workbench.update(cx, |workbench, cx| workbench.step_glass_blur(1, cx));
+    opaque_workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("glass.moreBlur", Vec::new(), window, cx));
+    });
     assert_eq!(opaque_workbench.read_with(cx, |workbench, _| workbench.setting("window.glass.blur")), serde_json::json!(0), "the opaque window saves no blur preference");
     {
         let mut desktop = KwinDesktop::shared();

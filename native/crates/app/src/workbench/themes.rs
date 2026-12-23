@@ -36,8 +36,11 @@ const GLASS_OPACITY_STEP: i64 = 5;
 const KWIN_BLUR_DEFAULT: i64 = 15;
 const KWIN_BLUR_MIN: i64 = 1;
 const KWIN_BLUR_MAX: i64 = 15;
-/// The profile storage key that holds the desktop's own `Effect-blur/BlurStrength` while `window.glass.blur` overrides
-/// it: the number, or `"unset"` when the kwinrc key was absent (KWin's default applied).
+/// The profile storage key that holds the desktop's own `Effect-blur/BlurStrength` and the strength an override
+/// wrote while it is in force: `<original>:<override>`, the number or `unset` when the kwinrc key was absent (KWin's
+/// default applied), then the override. Recovery writes the original back only while KWin still holds the recorded
+/// override (or already holds the original), so a record that outlived its restore does not overwrite a strength
+/// chosen in Plasma afterwards.
 pub(super) const KWIN_BLUR_ORIGINAL_KEY: &str = "glass.kwinBlurOriginal";
 /// A KWin tool that has not exited by then is killed: every sync runs on the background executor, this bounds one call.
 #[cfg(target_os = "linux")]
@@ -948,10 +951,30 @@ fn sync_on_worker(original: Option<Option<i64>>, want: Option<i64>, storage: Arc
     Some(kwin_sync(original, want, &KwinBackend { storage }))
 }
 
+/// The record `save_original` writes: the desktop's own strength (`None` for an absent kwinrc key) and the strength
+/// the override holds, as `<original>:<override>`.
+fn encode_record(original: Option<i64>, target: i64) -> String {
+    match original {
+        Some(strength) => format!("{strength}:{target}"),
+        None => format!("unset:{target}"),
+    }
+}
+
+/// One stored record: the desktop's own strength and the override it was made for. `None` when the value is no
+/// record (a word instead of a number, a missing part).
+fn decode_record(stored: &str) -> Option<(Option<i64>, i64)> {
+    let (original, target) = stored.split_once(':')?;
+    let original = match original {
+        "unset" => None,
+        original => Some(original.parse().ok()?),
+    };
+    Some((original, target.parse().ok()?))
+}
+
 /// The desktop's saved strength as the storage file holds it: `Ok(None)` when there is no record, `Ok(Some(saved))`
 /// when there is one, `Err(())` when the storage is unavailable on disk, could not be read or holds a value that is
-/// no record — an unreadable record is not an absent one. Runs on the desktop worker (`sync_on_worker`, the task
-/// `KwinDesktop::run` spawns), not on the GPUI thread.
+/// no record — an unreadable record is not an absent one. The record's override target is read by `saved_target`.
+/// Runs on the desktop worker (`sync_on_worker`, the task `KwinDesktop::run` spawns), not on the GPUI thread.
 fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
     let stored = {
         let mut storage = storage.lock().unwrap();
@@ -962,8 +985,7 @@ fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
     };
     match stored {
         None => Ok(None),
-        Some(stored) if stored == "unset" => Ok(Some(None)),
-        Some(stored) => stored.parse().map(|strength| Some(Some(strength))).map_err(|_| ()),
+        Some(stored) => decode_record(&stored).map(|(original, _)| Some(original)).ok_or(()),
     }
 }
 
@@ -971,7 +993,7 @@ fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
 /// uses (`color_theme_setting_id`: `workbench.colorTheme`, or the preferred dark/light/high-contrast setting when
 /// the host scheme is auto-detected; an inactive preferred setting does not count), a workspace value for the
 /// auto-detection toggle that chooses that setting (`window.autoDetectColorScheme`; `window.autoDetectHighContrast`
-/// is application-scoped so a workspace cannot set it), or a workspace `workbench.colorCustomizations` that sets
+/// is application-scoped so a workspace cannot set it), or a workspace `workbench.colorCustomizations` entry for
 /// `modernUI.shellBackground` (the key that makes a theme glass) at its top level or in a `[theme id]` block
 /// matching the rendered theme (`theme::theme_scope_matches`), picks the glass — so it draws glass but does not
 /// take over the desktop's KWin blur. Only glass the user's own settings ask for writes `Effect-blur/BlurStrength`;
@@ -994,21 +1016,28 @@ fn glass_from_workspace(settings: &Settings, host: HostColorScheme, theme_id: &s
 }
 
 /// Whether a `workbench.colorCustomizations` value sets `modernUI.shellBackground` at its top level or in a
-/// `[theme id]` block matching `theme_id` (multi-id and `*` wildcard scopes, as `Theme::theme_specific`).
+/// `[theme id]` block matching `theme_id` (multi-id and `*` wildcard scopes, as `Theme::theme_specific`). An entry
+/// counts whatever its value: a non-string value the theme merger ignores (a `null`, a number) still replaces the
+/// user's shell colour in the merged settings, so the theme's own translucent shell is what the window paints.
 fn customization_sets_shell(colors: &Value, theme_id: &str) -> bool {
     const SHELL: &str = "modernUI.shellBackground";
-    // A colour is a string: an entry the theme merger ignores (a `null`, a number) does not set the shell, and a
-    // workspace writing one has not chosen the glass.
-    let sets_shell = |colors: &Value| colors.get(SHELL).is_some_and(Value::is_string);
+    let Some(colors) = colors.as_object() else {
+        // A non-object workspace value replaces the user's whole customizations in the merged settings, so a
+        // user's shell colour is gone too while the theme's own shell is what paints.
+        return true;
+    };
+    let sets_shell = |colors: &serde_json::Map<String, Value>| colors.contains_key(SHELL);
     if sets_shell(colors) {
         return true;
     }
-    colors.as_object().into_iter().flatten().any(|(key, scoped)| {
+    colors.iter().any(|(key, scoped)| {
         key.starts_with('[')
             && key.ends_with(']')
-            && scoped.is_object()
             && key[1..key.len() - 1].split("][").filter(|id| !id.is_empty()).any(|id| crate::theme::theme_scope_matches(id, theme_id))
-            && sets_shell(scoped)
+            && match scoped.as_object() {
+                Some(scoped) => sets_shell(scoped),
+                None => true,
+            }
     })
 }
 
@@ -1032,22 +1061,28 @@ trait KwinBlurIo {
     fn read(&self) -> Result<Option<i64>, ()>;
     /// Sets the key (`None` deletes it) and asks KWin to reconfigure its blur; whether both went through.
     fn write(&self, strength: Option<i64>) -> bool;
-    /// Durably records the desktop's own strength before the first override (`None`: the kwinrc key was unset), so
-    /// an override cut short by a crash or a relaunch can still be undone. Answers whether the storage file holds
-    /// the record: a value in an in-memory fallback or a failed write only queued is no record, and no override
-    /// happens without one.
-    fn save_original(&self, original: Option<i64>) -> bool;
-    /// Clears the record once KWin has the desktop's value back; whether the storage dropped it.
+    /// Durably records the desktop's own strength and the override it is made for before the key changes, so an
+    /// override cut short by a crash or a relaunch can still be undone and a record that outlived its restore does
+    /// not overwrite a later choice in Plasma. Answers whether the storage file holds the record: a value in an
+    /// in-memory fallback or a failed write only queued is no record, and a refused save leaves the record that was
+    /// on file (none for a first capture, the previous target for a retarget) so no queued write can replay.
+    fn save_original(&self, original: Option<i64>, target: i64) -> bool;
+    /// The override target the record on file was made for, `None` when there is no target to compare.
+    fn saved_target(&self) -> Result<Option<i64>, ()>;
+    /// Clears the record once KWin has the desktop's value back (or the record is stale); whether the storage
+    /// dropped it.
     fn clear_original(&self) -> bool;
 }
 
 /// One reconciliation of KWin's strength with `want`: `Some(strength)` holds an override, `None` ends it. Every
-/// override puts what KWin had durably on record (`original`; `None` takes what KWin holds now) before the key
-/// changes, again on each write so a record a failed restore left half-deleted is re-recorded — a record the
-/// storage did not keep means no override; ending it writes that value back, deleting the
-/// key when KWin had none, and clears the record once KWin confirms the value and the reconfiguration and the
-/// storage dropped the record. `reconciled` is true only then: a read failure, a write KWin refused, a
-/// reconfiguration that did not answer or a record the storage refused leave the request pending.
+/// override puts what KWin had durably on record (`original`; `None` takes what KWin holds now) together with the
+/// target it writes, before the key changes, again on each write so a record a failed restore left half-deleted is
+/// re-recorded — a record the storage did not keep means no override; ending it writes that value back while KWin
+/// still holds the recorded target or already holds the original, deletes the key when KWin had none, and clears
+/// the record once KWin confirms the value and the reconfiguration and the storage dropped the record. A KWin at
+/// another strength was changed in Plasma after the record's restore: the stale record is cleared and nothing is
+/// written. `reconciled` is true only then: a read failure, a write KWin refused, a reconfiguration that did not
+/// answer or a record the storage refused leave the request pending.
 fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlurIo) -> KwinOutcome {
     let pending = |original: Option<Option<i64>>| KwinOutcome { available: true, in_force: None, original, reconciled: false };
     if !io.available() {
@@ -1063,8 +1098,10 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         // with every override — the storage may have lost it or still queue a delete from a restore that failed,
         // and a later replay of that delete would leave the override with no baseline. A record the storage did not
         // keep is no record: KWin is not overwritten without one, and the capture stays uncommitted so a withdrawal
-        // cancels it instead of writing it back over a value the user changed meanwhile.
-        if !io.save_original(saved.flatten()) {
+        // cancels it instead of writing it back over a value the user changed meanwhile. The record carries the
+        // target too, so recovery never writes the original back over a strength the user chose in Plasma after a
+        // restore whose record outlived it.
+        if !io.save_original(saved.flatten(), target) {
             return pending(original);
         }
         let configured = io.write(Some(target));
@@ -1073,18 +1110,31 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
             Err(()) => pending(saved),
         }
     } else if let Some(saved) = original {
-        let configured = io.write(saved);
-        match io.read() {
-            Ok(after) if configured && after == saved => {
-                if io.clear_original() {
-                    KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: None, reconciled: true }
-                } else {
-                    // KWin has the desktop's value back but the storage still holds the record: pending.
-                    KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false }
+        let target = match io.saved_target() {
+            Ok(target) => target,
+            Err(()) => return pending(Some(saved)),
+        };
+        // Write the original back only while KWin holds the override this record was made for, or already holds the
+        // original (a retry after a restore whose reconfiguration did not answer). Any other strength was chosen in
+        // Plasma after the restore: the record is stale, so it is cleared and nothing is written back.
+        if target.is_some_and(|target| before == Some(target)) || before == saved {
+            let configured = io.write(saved);
+            match io.read() {
+                Ok(after) if configured && after == saved => {
+                    if io.clear_original() {
+                        KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: None, reconciled: true }
+                    } else {
+                        // KWin has the desktop's value back but the storage still holds the record: pending.
+                        KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false }
+                    }
                 }
+                Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false },
+                Err(()) => pending(Some(saved)),
             }
-            Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false },
-            Err(()) => pending(Some(saved)),
+        } else if io.clear_original() {
+            KwinOutcome { available: true, in_force: Some(before.unwrap_or(KWIN_BLUR_DEFAULT)), original: None, reconciled: true }
+        } else {
+            KwinOutcome { available: true, in_force: Some(before.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false }
         }
     } else {
         KwinOutcome { available: true, in_force: Some(before.unwrap_or(KWIN_BLUR_DEFAULT)), original: None, reconciled: true }
@@ -1145,12 +1195,38 @@ impl KwinBlurIo for KwinBackend {
         }
     }
 
-    fn save_original(&self, original: Option<i64>) -> bool {
-        let record = match original {
-            Some(strength) => strength.to_string(),
-            None => "unset".to_string(),
+    fn save_original(&self, original: Option<i64>, target: i64) -> bool {
+        let record = encode_record(original, target);
+        let mut storage = self.storage.lock().unwrap();
+        // What the record was, so a refused write leaves it as it was: a first capture leaves none, a retarget keeps
+        // the override it was made for. The storage may still hold the refused write queued; writing (or deleting)
+        // the previous record replaces it in the queue before any later flush can replay an override that never
+        // reached KWin.
+        let previous = match storage.get_durable(KWIN_BLUR_ORIGINAL_KEY) {
+            Ok(previous) => previous.map(str::to_owned),
+            Err(()) => return false,
         };
-        self.storage.lock().unwrap().set_durable(KWIN_BLUR_ORIGINAL_KEY, record)
+        if storage.set_durable(KWIN_BLUR_ORIGINAL_KEY, record) {
+            return true;
+        }
+        match previous {
+            Some(previous) => {
+                storage.set_durable(KWIN_BLUR_ORIGINAL_KEY, previous);
+            }
+            None => {
+                storage.delete_durable(KWIN_BLUR_ORIGINAL_KEY);
+            }
+        }
+        false
+    }
+
+    fn saved_target(&self) -> Result<Option<i64>, ()> {
+        let mut storage = self.storage.lock().unwrap();
+        match storage.get_durable(KWIN_BLUR_ORIGINAL_KEY) {
+            Ok(None) => Ok(None),
+            Ok(Some(stored)) => decode_record(stored).map(|(_, target)| Some(target)).ok_or(()),
+            Err(()) => Err(()),
+        }
     }
 
     fn clear_original(&self) -> bool {

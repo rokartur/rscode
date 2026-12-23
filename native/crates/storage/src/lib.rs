@@ -147,16 +147,49 @@ impl Storage {
     }
 
     /// `set`, answering whether the storage file holds the value: a storage with no database (in-memory), an
-    /// in-memory fallback, and a write that failed and is only queued all count as not saved.
+    /// in-memory fallback, and a write that failed and is only queued all count as not saved. A durable set always
+    /// writes the row: an equal cached value can be stale next to another handle that changed the file.
     pub fn set_durable(&mut self, key: &str, value: String) -> bool {
-        self.set(key, value);
-        self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
+        self.write_durable(key, Some(value))
     }
 
     /// `delete`, answering whether the storage file dropped the item (`false` without a database, on an in-memory
-    /// fallback or a queued failed delete).
+    /// fallback or a queued failed delete). A durable delete always runs the delete, so a key missing from this
+    /// handle's cache but written by another handle is dropped too.
     pub fn delete_durable(&mut self, key: &str) -> bool {
-        self.delete(key);
+        self.write_durable(key, None)
+    }
+
+    /// One database write for the durable setters, never skipped for a cache hit: updates the cache, queues a write
+    /// the file refused (replayed on a later successful write or close), and answers whether the file holds the
+    /// result.
+    fn write_durable(&mut self, key: &str, value: Option<String>) -> bool {
+        match &value {
+            Some(value) => {
+                self.items.insert(key.to_owned(), value.clone());
+            }
+            None => {
+                self.items.remove(key);
+            }
+        }
+        if self.in_memory_fallback {
+            if self.opened_busy {
+                self.pending_writes.insert(key.to_owned(), value);
+            }
+            return false;
+        }
+        let Some(connection) = self.connection.as_ref() else { return false };
+        let result = match &value {
+            Some(value) => write_item(connection, key, value),
+            None => delete_item(connection, key),
+        };
+        if let Err(error) = result {
+            self.pending_writes.insert(key.to_owned(), value);
+            self.check::<()>(Err(error), "updateItems()");
+        } else {
+            self.pending_writes.remove(key);
+            self.flush_pending_writes();
+        }
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
     }
 
@@ -975,6 +1008,28 @@ mod tests {
         assert!(storage.delete_durable("key"));
         assert_eq!(storage.get_durable("key"), Ok(None));
         assert_eq!(storage.stored_items().get("key"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The durable setters never trust this handle's cache: another handle can change the file after the cache
+    /// loaded, so a durable set writes even when the cache already holds the value and a durable delete drops a key
+    /// this handle never saw.
+    #[test]
+    fn durable_writes_and_deletes_ignore_a_matching_but_stale_cache() {
+        let dir = test_dir("durable-stale-cache");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        assert!(first.set_durable("key", "8".into()));
+        let mut second = Storage::open(&path);
+        assert_eq!(second.get("key"), Some("8"), "the second handle's cache holds 8");
+        assert!(first.set_durable("key", "10".into()));
+        assert!(second.set_durable("key", "8".into()), "the durable set writes although its cache already holds 8");
+        assert_eq!(read_item(&path, "key").as_deref(), Some("8"), "the file holds the durable set, not the other handle's 10");
+
+        let mut writer = Storage::open(&path);
+        assert!(writer.set_durable("added", "1".into()));
+        assert!(second.delete_durable("added"), "the durable delete runs although the cache has no key");
+        assert_eq!(read_item(&path, "added"), None, "the other handle's row is dropped");
         let _ = fs::remove_dir_all(&dir);
     }
 
