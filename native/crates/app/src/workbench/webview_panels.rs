@@ -1,15 +1,16 @@
 //! mainThreadWebviews.ts and mainThreadWebviewPanels.ts: an extension's webview panels as editors of the group,
 //! each drawn by a native `Webview` over the editor's body.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{App, Bounds, Context, Div, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
+use gpui::{App, Bounds, Context, Div, Keystroke, Modifiers, ObjectFit, Pixels, RenderImage, Window, canvas, div, img, prelude::*};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -48,7 +49,24 @@ pub struct WebviewPanels {
     view_states: Value,
     /// The panel whose `webview/context` menu showed last, where its Cut, Copy and Paste run.
     context_menu_panel: Option<String>,
+    /// The still images alive, to free each from the sprite atlas once no panel holds it.
+    stills: Vec<Arc<RenderImage>>,
+    /// The panel a `webview/context` menu is open over, which gets the keyboard back when it closes.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code, reason = "only Windows hides the view under an overlay"))]
+    pub(super) menu_over: Option<String>,
 }
+
+/// The page's picture under an overlay.
+#[derive(Default)]
+struct StillImage {
+    /// Empty while it is taken, holding `None` when there is none.
+    image: OnceCell<Option<Arc<RenderImage>>>,
+    /// The frame with the picture is on screen: the native view can hide without a blank frame.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code, reason = "only Windows hides the view under an overlay"))]
+    on_screen: Cell<bool>,
+}
+
+type Still = Rc<StillImage>;
 
 /// webviewEditorInput.ts `WebviewInput.resource`: `webview-panel/webview-<providerId>-<resourceId>`, the provider id
 /// `undefined` when the panel was opened without one.
@@ -101,6 +119,10 @@ pub(super) struct WebviewPanel {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Hidden under a menu, quick input or the modal part: the body stops placing (and so showing) the webview.
     covered: bool,
+    /// Set on Windows while an overlay covers the webview.
+    still: Option<Still>,
+    /// The last still, painted beneath the view while that composites again.
+    lingering: Option<Arc<RenderImage>>,
     /// Restored from the editor state (`LazilyResolvedWebviewEditorInput`): `$deserializeWebviewPanel` waits for
     /// the editor to show and a serializer of its view type.
     revive: bool,
@@ -313,6 +335,8 @@ impl Workbench {
         let view = webview.filter(|_| element.is_none()).map(Webview::view);
         let placed = panel.map(|panel| panel.bounds.clone());
         let shown = element.clone();
+        // Painted beneath the native view too: before that hides and while it composites again.
+        let still = panel.and_then(|panel| panel.still.as_ref().and_then(|still| still.image.get()?.clone()).or_else(|| panel.lingering.clone()));
         div()
             .flex_1()
             .min_h_0()
@@ -334,6 +358,7 @@ impl Workbench {
                 )
                 .size_full(),
             )
+            .children(still.map(|still| img(still).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Fill)))
             // WebKit can hand an unhandled key directly to GPUI instead of forwarding did-keydown.
             .children(element.map(|element| div().key_context("Webview").absolute().top_0().left_0().size_full().child(element)))
     }
@@ -373,7 +398,30 @@ impl Workbench {
                 revived.push(panel.handle.clone());
             }
             // GPUI draws what it paints later over an element's view (macOS): only a native view placed over GPUI hides.
-            panel.covered = !panel.has_element() && (covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
+            #[allow(unused_mut, reason = "Windows keeps the view until its still image is on screen")]
+            let mut hide = !panel.has_element() && (covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
+            #[cfg(target_os = "windows")]
+            match &panel.webview {
+                Some(webview) if hide && shown => {
+                    let still = panel.still.get_or_insert_with(|| Self::capture_still(webview, window, cx));
+                    hide = still.image.get().is_some_and(|image| image.is_none() || still.on_screen.get());
+                }
+                _ => {
+                    let still = panel.still.take();
+                    // The overlay closed over a hidden view, which this frame shows again.
+                    if panel.covered && shown {
+                        panel.lingering = still.and_then(|still| still.image.get()?.clone());
+                        let handle = panel.handle.clone();
+                        Self::after_frames(6, window, cx, move |workbench, cx| {
+                            if let Some(panel) = workbench.webview_panel_mut(&handle) {
+                                panel.lingering = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            }
+            panel.covered = hide;
             match (&panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -389,6 +437,45 @@ impl Workbench {
             self.revive_webview_panel(&handle, cx);
         }
         self.update_editor_insets(window, cx);
+        self.webview_panels.stills.retain(|still| {
+            let used = Arc::strong_count(still) > 1;
+            if !used {
+                cx.drop_image(still.clone(), Some(window));
+            }
+            used
+        });
+    }
+
+    /// Takes `webview`'s still image in a task of its own, outside GPUI's borrow, as `Host::snapshot` needs.
+    #[cfg(target_os = "windows")]
+    fn capture_still(webview: &Webview, window: &mut Window, cx: &mut Context<Self>) -> Still {
+        let still = Still::default();
+        let (filled, view) = (still.clone(), webview.view());
+        cx.spawn_in(window, async move |workbench, cx| {
+            let image = view.snapshot().map(|pixels| Arc::new(RenderImage::new([image::Frame::new(pixels)])));
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.webview_panels.stills.extend(image.clone());
+                // Already set when the page changed meanwhile: the picture is out of date.
+                let _ = filled.image.set(image);
+                cx.notify();
+                // One frame draws the picture, the next two see it on screen.
+                Self::after_frames(3, window, cx, move |_, cx| {
+                    filled.on_screen.set(true);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        still
+    }
+
+    /// Runs `then` after `frames` frames: each callback runs before its frame's draw.
+    #[cfg(target_os = "windows")]
+    fn after_frames(frames: u8, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
+        cx.on_next_frame(window, move |workbench, window, cx| match frames {
+            0 | 1 => then(workbench, cx),
+            _ => Self::after_frames(frames - 1, window, cx, then),
+        });
     }
 
     /// mainThreadWebviewPanels.ts revivers of a restored panel that shows: without a serializer of its view type the
@@ -702,7 +789,15 @@ impl Workbench {
                 let press = gpui::point(gpui::px(data["clientX"].as_f64().unwrap_or_default() as f32), gpui::px(data["clientY"].as_f64().unwrap_or_default() as f32));
                 let anchor = Bounds::new(origin + press, gpui::Size::default());
                 self.webview_panels.context_menu_panel = Some(event.id.clone());
+                // The right click reached the page first: the menu has no GPUI element to give the focus back to, or
+                // a code editor would take the keyboard again after Paste.
+                #[cfg(target_os = "windows")]
+                window.blur(cx);
+                let shown_before = self.context_menus_shown;
                 self.show_context_menu(crate::menus::MenuId::WebviewContext, &context, anchor, vec![Value::Object(arg)], window, cx);
+                if self.context_menus_shown != shown_before {
+                    self.webview_panels.menu_over = Some(event.id.clone());
+                }
             }
             "fatal-error" => eprintln!("[webview] {}: {}", event.id, data["message"].as_str().unwrap_or_default()),
             _ => {}
@@ -877,6 +972,7 @@ impl Workbench {
     /// Sends the theme to every webview, as `WebviewThemeDataProvider.onThemeDataChanged` does.
     pub(super) fn restyle_webviews(&mut self) {
         let styles = self.webview_styles();
+        self.webview_panels.panels.iter_mut().for_each(WebviewPanel::drop_still);
         for webview in self.webview_panels.panels.iter_mut().filter_map(|panel| panel.webview.as_mut()) {
             webview.send("styles", styles.clone());
         }
@@ -956,6 +1052,14 @@ impl Workbench {
         }
     }
 
+    /// The keyboard goes back to the page the closed menu was over (Esc leaves it nowhere else).
+    #[cfg(target_os = "windows")]
+    pub(super) fn focus_webview_under_menu(&mut self, handle: &str) {
+        if let Some(webview) = self.webview_panel_mut(handle).and_then(|panel| panel.webview.as_ref()) {
+            webview.focus_when_shown();
+        }
+    }
+
     pub(super) fn webview_panel_mut(&mut self, handle: &str) -> Option<&mut WebviewPanel> {
         self.webview_panels.panels.iter_mut().find(|panel| panel.handle == handle)
     }
@@ -1001,6 +1105,8 @@ impl WebviewPanel {
             focused: false,
             bounds: Rc::default(),
             covered: false,
+            still: None,
+            lingering: None,
             revive: false,
             unavailable: false,
         }
@@ -1026,8 +1132,17 @@ impl WebviewPanel {
         self.scheme == *scheme && self.path == *path && self.editor.or(tab).is_none_or(|editor| editor == *model_id)
     }
 
+    /// The page changed under an overlay: its picture is stale, and the hidden view cannot give a new one.
+    fn drop_still(&mut self) {
+        if let Some(still) = &mut self.still {
+            let _ = still.image.set(None);
+            *still = Rc::new(StillImage { image: OnceCell::from(None), ..Default::default() });
+        }
+    }
+
     /// webviewElement.ts `doUpdateContent`.
     pub(super) fn update_content(&mut self) {
+        self.drop_still();
         let Some(webview) = &mut self.webview else { return };
         let allow_scripts = self.content_options["enableScripts"] == true;
         let allow_forms = self.content_options["enableForms"].as_bool().unwrap_or(allow_scripts);

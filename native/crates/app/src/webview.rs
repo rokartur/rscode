@@ -221,12 +221,14 @@ impl Webview {
 
     /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebKit runs its own editing commands
     /// because enabling clipboard access for `execCommand` would grant it to every page in the view.
-    /// WebView2 handles paste shortcuts directly.
-    /// Paste from a menu still goes through `execCommand`, which WebView2 can reject.
+    /// WebView2 handles paste shortcuts directly; a menu's Cut, Copy and Paste run through its DevTools protocol, as
+    /// it rejects `execCommand('paste')`.
     pub fn edit_command(&mut self, command: &str) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
-        self.send("execCommand", json!(command));
+        if !self.native.edit_command(command) {
+            self.send("execCommand", json!(command));
+        }
         #[cfg(not(target_os = "windows"))]
         self.native.edit_command(command);
     }
@@ -277,6 +279,12 @@ impl Webview {
     /// `WebviewFindWidget.find`: the next or previous match of the widget's text.
     pub fn find(&self, previous: bool) {
         self.native.evaluate(&format!("globalThis.__vscodeFind?.find({previous})"));
+    }
+
+    /// Gives the view the keyboard back once it shows again, after an overlay hid it.
+    #[cfg(target_os = "windows")]
+    pub fn focus_when_shown(&self) {
+        self.native.focus_when_shown();
     }
 
     /// The engine's own developer tools, as the Electron webview's.
