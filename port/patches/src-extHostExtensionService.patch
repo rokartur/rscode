@@ -6,7 +6,7 @@ index bda1104..7845c49 100644
  import { ExtHostConsoleForwarder } from './extHostConsoleForwarder.js';
  import { ExtHostDiskFileSystemProvider } from './extHostDiskFileSystemProvider.js';
  import nodeModule from 'node:module';
-+import { readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
++import { readdirSync, readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
 +import { join } from 'node:path';
 +import { normalizeDriveLetter } from '../../../base/common/labels.js';
 +import { escapeRegExpCharacters } from '../../../base/common/strings.js';
@@ -84,7 +84,7 @@ index bda1104..7845c49 100644
  				return {
  					url: otherUrl,
  					shortCircuit: true,
-@@ -144,6 +181,75 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -144,6 +181,803 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  	}
  }
  
@@ -92,25 +92,47 @@ index bda1104..7845c49 100644
 +	plugin(plugin: { name: string; setup(build: { onLoad(options: { filter: RegExp }, load: (args: { path: string }) => { contents: string; loader: 'js' }): void }): void }): void;
 +};
 +
++interface EsmRoot {
++	readonly root: string;
++	readonly excludedSubdirs: string[][];
++}
++
 +/**
 + * Bun 1.4.5 has no `module.registerHooks` and its runtime `onResolve` does not see bare specifiers,
 + * so ESM extensions get their `vscode` (and inert module) imports rewritten to the same data: URL the Node hook resolves to.
 + */
 +function installBunESMInterceptor(registry: ExtensionDescriptionRegistry, lookup: ImportResolver): IDisposable {
 +	const coveredRoots = new Set<string>();
++	const isWindows = process.platform === 'win32';
++	const rootKey = (root: string) => isWindows ? root.toLowerCase() : root;
++	const isCovered = (root: string) => coveredRoots.has(rootKey(root));
 +	const newESMRoots = () => {
 +		// Bun matches the resolved path: /var/folders is /private/var/folders on macOS, fsPath's c:\ is C:\ on Windows.
-+		const roots = registry.getAllExtensionDescriptions().flatMap(extension => esmRootsOf(extension)).filter(root => !coveredRoots.has(root));
-+		roots.forEach(root => coveredRoots.add(root));
-+		return roots.map(escapeRegExpCharacters);
++		const roots: EsmRoot[] = [];
++		for (const extension of registry.getAllExtensionDescriptions()) {
++			for (const candidate of esmCandidateRootsOf(extension, isCovered)) {
++				if (isCovered(candidate)) {
++					continue;
++				}
++				for (const entry of collectEsmRoots(candidate)) {
++					const key = rootKey(entry.root);
++					if (!coveredRoots.has(key)) {
++						coveredRoots.add(key);
++						roots.push(entry);
++					}
++				}
++			}
++		}
++		return roots;
 +	};
++	const flags = isWindows ? 'i' : '';
 +	const esmRoots = newESMRoots();
-+	addVSCodeImportPlugin(esmRoots.length ? new RegExp(`\\.mjs$|${esmRootsPattern(esmRoots)}`) : /\.mjs$/, lookup);
++	addVSCodeImportPlugin(esmRoots.length ? new RegExp(`\\.mjs$|${esmRootsPattern(esmRoots)}`, flags) : new RegExp('\\.mjs$', flags), lookup);
 +	// Bun.plugin filters are fixed once registered: ESM extensions added through $deltaExtensions get a plugin of their own.
 +	return registry.onDidChange(() => {
 +		const added = newESMRoots();
 +		if (added.length) {
-+			addVSCodeImportPlugin(new RegExp(esmRootsPattern(added)), lookup);
++			addVSCodeImportPlugin(new RegExp(esmRootsPattern(added), flags), lookup);
 +		}
 +	});
 +}
@@ -119,14 +141,21 @@ index bda1104..7845c49 100644
 + * An ESM extension, and the `"type": "module"` packages any extension depends on directly: markdown-language-features
 + * (CommonJS) requires `@vscode/web-editors/vscode`, an ES module that imports `vscode`.
 + */
-+function esmRootsOf(extension: IExtensionDescription): string[] {
++function esmCandidateRootsOf(extension: IExtensionDescription, isCovered: (root: string) => boolean): string[] {
 +	const location = extension.extensionLocation.fsPath;
-+	const roots = extension.type === 'module' ? [fsRealpathSync.native(location)] : [];
++	const roots: string[] = [];
++	if (extension.type === 'module') {
++		const resolved = fsRealpathSync.native(location);
++		if (!isCovered(resolved)) {
++			roots.push(resolved);
++		}
++	}
 +	for (const name of Object.keys(extension.dependencies ?? {})) {
 +		const packageFolder = join(location, 'node_modules', name);
 +		try {
-+			if (JSON.parse(readFileSync(join(packageFolder, 'package.json'), 'utf8')).type === 'module') {
-+				roots.push(fsRealpathSync.native(packageFolder));
++			const resolved = fsRealpathSync.native(packageFolder);
++			if (!isCovered(resolved) && readPackageType(resolved) === 'module') {
++				roots.push(resolved);
 +			}
 +		} catch {
 +			// A dependency the extension bundled into its own code has no folder.
@@ -135,22 +164,721 @@ index bda1104..7845c49 100644
 +	return roots;
 +}
 +
-+function esmRootsPattern(escapedRoots: string[]): string {
-+	return `^(?:${escapedRoots.join('|')})[\\\\/](?!.*[\\\\/]node_modules[\\\\/]).*\\.js$`;
++/**
++ * Finds nested package boundaries inside an ESM root so Bun's `onLoad` filter never matches `.js` files
++ * governed by a nested CommonJS `package.json` (which would turn `require()`d files into ESM), while still
++ * covering any deeper `"type": "module"` subtree inside such a package.
++ */
++function collectEsmRoots(root: string): EsmRoot[] {
++	const top: EsmRoot = { root, excludedSubdirs: [] };
++	const result: EsmRoot[] = [top];
++	const walk = (dir: string, currentEsm: EsmRoot | undefined, relativeParts: string[]): void => {
++		const entries = (() => {
++			try {
++				return readdirSync(dir, { withFileTypes: true });
++			} catch {
++				return undefined;
++			}
++		})();
++		if (!entries) {
++			return;
++		}
++		for (const entry of entries) {
++			if (!entry.isDirectory() || entry.name === 'node_modules') {
++				continue;
++			}
++			const subdir = join(dir, entry.name);
++			const nextRelative = [...relativeParts, entry.name];
++			const pkgType = readPackageType(subdir);
++			if (pkgType === 'module') {
++				if (currentEsm) {
++					walk(subdir, currentEsm, nextRelative);
++				} else {
++					const nested: EsmRoot = { root: fsRealpathSync.native(subdir), excludedSubdirs: [] };
++					result.push(nested);
++					walk(subdir, nested, []);
++				}
++			} else if (pkgType === 'commonjs') {
++				if (currentEsm) {
++					currentEsm.excludedSubdirs.push(nextRelative);
++				}
++				walk(subdir, undefined, []);
++			} else {
++				walk(subdir, currentEsm, nextRelative);
++			}
++		}
++	};
++	walk(root, top, []);
++	return result;
++}
++
++function readPackageType(folder: string): 'module' | 'commonjs' | undefined {
++	try {
++		const parsed = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
++		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
++			return parsed.type === 'module' ? 'module' : 'commonjs';
++		}
++	} catch {
++		// No package.json in this directory, or unreadable/invalid JSON.
++	}
++	return undefined;
++}
++
++function esmRootsPattern(roots: EsmRoot[]): string {
++	return roots.map(({ root, excludedSubdirs }) => {
++		const excluded = ['(?:.*[\\\\/])?node_modules', ...excludedSubdirs.map(parts => parts.map(escapeRegExpCharacters).join('[\\\\/]'))].join('|');
++		return `^${escapeRegExpCharacters(root)}[\\\\/](?!(?:${excluded})[\\\\/]).*\\.js$`;
++	}).join('|');
 +}
 +
 +type ImportResolver = (specifier: string, parentUrl: string) => string | undefined;
 +
++const REGEX_PRECEDING_KEYWORDS = new Set([
++	'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
++	'new', 'yield', 'await', 'else', 'do', 'export', 'default'
++]);
++
++const EXPR_BRACE_KEYWORDS = new Set([
++	'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
++	'new', 'yield', 'await', 'default'
++]);
++
++const NON_FOR_OF_LHS_KEYWORDS = new Set([
++	'var', 'let', 'const', 'using', 'function', 'class'
++]);
++
++function isLineTerminator(code: number): boolean {
++	return code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
++}
++
++function isWhitespace(code: number): boolean {
++	return code === 32 || (code >= 9 && code <= 13) || code === 0x00a0 || code === 0x1680
++		|| (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029
++		|| code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff;
++}
++
++function isIdentStart(code: number): boolean {
++	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36 || (code >= 128 && !isWhitespace(code));
++}
++
++function isIdentPart(code: number): boolean {
++	return isIdentStart(code) || (code >= 48 && code <= 57);
++}
++
++function skipWhitespaceAndComments(source: string, index: number): number {
++	const length = source.length;
++	while (index < length) {
++		const code = source.charCodeAt(index);
++		if (isWhitespace(code)) {
++			index++;
++			continue;
++		}
++		if (code === 47) { // '/'
++			const next = source.charCodeAt(index + 1);
++			if (next === 47) { // '//'
++				index += 2;
++				while (index < length && !isLineTerminator(source.charCodeAt(index))) {
++					index++;
++				}
++				continue;
++			}
++			if (next === 42) { // '/*'
++				index += 2;
++				while (index + 1 < length && !(source.charCodeAt(index) === 42 && source.charCodeAt(index + 1) === 47)) {
++					index++;
++				}
++				index = Math.min(length, index + 2);
++				continue;
++			}
++		}
++		break;
++	}
++	return index;
++}
++
++function scanStringLiteralEnd(source: string, start: number): number {
++	const quote = source.charCodeAt(start);
++	const length = source.length;
++	let i = start + 1;
++	while (i < length) {
++		const code = source.charCodeAt(i);
++		if (code === 92) { // '\\'
++			i += (source.charCodeAt(i + 1) === 13 && source.charCodeAt(i + 2) === 10) ? 3 : 2;
++			continue;
++		}
++		if (code === quote) {
++			return i + 1;
++		}
++		if (code === 10 || code === 13) {
++			return i;
++		}
++		i++;
++	}
++	return length;
++}
++
++function scanTemplateChunkEnd(source: string, start: number): { end: number; opensExpression: boolean } {
++	const length = source.length;
++	let i = start;
++	while (i < length) {
++		const code = source.charCodeAt(i);
++		if (code === 92) { // '\\'
++			i += (source.charCodeAt(i + 1) === 13 && source.charCodeAt(i + 2) === 10) ? 3 : 2;
++			continue;
++		}
++		if (code === 96) { // '`'
++			return { end: i + 1, opensExpression: false };
++		}
++		if (code === 36 && source.charCodeAt(i + 1) === 123) { // '${'
++			return { end: i + 2, opensExpression: true };
++		}
++		i++;
++	}
++	return { end: length, opensExpression: false };
++}
++
++function scanRegexLiteralEnd(source: string, start: number): number {
++	const length = source.length;
++	let i = start + 1;
++	let inCharClass = false;
++	while (i < length) {
++		const code = source.charCodeAt(i);
++		if (code === 92) { // '\\'
++			i += 2;
++			continue;
++		}
++		if (isLineTerminator(code)) {
++			return start + 1;
++		}
++		if (code === 91) { // '['
++			inCharClass = true;
++		} else if (code === 93) { // ']'
++			inCharClass = false;
++		} else if (code === 47 && !inCharClass) { // '/'
++			i++;
++			while (i < length && isIdentPart(source.charCodeAt(i))) {
++				i++;
++			}
++			return i;
++		}
++		i++;
++	}
++	return length;
++}
++
++type DelimKind = 'root' | 'block' | 'expr' | 'template' | 'paren' | 'bracket';
++
++interface DelimFrame {
++	readonly kind: DelimKind;
++	readonly isControlParen: boolean;
++	readonly isForHeader: boolean;
++	readonly isFnExprParen: boolean;
++	forHasSemicolon: boolean;
++	forSeenOf: boolean;
++	pendingClassExpr: boolean;
++	ternaryDepth: number;
++}
++
++function makeDelimFrame(kind: DelimKind, isControlParen = false, isForHeader = false, isFnExprParen = false): DelimFrame {
++	return { kind, isControlParen, isForHeader, isFnExprParen, forHasSemicolon: false, forSeenOf: false, pendingClassExpr: false, ternaryDepth: 0 };
++}
++
++/**
++ * Rewrites module specifiers in actual static imports/re-exports and dynamic `import(...)` calls
++ * without touching comments, regexes, template literal text, or string literals.
++ */
++function rewriteVSCodeImports(source: string, specifiers: ReadonlySet<string>, resolve: (specifier: string) => string | undefined): string {
++	const length = source.length;
++	let i = 0;
++	if (source.charCodeAt(0) === 35 && source.charCodeAt(1) === 33) { // '#!'
++		while (i < length && !isLineTerminator(source.charCodeAt(i))) {
++			i++;
++		}
++	}
++
++	let out = '';
++	let lastCopy = 0;
++	let expect: 'import' | 'from' | 'dynamic_import' | undefined;
++	let prevIsDot = false;
++	let canPrecedeFrom = false;
++	let regexAllowed = true;
++	let braceIsExpr = false;
++	let prevIdent = '';
++	let asyncWasExpr = false;
++	let pendingFnExpr = false;
++	let pendingForAwait = false;
++	let canPrecedeForOf = false;
++	const frames: DelimFrame[] = [makeDelimFrame('root')];
++
++	while (i < length) {
++		i = skipWhitespaceAndComments(source, i);
++		if (i >= length) {
++			break;
++		}
++		const code = source.charCodeAt(i);
++
++		if (code === 39 || code === 34) { // '\'' or '"'
++			const end = scanStringLiteralEnd(source, i);
++			if (expect) {
++				const specifier = source.slice(i + 1, end - 1);
++				let matchesPosition = expect === 'import' || expect === 'from';
++				if (expect === 'dynamic_import') {
++					const nextIndex = skipWhitespaceAndComments(source, end);
++					const nextCode = source.charCodeAt(nextIndex);
++					matchesPosition = nextCode === 41 || nextCode === 44; // ')' or ','
++				}
++				if (matchesPosition && specifiers.has(specifier)) {
++					const resolved = resolve(specifier);
++					if (resolved) {
++						out += source.slice(lastCopy, i) + `'${resolved}'`;
++						lastCopy = end;
++					}
++				}
++			}
++			i = end;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = false;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++
++		if (code === 96) { // '`'
++			const chunk = scanTemplateChunkEnd(source, i + 1);
++			i = chunk.end;
++			if (chunk.opensExpression) {
++				frames.push(makeDelimFrame('template'));
++				regexAllowed = true;
++				braceIsExpr = true;
++			} else {
++				regexAllowed = false;
++				braceIsExpr = false;
++			}
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++
++		if (code === 125) { // '}'
++			i++;
++			const top = frames[frames.length - 1];
++			if (top.kind === 'template') {
++				frames.pop();
++				const chunk = scanTemplateChunkEnd(source, i);
++				i = chunk.end;
++				if (chunk.opensExpression) {
++					frames.push(makeDelimFrame('template'));
++					regexAllowed = true;
++					braceIsExpr = true;
++				} else {
++					regexAllowed = false;
++					braceIsExpr = false;
++				}
++				expect = undefined;
++				prevIsDot = false;
++				canPrecedeFrom = false;
++				prevIdent = '';
++				asyncWasExpr = false;
++				pendingFnExpr = false;
++				pendingForAwait = false;
++				canPrecedeForOf = false;
++				continue;
++			}
++			const closed = (top.kind === 'expr' || top.kind === 'block') ? frames.pop() : undefined;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = true;
++			regexAllowed = closed?.kind !== 'expr';
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = true;
++			continue;
++		}
++
++		if (code === 123) { // '{'
++			const parent = frames[frames.length - 1];
++			const isExprBrace = braceIsExpr || parent.pendingClassExpr;
++			if (parent.pendingClassExpr && !braceIsExpr) {
++				parent.pendingClassExpr = false;
++			}
++			frames.push(makeDelimFrame(isExprBrace ? 'expr' : 'block'));
++			i++;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = true;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++
++		if (code === 47) { // '/'
++			if (regexAllowed) {
++				i = scanRegexLiteralEnd(source, i);
++				regexAllowed = false;
++				braceIsExpr = false;
++			} else {
++				i += source.charCodeAt(i + 1) === 61 ? 2 : 1; // '/=' or '/'
++				regexAllowed = true;
++				braceIsExpr = true;
++			}
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++
++		if (code === 35) { // '#' private identifier
++			i++;
++			while (i < length && isIdentPart(source.charCodeAt(i))) {
++				i++;
++			}
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = false;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = true;
++			continue;
++		}
++
++		if (isIdentStart(code)) {
++			const start = i;
++			i++;
++			while (i < length && isIdentPart(source.charCodeAt(i))) {
++				i++;
++			}
++			const ident = source.slice(start, i);
++			const isPropertyName = prevIsDot;
++			if (ident === 'import' && !isPropertyName) {
++				expect = 'import';
++				canPrecedeFrom = false;
++			} else if (ident === 'from' && !isPropertyName && canPrecedeFrom) {
++				expect = 'from';
++				canPrecedeFrom = false;
++			} else {
++				expect = undefined;
++				canPrecedeFrom = true;
++			}
++			const wasExpr = braceIsExpr;
++			const wasDefault = prevIdent === 'default';
++			const wasAsyncExpr = prevIdent === 'async' && asyncWasExpr;
++			prevIsDot = false;
++			if (isPropertyName) {
++				regexAllowed = false;
++				braceIsExpr = false;
++				prevIdent = '';
++				asyncWasExpr = false;
++				pendingFnExpr = false;
++				pendingForAwait = false;
++				canPrecedeForOf = true;
++			} else {
++				const top = frames[frames.length - 1];
++				const isForOfKeyword = ident === 'of' && top.isForHeader && !top.forHasSemicolon && !top.forSeenOf && canPrecedeForOf;
++				if (isForOfKeyword) {
++					top.forSeenOf = true;
++				}
++				const isRegexKeyword = REGEX_PRECEDING_KEYWORDS.has(ident);
++				regexAllowed = isForOfKeyword || isRegexKeyword;
++				braceIsExpr = isForOfKeyword || EXPR_BRACE_KEYWORDS.has(ident);
++				asyncWasExpr = ident === 'async' && wasExpr && !wasDefault;
++				pendingForAwait = ident === 'await' && prevIdent === 'for';
++				canPrecedeForOf = !isForOfKeyword && !isRegexKeyword && !NON_FOR_OF_LHS_KEYWORDS.has(ident);
++				if (ident === 'function') {
++					pendingFnExpr = (wasExpr && !wasDefault) || wasAsyncExpr;
++				} else if (ident === 'class') {
++					if (wasExpr && !wasDefault) {
++						top.pendingClassExpr = true;
++					}
++					pendingFnExpr = false;
++				} else if (prevIdent !== 'function' && prevIdent !== '*') {
++					pendingFnExpr = false;
++				}
++				prevIdent = ident;
++			}
++			continue;
++		}
++
++		if (code >= 48 && code <= 57) {
++			i++;
++			while (i < length) {
++				const c = source.charCodeAt(i);
++				if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 46) {
++					i++;
++				} else if ((c === 43 || c === 45) && (source.charCodeAt(i - 1) === 101 || source.charCodeAt(i - 1) === 69)) {
++					i++;
++				} else {
++					break;
++				}
++			}
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = false;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++
++		if (code === 40) { // '('
++			const isForParen = prevIdent === 'for' || pendingForAwait;
++			frames.push(makeDelimFrame(
++				'paren',
++				prevIdent === 'if' || prevIdent === 'while' || isForParen || prevIdent === 'with',
++				isForParen,
++				pendingFnExpr
++			));
++			expect = expect === 'import' ? 'dynamic_import' : undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = true;
++			braceIsExpr = true;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			i++;
++			continue;
++		}
++		if (code === 41) { // ')'
++			const closed = frames[frames.length - 1].kind === 'paren' ? frames.pop() : undefined;
++			regexAllowed = closed?.isControlParen ?? false;
++			braceIsExpr = closed?.isFnExprParen ?? false;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = true;
++			i++;
++			continue;
++		}
++		if (code === 91) { // '['
++			frames.push(makeDelimFrame('bracket'));
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = true;
++			braceIsExpr = true;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			i++;
++			continue;
++		}
++		if (code === 93) { // ']'
++			if (frames[frames.length - 1].kind === 'bracket') {
++				frames.pop();
++			}
++			i++;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = false;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = true;
++			continue;
++		}
++		if (code === 59) { // ';'
++			const top = frames[frames.length - 1];
++			top.pendingClassExpr = false;
++			top.forHasSemicolon = true;
++			i++;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = true;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++		if (code === 61 && source.charCodeAt(i + 1) === 62) { // '=>'
++			i += 2;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = true;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++		if (code === 46) { // '.'
++			const isSpread = source.charCodeAt(i + 1) === 46 && source.charCodeAt(i + 2) === 46;
++			if (isSpread) {
++				i += 3;
++				prevIsDot = false;
++				regexAllowed = true;
++				braceIsExpr = true;
++			} else {
++				i++;
++				prevIsDot = true;
++				regexAllowed = false;
++				braceIsExpr = false;
++			}
++			expect = undefined;
++			canPrecedeFrom = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++		if (code === 63) { // '?'
++			const next = source.charCodeAt(i + 1);
++			if (next === 46 && !(source.charCodeAt(i + 2) >= 48 && source.charCodeAt(i + 2) <= 57)) { // '?.'
++				i += 2;
++				prevIsDot = true;
++				regexAllowed = false;
++				braceIsExpr = false;
++			} else if (next === 63) { // '??' or '??='
++				i += source.charCodeAt(i + 2) === 61 ? 3 : 2;
++				prevIsDot = false;
++				regexAllowed = true;
++				braceIsExpr = true;
++			} else { // ternary '?'
++				i++;
++				frames[frames.length - 1].ternaryDepth++;
++				prevIsDot = false;
++				regexAllowed = true;
++				braceIsExpr = true;
++			}
++			expect = undefined;
++			canPrecedeFrom = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++		if (code === 58) { // ':'
++			const top = frames[frames.length - 1];
++			if (top.ternaryDepth > 0) {
++				top.ternaryDepth--;
++				braceIsExpr = true;
++			} else {
++				braceIsExpr = top.kind === 'expr' || top.kind === 'paren' || top.kind === 'bracket' || top.kind === 'template';
++			}
++			i++;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = true;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++		if (code === 42) { // '*'
++			const keepFnExpr = prevIdent === 'function' && pendingFnExpr;
++			i++;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = true;
++			regexAllowed = true;
++			braceIsExpr = true;
++			prevIdent = keepFnExpr ? '*' : '';
++			asyncWasExpr = false;
++			pendingFnExpr = keepFnExpr;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++		if ((code === 43 && source.charCodeAt(i + 1) === 43) || (code === 45 && source.charCodeAt(i + 1) === 45)) { // '++' or '--'
++			i += 2;
++			expect = undefined;
++			prevIsDot = false;
++			canPrecedeFrom = false;
++			regexAllowed = false;
++			braceIsExpr = false;
++			prevIdent = '';
++			asyncWasExpr = false;
++			pendingFnExpr = false;
++			pendingForAwait = false;
++			canPrecedeForOf = false;
++			continue;
++		}
++
++		i++;
++		expect = undefined;
++		prevIsDot = false;
++		canPrecedeFrom = false;
++		regexAllowed = true;
++		braceIsExpr = true;
++		prevIdent = '';
++		asyncWasExpr = false;
++		pendingFnExpr = false;
++		pendingForAwait = false;
++		canPrecedeForOf = false;
++	}
++
++	return lastCopy === 0 ? source : out + source.slice(lastCopy);
++}
++
 +function addVSCodeImportPlugin(filter: RegExp, lookup: ImportResolver): void {
-+	const specifiers = ['vscode', ...inertModuleNames].map(escapeRegExpCharacters).join('|');
-+	const vscodeImport = new RegExp(`(\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\bimport\\s+)(['"])(${specifiers})\\2`, 'g');
++	const specifiers = new Set(['vscode', ...inertModuleNames]);
++	const specifierList = [...specifiers];
 +	Bun.plugin({
 +		name: 'vscode-api',
 +		setup(build) {
 +			// onLoad must stay synchronous: an async onLoad turns every require() of a matched file into an error.
 +			build.onLoad({ filter }, ({ path }) => {
 +				const source = readFileSync(path, 'utf8');
-+				const contents = source.includes('vscode') ? source.replace(vscodeImport, (_match, prefix: string, _quote: string, specifier: string) => `${prefix}'${lookup(specifier, URI.file(path).toString(true))}'`) : source;
++				const contents = specifierList.some(specifier => source.includes(specifier))
++					? rewriteVSCodeImports(source, specifiers, specifier => lookup(specifier, URI.file(path).toString(true)))
++					: source;
 +				return { contents, loader: 'js' };
 +			});
 +		}
@@ -160,7 +888,7 @@ index bda1104..7845c49 100644
  export class ExtHostExtensionService extends AbstractExtHostExtensionService {
  
  	readonly extensionRuntime = ExtensionRuntime.Node;
-@@ -205,7 +311,8 @@ export class ExtHostExtensionService extends AbstractExtHostExtensionService {
+@@ -205,7 +1039,8 @@ export class ExtHostExtensionService extends AbstractExtHostExtensionService {
  			if (mode === 'esm') {
  				r = <T>await import(module.toString(true));
  			} else {

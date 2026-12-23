@@ -10,10 +10,10 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED};
-use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
+use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
 
 /// libuv's pipe buffer size (uv_pipe_bind on Windows).
@@ -49,7 +49,14 @@ impl Listener {
             }
             return Err(error);
         }
-        let next = create_instance(&self.name, 0)?;
+        let next = match create_instance(&self.name, 0) {
+            Ok(next) => next,
+            Err(error) => {
+                // SAFETY: `self.pending` is an open server pipe handle owned by `self`.
+                unsafe { DisconnectNamedPipe(self.pending.as_raw_handle()) };
+                return Err(error);
+            }
+        };
         Ok(Stream::new(std::mem::replace(&mut self.pending, next)))
     }
 }
@@ -94,7 +101,8 @@ impl Stream {
     }
 
     pub fn try_clone(&self) -> Result<Stream> {
-        self.0.try_clone().map(Stream::new)
+        let timeout = self.1.load(Ordering::Relaxed);
+        self.0.try_clone().map(|handle| Stream(handle, AtomicU64::new(timeout)))
     }
 
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
@@ -129,7 +137,7 @@ impl Read for &Stream {
         // SAFETY: `buf` is writable for `length` bytes and outlives the operation: overlapped() returns only once it ended.
         match overlapped(handle, timeout, |overlapped| unsafe { ReadFile(handle, buf.as_mut_ptr(), length, null_mut(), overlapped) }) {
             Ok(read) => Ok(read as usize),
-            Err(error) if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
+            Err(error) if matches!(error.raw_os_error(), Some(code) if code == ERROR_BROKEN_PIPE as i32 || code == ERROR_PIPE_NOT_CONNECTED as i32 || code == ERROR_NO_DATA as i32) => Ok(0),
             Err(error) => Err(error),
         }
     }
@@ -199,24 +207,46 @@ fn overlapped(handle: HANDLE, timeout: Option<Duration>, start: impl FnOnce(*mut
             return Err(error);
         }
     }
-    let milliseconds = timeout.map_or(INFINITE, |timeout| u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1));
+    let milliseconds = timeout.map_or(INFINITE, |timeout| {
+        if timeout.is_zero() {
+            0
+        } else {
+            u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1).max(1)
+        }
+    });
     let mut transferred = 0;
     // SAFETY: `overlapped` is the structure the operation started with; `transferred` is a local.
     if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut transferred, milliseconds, 0) } != 0 {
         return Ok(transferred);
     }
     let error = Error::last_os_error();
-    if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
-        // SAFETY: the OVERLAPPED lives on this stack: the cancelled operation must end before it goes.
-        let finished = unsafe {
-            CancelIoEx(handle, &overlapped);
-            GetOverlappedResult(handle, &overlapped, &mut transferred, 1)
-        };
-        // It ended before the cancel reached it: its bytes count.
-        if finished != 0 {
-            return Ok(transferred);
-        }
+    let code = error.raw_os_error();
+    // SAFETY: the OVERLAPPED lives on this stack: cancel and wait for any pending I/O on all failure paths before returning.
+    let finished = unsafe {
+        CancelIoEx(handle, &overlapped);
+        GetOverlappedResult(handle, &overlapped, &mut transferred, 1)
+    };
+    if finished != 0 {
+        return Ok(transferred);
+    }
+    if code == Some(WAIT_TIMEOUT as i32) || code == Some(ERROR_IO_INCOMPLETE as i32) {
         return Err(Error::new(ErrorKind::TimedOut, "the pipe operation timed out"));
     }
     Err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_clone_preserves_read_timeout_and_sub_ms_timeout_cancels_cleanly() {
+        let (server, _client) = Stream::pair().unwrap();
+        server.set_read_timeout(Some(Duration::from_nanos(1))).unwrap();
+        let cloned = server.try_clone().unwrap();
+        assert_eq!(cloned.1.load(Ordering::Relaxed), 1);
+        let mut buf = [0u8; 16];
+        let err = (&cloned).read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+    }
 }

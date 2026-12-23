@@ -699,30 +699,69 @@ fn delete_folder(location: &Path) -> anyhow::Result<()> {
     Ok(std::fs::remove_dir_all(renamed)?)
 }
 
-/// Symbolic links are copied as links.
+/// Symbolic links are copied as links; on Windows without symlink privileges (`ERROR_PRIVILEGE_NOT_HELD`),
+/// existing targets fall back to copying the dereferenced file or folder.
 fn copy_folder(from: &Path, to: &Path) -> anyhow::Result<()> {
     for child in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
         let child = child?;
+        let child_path = child.path();
         let target = to.join(child.file_name());
         let kind = child.file_type()?;
         if kind.is_symlink() {
-            let link = std::fs::read_link(child.path())?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(link, &target)?;
-            // Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
-            #[cfg(windows)]
-            match child.path().is_dir() {
-                true => std::os::windows::fs::symlink_dir(link, &target)?,
-                false => std::os::windows::fs::symlink_file(link, &target)?,
-            }
+            copy_symlink(&child_path, &target)?;
         } else if kind.is_dir() {
             std::fs::create_dir_all(&target)?;
-            copy_folder(&child.path(), &target)?;
+            copy_folder(&child_path, &target)?;
         } else {
-            std::fs::copy(child.path(), &target)?;
+            std::fs::copy(&child_path, &target)?;
         }
     }
     Ok(())
+}
+
+fn copy_symlink(source: &Path, target: &Path) -> anyhow::Result<()> {
+    let link = std::fs::read_link(source)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(link, target)?;
+    // Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
+    // Standard Windows accounts without Developer Mode fail with ERROR_PRIVILEGE_NOT_HELD (1314).
+    #[cfg(windows)]
+    {
+        let result = match source.is_dir() {
+            true => std::os::windows::fs::symlink_dir(&link, target),
+            false => std::os::windows::fs::symlink_file(&link, target),
+        };
+        if let Err(error) = result {
+            if !is_privilege_not_held_on(&error, true) {
+                return Err(error.into());
+            }
+            if !copy_dereferenced_entry(source, target)? {
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn is_privilege_not_held_on(error: &std::io::Error, windows: bool) -> bool {
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    windows && error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+}
+
+/// Copies a dereferenced file or directory when Windows lacks symlink creation privileges; returns `false` if broken.
+#[cfg(any(windows, test))]
+fn copy_dereferenced_entry(source: &Path, target: &Path) -> anyhow::Result<bool> {
+    if source.is_dir() {
+        std::fs::create_dir_all(target)?;
+        copy_folder(source, target)?;
+        return Ok(true);
+    }
+    if source.is_file() {
+        std::fs::copy(source, target)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn folder_size(folder: &Path) -> u64 {
@@ -748,3 +787,38 @@ fn unique_suffix() -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_windows_privilege_not_held_error() {
+        let err = std::io::Error::from_raw_os_error(1314);
+        assert!(is_privilege_not_held_on(&err, true));
+        assert!(!is_privilege_not_held_on(&err, false));
+        assert!(!is_privilege_not_held_on(&std::io::Error::from_raw_os_error(5), true));
+    }
+
+    #[test]
+    fn copy_dereferenced_entry_copies_files_and_folders() {
+        let root = std::env::temp_dir().join(format!("rscode-ext-mgmt-deref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("src-dir");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("nested.txt"), b"ok").unwrap();
+        let src_file = root.join("src-file.txt");
+        std::fs::write(&src_file, b"hello").unwrap();
+
+        let dst_dir = root.join("dst-dir");
+        assert!(copy_dereferenced_entry(&src_dir, &dst_dir).unwrap());
+        assert_eq!(std::fs::read(dst_dir.join("nested.txt")).unwrap(), b"ok");
+
+        let dst_file = root.join("dst-file.txt");
+        assert!(copy_dereferenced_entry(&src_file, &dst_file).unwrap());
+        assert_eq!(std::fs::read(&dst_file).unwrap(), b"hello");
+
+        assert!(!copy_dereferenced_entry(&root.join("missing"), &root.join("unused")).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

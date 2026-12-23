@@ -646,8 +646,8 @@ impl WorkingCopyFiles for Providers<'_> {
 
     /// `TextFileService.getEncodedReadable` of empty text: the BOM `getWriteEncoding` enforces for the encoding.
     fn empty_file(&mut self, resource: &Resource) -> Vec<u8> {
-        let path = (resource.scheme == "file").then(|| Path::new(&resource.path));
-        match self.setting("files.encoding", path).as_str() {
+        let path = (resource.scheme == "file").then(|| files::disk::fs_path(resource));
+        match self.setting("files.encoding", path.as_deref()).as_str() {
             Some("utf8bom") => vec![0xEF, 0xBB, 0xBF],
             Some("utf16be") => vec![0xFE, 0xFF],
             Some("utf16le") => vec![0xFF, 0xFE],
@@ -941,5 +941,22 @@ mod tests {
         let args = [json!("ext.id"), json!(3), file_uri(Path::new("/nonexistent/fol\0der")), json!({ "recursive": false }), json!(true)].map(Arg::Json);
         assert!(matches!(serve(&mut session, 1, "$watch", &args), Message::ReplyOk { .. }));
         assert_eq!(reported.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn empty_file_reads_folder_encoding_for_file_uri() {
+        let dir = std::env::temp_dir().join(format!("mtf-empty-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("repo");
+        std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+        std::fs::write(folder.join(".vscode/settings.json"), r#"{ "files.encoding": "utf8bom" }"#).unwrap();
+        let workspace = config::workspace::Workspace::folder(folder.clone());
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace))));
+        let (host, _peer) = crate::ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.files = Some(MainThreadFiles::new(&FileChanges::default(), &[], settings, crate::Inbox::default().waker(), Arc::new(|_: &_| {})));
+        let resource = Resource::from_fs_path(&folder.join("new.txt"));
+        assert_eq!(Providers { session: &mut session }.empty_file(&resource), vec![0xEF, 0xBB, 0xBF]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

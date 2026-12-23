@@ -147,7 +147,8 @@ impl Workbench {
             let setting = |_: &Path, key: &str| settings.get_value(Some(key), &Overrides { resource: root, ..Overrides::default() }).unwrap_or(Value::Null);
             let expression = expression_for(&setting, root);
             let has_absolute_path = expression.keys().any(|key| key.starts_with('/'));
-            (files::glob::parse_exclude_expression(&expression, files::glob::Options::default()), has_absolute_path)
+            // queryBuilder.ts `ignorePathCasing`: macOS and Windows ignore path case in file/search excludes.
+            (files::glob::parse_exclude_expression(&expression, files::glob::Options { ignore_case: !cfg!(target_os = "linux"), ..Default::default() }), has_absolute_path)
         };
         let folder_matchers: Vec<_> = workspace.iter().flat_map(|workspace| &workspace.folders).map(|folder| matcher_for(Some(folder.fs_path()))).collect();
         let global_matcher = matcher_for(None);
@@ -292,7 +293,7 @@ impl Workbench {
             .editors
             .iter()
             .map(|editor| editor.document().path.clone())
-            .filter(|path| !folders.iter().any(|folder| path.starts_with(folder)))
+            .filter(|path| !folders.iter().any(|folder| files::path_is_equal_or_parent(path, folder)))
             .map(|path| FileEntry { relative_path: path.to_string_lossy().into_owned(), path })
             .collect();
         let rg = search::ripgrep::rg_path(&self.app_root);
@@ -395,7 +396,7 @@ impl Workbench {
     /// `applyTextEditorOptions` with a `selectionRevealType`.
     pub(super) fn select_range_revealed(&mut self, path: &Path, range: TextRange, reveal: VerticalReveal, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
-        let Some(editor) = self.editors.active_mut().filter(|editor| editor.document().path == path) else { return };
+        let Some(editor) = self.editors.active_mut().filter(|editor| files::paths_equal(&editor.document().path, path)) else { return };
         let document = editor.document();
         let lines = &document.lines;
         let validate = |line: usize, column: usize| {

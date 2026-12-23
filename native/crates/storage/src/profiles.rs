@@ -321,7 +321,7 @@ impl Profiles {
     pub fn clean_up(&mut self, state: &mut FileStorage) {
         for entry in fs::read_dir(&self.profiles_home).into_iter().flatten().flatten() {
             let path = entry.path();
-            let used = self.persisted.iter().chain(&self.transient).any(|profile| profile.location == path);
+            let used = self.persisted.iter().chain(&self.transient).any(|profile| paths_equal(&profile.location, &path));
             if path.is_dir() && entry.file_name() != SYSTEM_PROFILES_HOME && !used {
                 if let Err(error) = fs::remove_dir_all(&path) {
                     eprintln!("[profiles] Error deleting redundant profile folders {}: {error}", path.display());
@@ -408,7 +408,7 @@ impl Profiles {
         let mut workspaces = Map::new();
         for profile in &self.persisted {
             if !profile.is_default {
-                let location = profile.location.strip_prefix(&self.profiles_home).map_or_else(|_| profile.location.to_string_lossy(), |relative| relative.to_string_lossy());
+                let location = strip_prefix_platform(&profile.location, &self.profiles_home).map_or_else(|| profile.location.to_string_lossy().into_owned(), |relative| relative.to_string_lossy().into_owned());
                 let mut entry = json!({ "location": location, "name": profile.name });
                 if let Some(icon) = &profile.icon {
                     entry["icon"] = json!(icon);
@@ -434,10 +434,78 @@ fn valid_stored_profile(stored: &Value, profiles_home: &Path) -> Option<(String,
     let name = stored["name"].as_str().filter(|name| !name.is_empty())?;
     let location = match &stored["location"] {
         Value::String(relative) if !relative.is_empty() => profiles_home.join(relative),
-        Value::Object(uri) => PathBuf::from(uri.get("path")?.as_str()?),
+        Value::Object(uri) => uri_location_path(uri, cfg!(windows))?,
         _ => return None,
     };
     Some((name.to_string(), location))
+}
+
+fn uri_location_path(uri: &Map<String, Value>, windows: bool) -> Option<PathBuf> {
+    let path = uri.get("path")?.as_str()?;
+    if !windows {
+        return Some(PathBuf::from(path));
+    }
+    let authority = uri.get("authority").and_then(Value::as_str).unwrap_or_default();
+    let converted = if !authority.is_empty() && path.len() > 1 {
+        format!("//{authority}{path}")
+    } else {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+            path[1..].to_owned()
+        } else {
+            path.to_owned()
+        }
+    };
+    Some(PathBuf::from(converted.replace('/', "\\")))
+}
+
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        paths_equal_ignore_ascii_case(a, b)
+    } else {
+        a == b
+    }
+}
+
+fn paths_equal_ignore_ascii_case(a: &Path, b: &Path) -> bool {
+    let mut left = a.components();
+    let mut right = b.components();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) => {
+                if !components_equal_ignore_ascii_case(a, b) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn components_equal_ignore_ascii_case(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    use std::path::Component;
+    match (a, b) {
+        (Component::RootDir, Component::RootDir) | (Component::CurDir, Component::CurDir) | (Component::ParentDir, Component::ParentDir) => true,
+        (Component::Prefix(a), Component::Prefix(b)) => a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
+        (Component::Normal(a), Component::Normal(b)) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+        _ => false,
+    }
+}
+
+fn strip_prefix_platform(path: &Path, prefix: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        let mut path_components = path.components();
+        for base in prefix.components() {
+            let next = path_components.next()?;
+            if !components_equal_ignore_ascii_case(next, base) {
+                return None;
+            }
+        }
+        Some(path_components.as_path().to_path_buf())
+    } else {
+        path.strip_prefix(prefix).ok().map(Path::to_path_buf)
+    }
 }
 
 /// hash.ts `hash(generateUuid()).toString(16)`.
@@ -465,3 +533,46 @@ pub fn hash_hex(value: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn uri_location_converts_windows_drive_and_unc_paths() {
+        let drive = json!({ "name": "Work", "location": { "scheme": "file", "path": "/c:/Users/dev/profiles/abc" } });
+        assert_eq!(valid_stored_profile(&drive, Path::new("/profiles")), Some(("Work".into(), PathBuf::from(if cfg!(windows) { r"c:\Users\dev\profiles\abc" } else { "/c:/Users/dev/profiles/abc" }))));
+        let unc = serde_json::from_str::<Map<String, Value>>(r#"{"scheme":"file","authority":"server","path":"/share/profiles/abc"}"#).unwrap();
+        assert_eq!(uri_location_path(&unc, true), Some(PathBuf::from(r"\\server\share\profiles\abc")));
+        let drive_map = serde_json::from_str::<Map<String, Value>>(r#"{"scheme":"file","path":"/C:/Users/dev/profiles/abc"}"#).unwrap();
+        assert_eq!(uri_location_path(&drive_map, true), Some(PathBuf::from(r"C:\Users\dev\profiles\abc")));
+    }
+
+    #[test]
+    fn clean_up_preserves_profile_locations_with_trailing_separators() {
+        let mut cases = vec![("plain", "kept"), ("trailing-slash", "kept/")];
+        if cfg!(windows) {
+            cases.push(("trailing-backslash", r"kept\"));
+            cases.push(("case-and-trailing-slash", "KEPT/"));
+        }
+        for (name, location) in cases {
+            let root = std::env::temp_dir().join(format!("vsctests-profiles-cleanup-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let mut state = FileStorage::open(&root.join("storage.json"));
+            state.set_item(PROFILES_KEY, Some(json!([{ "location": location, "name": "Kept" }])));
+            let paths = Paths { user_home: root.join("User"), cache_home: root.clone(), extensions_dir: None };
+            let mut profiles = Profiles::load(&state, &paths);
+            for folder in ["kept", "stale"] {
+                fs::create_dir_all(root.join("User/profiles").join(folder)).unwrap();
+            }
+            profiles.clean_up(&mut state);
+            assert!(root.join("User/profiles/kept").is_dir(), "location {location:?} must preserve kept directory");
+            assert!(!root.join("User/profiles/stale").exists(), "unused directory must be removed");
+            let _ = fs::remove_dir_all(&root);
+        }
+        assert!(paths_equal_ignore_ascii_case(Path::new("User/profiles/KEPT/"), Path::new("User/profiles/kept")));
+        assert!(paths_equal_ignore_ascii_case(Path::new("User/profiles/kept"), Path::new("User/profiles/kept/")));
+        assert!(!paths_equal_ignore_ascii_case(Path::new("User/profiles/kept"), Path::new("User/profiles/other")));
+    }
+}

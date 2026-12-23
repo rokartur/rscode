@@ -95,12 +95,35 @@ impl FileStorage {
         }
         // `writeFile` with `atomic: { postfix: '.vsctmp' }`: a temporary file renamed over the target.
         let temporary = PathBuf::from(format!("{}.vsctmp", self.path.display()));
-        let written = fs::write(&temporary, &serialized).and_then(|()| fs::rename(&temporary, &self.path));
+        let written = fs::write(&temporary, &serialized).and_then(|()| rename_with_retry(&temporary, &self.path));
+        if written.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
         match written {
             Ok(()) => self.last_saved_contents = serialized,
             Err(error) => eprintln!("[state] writing {}: {error}", self.path.display()),
         }
     }
+}
+
+/// Retries an atomic rename briefly on Windows when another process (antivirus, indexer, another window)
+/// momentarily holds the target open (`ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION` / `ERROR_LOCK_VIOLATION`).
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0u32;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if cfg!(windows) && attempt < 5 && is_transient_windows_lock(&error) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn is_transient_windows_lock(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33))
 }
 
 /// `JSON.stringify(value, null, 4)`.
@@ -114,3 +137,30 @@ fn to_json_4(value: &Map<String, Value>) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn failed_save_cleans_up_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("vsctests-state-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let target = dir.join("storage.json");
+        fs::create_dir_all(&target).unwrap();
+        // Target is a directory so `fs::rename` fails after writing `storage.json.vsctmp` inside `dir`.
+        let mut storage = FileStorage::open(&target);
+        storage.set_item("k", Some(serde_json::json!("v")));
+        let leftover: Vec<_> = fs::read_dir(&dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".vsctmp")).collect();
+        assert!(leftover.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transient_windows_lock_detects_sharing_and_permission_errors() {
+        assert!(is_transient_windows_lock(&std::io::Error::from_raw_os_error(32)));
+        assert!(is_transient_windows_lock(&std::io::Error::from_raw_os_error(33)));
+        assert!(is_transient_windows_lock(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")));
+        assert!(!is_transient_windows_lock(&std::io::Error::new(std::io::ErrorKind::NotFound, "missing")));
+    }
+}

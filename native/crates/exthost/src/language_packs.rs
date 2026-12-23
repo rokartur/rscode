@@ -57,6 +57,27 @@ pub fn nls() -> &'static Nls {
     NLS.get_or_init(|| Nls::english("en"))
 }
 
+/// `VSCODE_NLS_CONFIG` JSON for child processes (base/common/platform.ts, vscode-nls): extensions call
+/// `JSON.parse(process.env.VSCODE_NLS_CONFIG)` unconditionally when loading localized strings.
+pub fn nls_config_json(nls: &Nls) -> String {
+    let mut config = json!({
+        "userLocale": nls.user_locale,
+        "osLocale": nls.user_locale,
+        "resolvedLanguage": nls.language,
+        "locale": nls.language,
+        "availableLanguages": {},
+        "defaultMessagesFile": "",
+    });
+    if nls.language != "en"
+        && let Some(user_data) = USER_DATA.get()
+    {
+        config["languagePack"] = json!({
+            "translationsConfigFile": language_packs_file(user_data).to_string_lossy(),
+        });
+    }
+    config.to_string()
+}
+
 /// `LanguagePacksCache.languagePacksFilePath`.
 pub fn language_packs_file(user_data: &Path) -> PathBuf {
     user_data.join("languagepacks.json")
@@ -187,3 +208,19 @@ pub fn built_in_bundle_path(user_data: &Path, id: &str, language: &str) -> Optio
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn nls_config_json_serializes_required_fields() {
+        let english: Value = serde_json::from_str(&nls_config_json(&Nls::english("en-US"))).unwrap();
+        assert_eq!(english["userLocale"], "en-US");
+        assert_eq!(english["osLocale"], "en-US");
+        assert_eq!(english["resolvedLanguage"], "en");
+        assert_eq!(english["locale"], "en");
+        assert!(english["availableLanguages"].is_object());
+        assert!(english.get("languagePack").is_none());
+    }
+}

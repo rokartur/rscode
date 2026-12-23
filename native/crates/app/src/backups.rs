@@ -85,18 +85,46 @@ pub fn write_cancellable(home: &Path, resource: &Uri, type_id: &str, meta: Optio
     let mut file = std::fs::File::create(&temporary)?;
     let written = file.write_all(preamble.as_bytes()).and_then(|()| file.write_all(content));
     drop(file);
-    let written = written.and_then(|()| {
-        let cancelled = cancelled.map(|flag| flag.lock().unwrap());
-        if cancelled.as_deref() == Some(&true) {
-            return Ok(false);
-        }
-        std::fs::rename(&temporary, &path)?;
-        Ok(true)
-    });
+    let written = written.and_then(|()| rename_cancellable(&temporary, &path, cancelled));
     if !matches!(written, Ok(true)) {
         let _ = std::fs::remove_file(temporary);
     }
     written
+}
+
+/// Retries an atomic rename briefly on Windows sharing/access errors while releasing `cancelled`
+/// during backoff so render-thread cancellation does not block on retry sleeps, and re-checking
+/// `cancelled` before each attempt so a cancelled write never publishes a stale backup.
+fn rename_cancellable(from: &Path, to: &Path, cancelled: Option<&Mutex<bool>>) -> std::io::Result<bool> {
+    rename_cancellable_with(from, to, cancelled, |src, dst| std::fs::rename(src, dst), std::thread::sleep, cfg!(windows))
+}
+
+fn rename_cancellable_with(
+    from: &Path,
+    to: &Path,
+    cancelled: Option<&Mutex<bool>>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+    retry_sharing_errors: bool,
+) -> std::io::Result<bool> {
+    let mut attempt = 0u32;
+    loop {
+        let result = {
+            let guard = cancelled.map(|flag| flag.lock().unwrap());
+            if guard.as_deref() == Some(&true) {
+                return Ok(false);
+            }
+            rename(from, to)
+        };
+        match result {
+            Ok(()) => return Ok(true),
+            Err(error) if retry_sharing_errors && attempt < 5 && (error.kind() == std::io::ErrorKind::PermissionDenied || matches!(error.raw_os_error(), Some(32 | 33))) => {
+                attempt += 1;
+                sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn preamble(resource: &Uri, type_id: &str, meta: Option<&Value>) -> String {

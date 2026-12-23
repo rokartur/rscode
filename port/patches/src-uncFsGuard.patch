@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..9c7a277
 --- /dev/null
 +++ b/src/vs/base/node/uncFsGuard.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,111 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -26,13 +26,19 @@ index 0000000..9c7a277
 +type Restrictions = { uncHostAllowlist?: Set<string>; restrictUNCAccess?: boolean };
 +type FsModule = Record<string | symbol, unknown> & { promises?: FsModule };
 +
++/** Extended-length local Windows paths (`\\?\C:\...`, `\\?\Volume{...}`) produced by realpath, not UNC shares or `\\.\` device paths. */
++function isExtendedLocalPath(path: string): boolean {
++	return !/\\\.\.(?:\\|$)/.test(path)
++		&& /^\\\\\?\\(?:[A-Za-z]:(?:\\|$)|Volume\{[^\\]+\}(?:\\|$))/i.test(path);
++}
++
 +/** The `ERR_UNC_HOST_NOT_ALLOWED` error for a path the restrictions refuse. */
 +export function uncAccessError(path: unknown, restrictions: Restrictions): Error | undefined {
 +	if (restrictions.restrictUNCAccess === false) {
 +		return undefined;
 +	}
 +	const text = pathText(path);
-+	if (text === undefined || isPathAllowedByUNCHostAllowlist(text, [...restrictions.uncHostAllowlist ?? []])) {
++	if (text === undefined || isExtendedLocalPath(text) || isPathAllowedByUNCHostAllowlist(text, [...restrictions.uncHostAllowlist ?? []])) {
 +		return undefined;
 +	}
 +	return Object.assign(new Error(`UNC host '${getUNCHost(text) ?? ''}' access is not allowed`), { code: 'ERR_UNC_HOST_NOT_ALLOWED' });
@@ -114,7 +120,7 @@ new file mode 100644
 index 0000000..285144f
 --- /dev/null
 +++ b/src/vs/base/test/node/uncFsGuard.test.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,59 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -143,6 +149,11 @@ index 0000000..285144f
 +	expect(() => fs.statSync('//evil/share/a')).toThrow("UNC host 'evil' access is not allowed");
 +	expect(() => fs.statSync(new URL('file://evil/share/a'))).toThrow("UNC host 'evil' access is not allowed");
 +	expect(() => fs.realpathSync.native('\\\\?\\UNC\\evil\\share')).toThrow("UNC host 'evil' access is not allowed");
++	expect(() => fs.statSync('\\\\?\\unc\\evil\\share')).toThrow("UNC host '?' access is not allowed");
++	expect(() => fs.statSync('\\\\.\\UNC\\evil\\share')).toThrow("UNC host 'evil' access is not allowed");
++	expect(() => fs.statSync('\\\\.\\pipe\\x')).toThrow("UNC host '.' access is not allowed");
++	expect(() => fs.statSync('\\\\.\\pipe\\..\\UNC\\evil\\share')).toThrow("UNC host '.' access is not allowed");
++	expect(() => fs.statSync('\\\\?\\C:\\..\\UNC\\evil\\share')).toThrow("UNC host '?' access is not allowed");
 +	expect(() => fs.createReadStream('\\\\evil\\share\\a', () => { })).toThrow("UNC host 'evil' access is not allowed");
 +	expect(fs.existsSync('\\\\evil\\share\\a')).toBe(false);
 +	const error = await new Promise<unknown>(resolve => fs.stat('\\\\evil\\share\\a', resolve));
@@ -154,9 +165,11 @@ index 0000000..285144f
 +
 +	fs.statSync('\\\\Allowed-Host\\share\\a');
 +	fs.statSync('c:\\a');
++	fs.statSync('\\\\?\\C:\\a');
++	fs.statSync('\\\\?\\Volume{1234}\\a');
 +	fs.statSync(3);
 +	await promises.stat('\\\\?\\UNC\\allowed-host\\share');
-+	expect(calls).toEqual(['statSync \\\\Allowed-Host\\share\\a', 'statSync c:\\a', 'statSync 3', 'promises.stat \\\\?\\UNC\\allowed-host\\share']);
++	expect(calls).toEqual(['statSync \\\\Allowed-Host\\share\\a', 'statSync c:\\a', 'statSync \\\\?\\C:\\a', 'statSync \\\\?\\Volume{1234}\\a', 'statSync 3', 'promises.stat \\\\?\\UNC\\allowed-host\\share']);
 +});
 +
 +test('the allowlist and the switch are read on each call, as unc.ts changes them', () => {

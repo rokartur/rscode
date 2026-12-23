@@ -14,6 +14,10 @@ use super::{Request, Response, SessionProxy};
 /// later requests omit the flag without paying a second spawn.
 static SUPPORTS_COMPRESSED: AtomicBool = AtomicBool::new(true);
 
+/// Set to `false` once an older Windows System32 curl (pre-7.70, e.g. Windows 10 1803) rejects
+/// `--ssl-revoke-best-effort`, so later requests omit the flag without paying a second spawn.
+static SUPPORTS_REVOKE_BEST_EFFORT: AtomicBool = AtomicBool::new(true);
+
 /// proxy-agent asks only when neither `http.proxy` nor the proxy variables name a proxy, the sources of the session
 /// proxy and of Chromium's Linux system proxy outside GNOME and KDE.
 #[cfg(target_os = "linux")]
@@ -30,11 +34,21 @@ pub(super) fn lookup_kerberos_authorization(_spn: &str) -> anyhow::Result<String
 pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_authorization: Option<&str>) -> anyhow::Result<Response> {
     let headers = HeaderFile::write(options.headers, proxy_authorization)?;
     let header_path = headers.as_ref().map(|headers| headers.0.as_path());
-    let compressed = SUPPORTS_COMPRESSED.load(Ordering::Relaxed);
-    let mut output = run_curl(options, proxy, header_path, compressed)?;
-    if compressed && is_unsupported_compressed(output.status.code(), &output.stderr) {
-        SUPPORTS_COMPRESSED.store(false, Ordering::Relaxed);
-        output = run_curl(options, proxy, header_path, false)?;
+    let mut compressed = SUPPORTS_COMPRESSED.load(Ordering::Relaxed);
+    let mut revoke_best_effort = cfg!(windows) && SUPPORTS_REVOKE_BEST_EFFORT.load(Ordering::Relaxed);
+    let mut output = run_curl(options, proxy, header_path, compressed, revoke_best_effort)?;
+    for _ in 0..2 {
+        if compressed && is_unsupported_compressed(output.status.code(), &output.stderr) {
+            SUPPORTS_COMPRESSED.store(false, Ordering::Relaxed);
+            compressed = false;
+            output = run_curl(options, proxy, header_path, compressed, revoke_best_effort)?;
+        } else if revoke_best_effort && is_unsupported_revoke_best_effort(output.status.code(), &output.stderr) {
+            SUPPORTS_REVOKE_BEST_EFFORT.store(false, Ordering::Relaxed);
+            revoke_best_effort = false;
+            output = run_curl(options, proxy, header_path, compressed, revoke_best_effort)?;
+        } else {
+            break;
+        }
     }
     drop(headers);
     if !output.status.success() {
@@ -46,20 +60,24 @@ pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_author
     Ok(Response { status, body })
 }
 
-fn run_curl(options: &Request, proxy: Option<&SessionProxy>, headers: Option<&Path>, compressed: bool) -> anyhow::Result<Output> {
-    let mut curl = command(options, proxy, headers, compressed);
+fn run_curl(options: &Request, proxy: Option<&SessionProxy>, headers: Option<&Path>, compressed: bool, revoke_best_effort: bool) -> anyhow::Result<Output> {
+    let mut curl = command(options, proxy, headers, compressed, revoke_best_effort);
     curl.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (child, _job) = crate::BackgroundJob::spawn_leaf(&mut curl).context("curl")?;
-    finish_curl(child, options.body, compressed).context("curl")
+    finish_curl(child, options.body, compressed || revoke_best_effort).context("curl")
 }
 
-fn finish_curl(mut child: std::process::Child, body: Option<&[u8]>, compressed: bool) -> std::io::Result<Output> {
+fn finish_curl(mut child: std::process::Child, body: Option<&[u8]>, optional_flag: bool) -> std::io::Result<Output> {
     let mut stdin = child.stdin.take().expect("piped stdin");
-    // curl can reject --compressed before reading @-. A large POST then fills the pipe and the write fails.
+    // curl can reject an optional flag before reading @-. A large POST then fills the pipe and the write fails.
     let write = body.map_or(Ok(()), |body| stdin.write_all(body));
     drop(stdin);
     let output = child.wait_with_output();
-    if !compressed || !output.as_ref().is_ok_and(|out| is_unsupported_compressed(out.status.code(), &out.stderr)) {
+    if !optional_flag
+        || !output
+            .as_ref()
+            .is_ok_and(|out| is_unsupported_compressed(out.status.code(), &out.stderr) || is_unsupported_revoke_best_effort(out.status.code(), &out.stderr))
+    {
         write?;
     }
     output
@@ -71,10 +89,18 @@ fn is_unsupported_compressed(code: Option<i32>, stderr: &[u8]) -> bool {
     code == Some(2) && String::from_utf8_lossy(stderr).contains("option --compressed:")
 }
 
+fn is_unsupported_revoke_best_effort(code: Option<i32>, stderr: &[u8]) -> bool {
+    code == Some(2) && String::from_utf8_lossy(stderr).contains("option --ssl-revoke-best-effort:")
+}
+
 /// curl's command line. The headers come from the config file `headers`: a command line is visible to every user of
 /// the machine, and a header may carry a token.
-fn command(options: &Request, proxy: Option<&SessionProxy>, headers: Option<&Path>, compressed: bool) -> Command {
+fn command(options: &Request, proxy: Option<&SessionProxy>, headers: Option<&Path>, compressed: bool, revoke_best_effort: bool) -> Command {
     let mut curl = crate::background_command("curl");
+    if revoke_best_effort {
+        // Windows Schannel fails behind offline/corporate proxies if CRL revocation servers are unreachable.
+        curl.arg("--ssl-revoke-best-effort");
+    }
     // NSURLSession's timeout is an idle timeout: give up when no byte arrived for that long.
     let idle = options.timeout.as_secs().max(1).to_string();
     curl.args(["--silent", "--show-error", "--location"]);
@@ -231,7 +257,7 @@ mod tests {
         let request = Request { headers: &headers, ..Request::get("https://example.com/") };
         let file = HeaderFile::write(request.headers, Some("Basic proxy-secret")).unwrap().unwrap();
         let proxy = SessionProxy { rules: "http://proxy:8080".into(), bypass_rules: String::new() };
-        let curl = command(&request, Some(&proxy), Some(&file.0), true);
+        let curl = command(&request, Some(&proxy), Some(&file.0), true, false);
         let arguments = arguments(&curl);
         assert!(!arguments.iter().any(|argument| argument.contains("secret") || argument.contains("Quote")), "{arguments:?}");
         let name = file.0.file_name().unwrap().to_string_lossy();
@@ -258,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_redirect_of_an_https_request_stays_on_https() {
-        let redirect = |url| arguments(&command(&Request::get(url), None, None, true)).windows(2).find(|pair| pair[0] == "--proto-redir").map(|pair| pair[1].clone());
+        let redirect = |url| arguments(&command(&Request::get(url), None, None, true, false)).windows(2).find(|pair| pair[0] == "--proto-redir").map(|pair| pair[1].clone());
         assert_eq!(redirect("https://example.com/"), Some("=https".to_owned()));
         assert_eq!(redirect("http://example.com/"), Some("=http,https".to_owned()));
     }
@@ -266,8 +292,8 @@ mod tests {
     #[test]
     fn command_omits_compressed_when_disabled() {
         let request = Request::get("https://example.com/");
-        assert!(arguments(&command(&request, None, None, true)).iter().any(|arg| arg == "--compressed"));
-        assert!(!arguments(&command(&request, None, None, false)).iter().any(|arg| arg == "--compressed"));
+        assert!(arguments(&command(&request, None, None, true, false)).iter().any(|arg| arg == "--compressed"));
+        assert!(!arguments(&command(&request, None, None, false, false)).iter().any(|arg| arg == "--compressed"));
     }
 
     fn early_exit(option: &str, compressed: bool) -> std::io::Result<std::process::Output> {
@@ -315,5 +341,16 @@ mod tests {
         assert_eq!(no_proxy("a.example,<local>", "https://user@www.example.com/"), "a.example");
         assert_eq!(no_proxy("<local>", "http://[::1]:3000/"), "");
         assert_eq!(no_proxy("a.example", "http://intranet/"), "a.example");
+    }
+
+    #[test]
+    fn command_and_detection_handle_ssl_revoke_best_effort() {
+        let request = Request::get("https://example.com/");
+        assert!(arguments(&command(&request, None, None, true, true)).iter().any(|arg| arg == "--ssl-revoke-best-effort"));
+        assert!(!arguments(&command(&request, None, None, true, false)).iter().any(|arg| arg == "--ssl-revoke-best-effort"));
+        let stderr = b"curl: option --ssl-revoke-best-effort: is unknown\n";
+        assert!(super::is_unsupported_revoke_best_effort(Some(2), stderr));
+        assert!(!super::is_unsupported_revoke_best_effort(Some(6), stderr));
+        assert!(!super::is_unsupported_revoke_best_effort(Some(2), b"curl: option --unknown: is unknown\n"));
     }
 }

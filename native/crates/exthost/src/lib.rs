@@ -217,7 +217,7 @@ fn check_bun(exe: &Path) -> BunCheck {
     let remedy = format!("the packaged app bundles Bun {major}.{minor}.{patch}, or put a newer Bun first on PATH");
     let mut version = Command::new(exe);
     version.arg("--version");
-    hide_console(&mut version);
+    detach_console(&mut version);
     match version.output() {
         Ok(output) if output.status.success() => {
             let found = String::from_utf8_lossy(&output.stdout);
@@ -246,7 +246,7 @@ fn bun_version_error(exe: &Path) -> Option<String> {
 fn node_runs(exe: &Path) -> bool {
     let mut version = Command::new(exe);
     version.arg("--version");
-    hide_console(&mut version);
+    detach_console(&mut version);
     version.output().is_ok_and(|output| output.status.success() && parse_version(&String::from_utf8_lossy(&output.stdout)).is_some_and(|version| version >= MIN_NODE_VERSION))
 }
 
@@ -744,6 +744,7 @@ impl ExtensionHost {
             .env("VSCODE_PID", std::process::id().to_string())
             .env("VSCODE_EXTHOST_IPC_HOOK", &socket_path)
             .env("VSCODE_HANDLES_UNCAUGHT_ERRORS", "true")
+            .env("VSCODE_NLS_CONFIG", crate::language_packs::nls_config_json(crate::language_packs::nls()))
             // Bun uploads crash reports to bun.report unless DO_NOT_TRACK is set; the port sends nothing.
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);

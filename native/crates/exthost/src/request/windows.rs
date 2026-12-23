@@ -1,13 +1,14 @@
 //! request.rs on Windows: `send` is linux.rs's curl (the curl.exe Windows 10 1803 and later ship in System32) with
 //! the proxy Chromium's ProxyConfigServiceWin would pick: the session proxy, else the IE settings of WinHTTP.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
 use windows_sys::Win32::Networking::WinHttp::{
-    ERROR_WINHTTP_LOGIN_FAILURE, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
-    WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpGetIEProxyConfigForCurrentUser,
-    WinHttpGetProxyForUrl, WinHttpOpen,
+    ERROR_WINHTTP_AUTODETECTION_FAILED, ERROR_WINHTTP_LOGIN_FAILURE, ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT, WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS,
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpGetIEProxyConfigForCurrentUser, WinHttpGetProxyForUrl, WinHttpOpen,
 };
 use windows_sys::core::PWSTR;
 
@@ -46,13 +47,51 @@ pub(super) fn resolve_proxy_with(url: &str, proxy: Option<&SessionProxy>) -> Opt
 }
 
 /// WPAD and the PAC script through `WinHttpGetProxyForUrl`, on one session so WinHTTP keeps the script cached.
+/// Caches pure WPAD discovery failures for 60 s so networks without WPAD do not stall every HTTP request.
 fn automatic_proxy(url: &str, auto_detect: bool, pac_url: Option<&str>) -> Option<String> {
+    static WPAD_FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    automatic_proxy_with_cache(url, auto_detect, pac_url, &WPAD_FAILED_AT, query_winhttp_proxy)
+}
+
+fn is_wpad_discovery_failure(error: u32) -> bool {
+    matches!(error, ERROR_WINHTTP_AUTODETECTION_FAILED | ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT)
+}
+
+fn automatic_proxy_with_cache(
+    url: &str,
+    auto_detect: bool,
+    pac_url: Option<&str>,
+    wpad_failed_at: &Mutex<Option<Instant>>,
+    query: impl FnOnce(&str, bool, Option<&str>) -> Result<String, u32>,
+) -> Option<String> {
+    let pure_wpad = auto_detect && pac_url.is_none();
+    if pure_wpad
+        && let Ok(guard) = wpad_failed_at.lock()
+        && guard.is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+    {
+        return None;
+    }
+    match query(url, auto_detect, pac_url) {
+        Ok(list) => Some(list),
+        Err(error) => {
+            if pure_wpad
+                && is_wpad_discovery_failure(error)
+                && let Ok(mut guard) = wpad_failed_at.lock()
+            {
+                *guard = Some(Instant::now());
+            }
+            None
+        }
+    }
+}
+
+fn query_winhttp_proxy(url: &str, auto_detect: bool, pac_url: Option<&str>) -> Result<String, u32> {
     static SESSION: OnceLock<usize> = OnceLock::new();
     let agent = wide("RSCode");
     // SAFETY: a session without a proxy of its own; the handle lives for the process.
     let session = *SESSION.get_or_init(|| unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null(), std::ptr::null(), 0) } as usize);
     if session == 0 {
-        return None;
+        return Err(0);
     }
     let pac_url = pac_url.map(wide);
     let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
@@ -68,21 +107,24 @@ fn automatic_proxy(url: &str, auto_detect: bool, pac_url: Option<&str>) -> Optio
     let mut info = WINHTTP_PROXY_INFO::default();
     // SAFETY: the strings outlive the call; WinHTTP allocates the info strings, freed by take_wide.
     let mut found = unsafe { WinHttpGetProxyForUrl(session as *mut _, url.as_ptr(), &mut options, &mut info) } != 0;
+    // SAFETY: GetLastError reads the calling thread's last WinHTTP error after a failed call.
+    let mut error = if found { 0 } else { unsafe { GetLastError() } };
     // Chromium's proxy_resolver_winhttp.cc: the logon credentials go to the PAC server only after it asked for them.
-    // SAFETY: as above.
-    if !found && unsafe { GetLastError() } == ERROR_WINHTTP_LOGIN_FAILURE {
+    if !found && error == ERROR_WINHTTP_LOGIN_FAILURE {
         options.fAutoLogonIfChallenged = 1;
         // SAFETY: as above.
         found = unsafe { WinHttpGetProxyForUrl(session as *mut _, url.as_ptr(), &mut options, &mut info) } != 0;
+        // SAFETY: as above.
+        error = if found { 0 } else { unsafe { GetLastError() } };
     }
     if !found {
-        return None;
+        return Err(error);
     }
     // SAFETY: as above.
     let (list, _) = unsafe { (take_wide(info.lpszProxy), take_wide(info.lpszProxyBypass)) };
     match info.dwAccessType {
-        WINHTTP_ACCESS_TYPE_NAMED_PROXY => Some(pac_for_list(list.as_deref().unwrap_or_default())),
-        _ => Some("DIRECT".to_owned()),
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY => Ok(pac_for_list(list.as_deref().unwrap_or_default())),
+        _ => Ok("DIRECT".to_owned()),
     }
 }
 
@@ -131,5 +173,81 @@ mod tests {
         let response = super::super::linux::send(&Request::get("http://example.invalid/path"), Some(&SessionProxy { rules: curl_proxy(&list), bypass_rules: String::new() }), None).unwrap();
         assert_eq!(response.as_text().unwrap().as_deref(), Some("ok"));
         assert!(proxy.join().unwrap().starts_with("GET http://example.invalid/path"));
+    }
+
+    fn serve_pac(script: &str) -> (String, std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/wpad.dat");
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{script}",
+            script.len()
+        );
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_server = stop.clone();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while !stop_server.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                if stop_server.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut received = Vec::new();
+                let mut buffer = [0; 4096];
+                while let Ok(read) = stream.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    received.extend_from_slice(&buffer[..read]);
+                    if received.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (url, addr, stop, handle)
+    }
+
+    #[test]
+    fn pac_script_error_for_one_url_does_not_cache_wpad_failure_for_other_urls() {
+        let script = "function FindProxyForURL(url, host) { if (host == 'broken.invalid') { throw new Error('bad url'); } return host == 'good.invalid' ? 'PROXY 127.0.0.1:8888' : 'DIRECT'; }";
+        let (pac_url, pac_addr, stop, server) = serve_pac(script);
+        let wpad_failed_at = Mutex::new(None);
+
+        let broken = automatic_proxy_with_cache("http://broken.invalid/path", true, None, &wpad_failed_at, |url, _, _| {
+            query_winhttp_proxy(url, false, Some(&pac_url))
+        });
+        assert_eq!(broken, None);
+        assert!(wpad_failed_at.lock().unwrap().is_none(), "a per-URL PAC script error must not poison the WPAD failure cache");
+
+        let good = automatic_proxy_with_cache("http://good.invalid/path", true, None, &wpad_failed_at, |url, _, _| {
+            query_winhttp_proxy(url, false, Some(&pac_url))
+        });
+        assert_eq!(good.as_deref(), Some("PROXY 127.0.0.1:8888"));
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(pac_addr);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn wpad_cache_records_only_discovery_failures() {
+        use windows_sys::Win32::Networking::WinHttp::{ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT, ERROR_WINHTTP_SCRIPT_EXECUTION_ERROR};
+
+        let wpad_failed_at = Mutex::new(None);
+        assert_eq!(automatic_proxy_with_cache("http://a.invalid/path", true, None, &wpad_failed_at, |_, _, _| Err(ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT)), None);
+        assert!(wpad_failed_at.lock().unwrap().is_none());
+        assert_eq!(automatic_proxy_with_cache("http://a.invalid/path", true, None, &wpad_failed_at, |_, _, _| Err(ERROR_WINHTTP_SCRIPT_EXECUTION_ERROR)), None);
+        assert!(wpad_failed_at.lock().unwrap().is_none());
+
+        assert_eq!(automatic_proxy_with_cache("http://a.invalid/path", true, None, &wpad_failed_at, |_, _, _| Err(ERROR_WINHTTP_AUTODETECTION_FAILED)), None);
+        assert!(wpad_failed_at.lock().unwrap().is_some());
+        assert_eq!(automatic_proxy_with_cache("http://b.invalid/path", true, None, &wpad_failed_at, |_, _, _| panic!("cached discovery failure should skip WinHTTP")), None);
+
+        let download_failed_at = Mutex::new(None);
+        assert_eq!(automatic_proxy_with_cache("http://a.invalid/path", true, None, &download_failed_at, |_, _, _| Err(ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT)), None);
+        assert!(download_failed_at.lock().unwrap().is_some());
     }
 }

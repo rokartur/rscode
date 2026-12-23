@@ -84,16 +84,15 @@ impl MainThreadStorage {
             _ => &Value::Null,
         };
         let shared = arg(0).as_bool() == Some(true);
-        let mut profile = self.profile.lock().unwrap();
-        let mut workspace = self.workspace.lock().unwrap();
-        let storage = if shared { &mut *profile } else { &mut *workspace };
         match method {
             "$initializeExtensionStorage" => {
                 let Some(extension_id) = arg(1).as_str() else { return Reply::Empty };
+                let storage = if shared { self.profile.lock().unwrap() } else { self.workspace.lock().unwrap() };
                 storage.get(extension_id).map_or(Reply::Empty, |raw| Reply::Json(Value::String(raw.to_owned())))
             }
             "$setValue" => {
                 let Some(extension_id) = arg(1).as_str() else { return Reply::Empty };
+                let mut storage = if shared { self.profile.lock().unwrap() } else { self.workspace.lock().unwrap() };
                 match arg(2) {
                     Value::Null => storage.delete(extension_id),
                     state => storage.set(extension_id, state.to_string()),
@@ -105,6 +104,7 @@ impl MainThreadStorage {
                 let Some(id) = extension["id"].as_str() else { return Reply::Empty };
                 let id = id.to_lowercase();
                 let key = format!("extensionKeys/{id}@{}", extension["version"].as_str().unwrap_or_default());
+                let mut profile = self.profile.lock().unwrap();
                 profile.set(&key, arg(1).to_string());
                 Reply::Empty
             }

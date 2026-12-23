@@ -112,3 +112,54 @@ fn empty_window_backups_are_the_registered_folders_with_backups() {
     assert_eq!(workspaces["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
     std::fs::remove_dir_all(&user_data).unwrap();
 }
+
+#[test]
+fn rename_cancellable_releases_mutex_during_backoff_and_rechecks_cancellation() {
+    let cancelled = Mutex::new(false);
+    let mut attempts = 0u32;
+    let mut sleeps = Vec::new();
+    let published = rename_cancellable_with(
+        Path::new("temp"),
+        Path::new("backup"),
+        Some(&cancelled),
+        |_, _| {
+            attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        },
+        |duration| {
+            sleeps.push(duration);
+            let mut flag = cancelled.try_lock().expect("cancellation mutex must be unlocked during backoff");
+            *flag = true;
+        },
+        true,
+    )
+    .unwrap();
+    assert!(!published, "cancellation during backoff must prevent publishing a stale backup");
+    assert_eq!(attempts, 1, "rename must not be retried after cancellation");
+    assert_eq!(sleeps, [std::time::Duration::from_millis(10)]);
+}
+
+#[test]
+fn rename_cancellable_retries_until_success_when_not_cancelled() {
+    let cancelled = Mutex::new(false);
+    let mut attempts = 0u32;
+    let mut sleeps = Vec::new();
+    let published = rename_cancellable_with(
+        Path::new("temp"),
+        Path::new("backup"),
+        Some(&cancelled),
+        |_, _| {
+            attempts += 1;
+            if attempts < 3 { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) } else { Ok(()) }
+        },
+        |duration| {
+            assert!(cancelled.try_lock().is_ok(), "cancellation mutex must be unlocked during backoff");
+            sleeps.push(duration);
+        },
+        true,
+    )
+    .unwrap();
+    assert!(published);
+    assert_eq!(attempts, 3);
+    assert_eq!(sleeps, [std::time::Duration::from_millis(10), std::time::Duration::from_millis(20)]);
+}

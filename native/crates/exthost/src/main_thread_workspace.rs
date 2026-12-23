@@ -47,7 +47,7 @@ impl MainThreadWorkspace {
     }
 
     pub(crate) fn contains_file(&self, path: &Path) -> bool {
-        self.folders.iter().filter_map(WorkspaceFolder::local_path).any(|folder| path.starts_with(folder))
+        self.folders.iter().filter_map(WorkspaceFolder::local_path).any(|folder| config::workspace::path_is_equal_or_parent(path, folder))
     }
 
     /// The folders on disk, the ones ripgrep and `workspaceContains` look in: as `search_folders`, other schemes are
@@ -288,5 +288,14 @@ mod tests {
         workspace.start(2, "$checkExists", &[Arg::Json(folders), Arg::Json(json!(["**/marker.json"]))]);
         assert_eq!(reply_of(&mut workspace, 2), json!(false));
         std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn contains_file_ignores_drive_and_folder_casing_on_windows() {
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from(r"C:\nonexistent\User"), None)));
+        let local = WorkspaceFolder::file(PathBuf::from(r"C:\Work\Repo"), "Repo".into());
+        let workspace = MainThreadWorkspace::new(vec![local], settings, Path::new(r"C:\app"), crate::Inbox::default().waker());
+        assert!(workspace.contains_file(Path::new(r"c:\work\repo\src\lib.rs")));
     }
 }

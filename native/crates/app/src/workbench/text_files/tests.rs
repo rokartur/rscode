@@ -345,3 +345,340 @@ fn a_workspace_folder_deleted_from_outside_draws_the_explorer_again(cx: &mut Tes
     workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Deleted }], cx));
     assert!(notified.get() > 0, "the explorer still shows the folder's children");
 }
+
+#[gpui::test]
+fn rescan_refreshes_open_descendants_and_notifies_explorer(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = crate::workbench::goto_symbol::tests::open(cx, "rescan-root", "initial\n");
+    let nested = dir.join("sub/nested.txt");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, "before").unwrap();
+    open(&workbench, &nested, cx);
+    assert_eq!(active_text(&workbench, cx), ("before".to_string(), false));
+
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&nested, "after rescan").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+    cx.run_until_parked();
+    assert_eq!(active_text(&workbench, cx), ("after rescan".to_string(), false));
+
+    // Isolate the Explorer notification and cache refresh from any open-model reload.
+    let created = dir.join("sub/created_before_rescan.txt");
+    workbench.update(cx, |workbench, _| {
+        let tree = workbench.folder.as_mut().expect("workspace explorer");
+        tree.expand(&dir.join("sub"));
+        let before_rows = tree.rows();
+        assert!(!before_rows.iter().any(|row| row.path == created));
+        // Seed a cached listing entry: `invalidate_rows()` keeps it, only `tree.refresh()` drops it.
+        tree.set_provider_children(dir.clone(), Ok(Vec::new()));
+        assert!(tree.has_cached_listings());
+    });
+    std::fs::write(&created, "new file").unwrap();
+    notified.set(0);
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx);
+        let tree = workbench.folder.as_ref().expect("workspace explorer");
+        assert!(!tree.has_cached_listings(), "rescan must call tree.refresh() to drop cached folder listings");
+    });
+    assert!(notified.get() > 0, "rescan must notify Explorer even when no open model changes");
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let tree = workbench.folder.as_ref().expect("workspace explorer");
+        assert!(tree.rows().iter().any(|row| row.path == created), "Explorer listing must reflect files added before rescan");
+    });
+
+    std::fs::remove_file(&nested).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.text_files.orphaned.contains(&nested)));
+    remove_workspace_from_disk(&workbench, &dir, cx);
+}
+
+#[gpui::test]
+fn rescan_reopens_missing_placeholders_in_inactive_group_without_changing_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("rescan-inactive-group", "{}", cx);
+    let missing_file = dir.join("restored.txt");
+    open(&workbench, &missing_file, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(crate::editor::OpenError::NotFound));
+    });
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    let (active_group, active_tab) = workbench.read_with(cx, |workbench, _| (workbench.editors.id, workbench.editors.active_tab_id()));
+
+    std::fs::write(&missing_file, "back on disk").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, active_group, "active group must stay unchanged");
+        assert_eq!(workbench.editors.active_tab_id(), active_tab, "active tab must stay unchanged");
+        assert_eq!(workbench.editors.active().unwrap().document().scheme, "untitled");
+        let model = workbench.editors.model("file", &missing_file).expect("model still open in inactive group");
+        assert_eq!(model.document().open_error, None);
+        assert_eq!(model.document().lines.join("\n"), "back on disk");
+    });
+
+    // Also verify missing `.code-search` search editor placeholder in an inactive group reopens without changing focus.
+    let (search_dir, search_wb, search_cx) = workbench_in("rescan-inactive-search-editor", "{}", cx);
+    let missing_search = search_dir.join("query.code-search");
+    search_wb.update_in(search_cx, |workbench, window, cx| workbench.open_search_editor_file(missing_search.clone(), true, window, cx));
+    let search_model_path = search_wb.read_with(search_cx, |workbench, _| {
+        let doc = workbench.editors.active().unwrap().document();
+        assert_eq!(doc.open_error, Some(crate::editor::OpenError::NotFound));
+        doc.path.clone()
+    });
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&search_wb, search_cx);
+    let (search_group, search_tab) = search_wb.read_with(search_cx, |workbench, _| (workbench.editors.id, workbench.editors.active_tab_id()));
+
+    std::fs::write(&missing_search, "# Query: needle\n\nresults line").unwrap();
+    search_wb.update(search_cx, |workbench, cx| workbench.files_changed(vec![Change { path: search_dir.clone(), kind: ChangeType::Rescan }], cx));
+    search_cx.run_until_parked();
+
+    search_wb.read_with(search_cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, search_group);
+        assert_eq!(workbench.editors.active_tab_id(), search_tab);
+        assert_eq!(workbench.editors.active().unwrap().document().scheme, "untitled");
+        let model = workbench.editors.model(crate::workbench::search_editor_view::SEARCH_EDITOR_SCHEME, &search_model_path).expect("search editor still open");
+        assert_eq!(model.document().open_error, None);
+        assert_eq!(model.document().lines.join("\n"), "results line");
+        assert_eq!(workbench.search_editors[&search_model_path].config.query, "needle");
+    });
+
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(search_dir).unwrap();
+}
+
+#[gpui::test]
+fn rescan_does_not_overwrite_intervening_dirty_edit(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("rescan-intervening-edit", "{}", cx);
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "original").unwrap();
+    open(&workbench, &file, cx);
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "disk change").unwrap();
+    // Enqueue background rescan, then edit the model on the UI thread before the background task completes.
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+    type_text(&workbench, "local ", cx);
+    cx.run_until_parked();
+
+    assert_eq!(active_text(&workbench, cx), ("local original".to_string(), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn inaccessible_file_is_not_treated_as_deleted_on_rescan_or_delete(cx: &mut TestAppContext) {
+    use super::{PathPresence, classify_try_exists, is_confirmed_not_found, path_presence};
+
+    assert_eq!(classify_try_exists(Ok(true)), PathPresence::Present);
+    assert_eq!(classify_try_exists(Ok(false)), PathPresence::NotFound);
+    assert_eq!(classify_try_exists(Err(std::io::Error::from(std::io::ErrorKind::NotFound))), PathPresence::NotFound);
+    assert_eq!(classify_try_exists(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))), PathPresence::Inaccessible);
+    assert_eq!(classify_try_exists(Err(std::io::Error::other("io error"))), PathPresence::Inaccessible);
+
+    let (dir, workbench, cx) = workbench_in("inaccessible-vs-deleted", r#"{ "workbench.editor.closeOnFileDelete": true }"#, cx);
+    let subdir = dir.join("locked");
+    std::fs::create_dir_all(&subdir).unwrap();
+    let file = subdir.join("a.txt");
+    std::fs::write(&file, "keep me").unwrap();
+    open(&workbench, &file, cx);
+    assert_eq!(path_presence(&file), PathPresence::Present);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&subdir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let inaccessible = file.try_exists().is_err();
+        if inaccessible {
+            assert_eq!(path_presence(&file), PathPresence::Inaccessible);
+            assert!(!is_confirmed_not_found(&file));
+            workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Deleted }], cx));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| {
+                assert!(workbench.editors.model("file", &file).is_some(), "inaccessible file must not close");
+                assert!(!workbench.text_files.orphaned.contains(&file), "inaccessible file must not become orphaned");
+            });
+        }
+        std::fs::set_permissions(&subdir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(windows)]
+    {
+        // A blocked UNC host fails access checks without returning NotFound and must be treated as inaccessible.
+        let blocked_unc = PathBuf::from(r"\\untrusted-host-rscode-test\share\a.txt");
+        assert_eq!(path_presence(&blocked_unc), PathPresence::Inaccessible);
+        assert!(!is_confirmed_not_found(&blocked_unc));
+    }
+
+    // Confirmed deletion still closes the clean editor when closeOnFileDelete is enabled.
+    std::fs::remove_file(&file).unwrap();
+    assert!(is_confirmed_not_found(&file));
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.editors.model("file", &file).is_none(), "confirmed deleted file must close when closeOnFileDelete is true");
+    });
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn restoring_missing_file_on_linux_does_not_merge_case_distinct_tab_in_other_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("linux-case-distinct-reopen", "{}", cx);
+    let lower = dir.join("a");
+    let upper = dir.join("A");
+    std::fs::write(&lower, "lower original").unwrap();
+    open(&workbench, &lower, cx);
+    type_text(&workbench, "dirty ", cx);
+    assert_eq!(active_text(&workbench, cx), ("dirty lower original".to_string(), true));
+
+    // Move dirty `a` to another group and open missing `A` in the active group.
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    let other_group_id = workbench.read_with(cx, |workbench, _| {
+        workbench.editors.other_groups.iter().find(|g| g.editors.iter().any(|e| e.document().is("file", &lower))).unwrap().id
+    });
+    open(&workbench, &upper, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(crate::editor::OpenError::NotFound));
+    });
+
+    // Restore `A` on disk and reopen via rescan.
+    std::fs::write(&upper, "upper restored").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Rescan }], cx));
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().unwrap();
+        assert_eq!(active.document().path, upper);
+        assert_eq!(active.document().open_error, None);
+        assert_eq!(active.document().lines.join("\n"), "upper restored");
+        assert!(!active.is_dirty());
+
+        let other = workbench.editors.group(other_group_id).expect("other group kept");
+        let lower_tab = other.editors.iter().find(|e| e.document().path == lower).expect("lowercase tab kept its path");
+        assert_eq!(lower_tab.document().lines.join("\n"), "dirty lower original");
+        assert!(lower_tab.is_dirty(), "lowercase tab must retain dirty state");
+        assert!(!std::rc::Rc::ptr_eq(&active.model, &lower_tab.model));
+    });
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn delayed_rescan_present_does_not_clear_newer_confirmed_deletion(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("rescan-stale-present", "{}", cx);
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "one").unwrap();
+    open(&workbench, &file, cx);
+
+    // Start rescan while file is still present on disk.
+    let (guards, jobs) = workbench.read_with(cx, |workbench, _| {
+        workbench.prepare_rescan(&[Change { path: dir.clone(), kind: ChangeType::Rescan }])
+    });
+    let outcomes: Vec<_> = jobs.into_iter().map(super::run_rescan_job).collect();
+
+    // Before the rescan applies, the file is deleted and confirmed orphaned.
+    std::fs::remove_file(&file).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Deleted }], cx));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.text_files.orphaned.contains(&file)));
+
+    // Applying the stale Present outcome must not clear the confirmed orphan state.
+    workbench.update(cx, |workbench, cx| {
+        let _ = workbench.apply_rescan_outcomes(guards, outcomes, cx);
+    });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.text_files.orphaned.contains(&file)));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn delayed_rescan_reload_is_rejected_after_newer_save(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("rescan-stale-reload-after-save", "{}", cx);
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "one").unwrap();
+    open(&workbench, &file, cx);
+
+    // External change on disk before rescan runs.
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "stale disk content").unwrap();
+    let (guards, jobs) = workbench.read_with(cx, |workbench, _| {
+        workbench.prepare_rescan(&[Change { path: dir.clone(), kind: ChangeType::Rescan }])
+    });
+    let outcomes: Vec<_> = jobs.into_iter().map(super::run_rescan_job).collect();
+
+    // Save the clean model (updating disk stat without changing alternative_version_id) before the rescan applies.
+    let version_before = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().alternative_version_id());
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    std::thread::sleep(Duration::from_millis(20));
+    run(&workbench, "workbench.files.action.saveIgnoreModifiedSince", vec![uri], cx);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+    let version_after = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().alternative_version_id());
+    assert_eq!(version_before, version_after, "force save keeps alternative_version_id unchanged");
+
+    // Applying the older rescan read must not overwrite the saved model.
+    workbench.update(cx, |workbench, cx| {
+        let _ = workbench.apply_rescan_outcomes(guards, outcomes, cx);
+    });
+    assert_eq!(active_text(&workbench, cx), ("one".to_string(), false));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn delayed_rescan_conflict_bytes_do_not_clobber_newer_updated_refresh(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("rescan-stale-conflict", "{}", cx);
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "one").unwrap();
+    open(&workbench, &file, cx);
+    type_text(&workbench, "x", cx);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "disk initial").unwrap();
+    run(&workbench, "workbench.action.files.save", Vec::new(), cx);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    run(&workbench, "workbench.files.action.resolveConflict", vec![uri], cx);
+
+    // Rescan captures older disk text A while the conflict model is open.
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "disk text A").unwrap();
+    let (guards, jobs) = workbench.read_with(cx, |workbench, _| {
+        workbench.prepare_rescan(&[Change { path: dir.clone(), kind: ChangeType::Rescan }])
+    });
+    let outcomes: Vec<_> = jobs.into_iter().map(super::run_rescan_job).collect();
+
+    // Before the rescan applies, disk changes to text B and an ordinary Updated event refreshes the conflict model.
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "disk text B").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
+    workbench.read_with(cx, |workbench, _| {
+        let conflict = workbench.editors.model(super::super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &file).unwrap();
+        assert_eq!(conflict.document().lines.join("\n"), "disk text B");
+    });
+
+    // Applying the delayed rescan must not clobber text B with stale text A.
+    workbench.update(cx, |workbench, cx| {
+        let _ = workbench.apply_rescan_outcomes(guards, outcomes, cx);
+    });
+    workbench.read_with(cx, |workbench, _| {
+        let conflict = workbench.editors.model(super::super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &file).unwrap();
+        assert_eq!(conflict.document().lines.join("\n"), "disk text B");
+    });
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
