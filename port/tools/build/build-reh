@@ -1,0 +1,242 @@
+#!/usr/bin/env bun
+// Builds the remote extension host server (REH) that open-remote-ssh installs on an SSH host (port/notes.md "Remote
+// (proposal)"): upstream's `gulp vscode-reh-<os>-<arch>-min` (build/gulpfile.reh.ts) in a copy of the VS Code tree, with
+// port/product.json's server keys and Open VSX as its gallery, `commit` = BUILD_COMMIT or this checkout's HEAD
+// (BUILD_SOURCEVERSION, build/lib/getVersion.ts) so that it matches the desktop app's product.json. On Linux
+// remote/node_modules are reinstalled against upstream's remote sysroot (glibc 2.28, gcc 8.5) as
+// build/azure-pipelines/linux/setup-env.sh does, else the native modules need the build host's glibc; the result is
+// checked strictly as verify-glibc-requirements.sh does, with every failure fatal (Ubuntu 22.04 glibc 2.35 and 24.04
+// glibc 2.39 compatible). The built-ins removed by decision (native/crates/exthost/src/scan.rs REMOVED_BUILTINS) are
+// taken out of the server as out of the app. Writes rscode-reh-<os>-<arch>-<display version>.tar.gz and its .sha256.
+// open-remote-ssh fills serverDownloadUrlTemplate's `${version}` from the app's `vscode.version` (3-part semver), so a
+// VERSION other than that is refused.
+//
+// Runs on Linux or macOS. On Windows, use port/tools/build/build-reh-docker.ps1 (or WSL2).
+//   TARGET_ARCH=x64|arm64               target arch (defaults to host arch)
+//   BUILD_COMMIT=<sha>                  commit stamped into product.json (defaults to git rev-parse HEAD)
+//   QUALITY=stable|insider              override quality (defaults to PRERELEASE=1 ? insider : stable)
+//   PRERELEASE=1                        insider quality
+//   OUT=<dir>                           output directory (default <CARGO_TARGET_DIR>/reh/dist)
+//   port/tools/build/build-reh --help   prints this
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { buildProduct, displayVersion } from '../package/app-files.ts';
+import { vscodeSrc } from '../lib/vscode-src.ts';
+import {
+	applyServerProductStamp,
+	readRemovedBuiltins,
+	rehArchiveName,
+	resolveTargetArch,
+	sysrootConfigForArch,
+	validateCommit,
+	validatePlatform,
+	validateQuality,
+	verifyServerProductStamp,
+	verifyTarballLayoutEntries,
+	writeSha256File,
+} from './build-reh-lib.ts';
+
+// The header above, up to the first line that is not a comment.
+const header = readFileSync(import.meta.path, 'utf8').split('\n').slice(1);
+const usage = header.slice(0, header.findIndex(line => !line.startsWith('//'))).map(line => line.slice(3)).join('\n');
+const args = process.argv.slice(2);
+if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+	console.log(usage);
+	process.exit(0);
+}
+if (args.length) {
+	console.error(`build-reh: unknown argument ${args[0]}\n\n${usage}`);
+	process.exit(2);
+}
+
+const treeVersion = JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
+if (process.env.VERSION !== undefined && process.env.VERSION !== treeVersion) {
+	console.error(`build-reh: VERSION ${process.env.VERSION} is not the app's vscode.version ${treeVersion}, which open-remote-ssh downloads`);
+	process.exit(2);
+}
+
+let arch;
+try {
+	arch = resolveTargetArch(process.env.TARGET_ARCH);
+} catch (err) {
+	console.error(err instanceof Error ? err.message : String(err));
+	process.exit(2);
+}
+
+let os: 'linux' | 'darwin';
+try {
+	os = validatePlatform();
+} catch (err) {
+	console.error(err instanceof Error ? err.message : String(err));
+	process.exit(1);
+}
+
+const root = join(import.meta.dir, '../../..');
+const targetDir = process.env.CARGO_TARGET_DIR ?? join(root, 'native/target');
+const work = join(targetDir, 'reh');
+const tree = join(work, 'upstream');
+const out = process.env.OUT ?? join(work, 'dist');
+const product = await buildProduct();
+const portProduct = JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8'));
+const commit = validateCommit(process.env.BUILD_COMMIT ?? product.commit);
+const quality = validateQuality(process.env.QUALITY, process.env.PRERELEASE === '1');
+const release = Number(portProduct.release);
+if (!Number.isInteger(release) || release < 0) {
+	throw new Error(`build-reh: invalid port/product.json release "${portProduct.release}"`);
+}
+const serverApplicationName = String(process.env.SERVER_APPLICATION_NAME ?? portProduct.serverApplicationName ?? 'rscode-server');
+const serverDataFolderName = String(process.env.SERVER_DATA_FOLDER_NAME ?? portProduct.serverDataFolderName ?? '.rscode-server');
+const stamp = { commit, quality, release, serverApplicationName, serverDataFolderName };
+const expectedServerVersion = `${treeVersion}${quality === 'insider' ? '-insider' : ''}`;
+const removedBuiltins = readRemovedBuiltins(root);
+const pnpm = ['npx', '-y', 'pnpm@12.26.0'];
+const started = Date.now();
+
+console.log(`build-reh: target=${os}-${arch} version=${treeVersion}.${release} quality=${quality} commit=${commit}`);
+
+// gulpfile.reh.ts writes the server next to the tree (BUILD_ROOT is its parent) and reads the tree's product.json.
+mkdirSync(work, { recursive: true });
+await Bun.$`rsync -a --delete --exclude=/out --exclude=/.build/electron ${vscodeSrc}/ ${tree}/`;
+const serverProduct = applyServerProductStamp(JSON.parse(readFileSync(join(tree, 'product.json'), 'utf8')), stamp);
+writeFileSync(join(tree, 'product.json'), JSON.stringify(serverProduct, null, '\t'));
+const packageJson = JSON.parse(readFileSync(join(tree, 'package.json'), 'utf8'));
+packageJson.version = treeVersion;
+writeFileSync(join(tree, 'package.json'), JSON.stringify(packageJson, null, '\t'));
+
+// setup-env.sh: on Linux the remote sysroot and its compilers; gcc 8 has no -std=gnu++20, so ~/.gyp/include.gypi asks
+// for gnu++2a. HOME points into the work folder so the user's ~/.gyp stays untouched. On macOS the host's toolchain.
+const { sysrootArch, triple } = sysrootConfigForArch(arch);
+const sysrootDir = join(work, 'sysroots/glibc-2.28-gcc-8.5.0');
+const sysrootTripleDir = join(sysrootDir, triple);
+let remoteEnv: Record<string, string | undefined> = {
+	...process.env,
+	npm_config_arch: arch,
+	npm_config_target_arch: arch,
+	VSCODE_ARCH: arch,
+};
+if (os === 'linux') {
+	// Check per-triple directory so building x64 then arm64 in one work dir fetches both sysroots.
+	if (!existsSync(sysrootTripleDir)) {
+		mkdirSync(sysrootDir, { recursive: true });
+		await Bun.$`node -e ${'import { getVSCodeSysroot } from "./build/linux/debian/install-sysroot.ts"; (async () => { await getVSCodeSysroot(process.env["SYSROOT_ARCH"]); })()'}`
+			.cwd(tree)
+			.env({
+				...process.env,
+				SYSROOT_ARCH: sysrootArch,
+				VSCODE_SYSROOT_DIR: sysrootDir,
+				VSCODE_SYSROOT_PREFIX: '-glibc-2.28-gcc-8.5.0',
+			});
+	}
+	const home = join(work, 'home');
+	mkdirSync(join(home, '.gyp'), { recursive: true });
+	writeFileSync(
+		join(home, '.gyp/include.gypi'),
+		`{ "target_defaults": { "conditions": [ ["OS=='linux'", { 'cflags_cc!': [ '-std=gnu++20' ], 'cflags_cc': [ '-std=gnu++2a' ] }] ] } }\n`,
+	);
+	const sysroot = join(sysrootTripleDir, triple, 'sysroot');
+	const binDir = join(sysrootTripleDir, 'bin');
+	remoteEnv = {
+		...remoteEnv,
+		HOME: home,
+		CC: join(binDir, `${triple}-gcc`),
+		CXX: join(binDir, `${triple}-g++`),
+		AR: join(binDir, `${triple}-ar`),
+		RANLIB: join(binDir, `${triple}-ranlib`),
+		STRIP: join(binDir, `${triple}-strip`),
+		CXXFLAGS: `--sysroot=${sysroot}`,
+		LDFLAGS: `--sysroot=${sysroot} -L${sysroot}/usr/lib/${triple} -L${sysroot}/lib/${triple}`,
+	};
+}
+
+rmSync(join(tree, 'remote/node_modules'), { recursive: true, force: true });
+await Bun.$`nice ${pnpm} install --frozen-lockfile`.cwd(join(tree, 'remote')).env(remoteEnv);
+
+// extensions/copilot/.esbuild.mts takes BUILD_SOURCEVERSION for a CI build, which needs VSCODE_QUALITY, and for a
+// pre-release VSCODE_PUBLISH_COUNTER (0-99, its pre-release version's last part): the port's release.
+await Bun.$`nice ${pnpm} run gulp vscode-reh-${os}-${arch}-min`
+	.cwd(tree)
+	.env({
+		...process.env,
+		BUILD_SOURCEVERSION: commit,
+		VSCODE_QUALITY: quality,
+		VSCODE_PUBLISH_COUNTER: String(release % 100),
+		VSCODE_ARCH: arch,
+		npm_config_arch: arch,
+	});
+
+const server = join(work, `vscode-reh-${os}-${arch}`);
+// gulpfile.reh.ts `packageTask` keeps every workspace extension but the test ones; the port ships none of the removed.
+for (const name of removedBuiltins) {
+	rmSync(join(server, 'extensions', name), { recursive: true, force: true });
+}
+if (os === 'linux') {
+	verifyGlibcRequirements(server, '2.28', '3.4.25');
+}
+
+// Re-stamp and verify server/product.json explicitly so commit/quality/release/server keys match the desktop client.
+const builtProductPath = join(server, 'product.json');
+const builtProduct = applyServerProductStamp(JSON.parse(readFileSync(builtProductPath, 'utf8')), stamp);
+writeFileSync(builtProductPath, JSON.stringify(builtProduct, null, '\t'));
+verifyServerProductStamp(JSON.parse(readFileSync(builtProductPath, 'utf8')), stamp);
+
+const builtVersion = JSON.parse(readFileSync(join(server, 'package.json'), 'utf8')).version;
+if (builtVersion !== expectedServerVersion) {
+	throw new Error(`build-reh: server package.json version is "${builtVersion}", expected "${expectedServerVersion}"`);
+}
+
+const serverBin = join(server, 'bin', serverApplicationName);
+if (!existsSync(serverBin)) {
+	throw new Error(`build-reh: missing server launcher ${serverBin}`);
+}
+chmodSync(serverBin, 0o755);
+
+mkdirSync(out, { recursive: true });
+const archiveName = rehArchiveName(os, arch, displayVersion({ version: expectedServerVersion, release }));
+const archive = join(out, archiveName);
+await Bun.$`tar -C ${work} -czf ${archive} vscode-reh-${os}-${arch}`;
+
+const entries = (await Bun.$`tar -tzf ${archive}`.text()).split('\n').filter(Boolean);
+const { topDir } = verifyTarballLayoutEntries(entries, serverApplicationName, removedBuiltins);
+const packedProduct = JSON.parse(await Bun.$`tar -xOzf ${archive} ${topDir}/product.json`.text());
+verifyServerProductStamp(packedProduct, stamp);
+
+const { checksum, checksumPath } = await writeSha256File(archive);
+console.log(`build-reh: ${archive} (sha256 ${checksum}, checksum file ${checksumPath}, commit ${commit}, quality ${quality}, release ${release}) in ${Math.round((Date.now() - started) / 1000)} s`);
+
+// verify-glibc-requirements.sh: the server's native modules and node need no newer GLIBC or GLIBCXX than the remote
+// sysroot's, read by the sysroot's objdump for the target arch. A missing objdump, a failed inspection, and any GLIBC or
+// GLIBCXX violation fail the build.
+function verifyGlibcRequirements(searchPath: string, glibc: string, glibcxx: string) {
+	const objdump = join(sysrootTripleDir, triple, 'bin/objdump');
+	if (!existsSync(objdump)) {
+		throw new Error(`build-reh: no ${objdump} to verify the server's glibc requirements`);
+	}
+	const find = Bun.spawnSync([
+		'find',
+		searchPath,
+		'(', '-name', '*.node', '-not', '-path', '*prebuilds*', '-not', '-path', '*extensions/node_modules/@parcel/watcher*', ')',
+		'-o',
+		'(', '-type', 'f', '-executable', '-name', 'node', ')',
+	]);
+	// Extensions ship other platforms' prebuilt modules too (js-debug's win32 ones); objdump inspects the ELF ones.
+	const elf = (file: string) => readFileSync(file).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+	const files = find.stdout.toString().split('\n').filter(Boolean).filter(elf);
+	if (find.exitCode !== 0 || !files.length) {
+		throw new Error(`build-reh: found no native modules in ${searchPath} to verify`);
+	}
+	const newer = (version: string, than: string) =>
+		Bun.semver.order(`${version}.0.0`.split('.').slice(0, 3).join('.'), `${than}.0.0`.split('.').slice(0, 3).join('.')) > 0;
+	for (const file of files) {
+		const dump = Bun.spawnSync([objdump, '-T', file]);
+		if (dump.exitCode !== 0) {
+			throw new Error(`build-reh: objdump -T ${file} failed: ${dump.stderr.toString()}`);
+		}
+		for (const [, library, version] of dump.stdout.toString().matchAll(/\b(GLIBC|GLIBCXX)_([0-9][0-9.]*)/g)) {
+			const expected = library === 'GLIBC' ? glibc : glibcxx;
+			if (newer(version, expected)) {
+				throw new Error(`build-reh: ${file} has a dependency on ${library} > ${expected}, found ${version}`);
+			}
+		}
+	}
+	console.log(`build-reh: ${files.length} native files need GLIBC <= ${glibc} and GLIBCXX <= ${glibcxx}`);
+}

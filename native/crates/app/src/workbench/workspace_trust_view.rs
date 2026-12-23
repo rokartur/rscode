@@ -271,7 +271,19 @@ impl Workbench {
         let trusted = self.workspace_trust.is_trusted();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().update_workspace_trust(trusted);
-        if trusted {
+        // The remote host started without the server's extensions Restricted Mode turns off. Restart both hosts
+        // (extension_host_restart.rs) because the local delta below only holds this machine's extensions.
+        if trusted && (self.remote.local_host.is_some() || self.remote.connection.is_some()) {
+            self.configuration_changed(&change, before, cx);
+            self.restart_extension_host(
+                &crate::nls::localize_key(
+                    Some("vs/workbench/contrib/extensions/browser/extensionEnablementWorkspaceTrustTransitionParticipant#restartExtensionHost.reason"),
+                    "Changing workspace trust",
+                ),
+                window,
+                cx,
+            );
+        } else if trusted {
             // Before the extensions trust enables: this configuration lacks their defaults, so sent after the delta it
             // would replace the one the host sends with them, and `git` would read `git.enabled` as unset.
             self.configuration_changed(&change, before, cx);
@@ -308,9 +320,8 @@ impl Workbench {
         }
     }
 
-    /// `getRestrictedModeStatusbarEntry`, added at `status.host` with priority Infinity: the first left item, as the
-    /// remote indicator is removed.
-    pub(super) fn restricted_mode_status_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// `getRestrictedModeStatusbarEntry`, added right of `status.host`: the first left item of a local window.
+    pub(super) fn restricted_mode_status_item(&self, first_visible: bool, foreground: Rgba, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.workspace_trust.is_trusted() {
             return None;
         }
@@ -349,8 +360,8 @@ impl Workbench {
                 &links,
             ),
         };
-        // Drawn first on the left: `first-visible-item`.
-        let item = self.extension_status_item(&entry, true, foreground, cx);
+        // Drawn first on the left unless a remote window's `status.host` is: `first-visible-item`.
+        let item = self.extension_status_item(&entry, first_visible, foreground, cx);
         Some(item.child(self.hover_target("status.workspaceTrust", HoverContent::Markdown(json!({ "value": tooltip, "isTrusted": true, "supportThemeIcons": true })), HoverOptions::status_bar())))
     }
 

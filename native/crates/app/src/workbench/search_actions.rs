@@ -509,7 +509,9 @@ impl Workbench {
     }
 
     pub(super) fn search_folders(&self) -> Vec<PathBuf> {
-        self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()
+        // A remote folder's matches are keyed below its `fs_path` (remote_search.rs `match_path`).
+        let folder_path = |folder: &config::workspace::WorkspaceFolder| folder.local_path().map(Path::to_path_buf).or_else(|| (folder.uri().scheme == remote::fs::SCHEME).then(|| folder.fs_path().to_path_buf()));
+        self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(folder_path).collect()
     }
 
     fn open_search_view(&mut self, cx: &mut Context<Self>) {
@@ -867,7 +869,13 @@ impl Workbench {
         let files = self.search.last.take().filter(|_| typed).and_then(|last| last.files_for(&query, &watches));
         self.search.last = Some(LastSearch { query: query.clone(), watches, files: None });
         let narrowed = files.is_some();
-        let (cancellation, mut receiver, search) = self.spawn_text_search(query, files, local, cx);
+        let (query, remote_query) = self.split_remote_folders(query);
+        let (cancellation, receiver, search) = self.spawn_text_search(query, files, local, cx);
+        // The remote folders are searched by the remote host's text search, beside ripgrep on the local ones.
+        let (mut receiver, remote_done) = match self.remote_text_search(&remote_query, cx) {
+            Some((remote, done)) => (futures::stream::select(receiver, remote).boxed(), Some(done)),
+            None => (receiver.boxed(), None),
+        };
         self.search.cancellation = Some(cancellation.clone());
         let slow = cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(SLOW_SEARCH).await;
@@ -880,7 +888,7 @@ impl Workbench {
         self.search.run = Some(cx.spawn_in(window, async move |workbench, cx| {
             while let Some(first) = receiver.next().await {
                 let mut batch = vec![first];
-                while let Ok(next) = receiver.try_recv() {
+                while let Some(Some(next)) = futures::FutureExt::now_or_never(receiver.next()) {
                     batch.push(next);
                 }
                 let updated = workbench.update(cx, |workbench, cx| {
@@ -896,7 +904,12 @@ impl Workbench {
                     return;
                 }
             }
-            let finished = search.await;
+            let mut finished = search.await;
+            if let Some(done) = remote_done
+                && let (Ok(Ok(stats)), Ok(complete)) = (done.await, finished.as_mut())
+            {
+                complete.limit_hit |= stats["limitHit"] == true;
+            }
             drop(slow);
             let _ = workbench.update(cx, |workbench, cx| workbench.search_complete(finished, &cancellation, &include, &exclude, cx));
             if !narrowed {
@@ -920,7 +933,18 @@ impl Workbench {
     }
 
     fn search_watches(&self, query: &search::query::Query) -> Option<Vec<FolderWatch>> {
+        // Only the local search reports a complete file set for narrowing the next query.
+        if self.remote_roots().iter().any(|root| query.folder_queries.iter().any(|folder| folder.folder == root.fs_path())) {
+            return None;
+        }
         search_watches(query, self.text_files.watcher.as_ref()?)
+    }
+
+    /// The query's local folders, and the query of its remote folders, which the remote host searches.
+    pub(super) fn split_remote_folders(&self, query: search::query::Query) -> (search::query::Query, search::query::Query) {
+        let remote_roots: Vec<PathBuf> = self.remote_roots().iter().map(|root| root.fs_path().to_path_buf()).collect();
+        let (remote, local): (Vec<_>, Vec<_>) = query.folder_queries.iter().cloned().partition(|folder_query| remote_roots.contains(&folder_query.folder));
+        (search::query::Query { folder_queries: local, ..query.clone() }, search::query::Query { folder_queries: remote, ..query })
     }
 
     /// `queryBuilder.text` over the workspace folders, restricted to the open editors when asked, and `validateQuery`:
@@ -954,11 +978,13 @@ impl Workbench {
         // searchService.ts `searchWithProviders` groups folder queries by scheme and runs each through its scheme's
         // provider: ripgrep is the `file` one, so a folder of another scheme (resolved above by its `fs_path`, as
         // `./name` names it) is not searched on disk.
-        let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.fs_path()).collect();
+        // The remote folders stay: `split_remote_folders` hands them to the remote host's search.
+        let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none() && folder.uri().scheme != remote::fs::SCHEME).map(|folder| folder.fs_path()).collect();
         query.folder_queries.retain(|folder_query| !other_schemes.contains(&folder_query.folder.as_path()));
+        let remote_roots: Vec<PathBuf> = self.remote_roots().iter().map(|root| root.fs_path().to_path_buf()).collect();
         let mut first_missing = None;
         query.folder_queries.retain(|folder_query| {
-            if folder_query.folder.exists() {
+            if remote_roots.contains(&folder_query.folder) || folder_query.folder.exists() {
                 return true;
             }
             first_missing.get_or_insert_with(|| folder_query.folder.clone());
@@ -1259,7 +1285,9 @@ impl Workbench {
             return self.open_replace_preview(&path, preserve_focus, pinned, window, cx);
         }
         let range = found.range;
-        self.open_file(path.clone(), pinned, window, cx);
+        // A match in a remote folder opens through its provider, as the Explorer opens it.
+        self.open_explorer_file(path.clone(), pinned, window, cx);
+        let path = self.document_path(&path);
         let Some(editor) = self.editors.active().filter(|editor| editor.document().path == path) else { return };
         let document = editor.document();
         let lines = &document.lines;
