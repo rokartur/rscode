@@ -80,7 +80,7 @@ pub(super) enum SaveError {
 }
 
 /// `IFileStat` of a model's file as last read or written: its modification time and size (the etag's parts).
-type Stat = (SystemTime, u64);
+pub(super) type Stat = (SystemTime, u64);
 
 #[derive(Default)]
 pub(super) struct TextFiles {
@@ -225,12 +225,20 @@ impl Workbench {
 
     /// A model of a disk provider's resource (`on_disk`), its stat kept for the save conflict check.
     pub(super) fn read_document(&mut self, scheme: &str, path: &Path) -> std::io::Result<TextDocument> {
+        let bytes = self.read_bytes(scheme, path)?;
+        Ok(TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap()))
+    }
+
+    /// The file's bytes, with its stat kept for the save conflict check: a file resolved without a tab needs it too.
+    pub(super) fn read_bytes(&mut self, scheme: &str, path: &Path) -> std::io::Result<Vec<u8>> {
         files::unc::check_unc_access(path)?;
+        // Before the read: a write in between then fails the next save instead of being overwritten.
+        let stat = stat(path);
         let bytes = std::fs::read(path)?;
-        if let Some(stat) = stat(path) {
+        if let Some(stat) = stat {
             self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
-        Ok(TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap()))
+        Ok(bytes)
     }
 
     /// A file editor's model as `TextFileEditor.setInput` resolves it: a file over `workbench.editorLargeFileConfirmation`
@@ -1183,7 +1191,7 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
     }
 }
 
-fn stat(path: &Path) -> Option<Stat> {
+pub(super) fn stat(path: &Path) -> Option<Stat> {
     files::unc::check_unc_access(path).ok()?;
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))

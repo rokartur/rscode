@@ -1,11 +1,11 @@
 //! fontInfo.ts `BareFontInfo._create` and fontInfoFromSettings.ts: the code editor's font family, size and line
-//! height from `editor.fontFamily`, `editor.fontSize` and `editor.lineHeight`, scaled by the editor zoom, and its
-//! weight from `editor.fontWeight`.
+//! height from `editor.fontFamily`, `editor.fontSize` and `editor.lineHeight`, scaled by the editor zoom, its
+//! weight from `editor.fontWeight` and its OpenType features from `editor.fontLigatures`.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use gpui::{FontFallbacks, FontWeight, Window, font};
+use gpui::{FontFallbacks, FontFeatureTag, FontFeatures, FontWeight, Window, font};
 
 use super::EDITOR_FONT;
 use crate::editor::OpenEditor;
@@ -299,6 +299,142 @@ fn intern(family: &str) -> &'static str {
     let interned: &'static str = Box::leak(family.to_owned().into_boxed_str());
     families.push(interned);
     interned
+}
+
+/// editorOptions.ts `EditorFontLigatures.OFF`: `editor.fontLigatures` unset, `false` or empty.
+pub(in crate::workbench) const FONT_LIGATURES_OFF: &str = r#""liga" off, "calt" off"#;
+/// editorOptions.ts `EditorFontLigatures.ON`: `editor.fontLigatures` `true`.
+pub(in crate::workbench) const FONT_LIGATURES_ON: &str = r#""liga" on, "calt" on"#;
+
+/// The custom `editor.fontLigatures` strings `font_feature_settings` has parsed, at most `PARSED_CAPACITY`.
+static PARSED: LazyLock<Mutex<HashMap<String, FontFeatures>>> = LazyLock::new(Mutex::default);
+const PARSED_CAPACITY: usize = 32;
+
+/// `editor.fontLigatures` as fontInfo.ts `fontFeatureSettings` takes it, the CSS `font-feature-settings` of the
+/// editor's text (`normal | [<string> [<integer [0,∞]> | on | off]?]#`), as the OpenType features GPUI shapes with: a
+/// tag is 4 printable ASCII characters (one that is not 4 ASCII letters or digits names no feature and is skipped), its
+/// value 1 when left out, and of a tag given twice the last counts; a comment outside a quoted tag is a token boundary, whitespace is CSS's only, and a quoted tag's CSS escapes (`\\6c iga`) are decoded first.
+/// `normal`, and a value the property rejects, leave the font's own features (CSS drops the declaration). Parsed once per value;
+/// `EditorFontLigatures.OFF` and `ON`, the value of every editor that leaves the setting a boolean, without a lock or a
+/// hash, as the text area reads it on each frame (docs/performance.md, rule 3).
+pub(in crate::workbench) fn font_feature_settings(settings: &str) -> FontFeatures {
+    static OFF: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures::new(parse_font_feature_settings(FONT_LIGATURES_OFF).unwrap_or_default()));
+    static ON: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures::new(parse_font_feature_settings(FONT_LIGATURES_ON).unwrap_or_default()));
+    match settings {
+        FONT_LIGATURES_OFF => return OFF.clone(),
+        FONT_LIGATURES_ON => return ON.clone(),
+        _ => {}
+    }
+    let mut parsed = PARSED.lock().unwrap();
+    if let Some(features) = parsed.get(settings) {
+        return features.clone();
+    }
+    let features = FontFeatures::new(parse_font_feature_settings(settings).unwrap_or_default());
+    // Every string the setting has held, the rejected ones too: bounded, as a settings file edited live passes through
+    // many. Only the insert pays for it; a cleared value is parsed again on its next read.
+    if parsed.len() >= PARSED_CAPACITY {
+        parsed.clear();
+    }
+    parsed.insert(settings.to_owned(), features.clone());
+    features
+}
+
+fn parse_font_feature_settings(settings: &str) -> Option<Vec<(FontFeatureTag, u32)>> {
+    let mut features: Vec<(FontFeatureTag, u32)> = Vec::new();
+    let mut rest = skip_space_and_comments(settings);
+    let (word, after) = css_token(rest);
+    if word.eq_ignore_ascii_case("normal") && skip_space_and_comments(after).is_empty() {
+        return Some(features);
+    }
+    loop {
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (tag, after_tag) = css_string(&rest[1..], quote)?;
+        if tag.len() != 4 || !tag.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+            return None;
+        }
+        let (value, after) = css_token(skip_space_and_comments(after_tag));
+        let value = match value {
+            "" => 1,
+            value if value.eq_ignore_ascii_case("on") => 1,
+            value if value.eq_ignore_ascii_case("off") => 0,
+            value => value.parse().ok()?,
+        };
+        // CSS accepts any 4 printable characters; a tag that is not 4 ASCII letters or digits names no OpenType
+        // feature, so it shapes nothing while the rest of the declaration still counts.
+        if let Ok(tag) = tag.parse::<FontFeatureTag>() {
+            features.retain(|(other, _)| *other != tag);
+            features.push((tag, value));
+        }
+        rest = skip_space_and_comments(after);
+        match rest.strip_prefix(',') {
+            Some(next) => rest = skip_space_and_comments(next),
+            None if rest.is_empty() => return Some(features),
+            None => return None,
+        }
+    }
+}
+
+/// CSS Syntax 4.3.2: a comment is a token boundary, skipped with the whitespace around it; one left open runs to the
+/// end. Only outside a quoted tag, whose contents are a CSS string.
+fn skip_space_and_comments(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start_matches(is_css_whitespace);
+        match rest.strip_prefix("/*") {
+            Some(comment) => rest = comment.find("*/").map_or("", |end| &comment[end + 2..]),
+            None => return rest,
+        }
+    }
+}
+
+/// CSS Syntax 4.2 whitespace: space, tab, line feed, form feed and carriage return, not Unicode's (U+00A0 is not).
+fn is_css_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')
+}
+
+/// CSS Syntax 4.3.5 consume a string token: the decoded contents of the string that follows its opening `quote`, and what
+/// follows its closing one. `\` escapes: 1 to 6 hex digits are a code point and one whitespace after them ends the escape
+/// and is consumed (`\r\n` counts as one), a backslash before a newline continues the line, and `\x` is `x`; a code
+/// point that is 0, a surrogate or above U+10FFFF is U+FFFD. `None` for a string left open or broken by a bare newline
+/// (CSS's bad-string), where the caller rejects the declaration. A comment marker inside is text.
+fn css_string(rest: &str, quote: char) -> Option<(String, &str)> {
+    let mut decoded = String::new();
+    let mut chars = rest.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            c if c == quote => return Some((decoded, &rest[at + c.len_utf8()..])),
+            '\n' | '\r' | '\x0c' => return None,
+            '\\' => match chars.next() {
+                None => return None,
+                Some((_, '\n' | '\x0c')) => {}
+                Some((_, '\r')) => {
+                    chars.next_if(|&(_, next)| next == '\n');
+                }
+                Some((_, first)) if first.is_ascii_hexdigit() => {
+                    let mut code = first.to_digit(16)?;
+                    for _ in 1..6 {
+                        match chars.next_if(|&(_, next)| next.is_ascii_hexdigit()) {
+                            Some((_, digit)) => code = code * 16 + digit.to_digit(16)?,
+                            None => break,
+                        }
+                    }
+                    if let Some((_, terminator)) = chars.next_if(|&(_, next)| is_css_whitespace(next)) {
+                        if terminator == '\r' {
+                            chars.next_if(|&(_, next)| next == '\n');
+                        }
+                    }
+                    decoded.push(char::from_u32(code).filter(|&c| c != '\0').unwrap_or('\u{fffd}'));
+                }
+                Some((_, escaped)) => decoded.push(escaped),
+            },
+            c => decoded.push(c),
+        }
+    }
+    None
+}
+
+/// The ident or number at the start of `rest`, up to whitespace, a comma or a comment, and what follows it.
+fn css_token(rest: &str) -> (&str, &str) {
+    rest.split_at(rest.find(|c: char| is_css_whitespace(c) || matches!(c, ',' | '/')).unwrap_or(rest.len()))
 }
 
 #[cfg(test)]
