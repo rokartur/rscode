@@ -361,7 +361,8 @@ pub struct Workbench {
     theme_preview: bool,
     /// The color theme the picker accepted, when the settings keep no value for it: accepting the theme a default
     /// contributes writes no setting (`update_value_derived` drops a user value equal to the default), so the pick
-    /// is kept here and decides KWin's blur request as an explicit choice would.
+    /// is kept here and decides KWin's blur request as an explicit choice would. The pick belongs to the profile
+    /// that made it: `restore_profile_state` clears it when the window takes another profile's storage.
     picked_theme: Option<String>,
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
@@ -1390,6 +1391,9 @@ impl Workbench {
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
+        // The accepted pick belongs to the profile that made it: the destination profile's settings decide its
+        // own pick (`user_picked_theme`), not a theme accepted in the profile the window came from.
+        self.picked_theme = None;
         self.kwin_blur_ready = true;
         self.load_command_history();
         self.load_quick_input_view_state();

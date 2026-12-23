@@ -48,8 +48,9 @@ enum Baseline {
     /// The committed row read before the write: a replay applies the change only while the row still holds it, so
     /// a queued write never overwrites a row another handle changed since.
     Committed(Option<String>),
-    /// The read before the write failed: whether another handle changed the row since is unknown, so the replay
-    /// drops the change and takes the committed row for the cache.
+    /// The read before the write failed: whether another handle changed the row since is unknown, so the automatic
+    /// replay drops the change and takes the committed row for the cache. Repeating the refused `set`/`delete`
+    /// explicitly (`set`, `delete`, `set_durable`, `delete_durable`) attempts the database operation again.
     Unknown,
 }
 
@@ -115,12 +116,9 @@ impl Storage {
     }
 
     pub fn set(&mut self, key: &str, value: String) {
-        if self.items.get(key) == Some(&value) {
-            // A queued write that failed for the same value is retried: the cache fast path alone would leave it
-            // pending until an unrelated write flushed it.
-            if self.pending_writes.contains_key(key) {
-                self.flush_pending_writes();
-            }
+        // An equal cached value is no write — except over a queued one: repeating a set the database refused retries
+        // the database operation itself, while the automatic replay would drop a change queued without a baseline.
+        if self.items.get(key) == Some(&value) && !self.pending_writes.contains_key(key) {
             return;
         }
         self.items.insert(key.to_owned(), value);
@@ -147,11 +145,10 @@ impl Storage {
 
     pub fn delete(&mut self, key: &str) {
         let previous = self.items.remove(key);
-        if previous.is_none() && !self.opened_busy {
-            // A queued delete that failed is retried even though the item is already out of the cache.
-            if self.pending_writes.contains_key(key) {
-                self.flush_pending_writes();
-            }
+        // A queued delete that failed is retried even though the item is already out of the cache: repeating the
+        // delete attempts the database operation itself, while the automatic replay would drop a change queued
+        // without a baseline.
+        if previous.is_none() && !self.opened_busy && !self.pending_writes.contains_key(key) {
             return;
         }
         if self.in_memory_fallback {
@@ -1308,6 +1305,47 @@ mod tests {
         assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
         assert_eq!(read_item(&path, "key").as_deref(), Some("12"), "the newest request replays against the row it was queued against");
         assert_eq!(first.get("key"), Some("12"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Repeating a `set` the exclusive lock refused retries the database write itself once the lock clears instead of
+    /// going through the automatic replay, which drops a change queued without a baseline.
+    #[test]
+    fn explicit_set_retry_writes_after_a_refused_unknown_baseline() {
+        let dir = test_dir("explicit-set-retry");
+        let path = dir.join("storage.db");
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(50));
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        storage.set("blocked", "value".into());
+        assert_eq!(storage.pending_writes.len(), 1, "the lock refuses the baseline read and the write");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        storage.set("blocked", "value".into());
+        assert!(storage.pending_writes.is_empty(), "the explicit retry writes the pending change");
+        assert_eq!(read_item(&path, "blocked").as_deref(), Some("value"));
+        assert_eq!(storage.get("blocked"), Some("value"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Repeating a `delete` the exclusive lock refused retries the database delete itself once the lock clears,
+    /// although the cache no longer holds the key.
+    #[test]
+    fn explicit_delete_retry_drops_the_row_after_a_refused_unknown_baseline() {
+        let dir = test_dir("explicit-delete-retry");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(50));
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        storage.delete("foo");
+        assert_eq!(storage.pending_writes.len(), 1, "the lock refuses the baseline read and the delete");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        storage.delete("foo");
+        assert!(storage.pending_writes.is_empty(), "the explicit retry deletes the queued row");
+        assert_eq!(read_item(&path, "foo"), None);
+        assert_eq!(storage.get("foo"), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

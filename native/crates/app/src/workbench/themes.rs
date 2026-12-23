@@ -251,23 +251,35 @@ impl Workbench {
     /// confirmed live there, not per window. Only glass the user's own settings ask for takes the desktop value: a
     /// theme the user picked (`user_picked_theme`), never a default an extension contributes; a workspace that picks
     /// the theme setting its host scheme uses (`color_theme_setting_id`) or a shell colour (`glass_from_workspace`)
-    /// draws glass but does not write KWin's blur; and a theme the picker previews (`theme_preview`) leaves the
-    /// request alone altogether. The saved value lives in the shared application storage so a fresh process on
-    /// another profile finds it and restores the desktop. Nothing runs until the workbench has the real profile
-    /// storage (`restore_profile_state`, then `start_kwin_blur`): the placeholder storage of `Workbench::new` must
-    /// not take the first snapshot. The tools run on the desktop's own background task (`KwinDesktop::schedule`),
-    /// which outlives the window that asked.
+    /// draws glass but does not write KWin's blur; and a theme the picker previews (`theme_preview`) starts no
+    /// request of its own — it keeps the request the settings authorized, while a setting that stops authorizing it
+    /// (blur back to 0, or a workspace asking for the glass) withdraws it now instead of waiting for the preview to
+    /// end. The saved value lives in the shared application storage so a fresh process on another profile finds it
+    /// and restores the desktop. Nothing runs until the workbench has the real profile storage
+    /// (`restore_profile_state`, then `start_kwin_blur`): the placeholder storage of `Workbench::new` must not take
+    /// the first snapshot. The tools run on the desktop's own background task (`KwinDesktop::schedule`), which
+    /// outlives the window that asked.
     pub(super) fn sync_kwin_blur(&mut self, cx: &mut Context<Self>) {
-        if !self.kwin_blur_ready || self.theme_preview {
+        if !self.kwin_blur_ready {
             return;
         }
         let (strength, workspace_glass, picked) = {
             let settings = self.settings.lock().unwrap();
             let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
-            (strength, glass_from_workspace(&settings, self.host_colors, &self.theme.settings_id), self.picked_theme(&settings))
+            let picked = self.picked_theme(&settings);
+            // While a preview is shown the window's glass is the user's settings theme, not the previewed one.
+            let theme_id = match self.theme_preview { true => picked.as_deref(), false => None }.unwrap_or(self.theme.settings_id.as_str());
+            (strength, glass_from_workspace(&settings, self.host_colors, theme_id), picked)
         };
-        let want = if self.theme.glass() && picked.as_deref() == Some(self.theme.settings_id.as_str()) && !workspace_glass { strength } else { None };
-        KwinDesktop::shared().request(cx.entity().downgrade(), want);
+        let window = cx.entity().downgrade();
+        let want = if self.theme_preview {
+            if strength.is_none() || workspace_glass { None } else { KwinDesktop::shared().request_of(&window).flatten() }
+        } else if self.theme.glass() && picked.as_deref() == Some(self.theme.settings_id.as_str()) && !workspace_glass {
+            strength
+        } else {
+            None
+        };
+        KwinDesktop::shared().request(window, want);
         KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
     }
 
@@ -595,10 +607,14 @@ impl Workbench {
 
     /// The color theme picker's accept: the user's own choice, also when the theme is the default an extension
     /// contributes and so writes no user setting (`update_value_derived` drops a value equal to the default). The
-    /// accepted theme decides KWin's blur request as an explicit setting would.
+    /// accepted theme decides KWin's blur request as an explicit setting would. A theme that fails to load leaves
+    /// the active theme as it was, so the pick stays the previous one too.
     fn accept_color_theme(&mut self, settings_id: &str, cx: &mut Context<Self>) {
-        self.picked_theme = Some(settings_id.to_owned());
+        let previous = self.picked_theme.replace(settings_id.to_owned());
         self.set_color_theme(settings_id, SettingTarget::Auto, cx);
+        if self.theme.settings_id != settings_id {
+            self.picked_theme = previous;
+        }
     }
 
     /// `WorkbenchThemeService.setColorTheme`: applies the theme, tells the extension host its kind, and writes
@@ -639,11 +655,9 @@ impl Workbench {
             Err(error) => eprintln!("writing {key}: {error}"),
         }
         drop(settings);
-        if !changed {
-            // Accepting the previewed theme writes the setting without a theme change; the desktop's blur follows
-            // the theme the settings now name.
-            self.sync_kwin_blur(cx);
-        }
+        // Reconcile after the setting write: a changed theme was synced by `customize_theme` while the settings still
+        // named the previous one, and an accepted preview writes it without a theme change.
+        self.sync_kwin_blur(cx);
     }
 }
 
@@ -795,6 +809,11 @@ impl KwinDesktop {
         }
         self.settle_request();
         self.rearm_exhausted();
+    }
+
+    /// The request this window holds, `None` when the desktop has not seen it yet.
+    fn request_of(&self, window: &WeakEntity<Workbench>) -> Option<Option<i64>> {
+        self.windows.iter().find(|(requesting, _)| requesting.entity_id() == window.entity_id()).map(|(_, want)| *want)
     }
 
     /// A request arriving after the retries for the current request were spent rearms them: KWin may have recovered
@@ -1048,12 +1067,13 @@ fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
 }
 
 /// The theme the user's own settings pick: the value of the selector `color_theme_setting_id` names (the name the
-/// host scheme asks for) from the window's named layout or the user's settings, never the default an extension
-/// contributes and never a workspace's value. A default contribution can change how the editor looks, but only a
-/// theme the user picked takes over KWin's blur.
+/// host scheme asks for) from the window's named layout, the user's settings or the application-layer settings
+/// applied to all profiles (`workbench.settings.applyToAllProfiles`), never the default an extension contributes
+/// and never a workspace's value. A default contribution can change how the editor looks, but only a theme the
+/// user picked takes over KWin's blur.
 fn user_picked_theme(settings: &Settings, host: HostColorScheme) -> Option<String> {
     let layer = settings.configuration.inspect(color_theme_setting_id(settings, host), &Default::default());
-    [layer.layout.value, layer.user_local.value].into_iter().flatten().next().and_then(|value| value.as_str().map(str::to_owned))
+    [layer.layout.value, layer.user_local.value, layer.application.value].into_iter().flatten().next().and_then(|value| value.as_str().map(str::to_owned))
 }
 
 /// Whether the window's glass comes from a workspace: a workspace's value for the theme setting the host scheme
@@ -1148,8 +1168,10 @@ trait KwinBlurIo {
 /// strengths the override wrote — the one KWin holds while the record wrote it, then the pending target — before the
 /// key changes, again on each write so a record a failed restore left half-deleted is re-recorded — a record the
 /// storage did not keep means no override; a target KWin confirmed is recorded alone, since the previous one can no
-/// longer be in force. Ending the override writes that value back while KWin still holds a recorded target or
-/// already holds the original, deletes the key when KWin had none, and clears the record once KWin confirms the
+/// longer be in force; and a record whose saved strength KWin no longer holds while it holds none of the recorded
+/// targets was changed in Plasma after the record was made, so it is stale: what KWin holds now is captured as the
+/// desktop's own value instead. Ending the override writes that value back while KWin still holds a recorded target
+/// or already holds the original, deletes the key when KWin had none, and clears the record once KWin confirms the
 /// value and the reconfiguration and the storage dropped the record. A KWin at another strength was changed in
 /// Plasma after the record's restore: the stale record is cleared and nothing is written. `reconciled` is true only
 /// then: a read failure, a write KWin refused, a reconfiguration that did not answer or a record the storage
@@ -1164,15 +1186,22 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         return pending(original);
     };
     if let Some(target) = want {
-        let saved = original.or(Some(before));
+        let recorded = match io.saved_targets() {
+            Ok(targets) => targets,
+            Err(()) => return pending(original),
+        };
+        // A record whose saved strength KWin no longer holds, and that is no strength the override wrote either, was
+        // changed in Plasma after the record was made (a crash left it behind): the record is stale, so what KWin
+        // holds now is the desktop's own value, as the restore branch takes a stale record instead of writing over it.
+        let saved = match original {
+            Some(saved) if before == saved || recorded.iter().any(|recorded| before == Some(*recorded)) => Some(saved),
+            _ => Some(before),
+        };
         // The strength KWin holds now, when the record wrote it, stays recoverable next to the target being written:
         // a retarget whose write never lands leaves KWin on the previous override, and the restoration must still
         // write the desktop's own value back instead of taking that strength for a later Plasma choice. Distinct
         // targets only: a repeated failed reconciliation must not grow the record past the two `decode_record` reads.
-        let mut targets: Vec<i64> = match io.saved_targets() {
-            Ok(targets) => targets.into_iter().filter(|target| before == Some(*target)).collect(),
-            Err(()) => return pending(original),
-        };
+        let mut targets: Vec<i64> = recorded.into_iter().filter(|target| before == Some(*target)).collect();
         targets.dedup();
         if !targets.contains(&target) {
             targets.push(target);
