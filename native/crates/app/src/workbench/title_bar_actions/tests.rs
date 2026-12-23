@@ -399,16 +399,10 @@ fn the_command_center_clears_the_menu_bar_in_a_narrow_window(cx: &mut TestAppCon
     let center = cx.debug_bounds("command-center-center").expect("the command center is drawn");
     let back = cx.debug_bounds("workbench.action.navigateBack").expect("the back button is drawn");
     assert!(back.right() <= center.left(), "back {back:?} center {center:?}");
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "macos"))]
     {
         let overflow = cx.debug_bounds("menubar-overflow").expect("the folded menus are drawn");
         assert!(overflow.right() <= back.left(), "overflow {overflow:?} back {back:?} center {center:?}");
-    }
-    // The custom menu bar's last title before Help is Terminal (menubar-6) when there is no overflow.
-    #[cfg(target_os = "linux")]
-    {
-        let terminal = cx.debug_bounds("menubar-6").expect("the Terminal menu is drawn");
-        assert!(terminal.right() <= back.left(), "terminal {terminal:?} back {back:?} center {center:?}");
     }
     assert!(center.right() <= px(760.), "center {center:?}");
     std::fs::remove_dir_all(dir).unwrap();

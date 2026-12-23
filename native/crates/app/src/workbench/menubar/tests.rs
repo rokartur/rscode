@@ -544,3 +544,106 @@ fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
     let recent = vec![entry(0, "/a"), MenuAction::Separator, entry(1, "/b.txt"), MenuAction::Separator, more];
     assert_eq!(file, [MenuAction::Submenu { title: "Open &&Recent".into(), actions: recent, checked: false }]);
 }
+
+/// menubar.ts `updateOverflowAction`: the titles that fit, the rest behind the 38px More button, and the More button
+/// alone (the hamburger menu) once a quarter of the titles or fewer would show.
+#[test]
+fn the_menu_bar_moves_the_titles_that_do_not_fit_into_the_more_menu() {
+    // File, Edit, Selection, View, Go, Run, Terminal, Help.
+    let widths = [40., 40., 70., 46., 36., 42., 68., 46.];
+    let total: f32 = widths.iter().sum();
+    assert_eq!(menubar_overflow(&widths, f32::INFINITY), None);
+    assert_eq!(menubar_overflow(&widths, total), None, "the titles fit exactly");
+    // File to Go fit in 240px, and Go makes room for the More button.
+    assert_eq!(menubar_overflow(&widths, 240.), Some(4));
+    assert_eq!(menubar_overflow(&widths, 200.), Some(3), "File to View fit, and View makes room for the More button");
+    // Three titles that fit are no more than a quarter of eight plus one.
+    assert_eq!(menubar_overflow(&widths, 150.), Some(0));
+    assert_eq!(menubar_overflow(&widths, 0.), Some(0));
+}
+
+/// A window `width` wide: the titles its menu bar shows before the More button, `None` when all fit.
+#[cfg(not(target_os = "macos"))]
+fn titles_before_more(width: f32, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
+    cx.simulate_resize(gpui::size(px(width), px(500.)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| workbench.menubar_focus.overflow_start.get())
+}
+
+/// The widest window below 1900px whose menu bar shows titles and the More button, and the titles it shows (the test
+/// font and a new main menu move it).
+#[cfg(not(target_os = "macos"))]
+fn some_titles_before_more(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> usize {
+    (500..=1900).rev().step_by(50).find_map(|width| titles_before_more(width as f32, workbench, cx).filter(|shown| *shown > 0)).expect("a width shows the More button after some titles")
+}
+
+/// titlebarpart.css: down to the 400px minimum width the menu bar, the center and the actions keep clear of each
+/// other, with the command center and with the plain window title, and the menus end up in the hamburger menu.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_title_bar_parts_keep_clear_of_each_other_at_narrow_widths(cx: &mut TestAppContext) {
+    for settings in ["{}", r#"{ "window.commandCenter": false }"#, r#"{ "window.commandCenter": false, "window.title": "a window title that is much longer than the room a narrow title bar has for it, so it is cut" }"#] {
+        let (workbench, cx) = workbench_with_settings(None, settings, cx);
+        let mut before = usize::MAX;
+        for width in (400..=1900).rev().step_by(100) {
+            let shown = titles_before_more(width as f32, &workbench, cx).unwrap_or(main_menu_titles().len());
+            assert!(shown <= before, "{settings} {width}px: {shown} titles, {before} in a wider window");
+            before = shown;
+            let last = match shown == main_menu_titles().len() {
+                true => cx.debug_bounds("menubar-7"),
+                false => cx.debug_bounds("menubar-overflow"),
+            };
+            let menu = last.expect("the menu bar is drawn");
+            let center = cx.debug_bounds("titlebar-center").expect("the center is drawn");
+            let actions = cx.debug_bounds("workbench.action.customizeLayout").expect("the layout actions are drawn");
+            assert!(menu.right() <= center.left(), "{settings} {width}px: menu {menu:?} center {center:?}");
+            assert!(center.right() <= actions.left(), "{settings} {width}px: center {center:?} actions {actions:?}");
+        }
+        assert_eq!(before, 0, "{settings}: only the hamburger menu is left at 400px");
+        let hamburger = cx.debug_bounds("menubar-overflow").unwrap();
+        cx.simulate_click(hamburger.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let (actions, _, levels) = open_menu(&workbench, cx).expect("the hamburger menu opens");
+        assert_eq!((actions.len(), levels), (main_menu_titles().len(), 1), "it holds every menu");
+    }
+}
+
+/// menubar.ts `OVERFLOW_INDEX`: the More button is one stop after the titles the bar shows and before the first, a
+/// hidden menu's mnemonic opens its submenu there, also from the More menu's own keys, and widening the window gives
+/// the focus on the More button to a title that shows.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_more_button_is_one_stop_for_the_keys_and_the_pointer(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.commandCenter": false }"#, cx);
+    let shown = some_titles_before_more(&workbench, cx);
+    let hidden = main_menu_titles().len() - shown;
+    press_alt(cx);
+    for _ in 0..shown {
+        cx.simulate_keystrokes("right");
+    }
+    assert_eq!(menubar_state(&workbench, cx).1, Some(shown), "Right from the last shown title reaches the More button");
+    cx.simulate_keystrokes("right");
+    assert_eq!(menubar_state(&workbench, cx).1, Some(0), "and wraps from it to the first title");
+    cx.simulate_keystrokes("left down");
+    let (actions, focused, levels) = open_menu(&workbench, cx).expect("the More menu opens");
+    assert_eq!((actions.len(), focused, levels), (hidden, Some(0), 1), "one menu of the hidden menus, its first focused");
+    cx.simulate_keystrokes("h");
+    assert_eq!(open_menu(&workbench, cx).expect("the More menu stays open").2, 2, "H opens Help in it");
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.set_menubar_unfocused(window, cx)));
+
+    cx.simulate_keystrokes("alt-h");
+    let (actions, _, levels) = open_menu(&workbench, cx).expect("the More menu opens");
+    assert_eq!((menubar_state(&workbench, cx).1, actions.len(), levels), (Some(shown), hidden, 2), "with Help's submenu open");
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.set_menubar_unfocused(window, cx)));
+
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.menubar_title_mouse_down(0, window, cx)));
+    let more = cx.debug_bounds("menubar-overflow").unwrap();
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.menubar_block_mouse_move(more.center(), window, cx)));
+    assert_eq!(menubar_state(&workbench, cx).1, Some(shown), "the pointer over the More button switches to it");
+    assert_eq!(open_menu(&workbench, cx).unwrap().0.len(), hidden);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Focused);
+    assert_eq!(titles_before_more(2400., &workbench, cx), None);
+    let focused = menubar_state(&workbench, cx).1.expect("the bar keeps its focus");
+    assert!(focused < main_menu_titles().len(), "a title that shows has the focus");
+}

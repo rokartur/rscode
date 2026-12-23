@@ -42,7 +42,7 @@ pub struct MenubarFocus {
     /// Where each title was drawn, for the menu below it and the pointer over it while a menu is open.
     title_bounds: RefCell<Vec<Rc<Cell<Bounds<Pixels>>>>>,
     /// The first folded title's index, which is also the index of the overflow button.
-    overflow_start: Cell<Option<usize>>,
+    pub(super) overflow_start: Cell<Option<usize>>,
     /// The Open Recent entries of the menu last opened, which its `openRecentMenuEntry/<index>` items open.
     pub recent: Vec<Value>,
 }

@@ -257,14 +257,19 @@ impl Workbench {
     }
 
     pub(super) fn title_bar_left_min_width(&self, window: &Window) -> Pixels {
-        let icon = if crate::full_screen::is_full_screen(window) { px(0.) } else { px(APP_ICON_WIDTH) };
+        let icon = if self.shows_app_icon(window) { px(APP_ICON_WIDTH) } else { px(0.) };
         let menu = match menubar_visibility(&self.setting("window.menuBarVisibility")) {
             "hidden" => px(0.),
             "toggle" if self.menubar_focus.state < MenubarState::Focused => px(0.),
             "compact" => px(APP_ICON_WIDTH),
-            _ => px(16. + 2. * MENU_TITLE_PADDING),
+            _ => px(MORE_BUTTON_WIDTH),
         };
         icon + menu
+    }
+
+    /// titlebarPart.ts: the app icon only under the custom title bar, and not in full screen.
+    fn shows_app_icon(&self, window: &Window) -> bool {
+        !crate::full_screen::is_full_screen(window) && !(cfg!(target_os = "linux") && self.native_title_bar)
     }
 
     /// titlebarPart.ts `.titlebar-left` of a custom title bar on Windows and Linux: the app icon, 35px wide with the
@@ -290,9 +295,8 @@ impl Workbench {
                     }
                 }))
             });
-        // titlebarPart.ts: the app icon only under the custom title bar, the menu bar only without the native menu.
-        let native_title_bar = cfg!(target_os = "linux") && self.native_title_bar;
-        let show_icon = !crate::full_screen::is_full_screen(window) && !native_title_bar;
+        // titlebarPart.ts: the menu bar only without the native menu.
+        let show_icon = self.shows_app_icon(window);
         let menu_width = width.map(|width| if show_icon { width - px(APP_ICON_WIDTH) } else { width });
         div()
             .flex()
@@ -368,27 +372,18 @@ impl Workbench {
             MenuAction::Submenu { title, .. } => Some(title),
             _ => None,
         }).collect();
-        // menubar.ts `updateOverflowAction`: save room for the overflow button only after the full row fails to fit.
         // Reserve space for both forms of a localized title so showing its mnemonic cannot shift the overflow.
         let mut overflow_start = None;
         if let Some(width) = width {
-            let widths: Vec<_> = titles.iter().map(|title| {
+            let widths: Vec<f32> = titles.iter().map(|title| {
                 let label = mnemonic_menu_label(title);
                 let mnemonic_label = focus::mnemonic_title(title).0;
                 let width = menu_title_width(&label, window);
-                if label == mnemonic_label { width } else { width.max(menu_title_width(&mnemonic_label, window)) }
+                f32::from(if label == mnemonic_label { width } else { width.max(menu_title_width(&mnemonic_label, window)) })
             }).collect();
-            let mut used = widths.iter().copied().fold(px(0.), |sum, width| sum + width);
-            if used > width {
-                let overflow_width = px(16. + 2. * MENU_TITLE_PADDING);
-                for title_width in widths.into_iter().rev() {
-                    titles.pop();
-                    used -= title_width;
-                    if used + overflow_width <= width {
-                        break;
-                    }
-                }
-                overflow_start = Some(titles.len());
+            overflow_start = menubar_overflow(&widths, f32::from(width));
+            if let Some(start) = overflow_start {
+                titles.truncate(start);
                 titles.push(Default::default());
             }
         }
@@ -412,7 +407,8 @@ impl Workbench {
             let highlighted = self.menubar_focus.highlighted(index);
             let label = if overflow {
                 let icon_color = if highlighted { selection_foreground.unwrap_or(foreground) } else { foreground };
-                self.icon("menubar-more", 16., 16., icon_color).into_any_element()
+                // menubar.css `.menubar-menu-button:first-child .toolbar-toggle-more`: alone, it is the hamburger menu.
+                self.icon(if index == 0 { "menu" } else { "menubar-more" }, 22., 16., icon_color).into_any_element()
             } else if self.menubar_focus.show_mnemonics {
                 underlined_mnemonic(&title).into_any_element()
             } else {
@@ -647,6 +643,36 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
         false => action_item(label, DisabledMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents, cx),
     };
     item.checked(checked)
+}
+
+/// menubar.css `.toolbar-toggle-more`: 22px wide plus the title's padding (`.overflow-menu-only`'s 38px).
+const MORE_BUTTON_WIDTH: f32 = 22. + 2. * MENU_TITLE_PADDING;
+
+/// menubar.ts `updateOverflowAction`: how many of the titles, `widths` wide, the bar draws in `available` before the
+/// More button, which holds the rest; `None` when they all fit. With a quarter of the titles or fewer left
+/// (`numMenusShown - 1 <= length / 4`), `Some(0)`: the More button alone, as the hamburger menu.
+fn menubar_overflow(widths: &[f32], available: f32) -> Option<usize> {
+    let mut size = 0.;
+    let mut shown = 0;
+    for width in widths {
+        if size + width > available {
+            break;
+        }
+        size += width;
+        shown += 1;
+    }
+    if shown as f32 - 1. <= widths.len() as f32 / 4. {
+        return Some(0);
+    }
+    if shown == widths.len() {
+        return None;
+    }
+    // Can't fit the More button: fewer titles.
+    while size + MORE_BUTTON_WIDTH > available && shown > 0 {
+        shown -= 1;
+        size -= widths[shown];
+    }
+    Some(shown)
 }
 
 /// strings.ts `truncateMiddle` with its one-character ellipsis.

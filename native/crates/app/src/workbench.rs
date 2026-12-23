@@ -1581,6 +1581,8 @@ impl Workbench {
         // itself; one with it shows the window title there (titlebarPart.ts `createTitle`).
         let draws_frame = title_bar_style::draws_window_frame(window);
         let native_title = cfg!(target_os = "linux") && !draws_frame;
+        // titlebarPart.ts `has-center`: the center shows the command center or the window title.
+        let has_center = command_center_visible || !native_title;
         // titlebarPart.ts `window-controls-container`, none when window.ts `getWindowControlsStyle` is `hidden` (only
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
@@ -1640,7 +1642,8 @@ impl Workbench {
         // commandCenterControl.ts: the center is a nested toolbar, a tab stop of its own after the navigation buttons'.
         let title_item = |bar: &'static str, key: &str, item: Stateful<Div>, cx: &gpui::App| self.action_bar_item_with_tab_stop(bar, key, key == "center", item, cx).into_any_element();
         let title_bar_toolbar = |bar: &'static str, toolbar: Div, cx: &mut Context<Self>| self.action_bar(bar, false, toolbar, cx);
-        let title = div().id("window-title").flex().items_center().min_w_0().max_w_full().map(|title| match command_center_visible {
+        // titlebarpart.css `.window-title`: `overflow: hidden` clips the navigation buttons once they do not fit.
+        let title = div().id("window-title").flex().items_center().min_w_0().max_w_full().overflow_hidden().map(|title| match command_center_visible {
             // commandCenterControl.ts: the navigation buttons and the center are `MenuId.CommandCenter`'s toolbar.
             true => {
                 let mut items = Vec::new();
@@ -1654,7 +1657,7 @@ impl Workbench {
                 title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().min_w_0().children(items), cx)).child(div().w(px(6.)).flex_shrink_0())
             }
             false if native_title => title,
-            false => title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into()).child(self.window_title()),
+            false => title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into()).child(div().min_w_0().truncate().child(self.window_title())),
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
         let title = title
@@ -1684,7 +1687,21 @@ impl Workbench {
         // titlebarpart.css `.mac .titlebar-container`: line-height 22px.
         // titlebarpart.css `.has-center`: the left and right areas grow equally around the center, whose
         // `min-width: 0` and 10px margins keep it clear of the menu bar and the actions as the window narrows.
-        let center = div().mt(px(top)).mx(px(10.)).h(px(line)).flex().flex_shrink(1.).min_w_0().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
+        // A long window title takes at most the center's 60% width and leaves the rest to the menu bar.
+        let center = div()
+            .debug_selector(|| "titlebar-center".into())
+            .mt(px(top))
+            .mx(px(10.))
+            .h(px(line))
+            .flex()
+            .flex_shrink(1.)
+            .min_w_0()
+            .when(!command_center_visible, |center| center.max_w(gpui::relative(0.6)))
+            .justify_center()
+            .items_center()
+            .line_height(px(22.))
+            .opacity(opacity)
+            .child(title);
         // titlebarPart.ts `createActionToolBarMenus`: the editor actions and a separator before the layout actions, whose
         // Customize Layout moves into the overflow then (layoutActions.ts `EditorActionsInTitleBar`).
         let editor_actions = !auxiliary && self.title_bar_has_editor_actions();
@@ -1800,8 +1817,11 @@ impl Workbench {
             actions.push(title_item(actions_bar, "more", more, cx));
         }
         let right = div()
-            .flex_grow(1.)
-            .flex_basis(px(0.))
+            .map(|right| match has_center {
+                true => right.flex_grow(1.).flex_basis(px(0.)),
+                // titlebarpart.css `:not(.has-center)`: the left area takes the bar up to 16px before the actions.
+                false => right.flex_none().pl(px(16.)),
+            })
             .pt(px(7.5 - lift))
             .opacity(opacity)
             .flex()
@@ -1823,12 +1843,12 @@ impl Workbench {
             .child(div().flex_none().w(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. })));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
-        let left = if OS == Os::Windows && !auxiliary && command_center_visible {
+        let left = if OS != Os::Macintosh && !auxiliary && !self.has_native_menu() {
             let workbench = cx.entity();
             let min_width = self.title_bar_left_min_width(window);
             let menu_context = context.into_inner();
-            // Use the actual flex allocation before the center toolbar, including the space its navigation buttons
-            // and the right-side controls take. The menu titles must not set the left area's intrinsic width.
+            // Use the actual flex allocation before the center, including the space its navigation buttons and the
+            // right-side controls take. The menu titles must not set the left area's intrinsic width.
             gpui::container_query(move |size, window, cx| {
                 workbench.update(cx, |workbench, cx| {
                     workbench.title_bar_left(false, foreground, menu_context.as_ref(), Some(size.width), window, cx).w_full().h_full().opacity(opacity)
@@ -1851,7 +1871,7 @@ impl Workbench {
             // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`)
             // in the growing left area; on macOS an empty area of the same weight keeps the center centered.
             .child(left)
-            .child(center)
+            .children(has_center.then_some(center))
             .child(right)
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
