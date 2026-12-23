@@ -591,6 +591,11 @@ impl Workbench {
             return self.handle_notebook_webview_event(tab.parse().unwrap_or_default(), &event.channel, &event.data, window, cx);
         }
         let its_menu_open = self.context_menu.is_some() && self.webview_panels.context_menu_panel.as_ref() == Some(&event.id);
+        // WebView2 reports each focus at once: by the time a report is read the keyboard can be in another webview, and
+        // taking it back would make that one report and take it in turn, without end.
+        let superseded = cfg!(target_os = "windows")
+            && event.channel == "did-focus"
+            && self.webview_panels.panels.iter().any(|panel| panel.handle != event.id && panel.webview.as_ref().is_some_and(Webview::has_keyboard));
         let Some(panel) = self.webview_panel_mut(&event.id) else { return };
         let data = event.data;
         match event.channel.as_str() {
@@ -630,7 +635,11 @@ impl Workbench {
                 let enable_command_uris = panel.content_options["enableCommandUris"].clone();
                 self.open_webview_link(data["uri"].as_str().unwrap_or_default(), &enable_command_uris, window, cx);
             }
+            // index.html `trackFocus`: a webview whose context menu shows stays focused. WebView2's `LostFocus` does not
+            // know of the menu; the page reports the blur once the menu closed.
+            "did-blur" if its_menu_open => {}
             "did-blur" => panel.focused = false,
+            "did-focus" if superseded => {}
             "did-focus" => {
                 panel.focused = true;
                 // The right click that opened this webview's menu focused the page; the host page polls its focus
@@ -1331,6 +1340,12 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.handle_webview_event(WebviewEvent { id: "h1".into(), channel: "did-focus".into(), data: Value::Null, read: None }, window, cx);
             assert!(workbench.context_menu.is_some() && window.focused(cx).is_some(), "the right click's late did-focus leaves the focus in the menu");
+            let blur = || WebviewEvent { id: "h1".into(), channel: "did-blur".into(), data: Value::Null, read: None };
+            workbench.handle_webview_event(blur(), window, cx);
+            assert!(workbench.webview_panel_mut("h1").unwrap().focused, "a webview stays focused while its menu shows");
+            workbench.hide_context_menu(window, cx);
+            workbench.handle_webview_event(blur(), window, cx);
+            assert!(!workbench.webview_panel_mut("h1").unwrap().focused, "a blur without the menu is one");
         });
     }
 
