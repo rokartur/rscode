@@ -11,6 +11,15 @@ use serde_json::{Map, Value, json};
 use crate::external_terminal;
 use crate::model::{ConfigurationModel, is_override_key};
 
+/// windowTitle.ts `defaultWindowTitle`: macOS shows the dirty state and the product itself.
+pub const DEFAULT_WINDOW_TITLE: &str = if cfg!(target_os = "macos") {
+    "${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}"
+} else {
+    "${dirty}${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}${separator}${appName}"
+};
+/// windowTitle.ts `defaultWindowTitleSeparator`.
+pub const DEFAULT_WINDOW_TITLE_SEPARATOR: &str = if cfg!(target_os = "macos") { " \u{2014} " } else { " - " };
+
 /// `ConfigurationScope`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
@@ -160,9 +169,15 @@ impl Registry {
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
             apply_platform_font_defaults(&mut settings);
-            // desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`, and the macOS dump holds the 'off'.
-            if let Some(schema) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
-                schema["default"] = json!("on");
+            // The macOS dump holds the macOS defaults; desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`.
+            for (key, default) in [
+                ("window.openWithoutArgumentsInNewWindow", "on"),
+                ("window.title", DEFAULT_WINDOW_TITLE),
+                ("window.titleSeparator", DEFAULT_WINDOW_TITLE_SEPARATOR),
+            ] {
+                if let Some(schema) = settings.get_mut(key) {
+                    schema["default"] = json!(default);
+                }
             }
         }
         // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
@@ -807,6 +822,14 @@ mod tests {
         let registry = Registry::with_extensions(&[]);
         let expected = if cfg!(target_os = "macos") { "off" } else { "on" };
         assert_eq!(registry.properties["window.openWithoutArgumentsInNewWindow"].default, json!(expected));
+    }
+
+    /// workbench.contribution.ts registers windowTitle.ts's defaults, which differ on macOS.
+    #[test]
+    fn the_window_title_settings_default_to_the_platforms_title() {
+        let registry = Registry::with_extensions(&[]);
+        assert_eq!(registry.properties["window.title"].default, json!(DEFAULT_WINDOW_TITLE));
+        assert_eq!(registry.properties["window.titleSeparator"].default, json!(DEFAULT_WINDOW_TITLE_SEPARATOR));
     }
 
     #[test]
