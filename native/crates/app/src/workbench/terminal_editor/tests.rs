@@ -657,7 +657,10 @@ fn copy_and_clear_selection_copies_the_text_and_clears(cx: &mut TestAppContext) 
     for (output, copied) in [("", "before"), ("some output", "some output")] {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.terminal_data(id, output.as_bytes(), window, cx);
-            workbench.terminal_view.instance_mut(id).unwrap().select_all();
+            let instance = workbench.terminal_view.instance_mut(id).unwrap();
+            instance.start_selection(ghostty_vt::SelectionType::Simple, 0, 0, ghostty_vt::Side::Left);
+            instance.extend_selection(0, 20, ghostty_vt::Side::Right);
+            assert!(instance.term.has_selection(), "{output:?} is not selected");
             workbench.execute_command("workbench.action.terminal.copyAndClearSelection", Vec::new(), window, cx);
             assert!(!workbench.terminal_view.instance(id).unwrap().term.has_selection(), "{output:?} is still selected");
         });
