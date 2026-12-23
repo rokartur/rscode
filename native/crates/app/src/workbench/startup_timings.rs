@@ -11,6 +11,7 @@ use anyhow::Context as _;
 use gpui::Context;
 
 use super::Workbench;
+use super::unattended_restart::EVENTUALLY;
 use super::view_locations::EXPLORER_CONTAINER;
 use crate::argv::ParsedArgs;
 use crate::editor::is_panel_group;
@@ -19,16 +20,22 @@ use crate::editor::is_panel_group;
 const SETTLE: Duration = Duration::from_secs(15);
 
 impl Workbench {
-    pub(crate) fn report_startup_timings(&self, args: ParsedArgs, cx: &mut Context<Self>) {
+    /// `loaded_again`: `StartupKindToString` of a window that loaded another workbench, `None` for a new window.
+    pub(crate) fn report_startup_timings(&self, loaded_again: Option<&'static str>, cx: &mut Context<Self>) {
+        let args = crate::argv::parse_and_validate(&cx.global::<crate::AppState>().args[1..]).map(|(args, _)| args).unwrap_or_default();
         if args.non_empty_string("prof-append-timers").is_none() && args.strings("prof-duration-markers").is_empty() {
             return;
         }
         cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(EVENTUALLY).await;
+            let Ok(nonstandard) = workbench.update(cx, |workbench, cx| loaded_again.map(String::from).or_else(|| workbench.nonstandard_startup(cx))) else { return };
             cx.background_executor().timer(SETTLE).await;
-            let Ok(nonstandard) = workbench.update(cx, |workbench, cx| workbench.nonstandard_startup(cx)) else { return };
+            // A window that loaded again meanwhile reports its own start.
+            if workbench.upgrade().is_none() {
+                return;
+            }
             if let Err(error) = write_timings(&args, nonstandard) {
                 eprintln!("{error:#}");
-                std::process::exit(1);
             }
             cx.update(|cx| cx.quit());
         })

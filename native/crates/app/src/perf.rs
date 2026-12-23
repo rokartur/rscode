@@ -56,10 +56,9 @@ pub fn startup_editors() -> Vec<String> {
     STARTUP_EDITORS.lock().unwrap().clone()
 }
 
-/// The duration between two port marks, when both happened.
+/// timerService.ts `PerfMarks.getDuration`, when both marks happened: the last one of that name in the first source that has it.
 pub fn between(from: &str, to: &str) -> Option<f64> {
-    let marks = MARKS.lock().unwrap();
-    let time = |name: &str| marks.iter().find(|(mark, _)| mark == name).map(|(_, time)| *time);
+    let time = |name: &str| [&MARKS, &EXT_HOST_MARKS].into_iter().find_map(|source| source.lock().unwrap().iter().rev().find(|(mark, _)| mark == name).map(|(_, time)| *time));
     Some(time(to)? - time(from)?)
 }
 
@@ -143,6 +142,11 @@ mod tests {
         let marks = super::performance_marks();
         let (_, ext_host) = marks.iter().find(|(source, _)| *source == "localExtHost").unwrap();
         assert_eq!(ext_host, &vec![("code/extHost/willConnectToRenderer".to_owned(), 12.5)]);
+
+        // A window that loaded again marked its start twice.
+        super::MARKS.lock().unwrap().extend([("test/reloaded".to_owned(), 2.), ("test/reloaded".to_owned(), 10.)]);
+        assert_eq!(super::between("test/reloaded", "code/extHost/willConnectToRenderer"), Some(2.5));
+        assert_eq!(super::between("test/reloaded", "test/missing"), None);
     }
 
     #[test]
