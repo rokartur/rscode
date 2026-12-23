@@ -60,6 +60,7 @@ else
     'winc="$BENCH_TOOLS_DIR/bench-winc" "$BENCH_DATA" "$FOLDER"'
     'wu="$BENCH_TOOLS_DIR/bench-wu" "$BENCH_DATA" "$FOLDER"')
 fi
+[[ -n ${SETTINGS:-} ]] || SETTINGS='{}'
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"; [[ -n ${PORT_GUI_LOCK_HELD:-} ]] || rm -rf /tmp/port-gui.lock' EXIT
 swiftc -O "$(dirname "$0")/bench-window.swift" -o "$scratch/bench-window"
@@ -96,9 +97,10 @@ is_extension_host() {
 
 wait_for_quiet() {
   local load waited
-  for ((waited = 0; waited < LOAD_WAIT; waited += 5)); do
+  for ((waited = 0; ; waited += 5)); do
     load=$(sysctl -n vm.loadavg | cut -d ' ' -f 2)
     ! awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(l < m) }' || return 0
+    ((waited < LOAD_WAIT)) || break
     sleep 5
   done
   echo "bench: the load is still $load after $LOAD_WAIT s, measuring anyway" >&2
@@ -107,7 +109,7 @@ wait_for_quiet() {
 # Prints "<window s> <ready s> <cpu s> <idle %> <extension host MiB> <quit s>" and the line of bench-memory watch; a run
 # that is not long prints "-" for what it did not measure.
 measure_once() {
-  local command=$1 dir=$2 long=$3 start pid sampler shown ready cpu memory p mib exthost=0 pids quit_start quit
+  local command=$1 dir=$2 long=$3 start shown ready cpu memory p mib exthost=0 pids quit_start quit
   wait_for_quiet
   [[ -z ${COLD:-} ]] || sudo -n purge
   start=$(now)
@@ -117,17 +119,16 @@ measure_once() {
   pid=$!
   "$scratch/bench-memory" watch "$pid" "$dir/cpu" > "$dir/memory" &
   sampler=$!
+  # Ctrl-C ends this subshell but not the app: a background job ignores SIGINT.
+  # shellcheck disable=SC2046 # one argument for each process
+  trap 'kill -9 "$sampler" $(descendant_pids "$pid") 2>/dev/null || true' EXIT
   if ! shown=$("$scratch/bench-window" wait "$pid" 60); then
     echo "bench: $command showed no window in 60 s" >&2
-    # shellcheck disable=SC2046 # one argument for each process
-    kill -9 "$sampler" $(descendant_pids "$pid") 2>/dev/null || true
     return 1
   fi
   until read -r ready cpu < <("$scratch/bench-memory" ready "$dir/cpu" "$shown"); do
     if awk -v t="$(now)" -v s="$start" 'BEGIN { exit !(t - s > 180) }'; then
       echo "bench: CPU of $command did not settle in 180 s" >&2
-      # shellcheck disable=SC2046
-      kill -9 "$sampler" $(descendant_pids "$pid") 2>/dev/null || true
       return 1
     fi
     sleep 0.2
@@ -167,6 +168,7 @@ measure_once() {
     return 1
   fi
   wait "$pid" 2>/dev/null || true
+  trap - EXIT
   # The memory of a run that quit at ready has no 90 s behind it: only its load is kept.
   ((long)) || { exthost=- quit=- memory="- - - - - - - - - ${memory##* }"; }
   awk -v w="$shown" -v r="$ready" -v s="$start" -v c="$cpu" -v i="$idle" -v x="$exthost" -v q="$quit" -v m="$memory" \
@@ -184,7 +186,7 @@ n=${#metrics[@]}
 samples=()
 for i in "${!apps[@]}"; do
   mkdir -p "$scratch/$i/user-data/User" "$scratch/$i/extensions"
-  echo "${SETTINGS:-{\}}" > "$scratch/$i/user-data/User/settings.json"
+  echo "$SETTINGS" > "$scratch/$i/user-data/User/settings.json"
 done
 for ((run = 0; run <= RUNS; run++)); do
   for i in $(printf '%s\n' "${!apps[@]}" | sort -R); do
@@ -204,6 +206,6 @@ printf 'app\tmetric\tmedian\tsamples\n'
 for i in "${!apps[@]}"; do
   for m in "${!metrics[@]}"; do
     # shellcheck disable=SC2086
-    printf '%s\t%s\t%s\t%s\n' "${apps[$i]%%=*}" "${metrics[$m]}" "$(median ${samples[i * n + m]})" "${samples[i * n + m]}"
+    printf '%s\t%s\t%s\t%s\n' "${apps[$i]%%=*}" "${metrics[$m]}" "$(median ${samples[i * n + m]:-})" "${samples[i * n + m]:-}"
   done
 done

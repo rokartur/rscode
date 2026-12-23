@@ -30,12 +30,13 @@ for (const line of readFileSync(runFile, 'utf8').split('\n').slice(1)) {
 function medianInterval(values: number[]): [number, number] | undefined {
 	const sorted = values.toSorted((a, b) => a - b);
 	let outside = 0;
-	let probability = 0.5 ** sorted.length;
-	let tail = probability;
+	// In logarithms: 0.5 ** 1075 is 0, and the tail would never grow.
+	let logProbability = sorted.length * Math.log(0.5);
+	let tail = Math.exp(logProbability);
 	while (tail <= 0.025) {
 		outside++;
-		probability *= (sorted.length - outside + 1) / outside;
-		tail += probability;
+		logProbability += Math.log((sorted.length - outside + 1) / outside);
+		tail += Math.exp(logProbability);
 	}
 	return outside > 0 ? [sorted[outside - 1], sorted[sorted.length - outside]] : undefined;
 }

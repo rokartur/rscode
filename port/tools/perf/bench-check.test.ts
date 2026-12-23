@@ -60,11 +60,12 @@ test('a difference the rounds disagree on is unclear, not a failure', () => {
 	expect(code).toBe(0);
 });
 
-test('twenty rounds leave out the five lowest and highest differences, six rounds none', () => {
+test('twenty rounds leave out the five lowest and highest differences, six rounds none, and 2,000 still end', () => {
 	const rounds = (count: number) => Array.from({ length: count }, (_, round) => round + 1);
 	const interval = (count: number) => check({ rscode: { ...held, idle_pct: rounds(count) }, zed: { ...held, idle_pct: Array(count).fill(0) } }, 'rscode', 'zed').out;
 	expect(interval(20)).toContain('difference 6.00 to 15.00');
 	expect(interval(6)).toContain('difference 1.00 to 6.00');
+	expect(interval(2000)).toContain('difference 956.00 to 1045.00');
 });
 
 test('too few rounds to compare fail instead of passing unproven', () => {

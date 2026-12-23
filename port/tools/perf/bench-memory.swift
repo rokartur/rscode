@@ -89,13 +89,12 @@ func ready(_ samples: [CpuSample], from shown: Double) -> CpuSample? {
 	let samples = samples.filter { $0.time >= shown }
 	var start = 0
 	for (index, sample) in samples.enumerated() {
-		if sample.time - samples[start].time >= 1.5 {
-			return samples[start]
-		}
 		// The 0.5 s that begin at this sample; the log does not hold them all yet.
 		guard let end = samples[index...].first(where: { $0.time - sample.time >= 0.5 }) else { return nil }
 		if end.cpu - sample.cpu >= 0.1 * (end.time - sample.time) {
 			start = index + 1
+		} else if sample.time - samples[start].time >= 1.5 {
+			return samples[start]
 		}
 	}
 	return nil
@@ -275,6 +274,9 @@ func selftest() {
 	precondition(quiet.time > 2 && quiet.time < 2.15 && quiet.cpu > 1.04)
 	precondition(ready(Array(samples.prefix(75)), from: 0.5) == nil)
 	precondition(ready(samples, from: 2.5)!.time == 2.5)
+	// Work in the last 0.05 s of the 2 s.
+	let late = (0...100).map { tick in CpuSample(time: Double(tick) * 0.05, cpu: tick < 40 ? 0 : 0.1) }
+	precondition(ready(late, from: 0)!.time == 2)
 	print("bench-memory selftest: ok")
 }
 
