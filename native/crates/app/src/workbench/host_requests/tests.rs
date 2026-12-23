@@ -675,6 +675,49 @@ fn open_document_in_another_casing_finds_the_model_in_another_group(cx: &mut Tes
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// textFileEditorModel.ts resolves a new model with `acceptTextOnly`: `openTextDocument` of a binary file fails, so an
+/// extension can fall back to `vscode.open` and its Image Preview (rscode#1678).
+#[gpui::test]
+fn open_document_rejects_a_binary_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-document", cx);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01";
+    std::fs::write(dir.join("image.png"), png).unwrap();
+    std::fs::write(dir.join("utf16.txt"), b"\xff\xfeh\0i\0").unwrap();
+    let ask = |uri: &Value, content: Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri.clone(), json!({}), content], window, cx))
+    };
+    let assert_binary = |result: Result<Value, Value>| assert!(result.unwrap_err().to_string().contains("File seems to be binary and cannot be opened as text"));
+
+    let image = file_uri(&dir.join("image.png"));
+    assert_binary(ask(&image, Value::Null, cx));
+    assert_binary(ask(&json!({ "scheme": "fake-fs", "path": "/image.png" }), json!(png.to_vec()), cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("image.png")).is_none()));
+    assert!(ask(&file_uri(&dir.join("utf16.txt")), Value::Null, cx).is_ok());
+
+    // The placeholder of a binary file has an empty model, which is not the file's text.
+    workbench.update(cx, |workbench, cx| {
+        let placeholder = workbench.read_file_editor_document("file", &dir.join("image.png"), false, false);
+        workbench.editors.open(placeholder, true);
+        workbench.editors_changed(cx);
+    });
+    assert_binary(ask(&image, Value::Null, cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The diff editor opens its sides itself: a changed binary file still gets its diff instead of an error.
+#[gpui::test]
+fn a_diff_of_a_binary_file_still_opens(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-diff", cx);
+    for name in ["old.bin", "new.bin"] {
+        std::fs::write(dir.join(name), b"a\0\0\0b").unwrap();
+    }
+    let sides = vec![file_uri(&dir.join("old.bin")), file_uri(&dir.join("new.bin"))];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", sides, window, cx)));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn open_document_rejects_an_existing_model_over_the_sync_limit(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("large-model-sync", cx);

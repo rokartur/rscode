@@ -20,7 +20,7 @@ use super::snippet_controller::SnippetInsert;
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::{
-    CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
+    CursorEdit, EditReason, OpenEditor, OpenError, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
     on_disk, selections_after, text_between, uri_string,
 };
 use crate::commands::Outcome;
@@ -149,18 +149,35 @@ impl Workbench {
     /// (`provider_content` an array) or of a content provider's text (a string), opened without an editor and kept
     /// while the host references it. `options.encoding` decodes a new model, or a clean open one again.
     pub(crate) fn try_open_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
+        self.open_document_model(uri, options, provider_content, ignore_path_case, false, cx)
+    }
+
+    /// `try_open_document` for an extension's `openTextDocument` and `showTextDocument`, which reject a file that seems
+    /// binary (textFileEditorModel.ts `acceptTextOnly`). The diff editors keep such a file open as text.
+    pub(crate) fn try_open_text_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
+        self.open_document_model(uri, options, provider_content, ignore_path_case, true, cx)
+    }
+
+    fn open_document_model(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, accept_text_only: bool, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         // uriIdentityService.ts `asCanonicalUri`: where the provider ignores path case, the casing opened first wins.
         if ignore_path_case {
             let lowercase = path.to_string_lossy().to_lowercase();
             let first_casing = self.editors.all_editors().map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
             if let Some(uri) = first_casing {
-                return self.try_open_document(&uri, options, provider_content, false, cx);
+                return self.open_document_model(&uri, options, provider_content, false, accept_text_only, cx);
             }
         }
         let too_large = || serialized_error(&format!("cannot open {}. Detail: Files above 50MB cannot be synchronized with extensions.", uri_string(scheme, path)));
+        let binary = || {
+            let detail = crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#fileBinaryError"), "File seems to be binary and cannot be opened as text");
+            serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)))
+        };
         let requested = options["encoding"].as_str();
         if let Some(model) = self.editors.model_mut(scheme, path) {
+            if accept_text_only && matches!(model.document().open_error, Some(OpenError::Binary(_))) {
+                return Err(binary());
+            }
             if model.document().too_large_for_syncing {
                 return Err(too_large());
             }
@@ -176,12 +193,18 @@ impl Workbench {
             (config::service::layout::LAYOUT_SETTINGS_SCHEME, _) => self.layout_settings_document(path).map_err(|error| serialized_error(&error))?,
             (_, Value::Array(_)) => {
                 let bytes: Vec<u8> = serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs");
+                if accept_text_only && encoding::detect(&bytes).seems_binary {
+                    return Err(binary());
+                }
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             (_, Value::String(text)) => TextDocument::from_text(scheme, path, text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap()),
             (scheme, _) if on_disk(scheme) => {
                 let bytes = std::fs::read(path)
                     .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display())))?;
+                if accept_text_only && encoding::detect(&bytes).seems_binary {
+                    return Err(binary());
+                }
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             // mainThreadDocuments.ts `_handleUntitledScheme`: an untitled model for the path, never over an existing file.
