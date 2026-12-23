@@ -59,16 +59,21 @@ fn text_style_stack_resolves_as_refining_does() {
     let mut copy = TextStyleStack::default();
     copy.push(refinement(20.));
     assert_eq!(*copy.resolve(), refined(&[refinement(20.)]));
-    copy.clone_from(&stack);
+    copy.restore_deferred(&stack);
     assert_eq!(*copy.resolve(), *stack.resolve());
     copy.pop();
     assert_eq!(
         *copy.resolve(),
         refined(&[refinement(10.), refinement(12.)])
     );
+    copy.pop();
+    assert_eq!(*copy.resolve(), refined(&[refinement(10.)]));
 
+    let saved = stack.clone();
     stack.clear();
     assert_eq!(*stack.resolve(), TextStyle::default());
+    stack.restore_deferred(&saved);
+    assert!(std::rc::Rc::ptr_eq(&stack.resolve(), &saved.resolve()));
 }
 
 #[test]

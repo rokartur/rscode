@@ -459,6 +459,7 @@ impl Workbench {
     /// (auxiliaryEditorPart.ts `create`), and the overlays while it is the active window.
     fn auxiliary_window_contents(&mut self, part: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.auxiliary_windows.windows.iter().find(|state| state.part == part) else { return div().into_any_element() };
+        self.apply_workbench_font(window);
         state.bounds.set(window.bounds());
         let Some(group) = self.part_active_group(part) else { return div().into_any_element() };
         self.sync_editors(cx);

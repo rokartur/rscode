@@ -4855,7 +4855,7 @@ impl Window {
                     self.element_id_stack
                         .clone_from(&deferred_draw.element_id_stack);
                     self.text_style_stack
-                        .clone_from(&deferred_draw.text_style_stack);
+                        .restore_deferred(&deferred_draw.text_style_stack);
                     (
                         deferred_draw.element.take(),
                         deferred_draw.parent_node,

@@ -27,6 +27,26 @@ pub(in crate::workbench) struct EditorFont {
 }
 
 impl Workbench {
+    pub(in crate::workbench) fn apply_workbench_font(&self, window: &mut Window) {
+        #[cfg(target_os = "linux")]
+        if LINUX_FONTS.get().is_none() {
+            return;
+        }
+        let font = self.workbench_font.get_or_init(|| {
+            let installed = |name: &str| installed_family(window, name);
+            let fallback = |name: &str| {
+                // Core Text accepts cascade names even when the face lacks the 'm' required of a primary.
+                if cfg!(target_os = "macos") {
+                    Some(name.to_owned())
+                } else {
+                    canonical_name(name, linux_font_names()).map(str::to_owned).or_else(|| installed(name))
+                }
+            };
+            ui_font(self.setting("workbench.fontFamily").as_str().unwrap_or_default(), installed, fallback)
+        });
+        window.set_default_font(font.clone());
+    }
+
     /// fontInfoFromSettings.ts `createBareFontInfoFromValidatedSettings` of `editor`'s options, with the editor zoom.
     pub(in crate::workbench) fn editor_font(&self, editor: &OpenEditor, window: &Window) -> EditorFont {
         let family = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
@@ -138,15 +158,9 @@ pub(crate) fn warm_linux_monospace(cx: &mut gpui::App) {
         }).await;
         cx.update(|cx| {
             if LINUX_FONTS.set(fonts).is_ok() {
-                let mut editors = RESOLVED.lock().unwrap();
-                let mut terminals = RESOLVED_WITH_FALLBACKS.lock().unwrap();
-                if !editors.is_empty() || !terminals.is_empty() {
-                    editors.clear();
-                    terminals.clear();
-                    drop(terminals);
-                    drop(editors);
-                    cx.refresh_windows();
-                }
+                RESOLVED.lock().unwrap().clear();
+                RESOLVED_WITH_FALLBACKS.lock().unwrap().clear();
+                cx.refresh_windows();
             }
         });
     })
@@ -187,8 +201,20 @@ fn monospace_families() -> &'static [&'static str] {
 /// terminalConfigurationService.ts getFont appends monospace. A generic name contributes only its
 /// first installed face, once, at its first position. Editors stop after the first hit.
 fn installed_families<'a>(list: &'a str, monospace: &'a [&'a str], installed: impl Fn(&str) -> Option<String> + 'a) -> impl Iterator<Item = String> + 'a {
+    family_list(list.split(',').chain(["monospace"]), monospace, installed)
+}
+
+fn ui_font(list: &str, installed: impl Fn(&str) -> Option<String>, fallback: impl Fn(&str) -> Option<String>) -> gpui::Font {
+    let system = ["system-ui", "-apple-system", "BlinkMacSystemFont", "sans-serif"];
+    let names = list.split(',').take_while(|name| !system.iter().any(|alias| name.trim().eq_ignore_ascii_case(alias)));
+    let mut primary = family_list(names.clone(), monospace_families(), installed).next().map(font).unwrap_or_default();
+    primary.fallbacks = unique_fallbacks(&primary.family, family_list(names, monospace_families(), fallback));
+    primary
+}
+
+fn family_list<'a>(names: impl Iterator<Item = &'a str> + 'a, monospace: &'a [&'a str], installed: impl Fn(&str) -> Option<String> + 'a) -> impl Iterator<Item = String> + 'a {
     let mut tried_monospace = false;
-    list.split(',').chain(["monospace"]).filter_map(move |name| {
+    names.filter_map(move |name| {
         let name = name.trim().trim_matches(['"', '\'']).trim();
         if name.eq_ignore_ascii_case("monospace") {
             if tried_monospace {
@@ -276,18 +302,22 @@ fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> 
     // CosmicTextSystem::font_id requires the primary face to contain 'm'. Its load_family
     // accepts icon-only fallbacks, including ones listed before the first usable text face.
     let fallback = |name: &str| canonical_name(name, names).map(str::to_owned).or_else(|| installed(name));
+    let fallbacks = if names.is_empty() {
+        unique_fallbacks(primary, families)
+    } else {
+        unique_fallbacks(primary, installed_families(list, monospace, fallback))
+    };
+    (primary, fallbacks)
+}
+
+fn unique_fallbacks(primary: &str, families: impl Iterator<Item = String>) -> Option<FontFallbacks> {
     let mut fallbacks: Vec<String> = Vec::new();
-    let add = |family: String| {
+    for family in families {
         if !family.eq_ignore_ascii_case(primary) && !fallbacks.iter().any(|existing| existing.eq_ignore_ascii_case(&family)) {
             fallbacks.push(family);
         }
-    };
-    if names.is_empty() {
-        families.for_each(add);
-    } else {
-        installed_families(list, monospace, fallback).for_each(add);
     }
-    (primary, (!fallbacks.is_empty()).then(|| FontFallbacks::from_fonts(fallbacks)))
+    (!fallbacks.is_empty()).then(|| FontFallbacks::from_fonts(fallbacks))
 }
 
 fn intern(family: &str) -> &'static str {

@@ -21,6 +21,19 @@ fn a_font_family_list_is_split_like_css() {
     assert_eq!(families, ["JetBrains Mono", "Fira Code", "A"]);
 }
 
+#[test]
+fn workbench_fonts_only_use_the_requested_families() {
+    let installed = |name: &str| (name != "Missing").then(|| name.to_owned());
+    let primary = |name: &str| installed(name).filter(|family| family != "Symbols");
+    assert_eq!(ui_font("Missing, system-ui, Inter", primary, installed), gpui::Font::default());
+    let symbols = ui_font("Symbols, system-ui", primary, installed);
+    assert_eq!(symbols.family, gpui::Font::default().family);
+    assert_eq!(symbols.fallbacks.unwrap().fallback_list(), ["Symbols"]);
+    let font = ui_font("Missing, Symbols, Inter, 'Noto Sans KR', Symbols, sans-serif", primary, installed);
+    assert_eq!(font.family.as_ref(), "Inter");
+    assert_eq!(font.fallbacks.unwrap().fallback_list(), ["Symbols", "Noto Sans KR"]);
+}
+
 /// rscode#269: a Linux installation without Droid Sans Mono should still use a monospace font.
 #[test]
 fn monospace_takes_the_first_installed_family_else_menlo() {

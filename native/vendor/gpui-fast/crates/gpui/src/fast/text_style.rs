@@ -1,6 +1,6 @@
 //! The window's text style stack, which remembers the styles it resolves.
 
-use crate::{TextAlign, TextStyle, TextStyleRefinement, Window};
+use crate::{Font, TextAlign, TextStyle, TextStyleRefinement, Window};
 use refineable::Refineable;
 use std::{cell::RefCell, rc::Rc};
 
@@ -12,6 +12,7 @@ use std::{cell::RefCell, rc::Rc};
 /// copy of its own. Elements under the same refinements, like the cells of a
 /// table, all ask for the same style, so the style resolved at each depth is
 /// kept until the stack changes there, and handed out as an `Rc`.
+#[derive(Clone)]
 pub(crate) struct TextStyleStack {
     refinements: Vec<TextStyleRefinement>,
     /// `resolved[i]`, when known, is the default text style refined by the
@@ -29,23 +30,25 @@ impl Default for TextStyleStack {
     }
 }
 
-impl Clone for TextStyleStack {
-    fn clone(&self) -> Self {
-        Self {
-            refinements: self.refinements.clone(),
-            resolved: self.resolved.clone(),
+impl TextStyleStack {
+    /// A reused draw may inherit an older base font than the window now has.
+    pub(crate) fn restore_deferred(&mut self, saved: &Self) {
+        self.refinements.clone_from(&saved.refinements);
+        let styles = self.resolved.get_mut();
+        let old = saved.resolved.borrow();
+        let same_base = match (&styles[0], &old[0]) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_base {
+            styles.clone_from(&old);
+        } else {
+            styles.truncate(1);
+            styles.resize(old.len(), None);
         }
     }
 
-    fn clone_from(&mut self, source: &Self) {
-        self.refinements.clone_from(&source.refinements);
-        self.resolved
-            .get_mut()
-            .clone_from(&source.resolved.borrow());
-    }
-}
-
-impl TextStyleStack {
     pub(crate) fn push(&mut self, refinement: TextStyleRefinement) {
         self.refinements.push(refinement);
         self.resolved.get_mut().push(None);
@@ -103,6 +106,25 @@ impl TextStyleStack {
             .find_map(|refinement| refinement.text_align)
             // As `TextStyle::default()` has it.
             .unwrap_or_default()
+    }
+}
+
+impl Window {
+    /// Set the base font for both drawing and measurements outside the element tree.
+    pub fn set_default_font(&mut self, font: Font) {
+        let styles = self.text_style_stack.resolved.get_mut();
+        if styles[0].as_ref().is_some_and(|style| style.font() == font) {
+            return;
+        }
+        styles[0] = Some(Rc::new(TextStyle {
+            font_family: font.family,
+            font_features: font.features,
+            font_fallbacks: font.fallbacks,
+            font_weight: font.weight,
+            font_style: font.style,
+            ..TextStyle::default()
+        }));
+        styles[1..].fill(None);
     }
 }
 
