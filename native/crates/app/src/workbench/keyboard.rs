@@ -865,12 +865,7 @@ impl Workbench {
             context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
             // A notebook editor's resource keys are its notebook's (ResourceContextKey of the editor input), not a cell's.
             if let Some((scheme, path)) = self.active_notebook_resource() {
-                context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&scheme)));
-                context.insert("resource".into(), json!(crate::editor::uri_string(&scheme, &path)));
-                context.insert("resourceScheme".into(), json!(scheme));
-                context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
-                context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
-                context.insert("resourceLangId".into(), json!(self.languages.guess_language(&path, "")));
+                self.notebook_resource_context(&scheme, &path, &mut context);
                 self.notebook_context(editor, editor_focused, window, &mut context);
             }
         }

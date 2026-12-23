@@ -321,6 +321,7 @@ impl Workbench {
                 input => input.and_then(|input| input.active_handles().first().map(|handle| json!(handle))),
             },
             Event::TriggerButton(-1, _) => Some(json!("back")),
+            Event::TriggerItemButton(handle, ..) => return self.open_kernel_source_documentation(id, handle, window, cx),
             Event::Hide => {
                 if let Some(Owner::Choose(reply)) = self.quick_inputs.owner_mut(id) {
                     resolve(reply, Ok(Value::Null));

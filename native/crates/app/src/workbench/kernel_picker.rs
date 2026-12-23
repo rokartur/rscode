@@ -2,25 +2,32 @@
 //! picker of the notebook toolbar (`_notebook.selectKernel`), the recent kernels per notebook type in workspace
 //! storage, and the kernel sources picker with its extension recommendations when no kernel matches.
 
-use gpui::{Context, Window};
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::opener::{OpenOptions, Target};
 use crate::commands::Outcome;
 use crate::contextkey::Context as ContextKeys;
 use crate::extension_enablement::EnablementState;
 use crate::menus::{MenuAction, MenuId, MenuItem, menu_actions};
-use crate::notebook::kernels::{Kernel, association_args};
+use crate::notebook::kernels::{Choice, Kernel, association_args};
 use crate::quick_input::{Button, Entry, Item, Kind, QuickInput};
+use crate::uri::Uri;
 
 const KERNEL_HISTORY_KEY: &str = "notebook.kernelHistory";
 const MAX_KERNELS_IN_HISTORY: usize = 5;
 const JUPYTER_EXTENSION_ID: &str = "ms-toolsai.jupyter";
 /// The title bar back button's handle (`quickInputService.backButton`).
 const BACK: i64 = -1;
+const KERNEL_PICKER_UPDATE_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// An item of the kernel sources picker.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum SourcePick {
     Kernel(String),
     /// Kernels of one extension, picked from a third picker titled by `source`.
@@ -31,6 +38,26 @@ enum SourcePick {
     Marketplace,
     /// `isSourcePick`: a `notebook/kernelSource` command, run with the notebook (`SourceAction.runAction`).
     Action { id: String, title: String },
+    /// `isKernelSourceQuickPickItem`: an `INotebookKernelSourceAction` of a provider.
+    Provided { command: Value, documentation: Value },
+}
+
+/// The open kernel sources picker (`displaySelectAnotherQuickPick`).
+pub(super) struct SourcePicker {
+    /// Its quick input.
+    input: i64,
+    notebook: String,
+    view_type: String,
+    /// What each item does, by handle.
+    picks: Vec<SourcePick>,
+    /// The last actions of each provider, by its handle.
+    provided: Vec<(u64, Vec<Value>)>,
+    /// `requestId`: only the newest update may set the items.
+    request: u64,
+    /// The newest update while it waits for the providers; dropping it cancels their requests.
+    pending: Option<Task<()>>,
+    /// The changes since it opened, for the debounce.
+    changes: u64,
 }
 
 /// notebookKernelServiceImpl.ts `getSourceActions`: the commands of `MenuId.NotebookKernelSource` whose `when` holds.
@@ -73,9 +100,9 @@ impl Workbench {
 
     /// `showQuickPick` without a wanted kernel: the selected kernel (the bound one, else the only one) and the recent
     /// ones, then Select Another Kernel..., which runs at once when it is the only item unless `skip_auto_run`.
-    pub(super) fn show_kernel_picker(&mut self, skip_auto_run: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(key) = self.active_notebook_editor().map(|editor| editor.notebook.clone()) else { return Outcome::Ready(Ok(json!(false))) };
-        let model = self.host.notebooks.model(&key).expect("an editor shows an open notebook");
+    pub(super) fn show_kernel_picker(&mut self, key: &str, skip_auto_run: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let key = key.to_owned();
+        let Some(model) = self.host.notebooks.model(&key) else { return Outcome::Ready(Ok(json!(false))) };
         let (view_type, uri) = (model.view_type.clone(), model.uri.clone());
         let history = self.kernel_history(&view_type);
         let kernels = &self.host.notebooks.kernels;
@@ -88,7 +115,7 @@ impl Workbench {
             }
         }
         if picked.is_empty() && !skip_auto_run {
-            return self.show_kernel_source_picker(true, window, cx);
+            return self.show_kernel_source_picker(&key, true, window, cx);
         }
         let mut entries: Vec<Entry> = picked.iter().enumerate().map(|(index, kernel)| Entry::Item(kernel_item(index as i64, kernel, selected))).collect();
         if !entries.is_empty() {
@@ -114,7 +141,7 @@ impl Workbench {
                     workbench.select_picked_kernel(&view_type, &uri, id, cx);
                     Outcome::Ready(Ok(json!(true)))
                 }
-                None => workbench.show_kernel_source_picker(false, window, cx),
+                None => workbench.show_kernel_source_picker(&key, false, window, cx),
             });
             let _ = sender.send(match outcome {
                 Ok(Outcome::Ready(result)) => result,
@@ -129,6 +156,7 @@ impl Workbench {
     /// `KernelPickerMRUStrategy._selecteKernel`: the kernel bound before and the picked one become the most recent.
     pub(super) fn select_picked_kernel(&mut self, view_type: &str, uri: &Value, kernel_id: &str, cx: &mut Context<Self>) {
         let key = crate::notebook::uri_string(uri);
+        self.host.notebooks.kernels.choose(view_type, &key, Choice::Kernel(kernel_id.to_owned()));
         if let Some(bound) = self.host.notebooks.kernels.matching(view_type, &key).1.map(|kernel| kernel.id.clone()) {
             self.add_most_recent_kernel(view_type, &bound);
         }
@@ -141,36 +169,40 @@ impl Workbench {
 
     /// `displaySelectAnotherQuickPick`: the matching kernels grouped by extension (Jupyter's left out), or with none
     /// the extension recommendations; the back button returns to the first picker.
-    fn show_kernel_source_picker(&mut self, kernel_list_empty: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(key) = self.active_notebook_editor().map(|editor| editor.notebook.clone()) else { return Outcome::Ready(Ok(json!(false))) };
-        let model = self.host.notebooks.model(&key).expect("an editor shows an open notebook");
+    fn show_kernel_source_picker(&mut self, key: &str, kernel_list_empty: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let key = key.to_owned();
+        // The notebook can close while a source action runs.
+        let Some(model) = self.host.notebooks.model(&key) else { return Outcome::Ready(Ok(json!(false))) };
         let (view_type, uri) = (model.view_type.clone(), model.uri.clone());
-        let picks = self.kernel_sources(&key, &view_type, window);
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some(if kernel_list_empty { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#select"), "Select Kernel") } else { crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectAnotherKernel"), "Select Another Kernel") }.into_owned());
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#selectKernel.placeholder"), "Type to choose a kernel source").into_owned());
         input.buttons = vec![Button { handle: BACK, codicon: Some("quick-input-back".into()), tooltip: Some(crate::nls::localize_key(Some("vs/platform/quickinput/browser/quickInput#quickInput.back"), "Back").into_owned()), ..Button::default() }];
-        // `updateItems(isInitial)`: an empty first list keeps the progress bar.
-        input.busy = picks.is_empty();
-        input.set_items(picks.iter().enumerate().map(|(index, (item, _))| Entry::Item(Item { handle: index as i64, ..item.clone() })).collect());
+        input.busy = true;
         let choice = self.choose(input, window, cx);
+        let Some(input) = self.quick_inputs.current().map(|input| input.id) else { return Outcome::Ready(Ok(json!(false))) };
+        self.notebook_views.source_picker = Some(SourcePicker { input, notebook: key.clone(), view_type: view_type.clone(), picks: Vec::new(), provided: Vec::new(), request: 0, pending: None, changes: 0 });
+        self.update_kernel_sources(true, window, cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(Ok(handle)) = choice.await else { return drop(sender.send(Ok(json!(false)))) };
+            let choice = choice.await;
             let outcome = workbench.update_in(cx, |workbench, window, cx| {
+                let picks = workbench.notebook_views.source_picker.take_if(|picker| picker.input == input).map(|picker| picker.picks).unwrap_or_default();
+                let Ok(Ok(handle)) = choice else { return Outcome::Ready(Ok(json!(false))) };
                 if handle == json!("back") {
-                    return workbench.show_kernel_picker(true, window, cx);
+                    return workbench.show_kernel_picker(&key, true, window, cx);
                 }
-                let Some((_, pick)) = handle.as_i64().and_then(|handle| picks.get(handle as usize)) else { return Outcome::Ready(Ok(json!(false))) };
+                let Some(pick) = handle.as_i64().and_then(|handle| picks.get(handle as usize)) else { return Outcome::Ready(Ok(json!(false))) };
                 match pick.clone() {
                     SourcePick::Kernel(id) => {
                         workbench.select_picked_kernel(&view_type, &uri, &id, cx);
                         Outcome::Ready(Ok(json!(true)))
                     }
                     SourcePick::Group { source, kernels } => workbench.show_extension_kernel_picker(&source, &kernels, &view_type, &uri, window, cx),
-                    SourcePick::Marketplace => workbench.show_kernel_extensions(&view_type, &[], window, cx),
-                    SourcePick::Install(ids) => workbench.show_kernel_extensions(&view_type, &ids, window, cx),
+                    SourcePick::Marketplace => workbench.show_kernel_extensions(&key, &view_type, &[], window, cx),
+                    SourcePick::Install(ids) => workbench.show_kernel_extensions(&key, &view_type, &ids, window, cx),
                     SourcePick::Action { id, title } => workbench.run_kernel_source_action(&key, &uri, &id, &title, window, cx),
+                    SourcePick::Provided { command, .. } => workbench.run_provided_kernel_source(&view_type, &uri, &command, window, cx),
                 }
             });
             let _ = sender.send(match outcome {
@@ -183,12 +215,206 @@ impl Workbench {
         Outcome::Pending(receiver)
     }
 
-    /// `_calculdateKernelSources`: the kernels by extension, then the `notebook/kernelSource` actions (the port has no
-    /// `registerKernelSourceActionProvider` providers).
-    fn kernel_sources(&self, key: &str, view_type: &str, window: &Window) -> Vec<(Item, SourcePick)> {
+    /// `updateItems`: asks the notebook type's providers (`getKernelSourceActions2`) and sets the items. Unlike
+    /// upstream the kernels and each answer show at once, so a provider that never answers holds up only its own.
+    fn update_kernel_sources(&mut self, initial: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.notebook_views.source_picker.as_mut() else { return };
+        picker.request += 1;
+        picker.pending = None;
+        let (id, request) = (picker.input, picker.request);
+        let mut last = std::mem::take(&mut picker.provided);
+        let mut calls = FuturesUnordered::new();
+        for (handle, _) in self.host.notebooks.kernels.source_providers.iter().filter(|(_, view_type)| *view_type == picker.view_type) {
+            let handle = *handle;
+            // Its last actions stay until it answers.
+            let actions = last.iter_mut().find(|(provider, _)| *provider == handle).map(|(_, actions)| std::mem::take(actions));
+            picker.provided.push((handle, actions.unwrap_or_default()));
+            let call = self.host.call_cancellable("ExtHostNotebookKernels", "$provideKernelSourceActions", vec![json!(handle)]);
+            calls.push(async move { (handle, call.await) });
+        }
+        if !calls.is_empty() {
+            picker.pending = Some(cx.spawn_in(window, async move |workbench, cx| {
+                while let Some((handle, answer)) = calls.next().await {
+                    let actions = match answer {
+                        Ok(Ok(Value::Array(actions))) => actions,
+                        // One failing provider does not hide the kernels of the others.
+                        Ok(Err(error)) => {
+                            eprintln!("Kernel source provider failed: {error}");
+                            Vec::new()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let waits = !calls.is_empty();
+                    let _ = workbench.update_in(cx, |workbench, window, cx| {
+                        let picker = workbench.notebook_views.source_picker.as_mut().filter(|picker| picker.input == id && picker.request == request);
+                        if let Some((_, provided)) = picker.and_then(|picker| picker.provided.iter_mut().find(|(provider, _)| *provider == handle)) {
+                            *provided = actions;
+                        }
+                        workbench.set_kernel_sources(id, request, waits, initial, window, cx);
+                    });
+                }
+            }));
+        }
+        let waits = picker.pending.is_some();
+        self.set_kernel_sources(id, request, waits, initial, window, cx);
+    }
+
+    /// Sets the items from the actions there are; `waits` while providers have not answered.
+    fn set_kernel_sources(&mut self, id: i64, request: u64, waits: bool, initial: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.notebook_views.source_picker.as_ref().filter(|picker| picker.input == id && picker.request == request) else { return };
+        if self.quick_inputs.get(id).is_none() || self.host.notebooks.model(&picker.notebook).is_none() {
+            return;
+        }
+        let (items, picks): (Vec<Item>, Vec<SourcePick>) = self.kernel_sources(picker, waits, window).into_iter().unzip();
+        if let Some(input) = self.quick_inputs.get_mut(id) {
+            // An empty first list keeps the progress bar.
+            input.busy = waits || initial && items.is_empty();
+            let active = input.active_handles().first().copied().filter(|_| input.navigated);
+            let active = active.and_then(|handle| Some((picker.picks.get(handle as usize)?, &input.rows.iter().find(|row| row.item.handle == handle)?.item.label)));
+            let active = active.and_then(|(active, label)| picks.iter().zip(&items).position(|(pick, item)| pick == active && item.label == *label));
+            input.set_items(items.into_iter().enumerate().map(|(index, item)| Entry::Item(Item { handle: index as i64, ..item })).collect());
+            // Rows an answer adds do not move the user's choice to another one.
+            if let Some(active) = active {
+                input.set_active_items(&[active as i64]);
+                input.navigated = true;
+            }
+        }
+        if let Some(picker) = self.notebook_views.source_picker.as_mut() {
+            picker.picks = picks;
+        }
+        // `quickPick.busy = true` starts the progress bar's delay now, not at the next input event.
+        self.flush_quick_input_events(window, cx);
+        cx.notify();
+    }
+
+    /// `onDidChangeSourceActions`, `onDidAddKernel` and `onDidRemoveKernel`: the open sources picker updates, debounced.
+    pub(super) fn kernel_sources_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.notebook_views.source_picker.as_mut() else { return };
+        picker.changes += 1;
+        let (input, changes) = (picker.input, picker.changes);
+        cx.spawn_in(window, async move |workbench, cx| {
+            cx.background_executor().timer(KERNEL_PICKER_UPDATE_DEBOUNCE).await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if workbench.notebook_views.source_picker.as_ref().is_some_and(|picker| picker.input == input && picker.changes == changes) {
+                    workbench.update_kernel_sources(false, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// MainThreadNotebookKernels `dispose` of a stopped host: its providers go, and an open sources picker offers none of
+    /// their actions, whose commands are gone too. A new host numbers its providers from 0 again.
+    pub(super) fn dispose_kernel_source_providers(&mut self, cx: &mut Context<Self>) {
+        self.host.notebooks.kernels.source_providers.clear();
+        let Some(picker) = self.notebook_views.source_picker.as_mut() else { return };
+        picker.request += 1;
+        picker.changes += 1;
+        picker.pending = None;
+        picker.picks.clear();
+        picker.provided.clear();
+        let id = picker.input;
+        if let Some(input) = self.quick_inputs.get_mut(id) {
+            input.set_items(Vec::new());
+        }
+        self.quick_inputs.end_progress(id);
+        cx.notify();
+    }
+
+    /// `onDidTriggerItemButton`: Learn More opens the action's documentation, a URI or a command that returns one.
+    pub(crate) fn open_kernel_source_documentation(&mut self, input: i64, handle: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.notebook_views.source_picker.as_ref().filter(|picker| picker.input == input) else { return };
+        let Some(SourcePick::Provided { documentation, .. }) = picker.picks.get(handle as usize) else { return };
+        let documentation = match documentation.as_str().map(str::to_owned) {
+            Some(command) => self.execute_command(&command, Vec::new(), window, cx),
+            None => Outcome::Ready(Ok(documentation.clone())),
+        };
+        cx.spawn_in(window, async move |workbench, cx| {
+            let uri = match documentation {
+                Outcome::Ready(result) => result,
+                Outcome::Pending(pending) => pending.await.unwrap_or(Ok(Value::Null)),
+            };
+            let Some(uri) = uri.ok().and_then(|uri| Uri::from_json(&uri).ok()) else { return };
+            let options = OpenOptions { open_external: true, ..OpenOptions::default() };
+            let _ = workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_link(Target::Uri(uri), options, window, cx)));
+        })
+        .detach();
+    }
+
+    /// `_executeCommand`, then the Jupyter kernel whose id the command returned is selected; with none the sources show
+    /// again. Unlike upstream only the newest choice counts, and a notebook reopened since is left alone.
+    fn run_provided_kernel_source(&mut self, view_type: &str, uri: &Value, command: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let key = crate::notebook::uri_string(uri);
+        let Some(instance) = self.host.notebooks.model(&key).map(|model| model.instance) else { return Outcome::Ready(Ok(json!(false))) };
+        let before = self.host.notebooks.kernels.choose(view_type, &key, Choice::Pending);
+        let choices = self.host.notebooks.kernels.choices(view_type, &key);
+        let run = match command.as_str() {
+            Some(id) => self.execute_command(id, Vec::new(), window, cx),
+            None => {
+                let args = command["arguments"].as_array().filter(|args| !args.is_empty()).cloned().unwrap_or_else(|| vec![json!({ "uri": uri, "$mid": 14 })]);
+                self.execute_command(command["id"].as_str().unwrap_or_default(), args, window, cx)
+            }
+        };
+        let (view_type, uri) = (view_type.to_owned(), uri.clone());
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let result = match run {
+                Outcome::Ready(result) => result,
+                Outcome::Pending(pending) => pending.await.unwrap_or_else(|_| Err(json!("canceled"))),
+            };
+            let outcome = workbench.update_in(cx, |workbench, window, cx| {
+                let notebooks = &mut workbench.host.notebooks;
+                let newest = notebooks.kernels.choices(&view_type, &key) == choices;
+                if newest {
+                    notebooks.kernels.withdraw_choice(&view_type, &key, before);
+                }
+                match result {
+                    Ok(_) if notebooks.model(&key).is_none_or(|model| model.instance != instance) => Outcome::Ready(Ok(json!(false))),
+                    Ok(_) if !newest => Outcome::Ready(Ok(json!(true))),
+                    Ok(Value::String(id)) if !id.is_empty() => {
+                        let id = format!("{JUPYTER_EXTENSION_ID}/{id}");
+                        if notebooks.kernels.matching(&view_type, &key).0.iter().any(|kernel| kernel.id == id) {
+                            workbench.select_picked_kernel(&view_type, &uri, &id, cx);
+                        } else {
+                            // A run that waits for the choice must not take another kernel.
+                            notebooks.kernels.choose(&view_type, &key, Choice::Kernel(id));
+                        }
+                        Outcome::Ready(Ok(json!(true)))
+                    }
+                    Ok(_) => workbench.show_kernel_source_picker(&key, false, window, cx),
+                    Err(error) => {
+                        eprintln!("Kernel source command failed: {error}");
+                        Outcome::Ready(Ok(json!(false)))
+                    }
+                }
+            });
+            let _ = sender.send(match outcome {
+                Ok(Outcome::Ready(result)) => result,
+                Ok(Outcome::Pending(pending)) => pending.await.unwrap_or(Ok(json!(false))),
+                Err(_) => Ok(json!(false)),
+            });
+        })
+        .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// `_calculdateKernelSources`: the kernels by extension, then the actions of the providers and the
+    /// `notebook/kernelSource` actions. With none of them the recommendations, but not while a provider `waits`.
+    fn kernel_sources(&self, picker: &SourcePicker, waits: bool, window: &Window) -> Vec<(Item, SourcePick)> {
+        let (key, view_type) = (picker.notebook.as_str(), picker.view_type.as_str());
+        let provided: Vec<&Value> = picker.provided.iter().flat_map(|(_, actions)| actions).collect();
         let (all, _) = self.host.notebooks.kernels.matching(view_type, key);
-        let actions = kernel_source_actions(&self.menus, &self.key_context(window));
-        if all.is_empty() && actions.is_empty() {
+        // The editor's scoped context keys: the notebook's own, also when another editor is active.
+        let mut context = self.key_context(window);
+        if let Some(model) = self.host.notebooks.model(key).filter(|_| self.active_notebook_editor().is_none_or(|editor| editor.notebook != key)) {
+            if let Ok((scheme, path)) = super::host_requests::uri_parts(&model.uri) {
+                self.notebook_resource_context(scheme, &path, &mut context);
+            }
+            context.insert("notebookType".into(), json!(model.view_type));
+            self.notebook_kernel_context(model, &mut context);
+        }
+        let actions = kernel_source_actions(&self.menus, &context);
+        if !waits && all.is_empty() && actions.is_empty() && provided.is_empty() {
             return self.kernel_recommendations(key);
         }
         let mut groups: Vec<(String, Vec<&Kernel>)> = Vec::new();
@@ -208,6 +434,17 @@ impl Workbench {
             let source = manifest.and_then(|manifest| manifest["displayName"].as_str().or(manifest["description"].as_str())).unwrap_or(&extension).to_owned();
             let ids = kernels.iter().map(|kernel| kernel.id.clone()).collect();
             picks.push((Item { label: source.clone(), ..Default::default() }, SourcePick::Group { source, kernels: ids }));
+        }
+        for action in provided.into_iter().filter(|action| action["command"].is_object() || action["command"].as_str().is_some_and(|id| !id.is_empty())) {
+            let documentation = action["documentation"].clone();
+            let learn_more = || Button { handle: 0, codicon: Some("info".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/viewParts/notebookKernelQuickPickStrategy#learnMoreTooltip"), "Learn More").into_owned()), ..Button::default() };
+            let item = Item {
+                label: action["label"].as_str().unwrap_or_default().to_owned(),
+                description: action["description"].as_str().map(str::to_owned),
+                buttons: if documentation.is_null() { Vec::new() } else { vec![learn_more()] },
+                ..Default::default()
+            };
+            picks.push((item, SourcePick::Provided { command: action["command"].clone(), documentation }));
         }
         for (id, title) in actions {
             picks.push((Item { label: title.clone(), ..Default::default() }, SourcePick::Action { id, title }));
@@ -283,7 +520,7 @@ impl Workbench {
 
     /// `_showKernelExtension`: disabled ones are enabled and missing ones installed, then `onNotebook:<type>` activates
     /// and the sources picker shows again; with nothing to do, the Extensions view searches `@tag:notebookKernel<Type>`.
-    fn show_kernel_extensions(&mut self, view_type: &str, extension_ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn show_kernel_extensions(&mut self, key: &str, view_type: &str, extension_ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let local = self.local_extensions();
         let mut pending = Vec::new();
         for id in extension_ids {
@@ -304,7 +541,7 @@ impl Workbench {
             let pascal_cased: String = view_type.split(|c: char| !c.is_ascii_alphanumeric()).map(uppercase_first_letter).collect();
             return self.execute_command("workbench.extensions.search", vec![json!(format!("@tag:notebookKernel{pascal_cased}"))], window, cx);
         }
-        let view_type = view_type.to_owned();
+        let (key, view_type) = (key.to_owned(), view_type.to_owned());
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             for outcome in pending {
@@ -314,7 +551,7 @@ impl Workbench {
             }
             let Ok(activation) = workbench.update(cx, |workbench, _| workbench.host.activate_by_event(&format!("onNotebook:{view_type}"))) else { return };
             let _ = activation.await;
-            let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.show_kernel_source_picker(false, window, cx));
+            let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.show_kernel_source_picker(&key, false, window, cx));
             let _ = sender.send(match outcome {
                 Ok(Outcome::Pending(pending)) => pending.await.unwrap_or(Ok(json!(false))),
                 Ok(Outcome::Ready(result)) => result,

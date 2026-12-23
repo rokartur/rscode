@@ -53,12 +53,27 @@ pub struct Association {
     pub selected: bool,
 }
 
+/// The user's last choice of a kernel for a notebook.
+#[derive(Clone, Debug, Default)]
+pub enum Choice {
+    #[default]
+    None,
+    /// A source command that has not returned its kernel.
+    Pending,
+    /// The kernel's id, also when no such kernel is there.
+    Kernel(String),
+}
+
 #[derive(Default)]
 pub struct Kernels {
     pub kernels: Vec<Kernel>,
     /// `_notebookBindings`: `${viewType}/${uri}` to a kernel id. A binding outlives its kernel and binds again when a
     /// kernel of that id comes back.
     bindings: HashMap<String, (String, Value)>,
+    /// The last choice for a notebook and how many there were, by the same key.
+    choices: HashMap<String, (u64, Choice)>,
+    /// `_kernelSourceActionProviders`: the handle and notebook type of each `registerKernelSourceActionProvider`.
+    pub source_providers: Vec<(u64, String)>,
     /// Cell executions by `$createExecution` handle.
     pub executions: HashMap<u64, Execution>,
     /// Cells with a running execution: (notebook URI string, cell handle).
@@ -168,6 +183,34 @@ impl Kernels {
         })
     }
 
+    /// How many choices were made for the notebook.
+    pub fn choices(&self, view_type: &str, notebook: &str) -> u64 {
+        self.choices.get(&binding_key(view_type, notebook)).map_or(0, |(count, _)| *count)
+    }
+
+    /// A new choice for the notebook; the one before it.
+    pub fn choose(&mut self, view_type: &str, notebook: &str, choice: Choice) -> Choice {
+        let (count, last) = self.choices.entry(binding_key(view_type, notebook)).or_default();
+        *count += 1;
+        std::mem::replace(last, choice)
+    }
+
+    /// The last choice came to nothing: the one `before` it holds again.
+    pub fn withdraw_choice(&mut self, view_type: &str, notebook: &str, before: Choice) {
+        if let Some((_, last)) = self.choices.get_mut(&binding_key(view_type, notebook)) {
+            *last = before;
+        }
+    }
+
+    /// `resolve` after a wait that began at the count `since`: no other kernel stands in for one chosen meanwhile.
+    pub fn resolve_since(&self, since: u64, view_type: &str, notebook: &str) -> Option<&Kernel> {
+        match self.choices.get(&binding_key(view_type, notebook)) {
+            Some((count, Choice::Pending)) if *count != since => None,
+            Some((count, Choice::Kernel(id))) if *count != since => self.matching(view_type, notebook).0.into_iter().find(|kernel| kernel.id == *id),
+            _ => self.resolve(view_type, notebook),
+        }
+    }
+
     /// `selectKernelForNotebook`: the old kernel and the new one hear of the change.
     pub fn select(&mut self, kernel_id: Option<&str>, view_type: &str, notebook_uri: &Value) -> Vec<Association> {
         let notebook = super::uri_string(notebook_uri);
@@ -203,6 +246,12 @@ impl Kernels {
     /// The cell's execution ended.
     pub fn finish_cell(&mut self, notebook: &str, cell_handle: u64) {
         self.running.retain(|(uri, handle)| !(uri == notebook && *handle == cell_handle));
+    }
+
+    /// The notebook closed: its cells that no kernel took are free.
+    pub fn notebook_removed(&mut self, notebook: &str) {
+        let executions = &self.executions;
+        self.running.retain(|(uri, handle)| uri != notebook || executions.values().any(|execution| execution.notebook == *uri && execution.cell_handle == *handle));
     }
 
     pub fn state(&self, notebook: &str, cell_handle: u64) -> Option<ExecutionState> {

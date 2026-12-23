@@ -243,6 +243,8 @@ pub struct QuickInput {
     pub keep_scroll_position: bool,
     /// Counts the `items` and `activeItems` assignments; each resets the list's scroll unless it is kept.
     pub list_updates: u64,
+    /// The user moved to the active row; else it is the one the list picked.
+    pub navigated: bool,
     pub item_activation: ItemActivation,
     /// `IPickOptions.contextKey`: a context key that holds while the picker shows (`inRecentFilesPicker`).
     pub context_key: Option<&'static str>,
@@ -307,6 +309,7 @@ impl QuickInput {
             hide_check_all: false,
             keep_scroll_position: false,
             list_updates: 0,
+            navigated: false,
             item_activation: ItemActivation::First,
             quick_navigate: Vec::new(),
             held_modifiers: Modifiers::default(),
@@ -540,6 +543,7 @@ impl QuickInput {
             return;
         }
         let what = if what == Focus::Second && self.rows.len() < 2 { Focus::First } else { what };
+        self.navigated = !matches!(what, Focus::First | Focus::Second | Focus::Last);
         let position = self.focused.and_then(|row| self.order.iter().position(|shown| *shown == row));
         let last = self.order.len().checked_sub(1);
         let target = match what {

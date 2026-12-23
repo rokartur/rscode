@@ -137,6 +137,22 @@ impl QuickInputs {
         self.inputs.iter_mut().find(|(_, owner)| matches(owner)).map(|(input, _)| input)
     }
 
+    /// Whether the progress bar of `id` shows.
+    pub(super) fn shows_progress(&self, id: i64) -> bool {
+        self.busy_shown && self.busy.as_ref().is_some_and(|(busy, _)| *busy == id)
+    }
+
+    /// `busy = false` where no event flush follows: the progress bar of `id` ends now.
+    pub(super) fn end_progress(&mut self, id: i64) {
+        if let Some(input) = self.get_mut(id) {
+            input.busy = false;
+        }
+        if self.busy.as_ref().is_some_and(|(busy, _)| *busy == id) {
+            self.busy = None;
+            self.busy_shown = false;
+        }
+    }
+
     /// `currentQuickInput`: the shown input.
     pub fn current(&self) -> Option<&QuickInput> {
         self.get(self.visible?)
@@ -865,7 +881,7 @@ impl Workbench {
 
     /// The 2px infinite progress bar.
     fn quick_input_progress(&self, input: &QuickInput) -> AnyElement {
-        let shown = self.quick_inputs.busy_shown && self.quick_inputs.busy.as_ref().is_some_and(|(id, _)| *id == input.id);
+        let shown = self.quick_inputs.shows_progress(input.id);
         let bar = div().relative().h(px(2.)).overflow_hidden();
         if !shown {
             return bar.into_any_element();

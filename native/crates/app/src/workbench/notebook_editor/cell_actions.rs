@@ -63,6 +63,16 @@ pub(in crate::workbench) fn toggled_cell_toolbar_position(setting: &Value, view_
 }
 
 impl Workbench {
+    /// The `ResourceContextKey` keys of a notebook editor's input.
+    pub(in crate::workbench) fn notebook_resource_context(&self, scheme: &str, path: &std::path::Path, context: &mut crate::contextkey::KeyContext) {
+        context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(scheme)));
+        context.insert("resource".into(), json!(crate::editor::uri_string(scheme, path)));
+        context.insert("resourceScheme".into(), json!(scheme));
+        context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
+        context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
+        context.insert("resourceLangId".into(), json!(self.languages.guess_language(path, "")));
+    }
+
     /// notebookEditorWidgetContextKeys.ts `_updateKernelContext` and `_updateForInstalledExtension`.
     pub(in crate::workbench) fn notebook_kernel_context(&self, model: &NotebookModel, context: &mut crate::contextkey::KeyContext) {
         let (all, _) = self.host.notebooks.kernels.matching(&model.view_type, &model.uri_string());
