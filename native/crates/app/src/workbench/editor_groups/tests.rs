@@ -4,12 +4,13 @@ use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
-use crate::editor::Position;
+use crate::editor::{MODAL_GROUP, Position};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 use crate::workbench::part_navigation::FocusPart;
+use super::MAIN_PART;
 
 pub(in crate::workbench) fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -77,6 +78,71 @@ fn limited_workbench<'a>(name: &str, limit: usize, cx: &'a mut TestAppContext) -
         }
     });
     (dir, workbench, cx)
+}
+
+#[gpui::test]
+fn different_extension_details_stay_visible_in_both_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("visible-extension-details", &[], cx);
+    for name in ["first", "second"] {
+        let location = dir.join(name);
+        std::fs::create_dir(&location).unwrap();
+        std::fs::write(location.join("README.md"), format!("# {name}")).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let id = format!("fixture.{name}");
+            let fixture = exthost::scan::ScannedExtension { id: id.clone(), location, description: json!({ "publisher": "fixture", "name": name, "version": "1.0.0" }).into() };
+            workbench.extensions_viewlet.installed.push(fixture);
+            let extension = workbench.find_extension(&id).unwrap();
+            workbench.open_extension_editor(extension, false, window, cx);
+        });
+        if name == "first" {
+            run(&workbench, "workbench.action.newGroupRight", cx);
+        }
+    }
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let mut paths: Vec<_> = workbench.visible_extension_groups().into_iter().map(|(_, path)| path).collect();
+        paths.sort();
+        paths
+    });
+    let both = [PathBuf::from("fixture.first"), PathBuf::from("fixture.second")];
+    workbench.update(cx, |workbench, _| {
+        workbench.refresh_extension_editors();
+        assert_eq!(workbench.extension_editors.len(), 2, "refresh keeps the README in the unfocused group");
+    });
+    let groups = workbench.read_with(cx, |workbench, _| workbench.part_groups(MAIN_PART));
+    let (first, second) = (groups[0], groups[1]);
+    let focus = |source, group, keyboard, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.handle_mounted_extension_editor_event((source, group, keyboard), "did-focus", &json!(null), window, cx));
+        workbench.read_with(cx, |workbench, _| workbench.editors.id)
+    };
+    assert_eq!(visible(cx), both);
+    assert_eq!(focus(0, first, false, cx), second, "an unfocused native view cannot take the group");
+    assert_eq!(focus(1, first, true, cx), second, "another view cannot take this group's identity");
+    assert_eq!(focus(0, first, true, cx), first);
+    assert_eq!(visible(cx), both);
+    assert_eq!(focus(1, second, true, cx), second);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.open_settings_editor(None, None, window, cx);
+    });
+    assert_eq!(focus(0, first, true, cx), MODAL_GROUP, "a view covered by the modal cannot take the group");
+    workbench.update_in(cx, |workbench, window, cx| workbench.close_modal_group(window, cx));
+    run(&workbench, "workbench.action.toggleMaximizeEditorGroup", cx);
+    assert_eq!(visible(cx), [PathBuf::from("fixture.second")]);
+    assert_eq!(focus(0, first, true, cx), second, "a hidden view cannot take the group");
+    run(&workbench, "workbench.action.toggleMaximizeEditorGroup", cx);
+    assert_eq!(visible(cx), both);
+    run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
+    assert!(visible(cx).is_empty());
+    assert_eq!(focus(0, first, true, cx), second, "no editor view can take focus while the editor part is hidden");
+    run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
+    assert_eq!(visible(cx), both);
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    assert_eq!(visible(cx), [PathBuf::from("fixture.first")]);
+    run(&workbench, "workbench.action.newEmptyEditorWindow", cx);
+    assert_eq!(cx.windows().len(), 2);
+    assert_ne!(workbench.read_with(cx, |workbench, _| workbench.part_of_group(workbench.editor_group_id())), Some(MAIN_PART));
+    assert_eq!(visible(cx), [PathBuf::from("fixture.first")], "auxiliary focus does not remount the main README");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// rscode#1158: both showTextDocument and vscode.open pass preview: false as pinned: true, not sticky.

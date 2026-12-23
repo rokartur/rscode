@@ -577,12 +577,12 @@ impl Workbench {
             let bytes = self.host.read_file(read.resource);
             return cx.spawn(async move |_, _| (read.respond)(bytes.await.ok().and_then(Result::ok))).detach();
         }
+        if event.id.starts_with("extension-editor-") {
+            return self.handle_extension_editor_event(&event.id, &event.channel, &event.data, window, cx);
+        }
         // A panel's view may be an element (macOS), which GPUI already gave its keys; the other webviews never are.
         if event.channel == "did-keydown" && self.webview_panel_mut(&event.id).is_none() {
             return page_keydown(&event.data, false, window, cx);
-        }
-        if event.id.starts_with("extension-editor-") {
-            return self.handle_extension_editor_event(&event.id, &event.channel, &event.data, window, cx);
         }
         if event.id.starts_with(super::editor_insets::INSET_ID_PREFIX) {
             return self.handle_editor_inset_event(event);

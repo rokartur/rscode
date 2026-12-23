@@ -61,6 +61,8 @@ pub enum ListId {
     Scrollable(&'static str),
     /// A page in a DomScrollableElement, by its element id (`Workbench::dom_scrollable`).
     Page(&'static str),
+    /// The details page belonging to the active extension of this editor group.
+    ExtensionPage(u32),
     /// The files of the multi diff editor of this model id (compressedVirtualizedScrollView.ts `_scrollableElement`).
     MultiDiff(u32),
 }
@@ -165,6 +167,7 @@ impl Workbench {
             ListId::QuickInput => ListScroller::List(self.quick_inputs.list.clone()),
             ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
+            ListId::ExtensionPage(group) => ListScroller::Div(self.extension_page_handle(group)),
             ListId::MultiDiff(model) => self.multi_diff_list_scroller(model),
         }
     }
@@ -208,11 +211,8 @@ impl Workbench {
             .child(self.list_scroll_layer(list, cx))
     }
 
-    /// The scroll layer of a page that scrolls in `handle` but takes no wheel of its own (`overflow_hidden`), as a
-    /// DomScrollableElement over an `overflow: hidden` element does.
-    pub(super) fn page_scroll_layer(&self, id: &'static str, handle: &ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        self.list_scrolls.handles.borrow_mut().insert(id, handle.clone());
-        self.list_scroll_layer(ListId::Page(id), cx)
+    pub(super) fn remove_extension_page_scroll(&mut self, group: u32) {
+        self.list_scrolls.lists.remove(&ListId::ExtensionPage(group));
     }
 
     #[cfg(test)]
@@ -282,7 +282,7 @@ impl Workbench {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
             // The pages and the multi diff list lay their content out to their width and scroll it only down.
-            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
+            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
             ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
@@ -361,7 +361,7 @@ impl Workbench {
             return;
         }
         let tabs = matches!(list, ListId::EditorTabs { .. });
-        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_));
+        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::MultiDiff(_));
         let number = |key: &str, default: f64| self.setting(key).as_f64().unwrap_or(default) as f32;
         // The ScrollableElements of the tabs, editor widgets, pages and multi diff list keep their default sensitivities
         // and scroll without animation.
@@ -573,7 +573,7 @@ impl Workbench {
                         // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel these cannot take goes
                         // on to what is under the pointer: the widget of the comments or the marker message, which
                         // scrolls the editor, or a code editor in a page or in the multi diff list (a sideways wheel).
-                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
                             return;
                         }
                         cx.stop_propagation();

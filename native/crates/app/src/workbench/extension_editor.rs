@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use exthost::stores::GalleryExtension;
 use gpui::{Bounds, ClickEvent, Context, DispatchPhase, Div, FontWeight, MouseButton, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, Window, canvas, div, point, prelude::*, px};
@@ -43,8 +44,8 @@ pub struct ExtensionEditor {
     pub tab: Tab,
     readme: Markdown,
     changelog: Markdown,
-    /// The webview of the shown markdown tab and the tab it shows.
-    webview: Option<(Tab, Webview)>,
+    /// The native view and the only group that draws it.
+    webview: Option<(u32, Webview)>,
     /// The selected feature of the Features tab.
     feature: usize,
     /// The feature table's row under the mouse (`tr:not(:first-child):hover`).
@@ -61,7 +62,6 @@ pub struct ExtensionEditor {
     webview_at_start: bool,
 }
 
-/// The page's `ListId::Page`: its scrollbar and its wheel.
 const EXTENSION_PAGE: &str = "extension-page";
 
 impl Workbench {
@@ -121,7 +121,7 @@ impl Workbench {
 
     /// After a change: editors whose extension was uninstalled keep their gallery entry; the markdown stays.
     pub(super) fn refresh_extension_editors(&mut self) {
-        let open: Vec<PathBuf> = self.editors.editors.iter().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
+        let open: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
         self.extension_editors.retain(|editor| open.contains(&editor.path));
     }
 
@@ -189,24 +189,59 @@ impl Workbench {
         self.webview_covered() || self.modal_group_open()
     }
 
-    /// Runs each render: the active extension editor's markdown has its webview, the others none.
+    /// One owner per distinct extension, preferring the focused editor when an explicit copy is open.
+    pub(super) fn visible_extension_groups(&self) -> Vec<(u32, PathBuf)> {
+        use super::{editor_groups::MAIN_PART, layout::Part};
+        let active = self.editors.id;
+        let mut groups = match self.part_of_group(active) {
+            // Keep the single-view behavior for an auxiliary extension, not when it focuses another editor.
+            Some(part) if part != MAIN_PART && self.editors.active_tab().is_some_and(|tab| tab.document().scheme == EXTENSION_EDITOR_SCHEME) => vec![active],
+            _ if !self.is_part_visible(Part::Editor) => return Vec::new(),
+            _ => self.editor_groups.part_grid(MAIN_PART).map_or_else(
+                || self.part_groups(MAIN_PART),
+                |grid| grid.bounds().into_iter().map(|(group, _)| group).collect(),
+            ),
+        };
+        // When an explicit copy shows the same extension twice, keep its existing single native view.
+        if let Some(index) = groups.iter().position(|group| *group == active) {
+            groups.swap(0, index);
+        }
+        let mut visible = Vec::new();
+        for group in groups {
+            let Some(tab) = self.editors.group_active_tab(group) else { continue };
+            let doc = tab.document();
+            if doc.scheme == EXTENSION_EDITOR_SCHEME && !visible.iter().any(|(_, path)| *path == doc.path) {
+                visible.push((group, doc.path.clone()));
+            }
+        }
+        visible
+    }
+
+    pub(super) fn extension_page_handle(&self, group: u32) -> ScrollHandle {
+        self.editors.group_active_tab(group).and_then(|tab| {
+            let doc = tab.document();
+            self.extension_editors.iter().find(|editor| doc.is(EXTENSION_EDITOR_SCHEME, &editor.path)).map(|editor| editor.page.clone())
+        }).unwrap_or_default()
+    }
+
+    /// Keep native views for the distinct extension pages visible in the main editor part.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
-        let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
+        let visible = self.visible_extension_groups();
         let covered = self.extension_editor_webview_covered();
+        let gpui_focused = window.focused(cx).is_some();
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
         let events = self.webview_events(window, cx);
         let pre = webview::pre_dir(&self.app_root);
         for editor in &mut self.extension_editors {
-            let shown = active.as_deref() == Some(editor.path.as_path());
-            if !shown {
+            let Some((group, _)) = visible.iter().find(|(_, path)| *path == editor.path) else {
                 editor.webview = None;
                 continue;
-            }
+            };
             let markdown = match editor.tab {
                 Tab::Details => &editor.readme,
                 Tab::Changelog => &editor.changelog,
@@ -216,54 +251,82 @@ impl Workbench {
                 }
             };
             let Some(Ok(text)) = markdown else { continue };
-            if let Some((_, webview)) = &editor.webview {
+            if let Some((owner, webview)) = &mut editor.webview {
+                *owner = *group;
                 if covered {
                     webview.hide();
+                } else if gpui_focused {
+                    webview.release_keyboard();
                 }
                 continue;
             }
-            let id = format!("extension-editor-{}", editor.id.to_lowercase());
+            static NEXT_VIEW: AtomicU64 = AtomicU64::new(0);
+            // A message already queued by a dropped view must not affect its replacement.
+            let id = format!("extension-editor-{}", NEXT_VIEW.fetch_add(1, Ordering::Relaxed));
             let sanitizer = if is_builtin(&self.extensions_viewlet.installed, &editor.id) { &BUILTIN_README_SANITIZER } else { &README_SANITIZER };
             let mut webview = Webview::new(window, &id, &webview_origin(&editor.id), "", pre.clone(), Vec::new(), events.clone());
             webview.send("styles", theme_styles.clone());
             // allowScripts: WebKit runs no listener in a frame sandboxed without scripts, so the host page's link clicks
             // (pre/index.html `handleInnerClick`) never fire; the CSP's `script-src 'none'` still blocks the readme's own.
             webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Readme title"), "Readme") } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Changelog title"), "Changelog") }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
-            editor.webview = Some((editor.tab, webview));
+            editor.webview = Some((*group, webview));
             editor.webview_at_start = true;
         }
     }
 
     /// A webview event of an extension editor.
     pub(super) fn handle_extension_editor_event(&mut self, id: &str, channel: &str, data: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.extension_editors.iter_mut().find(|editor| format!("extension-editor-{}", editor.id.to_lowercase()) == id) else { return };
-        if channel == "did-click-link" {
-            let extension_id = editor.id.clone();
-            return self.open_extension_readme_link(&extension_id, data["uri"].as_str().unwrap_or_default(), window, cx);
+        let Some((index, group, view)) = self.extension_editors.iter_mut().enumerate().find_map(|(index, editor)| {
+            let (group, view) = editor.webview.as_mut()?;
+            (view.id() == id).then_some((index, *group, view))
+        }) else { return };
+        if channel == "webview-ready" {
+            view.did_become_ready();
+            return;
+        }
+        let has_keyboard = matches!(channel, "did-focus" | "did-keydown") && view.has_keyboard();
+        self.handle_mounted_extension_editor_event((index, group, has_keyboard), channel, data, window, cx);
+    }
+
+    /// Input from a specific mounted view, once its native identity and keyboard state have been read.
+    pub(super) fn handle_mounted_extension_editor_event(&mut self, (index, group, has_keyboard): (usize, u32, bool), channel: &str, data: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = &self.extension_editors[index];
+        if self.extension_editor_webview_covered() || !self.visible_extension_groups().iter().any(|(owner, path)| *owner == group && *path == editor.path) {
+            return;
         }
         match channel {
-            "did-scroll" => editor.webview_at_start = data["scrollYPercentage"].as_f64().is_some_and(|progress| progress <= 0.),
-            // extensionEditor.ts `onDidWheel`: the webview takes its wheel, so only one it cannot scroll for, up from its
-            // start, scrolls the page.
-            "did-scroll-wheel" => {
-                let delta = |key: &str| -data[key].as_f64().unwrap_or_default() as f32;
-                let (x, y) = (delta("deltaX"), delta("deltaY"));
-                if editor.webview_at_start && y > 0. && y.abs() >= x.abs() {
-                    let delta = if data["deltaMode"] == 1 { ScrollDelta::Lines(point(x, y)) } else { ScrollDelta::Pixels(point(px(x), px(y))) };
-                    self.list_wheel(ListId::Page(EXTENSION_PAGE), &ScrollEvent { delta, ..ScrollEvent::default() }, window, cx);
+            "did-click-link" => {
+                let extension_id = editor.id.clone();
+                self.open_extension_readme_link(&extension_id, data["uri"].as_str().unwrap_or_default(), window, cx);
+            }
+            "did-scroll" | "did-scroll-wheel" => self.handle_extension_readme_scroll(index, group, channel, data, window, cx),
+            "did-focus" | "did-keydown" if has_keyboard => {
+                if self.editors.id != group {
+                    self.activate_group(group);
+                    self.editors_changed(cx);
                 }
-                return;
+                if channel == "did-focus" {
+                    window.blur(cx);
+                } else {
+                    super::webview_panels::page_keydown(data, false, window, cx);
+                }
             }
             _ => {}
         }
-        let Some((_, webview)) = &mut editor.webview else { return };
-        match channel {
-            "webview-ready" => webview.did_become_ready(),
-            "did-focus" => {
-                webview.take_keyboard();
-                window.blur(cx);
+    }
+
+    /// extensionEditor.ts `onDidWheel`: only scrolling up from the start of the README scrolls its page.
+    fn handle_extension_readme_scroll(&mut self, index: usize, group: u32, channel: &str, data: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = &mut self.extension_editors[index];
+        if channel == "did-scroll" {
+            editor.webview_at_start = data["scrollYPercentage"].as_f64().is_some_and(|progress| progress <= 0.);
+        } else if editor.webview_at_start {
+            let delta = |key: &str| -data[key].as_f64().unwrap_or_default() as f32;
+            let (x, y) = (delta("deltaX"), delta("deltaY"));
+            if y > 0. && y.abs() >= x.abs() {
+                let delta = if data["deltaMode"] == 1 { ScrollDelta::Lines(point(x, y)) } else { ScrollDelta::Pixels(point(px(x), px(y))) };
+                self.list_wheel(ListId::ExtensionPage(group), &ScrollEvent { delta, ..ScrollEvent::default() }, window, cx);
             }
-            _ => {}
         }
     }
 
@@ -301,9 +364,10 @@ impl Workbench {
         if has_changelog {
             tabs.push((Tab::Changelog, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#changelog"), "Changelog")));
         }
+        let webview = editor.webview.as_ref().filter(|(group, _)| *group == self.editors.id).map(|(_, view)| view);
         let content = match editor.tab {
-            Tab::Details => self.extension_details(editor, &extension, cx),
-            Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noChangelog"), "No Changelog available.")),
+            Tab::Details => self.extension_details(editor, webview, &extension, cx),
+            Tab::Changelog => self.extension_markdown_area(webview, &editor.changelog, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noChangelog"), "No Changelog available.")),
             Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), window, cx),
         };
         // extensionEditor.ts `layoutPage`: past half of the page, the header scrolls away and the tabs fill the page.
@@ -319,6 +383,7 @@ impl Workbench {
             .child(div().flex_1().min_h_0().flex().child(content));
         let header = self.extension_editor_header(&extension, cx).relative().child(super::panel::size_tracker(editor.header_bounds.clone()));
         let page = div().id(EXTENSION_PAGE).flex_1().min_h_0().flex().flex_col().overflow_hidden().track_scroll(&editor.page).mx(px(16.)).child(header).child(body);
+        let list = ListId::ExtensionPage(self.editors.id);
         div()
             .debug_selector(|| "extension-editor-page".into())
             .flex_1()
@@ -326,15 +391,15 @@ impl Workbench {
             .relative()
             .flex()
             .flex_col()
-            .child(self.extension_page_wheel(cx))
+            .child(self.extension_page_wheel(list, cx))
             .child(super::panel::size_tracker(editor.page_bounds.clone()))
             .child(page)
-            .child(self.page_scroll_layer(EXTENSION_PAGE, &editor.page, cx))
+            .child(self.list_scroll_layer(list, cx))
     }
 
     /// extensionEditor.ts `scrollsPageDown`: scrolling down scrolls the header out of view before what is under the
     /// pointer. Painted before the tabs, so its capture-phase wheel runs before theirs.
-    fn extension_page_wheel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn extension_page_wheel(&self, list: ListId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workbench = cx.entity();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
@@ -344,9 +409,9 @@ impl Workbench {
                         return;
                     }
                     workbench.update(cx, |workbench, cx| {
-                        if scrolls_down(event) && workbench.list_takes_wheel(ListId::Page(EXTENSION_PAGE), event) {
+                        if scrolls_down(event) && workbench.list_takes_wheel(list, event) {
                             cx.stop_propagation();
-                            workbench.list_wheel(ListId::Page(EXTENSION_PAGE), event, window, cx);
+                            workbench.list_wheel(list, event, window, cx);
                         }
                     });
                 });
@@ -482,8 +547,7 @@ impl Workbench {
     }
 
     /// Details: the README (75% at most, centered) and the 25% side panel.
-    fn extension_details(&self, editor: &ExtensionEditor, extension: &Extension, cx: &mut Context<Self>) -> Div {
-        let webview = editor.webview.as_ref().filter(|(tab, _)| *tab == Tab::Details).map(|(_, webview)| webview);
+    fn extension_details(&self, editor: &ExtensionEditor, webview: Option<&Webview>, extension: &Extension, cx: &mut Context<Self>) -> Div {
         div()
             .flex_1()
             .min_w_0()
@@ -922,7 +986,7 @@ mod tests {
                 let extension = workbench.find_extension("vscode.markdown-language-features").unwrap();
                 workbench.open_extension_editor(extension, false, window, cx);
                 for link in ["command:update.showCurrentReleaseNotes", "command:workbench.action.togglePanel"] {
-                    workbench.handle_extension_editor_event("extension-editor-vscode.markdown-language-features", "did-click-link", &json!({ "uri": link }), window, cx);
+                    workbench.handle_mounted_extension_editor_event((0, workbench.editors.id, false), "did-click-link", &json!({ "uri": link }), window, cx);
                 }
             });
             cx.run_until_parked();
@@ -1102,7 +1166,7 @@ mod tests {
     fn a_wheel_over_the_readme_scrolls_the_page_only_up_from_its_start(cx: &mut gpui::TestAppContext) {
         let (workbench, cx) = show_long_description(cx, 400.);
         let readme_wheel = |cx: &mut gpui::VisualTestContext, channel: &str, data: Value| {
-            workbench.update_in(cx, |workbench, window, cx| workbench.handle_extension_editor_event("extension-editor-vscode.markdown-language-features", channel, &data, window, cx));
+            workbench.update_in(cx, |workbench, window, cx| workbench.handle_mounted_extension_editor_event((0, workbench.editors.id, false), channel, &data, window, cx));
             cx.run_until_parked();
             workbench.read_with(cx, |workbench, _| workbench.extension_editors[0].page.offset().y)
         };

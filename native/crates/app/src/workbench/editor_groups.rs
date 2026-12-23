@@ -856,6 +856,7 @@ impl Workbench {
         }
         self.editors.remove_group(group);
         self.editor_groups.views.remove(&group);
+        self.remove_extension_page_scroll(group);
         self.remove_from_navigation(|entry| entry.group == group);
         let sizing = self.split_sizing();
         let Some(part) = part else { return };

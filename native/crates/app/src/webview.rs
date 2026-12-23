@@ -209,6 +209,10 @@ impl Webview {
         self.native.view()
     }
 
+    pub(crate) fn id(&self) -> &str {
+        &self.resources.id
+    }
+
     pub fn hide(&self) {
         self.native.hide();
     }
