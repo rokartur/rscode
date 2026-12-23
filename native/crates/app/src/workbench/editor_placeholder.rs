@@ -115,12 +115,52 @@ impl Workbench {
         }
     }
 
-    /// `group.openEditor(input)` again: the active group's editor of `path` resolves its model anew.
+    /// `group.openEditor(input)` again: every editor of `path` across groups resolves its model anew without changing focus.
     pub(super) fn reopen_file_editor(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is_on_disk(scheme, path)) else { return };
+        if !self.editors.all_editors().any(|editor| matches_reopened_resource(&editor.document(), scheme, path)) {
+            return;
+        }
         let document = self.read_file_editor_document(scheme, path, unlimited, as_text);
-        self.editors.reload(index, document);
-        self.editors_changed(cx);
-        cx.notify();
+        self.apply_reopened_file_editor(scheme, path, document, cx);
+    }
+
+    pub(super) fn apply_reopened_file_editor(&mut self, scheme: &str, path: &Path, document: crate::editor::TextDocument, cx: &mut Context<Self>) {
+        if self.editors.reload_matching(document, |editor| matches_reopened_resource(&editor.document(), scheme, path)) {
+            self.bump_file_state_generation(scheme, path);
+            self.editors_changed(cx);
+            cx.notify();
+        }
+    }
+}
+
+fn matches_reopened_resource(document: &crate::editor::TextDocument, scheme: &str, path: &Path) -> bool {
+    if document.scheme != scheme {
+        return false;
+    }
+    if crate::editor::on_disk(scheme) {
+        files::paths_equal(&document.path, path)
+    } else {
+        document.path == path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopened_resource_matching_is_platform_aware_for_disk_and_exact_for_virtual_schemes() {
+        let languages = crate::languages::Languages::new(&[]);
+        let settings = crate::default_settings();
+        let settings = settings.lock().unwrap();
+        let disk_lower = crate::editor::TextDocument::from_text("file", Path::new("/w/a"), "", "utf8".into(), None, &languages, &settings);
+        let userdata_lower = crate::editor::TextDocument::from_text(files::user_data::SCHEME, Path::new("/w/a"), "", "utf8".into(), None, &languages, &settings);
+        let virtual_lower = crate::editor::TextDocument::from_text("memfs", Path::new("/w/a"), "", "utf8".into(), None, &languages, &settings);
+
+        assert!(matches_reopened_resource(&disk_lower, "file", Path::new("/w/a")));
+        assert_eq!(matches_reopened_resource(&disk_lower, "file", Path::new("/w/A")), cfg!(windows));
+        assert_eq!(matches_reopened_resource(&userdata_lower, files::user_data::SCHEME, Path::new("/w/A")), cfg!(windows));
+        assert!(matches_reopened_resource(&virtual_lower, "memfs", Path::new("/w/a")));
+        assert!(!matches_reopened_resource(&virtual_lower, "memfs", Path::new("/w/A")));
     }
 }

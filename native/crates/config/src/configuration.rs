@@ -214,7 +214,7 @@ impl Configuration {
     fn folder_for(&self, resource: Option<&Path>) -> Option<usize> {
         let resource = resource?;
         // max_by_key takes the last tie. Reverse so equivalent paths use the first entry, as compare_and_update_folder does.
-        self.folders.iter().enumerate().rev().filter(|(_, (folder, _))| resource.starts_with(folder)).max_by_key(|(_, (folder, _))| folder.components().count()).map(|(i, _)| i)
+        self.folders.iter().enumerate().rev().filter(|(_, (folder, _))| crate::workspace::path_is_equal_or_parent(resource, folder)).max_by_key(|(_, (folder, _))| folder.components().count()).map(|(i, _)| i)
     }
 
     /// `compareAndUpdatePolicyConfiguration`.
@@ -247,7 +247,7 @@ impl Configuration {
     /// `compareAndUpdateFolderConfiguration`; in a folder window (`single_folder`) the folder model is also the
     /// workspace model, as `onWorkspaceFolderConfigurationChanged` does for WorkbenchState.FOLDER.
     pub fn compare_and_update_folder(&mut self, folder: &Path, folder_model: ConfigurationModel, single_folder: bool) -> Change {
-        let Some((_, current)) = self.folders.iter_mut().find(|(path, _)| path == folder) else { return Change::default() };
+        let Some((_, current)) = self.folders.iter_mut().find(|(path, _)| crate::workspace::paths_equal(path, folder)) else { return Change::default() };
         let folder_change = compare(Some(current), Some(&folder_model));
         if !folder_change.keys.is_empty() {
             *current = folder_model.clone();
@@ -404,5 +404,20 @@ mod tests {
         let languages = &cache[&None].languages;
         assert!(languages["rust"].is_some());
         assert!(languages["js"].is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_layers_match_case_insensitively() {
+        let folder = PathBuf::from(r"C:\Work\Repo");
+        let file = PathBuf::from(r"c:\work\repo\src\main.rs");
+        let mut config = Configuration {
+            folders: vec![(folder, model(json!({ "level": "initial" })))],
+            has_workspace: true,
+            ..Default::default()
+        };
+        let overrides = Overrides { resource: Some(&file), override_identifier: None };
+        config.compare_and_update_folder(Path::new(r"c:\work\repo"), model(json!({ "level": "updated" })), false);
+        assert_eq!(config.get_value(Some("level"), &overrides), Some(json!("updated")));
     }
 }

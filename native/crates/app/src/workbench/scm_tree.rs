@@ -65,11 +65,12 @@ impl Workbench {
         let expanded = !self.scm.collapsed_folders.contains(&key);
         let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground));
         let label_margin = if icon.is_some() { 6. } else { 3. };
-        let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
-        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+        let id = gpui::SharedString::from(folder_row_id(provider.handle, group.handle, &key.2));
+        let (scheme, root) = super::host_requests::uri_parts(&provider.root_uri).unwrap_or_default();
         let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
         let folder = root.join(&key.2);
-        let args: Vec<Value> = folder_resources(&folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
+        let ignore_case = scm_ignore_case(scheme, group);
+        let args: Vec<Value> = folder_resources(&folder, &paths, ignore_case).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
         // renderCompressedElements: `fileDecorations: { colors: false, badges: true }`; labels.ts titles the label with
         // its path, then the decoration's tooltip.
         let decoration = self.file_decoration(&folder, true);
@@ -141,16 +142,21 @@ impl Workbench {
     /// collapsed folders cover. Built once for each state of the resources and of the settings the rows come from, not
     /// in every frame: sorting or building the tree of every resource costs time in proportion to the group, while a
     /// frame draws the few dozen rows in view.
-    pub(super) fn scm_rows(&self, provider: u64, group: &Group, root: &Path, mode: &ScmViewMode) -> Rc<Vec<TreeRow>> {
-        let key = RowsKey { revision: group.revision, tree: mode.tree, sort_key: &mode.sort_key, compact: mode.compact, root: if mode.tree { root } else { Path::new("") } };
+    pub(super) fn scm_rows(&self, provider: u64, group: &Group, scheme: &str, root: &Path, mode: &ScmViewMode) -> Rc<Vec<TreeRow>> {
+        let ignore_case = scm_ignore_case(scheme, group);
+        let key = RowsKey { revision: group.revision, tree: mode.tree, sort_key: &mode.sort_key, compact: mode.compact, ignore_case, root: if mode.tree { root } else { Path::new("") } };
         self.scm.row_cache.borrow_mut().rows((provider, group.handle), &key, || {
             if !mode.tree {
                 return list_rows(&group.resources, &mode.sort_key);
             }
             let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
-            tree_rows(root, &paths, mode.compact, &|_| false)
+            tree_rows_with_case(root, &paths, mode.compact, ignore_case, &|_| false)
         })
     }
+}
+
+fn scm_ignore_case(scheme: &str, group: &Group) -> bool {
+    cfg!(windows) && (scheme == "file" || (scheme.is_empty() && group.resources.first().is_some_and(|resource| resource.uri["scheme"] == json!("file"))))
 }
 
 /// What the rows of a group come from: they stay as built while all of it is the same.
@@ -159,6 +165,7 @@ struct RowsKey<'a> {
     tree: bool,
     sort_key: &'a str,
     compact: bool,
+    ignore_case: bool,
     root: &'a Path,
 }
 
@@ -167,13 +174,15 @@ struct CachedRows {
     tree: bool,
     sort_key: String,
     compact: bool,
+    ignore_case: bool,
     root: PathBuf,
     rows: Rc<Vec<TreeRow>>,
 }
 
 impl CachedRows {
     fn matches(&self, key: &RowsKey) -> bool {
-        (self.revision, self.tree, self.compact) == (key.revision, key.tree, key.compact) && self.sort_key == key.sort_key && self.root == key.root
+        let same_root = if key.ignore_case { files::paths_equal(&self.root, key.root) } else { self.root == key.root };
+        (self.revision, self.tree, self.compact, self.ignore_case) == (key.revision, key.tree, key.compact, key.ignore_case) && self.sort_key == key.sort_key && same_root
     }
 }
 
@@ -190,7 +199,15 @@ impl RowCache {
             return cached.rows.clone();
         }
         let rows = Rc::new(build());
-        let cached = CachedRows { revision: key.revision, tree: key.tree, sort_key: key.sort_key.to_string(), compact: key.compact, root: key.root.to_path_buf(), rows: rows.clone() };
+        let cached = CachedRows {
+            revision: key.revision,
+            tree: key.tree,
+            sort_key: key.sort_key.to_string(),
+            compact: key.compact,
+            ignore_case: key.ignore_case,
+            root: key.root.to_path_buf(),
+            rows: rows.clone(),
+        };
         self.groups.insert(group, cached);
         rows
     }
@@ -222,40 +239,60 @@ pub fn visible_rows<'a>(rows: &'a [TreeRow], collapsed: &'a dyn Fn(&Path) -> boo
     })
 }
 
+fn folder_row_id(provider_handle: u64, group_handle: u64, path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        format!("scm-folder-{provider_handle}-{group_handle}-{}", text.replace('\\', "/"))
+    } else {
+        format!("scm-folder-{provider_handle}-{group_handle}-{text}")
+    }
+}
+
 fn resource_path(resource: &Resource) -> PathBuf {
     super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default()
 }
 
 /// `ResourceTree.collect` of the folder at `folder`: its resources depth first, each node's children in the order
-/// they were added.
-pub fn folder_resources(folder: &Path, paths: &[PathBuf]) -> Vec<usize> {
+/// they were added. `ignore_case` follows the provider's casing rule (true only for local `file:` paths on Windows).
+pub fn folder_resources(folder: &Path, paths: &[PathBuf], ignore_case: bool) -> Vec<usize> {
     let inside: Vec<(usize, Vec<String>)> = paths
         .iter()
         .enumerate()
-        .filter_map(|(index, path)| path.strip_prefix(folder).ok().map(|relative| (index, relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect())))
+        .filter_map(|(index, path)| {
+            let relative = if ignore_case {
+                files::strip_prefix_platform(path, folder)
+            } else {
+                path.strip_prefix(folder).ok().map(Path::to_path_buf)
+            };
+            relative.map(|relative| (index, relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect()))
+        })
         .collect();
     // A resource at the folder's own path is the node's element, collected before its children.
     let mut resources: Vec<usize> = inside.iter().filter(|(_, parts)| parts.is_empty()).map(|(index, _)| *index).collect();
-    collect(&inside.iter().filter(|(_, parts)| !parts.is_empty()).map(|(index, parts)| (*index, parts.as_slice())).collect::<Vec<_>>(), &mut resources);
+    collect(&inside.iter().filter(|(_, parts)| !parts.is_empty()).map(|(index, parts)| (*index, parts.as_slice())).collect::<Vec<_>>(), ignore_case, &mut resources);
     resources
 }
 
-fn collect(nodes: &[(usize, &[String])], resources: &mut Vec<usize>) {
+fn component_names_eq(a: &str, b: &str, ignore_case: bool) -> bool {
+    if ignore_case { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+fn collect(nodes: &[(usize, &[String])], ignore_case: bool, resources: &mut Vec<usize>) {
     let mut names: Vec<&String> = Vec::new();
     for (_, parts) in nodes {
-        if !names.contains(&&parts[0]) {
+        if !names.iter().any(|name| component_names_eq(name, &parts[0], ignore_case)) {
             names.push(&parts[0]);
         }
     }
     for name in names {
         let mut deeper = Vec::new();
-        for (index, parts) in nodes.iter().filter(|(_, parts)| parts[0] == *name) {
+        for (index, parts) in nodes.iter().filter(|(_, parts)| component_names_eq(&parts[0], name, ignore_case)) {
             match parts.len() {
                 1 => resources.push(*index),
                 _ => deeper.push((*index, &parts[1..])),
             }
         }
-        collect(&deeper, resources);
+        collect(&deeper, ignore_case, resources);
     }
 }
 
@@ -285,13 +322,16 @@ struct Folder {
 
 /// `ResourceTree` of the resources at `paths` under `root`, then the rows of a compressible tree, folders first by name.
 pub fn tree_rows(root: &Path, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
+    tree_rows_with_case(root, paths, compact, cfg!(windows), collapsed)
+}
+
+/// `ResourceTree` of the resources at `paths` under `root` using `ignore_case` (matching `folder_resources`).
+pub fn tree_rows_with_case(root: &Path, paths: &[PathBuf], compact: bool, ignore_case: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
     let mut top = Folder::default();
     for (index, path) in paths.iter().enumerate() {
-        let relative = path.strip_prefix(root).unwrap_or(path);
         let mut folder = &mut top;
-        let parts: Vec<String> = relative.parent().into_iter().flat_map(|parent| parent.components()).map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-        for part in parts {
-            let position = match folder.folders.iter().position(|(name, _)| *name == part) {
+        for part in tree_folder_parts(path, root, ignore_case) {
+            let position = match folder.folders.iter().position(|(name, _)| component_names_eq(name, &part, ignore_case)) {
                 Some(position) => position,
                 None => {
                     folder.folders.push((part, Folder::default()));
@@ -305,6 +345,65 @@ pub fn tree_rows(root: &Path, paths: &[PathBuf], compact: bool, collapsed: &dyn 
     let mut rows = Vec::new();
     push_children(&top, PathBuf::new(), 0, paths, compact, collapsed, &mut rows);
     rows
+}
+
+fn tree_folder_parts(path: &Path, root: &Path, ignore_case: bool) -> Vec<String> {
+    let relative = if ignore_case {
+        files::strip_prefix_platform(path, root)
+    } else {
+        path.strip_prefix(root).ok().map(Path::to_path_buf)
+    };
+    // A rootless provider (`root_uri = null`) passes an empty root, so prefix stripping succeeds with an
+    // absolute or rooted remainder; route those through the prefix-preserving fallback below.
+    if let Some(relative) = relative
+        && !relative.is_absolute()
+        && !relative.has_root()
+        && !matches!(relative.components().next(), Some(std::path::Component::Prefix(_)))
+    {
+        return relative
+            .parent()
+            .into_iter()
+            .flat_map(Path::components)
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+    }
+    // Outside `root` (including a case-sensitive mismatch or rootless provider): attach any leading prefix/root
+    // to the first folder name instead of creating a fake `/` folder row, while keeping `root.join(folder_path)`
+    // equal to the resource's folder.
+    let path = if ignore_case { files::strip_verbatim_prefix(path) } else { path };
+    let Some(parent) = path.parent() else { return Vec::new() };
+    let mut leading = String::new();
+    let mut has_prefix = false;
+    let mut parts = Vec::new();
+    for component in parent.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => {
+                has_prefix = true;
+                leading.push_str(&prefix.as_os_str().to_string_lossy());
+            }
+            std::path::Component::RootDir => {
+                if has_prefix {
+                    leading.push_str(&component.as_os_str().to_string_lossy());
+                } else {
+                    leading.push('/');
+                }
+            }
+            std::path::Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                if leading.is_empty() {
+                    parts.push(name.into_owned());
+                } else {
+                    leading.push_str(&name);
+                    parts.push(std::mem::take(&mut leading));
+                }
+            }
+            std::path::Component::CurDir | std::path::Component::ParentDir => {}
+        }
+    }
+    parts
 }
 
 fn push_children(folder: &Folder, path: PathBuf, depth: usize, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool, rows: &mut Vec<TreeRow>) {
@@ -378,8 +477,34 @@ mod tests {
     fn a_folder_collects_its_resources_depth_first() {
         let resources = resources(&["src/b.ts", "src/deep/x.ts", "lib/one.ts", "src/a.ts", "src/deep/y.ts"]);
         let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
-        assert_eq!(folder_resources(Path::new("/r/src"), &paths), [0, 1, 4, 3]);
-        assert_eq!(folder_resources(Path::new("/r/src/deep"), &paths), [1, 4]);
+        assert_eq!(folder_resources(Path::new("/r/src"), &paths, cfg!(windows)), [0, 1, 4, 3]);
+        assert_eq!(folder_resources(Path::new("/r/src/deep"), &paths, cfg!(windows)), [1, 4]);
+    }
+
+    #[test]
+    fn folder_resources_preserves_case_for_virtual_providers() {
+        let paths = vec![PathBuf::from("/w/A/x.ts"), PathBuf::from("/w/a/y.ts")];
+        assert_eq!(folder_resources(Path::new("/w/A"), &paths, false), [0]);
+        assert_eq!(folder_resources(Path::new("/w/a"), &paths, false), [1]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn folder_row_id_preserves_posix_backslashes_with_compact_folders() {
+        let resources = resources(&[r"a\b/x.ts", "a/b/y.ts"]);
+        let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
+        let rows = tree_rows(Path::new("/r"), &paths, true, &|_| false);
+        let folder_ids: Vec<String> = rows
+            .iter()
+            .filter_map(|row| match row {
+                TreeRow::Folder { path, .. } => Some(folder_row_id(0, 1, path)),
+                TreeRow::Resource { .. } => None,
+            })
+            .collect();
+        assert_eq!(folder_ids.len(), 2);
+        assert_ne!(folder_ids[0], folder_ids[1]);
+        assert!(folder_ids.contains(&r"scm-folder-0-1-a\b".to_string()));
+        assert!(folder_ids.contains(&"scm-folder-0-1-a/b".to_string()));
     }
 
     #[test]
@@ -417,7 +542,7 @@ mod tests {
     }
 
     fn rows_key<'a>(revision: u64, tree: bool, sort_key: &'a str, root: &'a Path) -> RowsKey<'a> {
-        RowsKey { revision, tree, sort_key, compact: true, root }
+        RowsKey { revision, tree, sort_key, compact: true, ignore_case: cfg!(windows), root }
     }
 
     #[test]
@@ -451,5 +576,201 @@ mod tests {
         cache.retain(|_, group| group == 1);
         rows(&mut cache, (1, 2), &rows_key(1, false, "path", root));
         assert_eq!(builds.get(), 7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tree_and_folder_resources_match_windows_case_and_verbatim_paths() {
+        let paths = vec![PathBuf::from(r"\\?\c:\repo\src\a.ts"), PathBuf::from(r"C:\Repo\src\b.ts")];
+        let rows = tree_rows_with_case(Path::new(r"C:\repo"), &paths, false, true, &|_| false);
+        assert_eq!(
+            rows,
+            vec![
+                TreeRow::Folder { path: "src".into(), label: "src".into(), depth: 0 },
+                TreeRow::Resource { index: 0, depth: 1 },
+                TreeRow::Resource { index: 1, depth: 1 },
+            ]
+        );
+        assert_eq!(folder_resources(Path::new(r"C:\REPO\SRC"), &paths, true), [0, 1]);
+        assert_eq!(folder_row_id(0, 1, Path::new(r"src\nested")), "scm-folder-0-1-src/nested");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_provider_tree_and_folder_resources_preserve_case_without_fake_root_folder() {
+        let root = Path::new("/Repo");
+        let paths = vec![PathBuf::from("/repo/src/a.ts")];
+        let group = Group {
+            handle: 1,
+            id: "workingTree".into(),
+            label: "Changes".into(),
+            hide_when_empty: false,
+            context_value: None,
+            resources: vec![Resource {
+                handle: 1,
+                uri: json!({ "scheme": "memfs", "path": "/repo/src/a.ts" }),
+                icons: [Value::Null, Value::Null],
+                tooltip: String::new(),
+                strike_through: false,
+                faded: false,
+                context_value: None,
+                command: None,
+                multi_diff_original: None,
+                multi_diff_modified: None,
+            }],
+            revision: 1,
+        };
+        assert!(!scm_ignore_case("memfs", &group));
+        assert!(scm_ignore_case("file", &group));
+
+        let compact = tree_rows_with_case(root, &paths, true, false, &|_| false);
+        assert_eq!(
+            compact,
+            vec![
+                TreeRow::Folder { path: PathBuf::from("/repo").join("src"), label: "/repo/src".into(), depth: 0 },
+                TreeRow::Resource { index: 0, depth: 1 },
+            ]
+        );
+        for row in &compact {
+            if let TreeRow::Folder { path, .. } = row {
+                assert_eq!(folder_resources(&root.join(path), &paths, false), [0]);
+            }
+        }
+
+        let expanded = tree_rows_with_case(root, &paths, false, false, &|_| false);
+        assert_eq!(
+            expanded,
+            vec![
+                TreeRow::Folder { path: PathBuf::from("/repo"), label: "/repo".into(), depth: 0 },
+                TreeRow::Folder { path: PathBuf::from("/repo").join("src"), label: "src".into(), depth: 1 },
+                TreeRow::Resource { index: 0, depth: 2 },
+            ]
+        );
+        assert!(!expanded.iter().any(|row| matches!(row, TreeRow::Folder { label, .. } if label == "/" || label == r"\")));
+        for row in &expanded {
+            if let TreeRow::Folder { path, .. } = row {
+                assert_eq!(folder_resources(&root.join(path), &paths, false), [0]);
+            }
+        }
+
+        // Local file: providers on Windows still fold case when building and collecting folders.
+        let local = tree_rows_with_case(root, &paths, true, true, &|_| false);
+        assert_eq!(
+            local,
+            vec![
+                TreeRow::Folder { path: "src".into(), label: "src".into(), depth: 0 },
+                TreeRow::Resource { index: 0, depth: 1 },
+            ]
+        );
+        assert_eq!(folder_resources(&root.join("src"), &paths, true), [0]);
+    }
+
+    fn displayed_subtree_resources(rows: &[TreeRow], folder_index: usize) -> Vec<usize> {
+        let TreeRow::Folder { depth: folder_depth, .. } = rows[folder_index] else { return Vec::new() };
+        let mut resources = Vec::new();
+        for row in &rows[folder_index + 1..] {
+            match *row {
+                TreeRow::Folder { depth, .. } if depth <= folder_depth => break,
+                TreeRow::Resource { depth, .. } if depth <= folder_depth => break,
+                TreeRow::Resource { index, .. } => resources.push(index),
+                TreeRow::Folder { .. } => {}
+            }
+        }
+        resources
+    }
+
+    #[test]
+    fn folder_grouping_matches_folder_resources_for_local_and_virtual_providers() {
+        // Virtual providers (ignore_case = false) keep Src and src as separate subtrees.
+        let virtual_root = Path::new("/repo");
+        let virtual_paths = vec![PathBuf::from("/repo/Src/a.ts"), PathBuf::from("/repo/src/b.ts")];
+        let virtual_rows = tree_rows_with_case(virtual_root, &virtual_paths, false, false, &|_| false);
+        let virtual_folders: Vec<(usize, &PathBuf)> = virtual_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, row)| match row {
+                TreeRow::Folder { path, .. } => Some((idx, path)),
+                TreeRow::Resource { .. } => None,
+            })
+            .collect();
+        assert_eq!(virtual_folders.len(), 2);
+        for (idx, path) in virtual_folders {
+            let expected = displayed_subtree_resources(&virtual_rows, idx);
+            assert_eq!(folder_resources(&virtual_root.join(path), &virtual_paths, false), expected);
+        }
+
+        // Local file: providers on Windows (ignore_case = true) merge Src and src into one folder node.
+        #[cfg(windows)]
+        {
+            let root = Path::new(r"C:\repo");
+            let paths = vec![PathBuf::from(r"C:\repo\Src\a.ts"), PathBuf::from(r"C:\repo\src\b.ts")];
+            let rows = tree_rows_with_case(root, &paths, false, true, &|_| false);
+            let folders: Vec<(usize, &PathBuf)> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, row)| match row {
+                    TreeRow::Folder { path, .. } => Some((idx, path)),
+                    TreeRow::Resource { .. } => None,
+                })
+                .collect();
+            assert_eq!(folders.len(), 1, "case-only folder variants must merge into one node on Windows");
+            let (idx, path) = folders[0];
+            let mut expected = displayed_subtree_resources(&rows, idx);
+            expected.sort_unstable();
+            let mut collected = folder_resources(&root.join(path), &paths, true);
+            collected.sort_unstable();
+            assert_eq!(collected, expected);
+            assert_eq!(collected, [0, 1]);
+        }
+    }
+
+    #[test]
+    fn rootless_provider_preserves_absolute_folder_paths_and_collects_resources() {
+        let empty_root = Path::new("");
+        let posix_paths = vec![PathBuf::from("/repo/src/a.ts")];
+        let compact = tree_rows_with_case(empty_root, &posix_paths, true, false, &|_| false);
+        assert_eq!(
+            compact,
+            vec![
+                TreeRow::Folder { path: PathBuf::from("/repo").join("src"), label: "/repo/src".into(), depth: 0 },
+                TreeRow::Resource { index: 0, depth: 1 },
+            ]
+        );
+        for row in &compact {
+            if let TreeRow::Folder { path, .. } = row {
+                assert_eq!(folder_resources(&empty_root.join(path), &posix_paths, false), [0]);
+            }
+        }
+        let expanded = tree_rows_with_case(empty_root, &posix_paths, false, false, &|_| false);
+        assert_eq!(
+            expanded,
+            vec![
+                TreeRow::Folder { path: PathBuf::from("/repo"), label: "/repo".into(), depth: 0 },
+                TreeRow::Folder { path: PathBuf::from("/repo").join("src"), label: "src".into(), depth: 1 },
+                TreeRow::Resource { index: 0, depth: 2 },
+            ]
+        );
+        for row in &expanded {
+            if let TreeRow::Folder { path, .. } = row {
+                assert_eq!(folder_resources(&empty_root.join(path), &posix_paths, false), [0]);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            let resource = Resource { uri: json!({ "scheme": "file", "path": "/C:/repo/src/a.ts" }), ..Resource::default() };
+            let win_paths = vec![resource_path(&resource)];
+            for compact_mode in [true, false] {
+                let rows = tree_rows_with_case(empty_root, &win_paths, compact_mode, true, &|_| false);
+                let mut saw_folder = false;
+                for row in &rows {
+                    if let TreeRow::Folder { path, .. } = row {
+                        saw_folder = true;
+                        assert_eq!(folder_resources(&empty_root.join(path), &win_paths, true), [0]);
+                    }
+                }
+                assert!(saw_folder);
+            }
+        }
     }
 }

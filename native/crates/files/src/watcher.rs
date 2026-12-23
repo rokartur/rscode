@@ -14,12 +14,14 @@ use notify::event::{EventKind, ModifyKind};
 use crate::glob::{self, Glob};
 use notify::RecursiveMode;
 
-/// `FileChangeType`.
+/// `FileChangeType`, plus `Rescan` when the OS watcher overflows (`Flag::Rescan`) and descendants under `path`
+/// must be re-checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeType {
     Updated = 0,
     Added = 1,
     Deleted = 2,
+    Rescan = 3,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +35,14 @@ pub struct Change {
 pub fn coalesce(events: impl IntoIterator<Item = Change>) -> Vec<Change> {
     let mut coalesced: Vec<Option<Change>> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut rescans: Vec<Change> = Vec::new();
     for event in events {
+        if event.kind == ChangeType::Rescan {
+            if !rescans.iter().any(|existing| crate::paths_equal(&existing.path, &event.path)) {
+                rescans.push(event);
+            }
+            continue;
+        }
         let key = event.path.to_string_lossy().to_lowercase();
         let Some(&index) = by_key.get(&key) else {
             by_key.insert(key, coalesced.len());
@@ -61,13 +70,14 @@ pub fn coalesce(events: impl IntoIterator<Item = Change>) -> Vec<Change> {
     deleted.sort_by_key(|event| event.path.as_os_str().len());
     let mut deleted_roots: Vec<&Path> = Vec::new();
     for event in deleted {
-        if !deleted_roots.iter().any(|root| event.path.starts_with(root)) {
+        if !deleted_roots.iter().any(|root| crate::path_is_equal_or_parent(&event.path, root)) {
             deleted_roots.push(&event.path);
         }
     }
     let kept_deletes: HashSet<&Path> = deleted_roots.into_iter().collect();
     let mut result: Vec<Change> = events.iter().filter(|event| event.kind == ChangeType::Deleted && kept_deletes.contains(event.path.as_path())).cloned().collect();
     result.extend(events.iter().filter(|event| event.kind != ChangeType::Deleted).cloned());
+    result.extend(rescans);
     result
 }
 
@@ -96,11 +106,12 @@ impl Watch {
 
     /// The event path below `root`, or `None` when the watch does not cover it.
     fn relative(&self, path: &Path) -> Option<PathBuf> {
-        let relative = path.strip_prefix(&self.real_root).or_else(|_| path.strip_prefix(&self.root)).ok()?;
+        let relative = crate::strip_prefix_platform(path, &self.real_root)
+            .or_else(|| crate::strip_prefix_platform(path, &self.root))?;
         if !self.recursive && relative.components().count() > 1 {
             return None;
         }
-        Some(relative.to_path_buf())
+        Some(relative)
     }
 
     /// The event path as seen below `root`, or `None` when the watch does not cover it.
@@ -216,7 +227,7 @@ impl FileChangesSubscription {
         if !real.is_file() {
             return false;
         }
-        watches.lock().unwrap().values().any(|watch| watch.registered && watch.recursive && watch.covers(&real).as_deref() == Some(path))
+        watches.lock().unwrap().values().any(|watch| watch.registered && watch.recursive && watch.covers(&real).as_deref().is_some_and(|covered| crate::paths_equal(covered, path)))
     }
 
     /// baseWatcher.ts `doMonitorWithExistingWatcher` and nodejsWatcherLib.ts `doWatchWithExistingWatcher`:
@@ -244,7 +255,7 @@ impl FileChangesSubscription {
         watches.lock().unwrap().values().any(|watch| {
             watch.registered
                 && watch.recursive
-                && watch.covers(&resolved).as_deref() == Some(path)
+                && watch.covers(&resolved).as_deref().is_some_and(|covered| crate::paths_equal(covered, path))
                 && child_probe.as_ref().is_none_or(|probe| watch.covers(probe).is_some())
         })
     }
@@ -295,9 +306,9 @@ pub struct Watcher {
     watches: Arc<Mutex<HashMap<u64, Watch>>>,
     on_changes: OnChanges,
     errors: Arc<Errors>,
-    /// The roots of the recursive watches, by id, apart from `watches`: the event handler reads them while `unwatch`
-    /// holds `watches` and waits for notify's thread.
-    recursive_roots: Arc<RecursiveRoots>,
+    /// The roots of all watches (recursive and flat), by id, apart from `watches`: the event handler reads them
+    /// while `unwatch` holds `watches` and waits for notify's thread.
+    watch_roots: Arc<WatchRoots>,
     /// What notify's handler restarts after an unexpected error (`Handler::watcher`), set once the watcher exists.
     restart_target: Arc<OnceLock<Polled>>,
     /// The thread `queue_watch` and `queue_unwatch` hand their requests to, started by the first.
@@ -320,13 +331,13 @@ struct Registrar {
     watches: Arc<Mutex<HashMap<u64, Watch>>>,
     on_changes: OnChanges,
     errors: Arc<Errors>,
-    recursive_roots: Arc<RecursiveRoots>,
+    watch_roots: Arc<WatchRoots>,
     restart_target: Arc<OnceLock<Polled>>,
 }
 
-/// A recursive watch's requested root and its realpath: notify names paths below the one it was given, as
-/// `Watch::covers` matches both.
-type RecursiveRoots = Mutex<HashMap<u64, (PathBuf, PathBuf)>>;
+/// A watch's requested root, its realpath, and whether it is recursive: notify names paths below the one it was
+/// given, as `Watch::covers` matches both, and pathless rescans recover both recursive and flat watches.
+type WatchRoots = Mutex<HashMap<u64, (PathBuf, PathBuf, bool)>>;
 
 type Errors = Mutex<ErrorReport>;
 
@@ -356,14 +367,14 @@ impl Watcher {
         let (sender, receiver) = channel::<Change>();
         let watches: Arc<Mutex<HashMap<u64, Watch>>> = Arc::default();
         let errors: Arc<Errors> = Arc::default();
-        let recursive_roots: Arc<RecursiveRoots> = Arc::default();
+        let watch_roots: Arc<WatchRoots> = Arc::default();
         let restart_target: Arc<OnceLock<Polled>> = Arc::default();
-        let handler = Handler { sender, errors: errors.clone(), recursive_roots: recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: restart_target.clone() };
+        let handler = Handler { sender, errors: errors.clone(), watch_roots: watch_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: restart_target.clone() };
         let fs_events = Arc::new(Mutex::new(notify_backend(handler)?));
         let batch_watches = watches.clone();
         let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(on_changes))));
         let batch_on_changes = on_changes.clone();
-        let watcher = Watcher { fs_events, watches, on_changes, errors, recursive_roots, restart_target, queue: None, pending: VecDeque::new() };
+        let watcher = Watcher { fs_events, watches, on_changes, errors, watch_roots, restart_target, queue: None, pending: VecDeque::new() };
         let polled = watcher.polled();
         let _ = watcher.restart_target.set(polled.clone());
         std::thread::Builder::new().name("file-watcher".into()).spawn(move || deliver_batches(&receiver, &batch_watches, &batch_on_changes, &polled))?;
@@ -472,7 +483,7 @@ impl Watcher {
     }
 
     fn registrar(&self) -> Registrar {
-        Registrar { fs_events: self.fs_events.clone(), watches: self.watches.clone(), on_changes: self.on_changes.clone(), errors: self.errors.clone(), recursive_roots: self.recursive_roots.clone(), restart_target: self.restart_target.clone() }
+        Registrar { fs_events: self.fs_events.clone(), watches: self.watches.clone(), on_changes: self.on_changes.clone(), errors: self.errors.clone(), watch_roots: self.watch_roots.clone(), restart_target: self.restart_target.clone() }
     }
 
     fn polled(&self) -> Polled {
@@ -508,10 +519,8 @@ impl Registrar {
         // nodejsWatcherLib.ts `doWatchWithExistingWatcher`: notify restarts its one FSEvents stream, resolving every
         // path again, on each watch, so a language server watching thousands of files kept a core busy (issue 116).
         let mut watches = self.watches.lock().unwrap();
-        // Every recursive watch, before notify watches: a covered or suspended one may be registered later.
-        if recursive {
-            self.recursive_roots.lock().unwrap().insert(id, (path.to_path_buf(), real_root.clone()));
-        }
+        // Track every watch (recursive and flat) before notify watches: a covered or suspended one may be registered later.
+        self.watch_roots.lock().unwrap().insert(id, (path.to_path_buf(), real_root.clone(), recursive));
         let started = start(&mut self.fs_events.lock().unwrap(), &watches, path, &real_root, recursive, &excludes, &self.errors);
         let mut watch = Watch { root: path.to_path_buf(), real_root, recursive, excludes, registered: false, suspended: false, missing: false };
         watch.set(started);
@@ -530,7 +539,7 @@ impl Registrar {
     fn unwatch(&self, id: u64) {
         let mut watches = self.watches.lock().unwrap();
         // Under `watches`: `resume_appeared` inserts the root again while it holds them.
-        self.recursive_roots.lock().unwrap().remove(&id);
+        self.watch_roots.lock().unwrap().remove(&id);
         let Some(watch) = watches.remove(&id) else { return };
         if !watch.registered || watches.values().any(|other| other.registered && other.root == watch.root) {
             return;
@@ -569,7 +578,7 @@ impl Registrar {
             fs_events: Arc::downgrade(&self.fs_events),
             on_changes: Arc::downgrade(&self.on_changes),
             errors: Arc::downgrade(&self.errors),
-            recursive_roots: Arc::downgrade(&self.recursive_roots),
+            watch_roots: Arc::downgrade(&self.watch_roots),
         }
     }
 }
@@ -582,7 +591,7 @@ struct Polled {
     fs_events: Weak<Mutex<Backend>>,
     on_changes: Weak<Callback>,
     errors: Weak<Errors>,
-    recursive_roots: Weak<RecursiveRoots>,
+    watch_roots: Weak<WatchRoots>,
 }
 
 impl Polled {
@@ -637,8 +646,8 @@ fn run_poller() {
 /// `doWatch`). Returns whether the watcher is alive and still has
 /// suspended watches.
 fn resume_appeared(polled: &Polled) -> bool {
-    let (Some(watches), Some(fs_events), Some(on_changes), Some(errors), Some(recursive_roots)) =
-        (polled.watches.upgrade(), polled.fs_events.upgrade(), polled.on_changes.upgrade(), polled.errors.upgrade(), polled.recursive_roots.upgrade())
+    let (Some(watches), Some(fs_events), Some(on_changes), Some(errors), Some(watch_roots)) =
+        (polled.watches.upgrade(), polled.fs_events.upgrade(), polled.on_changes.upgrade(), polled.errors.upgrade(), polled.watch_roots.upgrade())
     else {
         return false;
     };
@@ -657,7 +666,7 @@ fn resume_appeared(polled: &Polled) -> bool {
     let mut restored_coverage = false;
     for id in appeared {
         // A path a registered recursive watch covers now: that watch has delivered its `Added`.
-        let started = restart_watch(&mut fs_events, &mut watches, id, &errors, &recursive_roots);
+        let started = restart_watch(&mut fs_events, &mut watches, id, &errors, &watch_roots);
         restored_coverage |= started == Started::Registered && watches[&id].recursive;
         if started != Started::Covered {
             added.push(Change { path: watches[&id].root.clone(), kind: ChangeType::Added });
@@ -678,14 +687,12 @@ fn resume_appeared(polled: &Polled) -> bool {
 }
 
 /// Starts a watch again with its path resolved again: baseWatcher.ts `resumeWatchRequest`, and watcher.ts `restart`.
-fn restart_watch(fs_events: &mut Backend, watches: &mut HashMap<u64, Watch>, id: u64, errors: &Errors, recursive_roots: &RecursiveRoots) -> Started {
+fn restart_watch(fs_events: &mut Backend, watches: &mut HashMap<u64, Watch>, id: u64, errors: &Errors, watch_roots: &WatchRoots) -> Started {
     let watch = &watches[&id];
     let (root, recursive, excludes) = (watch.root.clone(), watch.recursive, watch.excludes.clone());
     let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let started = start(fs_events, watches, &root, &real_root, recursive, &excludes, errors);
-    if recursive {
-        recursive_roots.lock().unwrap().insert(id, (root, real_root.clone()));
-    }
+    watch_roots.lock().unwrap().insert(id, (root, real_root.clone(), recursive));
     let watch = watches.get_mut(&id).expect("listed above");
     watch.real_root = real_root;
     watch.set(started);
@@ -694,7 +701,7 @@ fn restart_watch(fs_events: &mut Backend, watches: &mut HashMap<u64, Watch>, id:
 
 /// parcelWatcher.ts `onWatchedPathDeleted`: a watch whose own path is deleted is suspended until the path is back.
 fn suspend_deleted_root(watches: &mut HashMap<u64, Watch>, path: &Path, fs_events: &Weak<Mutex<Backend>>) -> bool {
-    let is_root = |watch: &Watch| watch.registered && (watch.real_root == path || watch.root == path);
+    let is_root = |watch: &Watch| watch.registered && (crate::paths_equal(&watch.real_root, path) || crate::paths_equal(&watch.root, path));
     if !watches.values().any(is_root) || !matches!(path.try_exists(), Ok(false)) {
         return false;
     }
@@ -749,7 +756,7 @@ fn start(fs_events: &mut Backend, watches: &HashMap<u64, Watch>, root: &Path, re
             }
             // baseWatcher.ts `doMonitorWithExistingWatcher`: the covering recursive watch reports its creation, no poll.
             // A missing path has no realpath, so its requested path is matched too (`/var` is `/private/var` on macOS).
-            let below_recursive = |watch: &Watch| watch.registered && watch.recursive && root.starts_with(&watch.root);
+            let below_recursive = |watch: &Watch| watch.registered && watch.recursive && crate::path_is_equal_or_parent(root, &watch.root);
             if not_found && (covered_by_recursive(watches, real_root) || watches.values().any(below_recursive)) {
                 return Started::Covered;
             }
@@ -963,7 +970,7 @@ fn notify_backend(handler: impl notify::EventHandler) -> notify::Result<Backend>
 }
 
 fn covered_by_recursive(watches: &HashMap<u64, Watch>, real_path: &Path) -> bool {
-    watches.values().any(|watch| watch.registered && watch.recursive && real_path.starts_with(&watch.real_root))
+    watches.values().any(|watch| watch.registered && watch.recursive && crate::path_is_equal_or_parent(real_path, &watch.real_root))
 }
 
 /// watcher.ts `AbstractWatcherClient.MAX_RESTARTS`.
@@ -974,7 +981,7 @@ const MAX_RESTARTS: usize = 5;
 struct Handler {
     sender: Sender<Change>,
     errors: Arc<Errors>,
-    recursive_roots: Arc<RecursiveRoots>,
+    watch_roots: Arc<WatchRoots>,
     /// `restartCounter`, over every backend the watcher had; one past `MAX_RESTARTS` once it gave up.
     restarts: Arc<AtomicUsize>,
     /// The restarts before this handler's backend was made.
@@ -992,7 +999,7 @@ impl notify::EventHandler for Handler {
         {
             return;
         }
-        if let Some(error) = forward(event, &self.sender, &self.errors, &self.recursive_roots) {
+        if let Some(error) = forward(event, &self.sender, &self.errors, &self.watch_roots) {
             self.restart_after(&error);
         }
     }
@@ -1051,7 +1058,7 @@ impl Handler {
         ids.sort_by_key(|id| watches[id].real_root.as_os_str().len());
         let mut suspended = false;
         for id in ids {
-            suspended |= restart_watch(&mut fs_events, &mut watches, id, &self.errors, &self.recursive_roots).is_suspended();
+            suspended |= restart_watch(&mut fs_events, &mut watches, id, &self.errors, &self.watch_roots).is_suspended();
         }
         drop(fs_events);
         drop(watches);
@@ -1082,18 +1089,21 @@ fn is_out_of_handles(error: &notify::Error) -> bool {
 
 /// parcel's FSEvents handling: a create, remove or rename is an add when the path exists afterwards, else a delete.
 /// Returns the message of an error that restarts the watcher (watcher.ts `onError`).
-fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, errors: &Errors, recursive_roots: &RecursiveRoots) -> Option<String> {
+fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, errors: &Errors, watch_roots: &WatchRoots) -> Option<String> {
     let event = match event {
         Ok(event) => event,
         Err(error) => {
             let repeated = error.paths.is_empty() && std::mem::replace(&mut errors.lock().unwrap().backend_error_reported, true);
             // parcelWatcher.ts `onUnexpectedError` is the recursive watcher's; nodejsWatcherLib.ts only logs the error
             // of a flat watch. An error without a path is the backend's, every watch's.
-            let roots = recursive_roots.lock().unwrap();
-            let below = |path: &PathBuf| roots.values().any(|(root, real_root)| path.starts_with(root) || path.starts_with(real_root));
+            let roots = watch_roots.lock().unwrap();
+            let has_recursive = roots.values().any(|(_, _, recursive)| *recursive);
+            let below = |path: &PathBuf| {
+                roots.values().any(|(root, real_root, recursive)| *recursive && (crate::path_is_equal_or_parent(path, root) || crate::path_is_equal_or_parent(path, real_root)))
+            };
             // notify's inotify backend hands the handler the limit only from a recursive watch's walk of a new folder
             // (`add_watch_by_event`), also below the folders a failed recursive watch's walk kept.
-            let recursive = matches!(error.kind, notify::ErrorKind::MaxFilesWatch) || (!roots.is_empty() && (error.paths.is_empty() || error.paths.iter().any(below)));
+            let recursive = matches!(error.kind, notify::ErrorKind::MaxFilesWatch) || (has_recursive && (error.paths.is_empty() || error.paths.iter().any(below)));
             drop(roots);
             // watcher.ts `onError` hears the recursive watcher's errors (nodejsWatcher.ts has no `onDidError`); a
             // restarted backend's error restarts it again but is not reported again.
@@ -1108,6 +1118,21 @@ fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, errors
             return restart;
         }
     };
+    if event.need_rescan() {
+        // ReadDirectoryChangesW buffer overflow (ERROR_NOTIFY_ENUM_DIR): emit Rescan on every watched root
+        // (recursive and flat) so consumers refresh open descendants and folder listings.
+        if event.paths.is_empty() {
+            let roots = watch_roots.lock().unwrap();
+            for (root, _, _) in roots.values() {
+                let _ = sender.send(Change { path: root.clone(), kind: ChangeType::Rescan });
+            }
+        } else {
+            for path in event.paths {
+                let _ = sender.send(Change { path, kind: ChangeType::Rescan });
+            }
+        }
+        return None;
+    }
     for path in event.paths {
         let kind = match event.kind {
             EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => match path.symlink_metadata().is_ok() {
@@ -1140,11 +1165,25 @@ fn deliver_batches(receiver: &Receiver<Change>, watches: &Mutex<HashMap<u64, Wat
         {
             let mut watches = watches.lock().unwrap();
             for mut change in batch {
+                if change.kind == ChangeType::Rescan {
+                    // An overflow notice (e.g. FSEvents MustScanSubDirs) can name an ancestor of a watch root
+                    // such as `/` or `/w`: expand it into one Rescan per covered watch root before `covers`.
+                    for watch in watches.values() {
+                        if let Some(path) = watch.covers(&change.path) {
+                            covered.push(Change { path, kind: ChangeType::Rescan });
+                        } else if crate::path_is_equal_or_parent(&watch.root, &change.path)
+                            || crate::path_is_equal_or_parent(&watch.real_root, &change.path)
+                        {
+                            covered.push(Change { path: watch.root.clone(), kind: ChangeType::Rescan });
+                        }
+                    }
+                    continue;
+                }
                 if suspend_deleted_root(&mut watches, &change.path, &polled.fs_events) {
                     deleted_roots.push(change.path.clone());
                 }
                 // FSEvents follows a deleted root's removal with a metadata change of it, which would coalesce to a change.
-                if deleted_roots.contains(&change.path) {
+                if deleted_roots.iter().any(|root| crate::paths_equal(root, &change.path)) {
                     change.kind = ChangeType::Deleted;
                 }
                 // A filtered recursive watch adds nothing to a new folder by itself: its watches are flat (issue 301).
@@ -1197,7 +1236,7 @@ mod tests {
 
     /// A handler for `watcher`'s first backend, as `Watcher::new` gives notify, sending its changes to `sender`.
     fn handler_of(watcher: &Watcher, sender: Sender<Change>) -> Handler {
-        Handler { sender, errors: watcher.errors.clone(), recursive_roots: watcher.recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: watcher.restart_target.clone() }
+        Handler { sender, errors: watcher.errors.clone(), watch_roots: watcher.watch_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: watcher.restart_target.clone() }
     }
 
     /// A file read in a watched folder raises nothing in notify's backend; a write still does.
@@ -1435,7 +1474,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
-        let roots = watcher.recursive_roots.clone();
+        let roots = watcher.watch_roots.clone();
         let failed = |path: &Path| notify::Error::io(std::io::Error::other("read failed")).add_path(path.into());
         forward(Err(failed(&dir.join("b"))), &sender, &slot, &roots);
         let (unexpected, message) = seen.try_recv().unwrap();
@@ -1472,7 +1511,7 @@ mod tests {
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("sub"), true, &[]).unwrap();
         watcher.unwatch(1);
-        forward(Err(notify::Error::io(std::io::Error::other("read failed")).add_path(dir.join("sub/b"))), &sender, &slot, &watcher.recursive_roots);
+        forward(Err(notify::Error::io(std::io::Error::other("read failed")).add_path(dir.join("sub/b"))), &sender, &slot, &watcher.watch_roots);
         drop(watcher);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(seen.try_recv(), Ok(true));
@@ -1493,8 +1532,8 @@ mod tests {
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir.join("link"), true, &[]).unwrap();
         let failed = |path: PathBuf| Err(notify::Error::io(std::io::Error::other("read failed")).add_path(path));
-        forward(failed(dir.join("link/b")), &sender, &slot, &watcher.recursive_roots);
-        forward(failed(std::fs::canonicalize(dir.join("real")).unwrap().join("b")), &sender, &slot, &watcher.recursive_roots);
+        forward(failed(dir.join("link/b")), &sender, &slot, &watcher.watch_roots);
+        forward(failed(std::fs::canonicalize(dir.join("real")).unwrap().join("b")), &sender, &slot, &watcher.watch_roots);
         drop(watcher);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), [true, true]);
@@ -2264,6 +2303,277 @@ mod tests {
         }
         assert_eq!(Arc::strong_count(&watches), 1, "the queue thread ended with the watcher");
         assert!(!watches.lock().unwrap().contains_key(&2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn forward_emits_rescan_and_coalesce_preserves_ordinary_events_alongside_rescan() {
+        let (sender, receiver) = channel();
+        let errors = Arc::default();
+        let watch_roots: Arc<WatchRoots> = Arc::default();
+        watch_roots.lock().unwrap().insert(1, (PathBuf::from("/w"), PathBuf::from("/w"), true));
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(forward(Ok(rescan), &sender, &errors, &watch_roots), None);
+        assert_eq!(receiver.try_recv().unwrap(), Change { path: PathBuf::from("/w"), kind: Rescan });
+
+        let pathed = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan).add_path(PathBuf::from("/w/sub"));
+        assert_eq!(forward(Ok(pathed), &sender, &errors, &watch_roots), None);
+        assert_eq!(receiver.try_recv().unwrap(), Change { path: PathBuf::from("/w/sub"), kind: Rescan });
+
+        // Both arrival orders must keep ordinary events (so consumers like the extension host still see deletions)
+        // alongside the Rescan.
+        let delete_then_rescan = coalesce([
+            Change { path: PathBuf::from("/w/a.txt"), kind: Deleted },
+            Change { path: PathBuf::from("/w/a.txt"), kind: Rescan },
+        ]);
+        assert_eq!(
+            delete_then_rescan,
+            [Change { path: PathBuf::from("/w/a.txt"), kind: Deleted }, Change { path: PathBuf::from("/w/a.txt"), kind: Rescan }]
+        );
+
+        let rescan_then_delete = coalesce([
+            Change { path: PathBuf::from("/w/a.txt"), kind: Rescan },
+            Change { path: PathBuf::from("/w/a.txt"), kind: Deleted },
+        ]);
+        assert_eq!(
+            rescan_then_delete,
+            [Change { path: PathBuf::from("/w/a.txt"), kind: Deleted }, Change { path: PathBuf::from("/w/a.txt"), kind: Rescan }]
+        );
+
+        let mixed = coalesce([
+            Change { path: PathBuf::from("/w"), kind: Updated },
+            Change { path: PathBuf::from("/w"), kind: Rescan },
+            Change { path: PathBuf::from("/w"), kind: Deleted },
+            Change { path: PathBuf::from("/w"), kind: Rescan },
+        ]);
+        assert_eq!(mixed, [Change { path: PathBuf::from("/w"), kind: Deleted }, Change { path: PathBuf::from("/w"), kind: Rescan }]);
+    }
+
+    #[test]
+    fn pathless_rescan_recovers_flat_watches_without_recursive_roots() {
+        let (sender, receiver) = channel();
+        let errors = Arc::default();
+        let dir = std::env::temp_dir().join(format!("files-watch-flat-rescan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("outside.txt");
+        std::fs::write(&file, "x").unwrap();
+        let mut watcher = Watcher::new(|_| {}).unwrap();
+        watcher.watch(1, &file, false, &[]).unwrap();
+
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(forward(Ok(rescan), &sender, &errors, &watcher.watch_roots), None);
+        assert_eq!(receiver.try_recv().unwrap(), Change { path: file.clone(), kind: Rescan });
+
+        // Flat watch errors still stay non-unexpected (no recursive watches registered).
+        let (err_tx, err_rx) = channel();
+        let slot = reporting_to(Arc::new(move |error: &notify::Error| err_tx.send(is_unexpected(error)).unwrap()));
+        let io_err = notify::Error::io(std::io::Error::other("read failed")).add_path(file.clone());
+        assert_eq!(forward(Err(io_err), &sender, &slot, &watcher.watch_roots), None);
+        assert_eq!(err_rx.try_recv(), Ok(false));
+
+        drop(watcher);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deliver_batches_expands_ancestor_rescan_and_preserves_deletes() {
+        let (raw_tx, raw_rx) = channel::<Change>();
+        let (out_tx, out_rx) = channel::<Vec<Change>>();
+        let watches: Arc<Mutex<HashMap<u64, Watch>>> = Arc::default();
+        watches.lock().unwrap().insert(
+            1,
+            Watch {
+                root: PathBuf::from("/w/project"),
+                real_root: PathBuf::from("/w/project"),
+                recursive: true,
+                excludes: Vec::new(),
+                registered: true,
+                suspended: false,
+                missing: false,
+            },
+        );
+        let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(move |changes| {
+            let _ = out_tx.send(changes);
+        }))));
+        let polled = Polled {
+            watches: Arc::downgrade(&watches),
+            workspace_changes: Arc::default(),
+            fs_events: Weak::new(),
+            on_changes: Arc::downgrade(&on_changes),
+            errors: Weak::new(),
+            watch_roots: Weak::new(),
+        };
+        let thread = std::thread::spawn(move || deliver_batches(&raw_rx, &watches, &on_changes, &polled));
+
+        // Ancestor rescan `/w` expands to covered watch root `/w/project`.
+        raw_tx.send(Change { path: PathBuf::from("/w"), kind: Rescan }).unwrap();
+        let batch = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(batch, [Change { path: PathBuf::from("/w/project"), kind: Rescan }]);
+
+        // Same-path Delete + Rescan both reach consumers.
+        raw_tx.send(Change { path: PathBuf::from("/w/project/a.txt"), kind: Rescan }).unwrap();
+        raw_tx.send(Change { path: PathBuf::from("/w/project/a.txt"), kind: Deleted }).unwrap();
+        let batch = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            batch,
+            [
+                Change { path: PathBuf::from("/w/project/a.txt"), kind: Deleted },
+                Change { path: PathBuf::from("/w/project/a.txt"), kind: Rescan },
+            ]
+        );
+
+        drop(raw_tx);
+        thread.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unwatching_different_case_spellings_clears_all_backend_registrations() {
+        struct RecordingWatcher(Arc<Mutex<HashSet<PathBuf>>>);
+        impl notify::Watcher for RecordingWatcher {
+            fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+                Ok(Self(Arc::default()))
+            }
+            fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+                self.0.lock().unwrap().insert(path.to_path_buf());
+                Ok(())
+            }
+            fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+                self.0.lock().unwrap().remove(path);
+                Ok(())
+            }
+            fn kind() -> notify::WatcherKind {
+                notify::WatcherKind::NullWatcher
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("files-watch-case-unwatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let upper = dir.join("Repo");
+        let lower = dir.join("repo");
+        std::fs::create_dir_all(&upper).unwrap();
+        let watched: Arc<Mutex<HashSet<PathBuf>>> = Arc::default();
+        let mut watcher = Watcher::new(|_| {}).unwrap();
+        *watcher.fs_events.lock().unwrap() = Box::new(RecordingWatcher(watched.clone()));
+        watcher.watch(1, &upper, false, &[]).unwrap();
+        watcher.watch(2, &lower, false, &[]).unwrap();
+        assert_eq!(watched.lock().unwrap().len(), 2);
+        watcher.unwatch(1);
+        watcher.unwatch(2);
+        assert!(watched.lock().unwrap().is_empty(), "backend watches leaked: {:?}", watched.lock().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn watch_covers_handles_case_and_verbatim_prefix() {
+        let watch = Watch {
+            root: PathBuf::from(r"C:\Repo"),
+            real_root: PathBuf::from(r"\\?\C:\Repo"),
+            recursive: true,
+            excludes: vec![glob::parse("**/build/**", glob::Options { ignore_case: true, ..glob::Options::default() })],
+            registered: true,
+            suspended: false,
+            missing: false,
+        };
+        assert_eq!(watch.covers(Path::new(r"\\?\c:\repo\src\main.rs")), Some(PathBuf::from(r"C:\Repo\src\main.rs")));
+        assert_eq!(watch.covers(Path::new(r"c:\repo\Build\out.exe")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn coalesce_preserves_distinct_unpaired_surrogate_deletions() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let path_with_unit = |unit: u16| {
+            let mut wide: Vec<u16> = r"C:\dir\".encode_utf16().collect();
+            wide.push(unit);
+            PathBuf::from(OsString::from_wide(&wide))
+        };
+        let a = path_with_unit(0xD800);
+        let b = path_with_unit(0xD801);
+        let events = coalesce([
+            Change { path: a.clone(), kind: Deleted },
+            Change { path: b.clone(), kind: Deleted },
+        ]);
+        assert_eq!(
+            events,
+            [Change { path: a, kind: Deleted }, Change { path: b, kind: Deleted }]
+        );
+    }
+
+    #[test]
+    fn coalesce_keeps_case_distinct_rescan_roots_on_case_sensitive_platforms() {
+        let upper = PathBuf::from("/projects/App");
+        let lower = PathBuf::from("/projects/app");
+        let events = coalesce([
+            Change { path: upper.clone(), kind: Rescan },
+            Change { path: lower.clone(), kind: Rescan },
+            Change { path: upper.clone(), kind: Rescan },
+        ]);
+        if cfg!(windows) {
+            assert_eq!(events, [Change { path: upper, kind: Rescan }]);
+        } else {
+            assert_eq!(
+                events,
+                [Change { path: upper, kind: Rescan }, Change { path: lower, kind: Rescan }]
+            );
+        }
+    }
+
+    #[test]
+    fn deliver_batches_delivers_root_rescan_after_root_deletion_suspends_watch() {
+        let dir = std::env::temp_dir().join(format!("files-watch-deleted-root-rescan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let missing_root = dir.join("removed-project");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (raw_tx, raw_rx) = channel::<Change>();
+        let (out_tx, out_rx) = channel::<Vec<Change>>();
+        let watches: Arc<Mutex<HashMap<u64, Watch>>> = Arc::default();
+        watches.lock().unwrap().insert(
+            1,
+            Watch {
+                root: missing_root.clone(),
+                real_root: missing_root.clone(),
+                recursive: true,
+                excludes: Vec::new(),
+                registered: true,
+                suspended: false,
+                missing: false,
+            },
+        );
+        let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(move |changes| {
+            let _ = out_tx.send(changes);
+        }))));
+        let polled = Polled {
+            watches: Arc::downgrade(&watches),
+            workspace_changes: Arc::default(),
+            fs_events: Weak::new(),
+            on_changes: Arc::downgrade(&on_changes),
+            errors: Weak::new(),
+            watch_roots: Weak::new(),
+        };
+        let thread_watches = watches.clone();
+        let thread = std::thread::spawn(move || deliver_batches(&raw_rx, &thread_watches, &on_changes, &polled));
+
+        // Deleted suspends the removed watch root; a covering ancestor Rescan in the same batch must still expand to it.
+        raw_tx.send(Change { path: missing_root.clone(), kind: Deleted }).unwrap();
+        raw_tx.send(Change { path: dir.clone(), kind: Rescan }).unwrap();
+        let batch = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(watches.lock().unwrap()[&1].suspended, "deleted root watch must be suspended");
+        assert_eq!(
+            batch,
+            [
+                Change { path: missing_root.clone(), kind: Deleted },
+                Change { path: missing_root, kind: Rescan },
+            ]
+        );
+
+        drop(raw_tx);
+        thread.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
