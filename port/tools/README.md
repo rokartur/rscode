@@ -43,4 +43,4 @@ Run commands from the checkout root. Open a script for its arguments and environ
 
 Keep tests and private helpers beside the tool they serve. Put shared workspaces and input steps in [fixtures](../fixtures/) and check reports in [results](../results/). Add new commands to the relevant task above.
 
-Run `bun test port/tools port/extensions` for the Bun suite. Run `python3 port/tools/package/test_install.py` and `python3 port/tools/windows/store_test.py` for the installer and Store tests.
+Run `bun test port/tools extensions/builtin` for the Bun suite. Run `python3 port/tools/package/test_install.py` and `python3 port/tools/windows/store_test.py` for the installer and Store tests.
