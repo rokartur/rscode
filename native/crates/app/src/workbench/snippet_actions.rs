@@ -516,9 +516,8 @@ impl Workbench {
         let mut lists = Vec::new();
         let empty_range = range["startLineNumber"] == range["endLineNumber"] && range["startColumn"] == range["endColumn"];
         if !empty_range {
-            // `getSurroundableSnippets` at the selection's position.
-            let position = crate::editor::Position::new(range["endLineNumber"].as_u64().unwrap_or(1) as usize - 1, range["endColumn"].as_u64().unwrap_or(1) as usize - 1);
-            let language = snippet_language(editor, position.line, position.column.min(editor.document().lines[position.line].chars().count()), &self.languages);
+            let (line, column) = surround_position(&editor.document().lines, range);
+            let language = snippet_language(editor, line, column, &self.languages);
             let options = SnippetGetOptions { include_no_prefix_snippets: true, ..SnippetGetOptions::default() };
             let snippets: Vec<Snippet> = self.read_snippets(Some(&language), path.as_deref(), options).into_iter().filter(Snippet::uses_selection).collect();
             if !snippets.is_empty() {
@@ -689,6 +688,20 @@ fn language_snippets_template(label: &str) -> String {
     .join("\n")
 }
 
+/// The line and char column `getSurroundableSnippets` reads the language at: a selection's position or a range's
+/// start, which `getLanguageIdAtPosition` validates: a stale marker's range may lie past the document's end.
+/// The range's columns count UTF-16 units.
+fn surround_position(lines: &[String], range: &Value) -> (usize, usize) {
+    let (line, column) = match range["positionLineNumber"].is_u64() {
+        true => (&range["positionLineNumber"], &range["positionColumn"]),
+        false => (&range["startLineNumber"], &range["startColumn"]),
+    };
+    let index = |number: &Value| (number.as_u64().unwrap_or(1) as usize).saturating_sub(1);
+    let last = lines.len() - 1;
+    let (line, column) = if index(line) > last { (last, usize::MAX) } else { (index(line), index(column)) };
+    (line, crate::editor::char_column(&lines[line], column))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -751,6 +764,32 @@ mod tests {
         assert_eq!(text(&workbench, cx), "<b>word</b>");
         run(&workbench, cx, "editor.action.insertSnippet", vec![json!({ "snippet": " and ${1:more}" })]);
         assert_eq!(text(&workbench, cx), "<b>word</b> and more");
+    }
+
+    /// `getLanguageIdAtPosition` validates its position: a stale marker's range may lie past the document's end.
+    #[gpui::test]
+    fn code_actions_of_a_range_past_the_document_use_its_last_position(cx: &mut TestAppContext) {
+        let (workbench, cx) = open(cx);
+        let actions = workbench.update(cx, |workbench, _| {
+            workbench.refresh_snippet_files();
+            let editor = workbench.editors.active().unwrap();
+            let range = json!({ "startLineNumber": 7, "startColumn": 1, "endLineNumber": 9, "endColumn": 5 });
+            workbench.snippet_code_actions(editor, &range)
+        });
+        assert_eq!(actions.len(), 1);
+        assert_eq!((actions[0].0, actions[0].1["actions"][0]["title"].as_str()), (SURROUND_WITH_SNIPPET_PROVIDER, Some("Bold")));
+    }
+
+    /// A range's columns count UTF-16 units and `snippet_language` reads a char column: an astral character before
+    /// the position takes two units and one char.
+    #[test]
+    fn the_surround_position_is_a_char_column_inside_the_document() {
+        let lines = ["\u{1F600}\u{1F600}<script>let a;</script>".to_owned(), "end".to_owned()];
+        let at = |range: Value| super::surround_position(&lines, &range);
+        assert_eq!(at(json!({ "startLineNumber": 1, "startColumn": 13, "endLineNumber": 1, "endColumn": 16 })), (0, 10));
+        assert_eq!(at(json!({ "startLineNumber": 1, "startColumn": 13, "endLineNumber": 1, "endColumn": 16, "positionLineNumber": 1, "positionColumn": 16 })), (0, 13));
+        assert_eq!(at(json!({ "startLineNumber": 1, "startColumn": 90, "endLineNumber": 1, "endColumn": 95 })), (0, 25));
+        assert_eq!(at(json!({ "startLineNumber": 7, "startColumn": 1, "endLineNumber": 9, "endColumn": 5 })), (1, 3));
     }
 
     /// tabCompletion.ts: a selection equal to a prefix offers that snippet, and Tab inserts it over the selection.

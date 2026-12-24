@@ -87,12 +87,19 @@ pub struct FolderIcon<'a> {
 }
 
 impl FileIconTheme {
+    /// `ThemeRegistry.findThemeById`: whether an extension contributes the icon theme `id` with a path, as `load`
+    /// takes it.
+    pub fn is_contributed(extensions: &[ScannedExtension], id: &str) -> bool {
+        extensions.iter().any(|extension| extension.description["contributes"]["iconThemes"].as_array().is_some_and(|themes| themes.iter().any(|theme| theme["id"] == id && theme["path"].is_string())))
+    }
+
     pub fn load(extensions: &[ScannedExtension], id: &str) -> anyhow::Result<Self> {
         let (extension, theme, path) = extensions
             .iter()
             .find_map(|extension| {
                 let themes = extension.description["contributes"]["iconThemes"].as_array()?;
-                let theme = themes.iter().find(|theme| theme["id"] == id)?;
+                // themeExtensionPoints.ts `onThemes` registers no entry without a path.
+                let theme = themes.iter().find(|theme| theme["id"] == id && theme["path"].is_string())?;
                 Some((extension, theme, theme["path"].as_str()?))
             })
             .with_context(|| format!("no icon theme {id}"))?;
@@ -427,6 +434,21 @@ mod tests {
     }
 
     use super::*;
+
+    /// themeExtensionPoints.ts `onThemes` leaves an entry without a path out of the registry: the entry of the same
+    /// id that has one is the theme.
+    #[test]
+    fn an_entry_without_a_path_does_not_hide_the_one_with_a_path() {
+        let folder = std::env::temp_dir().join(format!("pathless-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("icons.json"), r#"{ "iconDefinitions": {} }"#).unwrap();
+        let description = serde_json::json!({ "contributes": { "iconThemes": [{ "id": "icons" }, { "id": "icons", "path": "./icons.json" }] } });
+        let extension = ScannedExtension { id: "port.tests".into(), location: folder.clone(), description: description.into() };
+        assert!(FileIconTheme::is_contributed(std::slice::from_ref(&extension), "icons"));
+        assert_eq!(FileIconTheme::load(&[extension], "icons").unwrap().id, "icons");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     fn seti() -> FileIconTheme {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

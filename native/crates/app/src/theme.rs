@@ -217,6 +217,46 @@ pub fn default_themes(extensions: &[ScannedExtension]) -> Vec<(String, Theme)> {
         .collect()
 }
 
+/// workbenchThemeService.ts (common), for `COLOR_THEME_DARK_INITIAL_COLORS` and `COLOR_THEME_LIGHT_INITIAL_COLORS`.
+const THEME_SERVICE_SOURCE: &str = include_str!(concat!(env!("VSCODE_SRC"), "/src/vs/workbench/services/themes/common/workbenchThemeService.ts"));
+
+/// The colors the workbench has before the default dark or light theme is loaded.
+pub fn initial_colors(light: bool) -> HashMap<String, Rgba> {
+    let name = if light { "COLOR_THEME_LIGHT_INITIAL_COLORS" } else { "COLOR_THEME_DARK_INITIAL_COLORS" };
+    let Some((_, table)) = THEME_SERVICE_SOURCE.split_once(&format!("export const {name} = {{")) else { return HashMap::new() };
+    let table = table.split_once("\n};").map_or(table, |(table, _)| table);
+    let quoted = |text: &str| text.trim().trim_matches('\'').to_owned();
+    table.lines().filter_map(|line| line.trim().trim_end_matches(',').split_once(':')).filter_map(|(id, color)| Some((quoted(id), parse_hex(&quoted(color))?))).collect()
+}
+
+/// `ColorThemeData.createUnloadedThemeForThemeType`: what the workbench shows while no extension contributes the
+/// settings' theme or the default one: `colors` over the registry's defaults, no token colors.
+pub fn unloaded_theme(kind: ThemeKind, colors: HashMap<String, Rgba>, extensions: &[ScannedExtension]) -> Theme {
+    // `getThemeTypeSelector`, the unloaded theme's id; its settings id is `'__' + id`.
+    let selector = match kind {
+        ThemeKind::Dark => "vs-dark",
+        ThemeKind::Light => "vs",
+        ThemeKind::HighContrastDark => "hc-black",
+        ThemeKind::HighContrastLight => "hc-light",
+    };
+    let mut theme = Theme {
+        kind,
+        settings_id: format!("__{selector}"),
+        colors,
+        custom_colors: HashMap::new(),
+        token_rules: Vec::new(),
+        tokens: textmate::Theme::new(&[]),
+        semantic_rules: Vec::new(),
+        file_semantic_highlighting: false,
+        semantic: SemanticTheme::new(TokenClassificationRegistry::new(), kind, Vec::new(), Vec::new(), &[]),
+        semantic_highlighting: false,
+        extension_colors: Arc::new(extension_colors(extensions)),
+    };
+    theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
+    theme.set_semantic_customizations(&Value::Null, &Value::Null);
+    theme
+}
+
 /// Finds the theme whose settings id (`id`, else `label`, as in `ColorThemeData.fromExtensionTheme`) is `settings_id`.
 pub fn load_theme(extensions: &[ScannedExtension], settings_id: &str) -> anyhow::Result<Theme> {
     let themes = color_themes(extensions)?;
@@ -2367,6 +2407,31 @@ mod tests {
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#123456ff"));
         theme.set_customizations(&json!({ "editorGroupHeader.tabsBorder": "#123456", "tab.border": "#654321" }), &json!({}));
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#654321ff"));
+    }
+
+    /// workbenchThemeService.ts `COLOR_THEME_DARK_INITIAL_COLORS` and `COLOR_THEME_LIGHT_INITIAL_COLORS`.
+    #[test]
+    fn the_initial_colors_are_read_from_upstreams_tables() {
+        let (dark, light) = (initial_colors(false), initial_colors(true));
+        assert_eq!((dark.len(), light.len()), (139, 149));
+        assert_eq!(dark.get("editor.background").copied().map(hex).as_deref(), Some("#1f1f1fff"));
+        assert_eq!(dark.get("list.activeSelectionIconForeground").copied().map(hex).as_deref(), Some("#ffffffff"));
+        assert_eq!(light.get("editor.background").copied().map(hex).as_deref(), Some("#ffffffff"));
+    }
+
+    /// `ColorThemeData.createUnloadedThemeForThemeType`: the id of the theme type, its colors over the registry's
+    /// defaults of that type, and no token colors.
+    #[test]
+    fn an_unloaded_theme_has_the_registry_defaults_under_its_colors() {
+        let colors = HashMap::from([("editor.background".to_owned(), parse_hex("#123456").unwrap())]);
+        let light = unloaded_theme(ThemeKind::Light, colors, &[]);
+        let dark = unloaded_theme(ThemeKind::Dark, HashMap::new(), &[]);
+        assert_eq!((light.settings_id.as_str(), dark.settings_id.as_str()), ("__vs", "__vs-dark"));
+        assert_eq!(light.color("editor.background").map(hex).as_deref(), Some("#123456ff"));
+        assert!(light.defines("editor.background") && !dark.defines("editor.background"));
+        let foreground = |theme: &Theme| theme.color("editor.foreground").map(hex);
+        assert!(foreground(&light).is_some() && foreground(&dark).is_some() && foreground(&light) != foreground(&dark));
+        assert!(light.token_rules.is_empty() && !light.semantic_highlighting);
     }
 
     /// A dark theme whose file defines only `colors`, as `ColorThemeData.createUnloadedTheme('vs-dark', colors)`.

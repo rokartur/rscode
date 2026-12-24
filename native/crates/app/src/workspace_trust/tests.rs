@@ -174,6 +174,19 @@ fn an_extension_under_development_is_never_disabled_by_trust() {
     assert!(!super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js", "isUnderDevelopment": true })), Some(&workspace), &Value::Null));
 }
 
+/// `_isDisabledByWorkspaceTrust` asks `isInsideWorkspace` of every extension, the app's own included: run from the
+/// checkout they are in `upstream/extensions`, and the untrusted checkout starts without them, its color theme too.
+#[test]
+fn a_builtin_extension_inside_an_untrusted_folder_is_disabled_by_its_location() {
+    let workspace = Workspace::folder(PathBuf::from("/Folder"));
+    let disabled = |location: &str, description: Value| {
+        let extension = exthost::scan::ScannedExtension { id: "port.tests".into(), location: PathBuf::from(location), description: description.into() };
+        super::disabled_when_untrusted(&extension, Some(&workspace), &Value::Null)
+    };
+    assert!(disabled("/Folder/upstream/extensions/theme", json!({ "isBuiltin": true })));
+    assert!(!disabled("/App/extensions/theme", json!({ "isBuiltin": true })));
+}
+
 fn other(uri: &str) -> TrustUri {
     TrustUri::of(&Uri::parse(uri).unwrap())
 }
