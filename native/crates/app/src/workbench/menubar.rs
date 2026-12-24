@@ -313,35 +313,55 @@ impl Workbench {
 
     /// activitybarPart.ts `installMenubar`: the compact menu at the top of the activity bar, a button the width of the
     /// bar (activitybarpart.css `.menubar.compact .toolbar-toggle-more`) that opens the menus beside it.
-    pub(super) fn activity_bar_compact_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    pub(super) fn activity_bar_compact_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.compact_menu_in_activity_bar(window) {
             return None;
         }
         let bounds = Rc::new(Cell::new(Bounds::default()));
+        let anchor = bounds.clone();
+        let open = move |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| workbench.show_custom_menu(None, anchor.get(), true, window, cx);
         let foreground = self.color("activityBar.inactiveForeground");
         let label = crate::nls::localize_key(Some("vs/base/browser/ui/menu/menubar#mAppMenu"), "Application Menu").into_owned();
-        Some(
-            div()
-                .id("activitybar-menubar")
-                .debug_selector(|| "activitybar-menubar".into())
-                .group(super::ACTIVITY_ITEM_GROUP)
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .w_full()
-                .flex()
-                .justify_center()
-                .cursor_pointer()
-                .child(output_view::bounds_tracker(bounds.clone()))
-                .child(self.inactive_view_icon("menu", foreground))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+        let button = div()
+            .id("activitybar-menubar")
+            .debug_selector(|| "activitybar-menubar".into())
+            .group(super::ACTIVITY_ITEM_GROUP)
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .w_full()
+            .flex()
+            .justify_center()
+            .cursor_pointer()
+            .child(output_view::bounds_tracker(bounds))
+            .child(self.inactive_view_icon("menu", foreground))
+            .on_mouse_down(MouseButton::Left, {
+                let open = open.clone();
+                cx.listener(move |workbench, _, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_custom_menu(None, bounds.get(), true, window, cx)
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    workbench.show_activity_bar_context_menu_on(true, event.position, window, cx)
-                })),
-        )
+                    open(workbench, window, cx)
+                })
+            })
+            // menubar.ts `createOverflowMenu`: a tab stop that Enter and Space open.
+            .on_click({
+                let open = open.clone();
+                cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                    if event.is_keyboard() {
+                        open(workbench, window, cx)
+                    }
+                })
+            })
+            .on_a11y_action(gpui::accesskit::Action::Click, {
+                let workbench = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let _ = workbench.update(cx, |workbench, cx| open(workbench, window, cx));
+                }
+            })
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_activity_bar_context_menu_on(true, event.position, window, cx)
+            }));
+        let item = self.action_bar_item("activity-menubar", "menu", button, cx);
+        Some(self.action_bar("activity-menubar", true, div().w_full().child(item), cx))
     }
 
     /// `runActionInRenderer` of a menu click: the command gets `{ from: 'menu' }` (window.ts `vscode:runAction`).

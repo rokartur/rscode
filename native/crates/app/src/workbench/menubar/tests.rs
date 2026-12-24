@@ -579,6 +579,22 @@ fn the_compact_menu_button_spans_the_activity_bar(cx: &mut TestAppContext) {
     assert_eq!(explorer.center().x, menu.center().x, "the items stay centered under it");
 }
 
+/// menubar.ts `createOverflowMenu`: the compact button has `tabindex` 0, and Enter opens its menus.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn enter_opens_the_focused_compact_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("activity-menubar"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+}
+
 /// window.ts `getMenuBarVisibility`: with the native menu `compact` is `classic`, a row of titles that Alt focuses.
 #[cfg(target_os = "linux")]
 #[gpui::test]
