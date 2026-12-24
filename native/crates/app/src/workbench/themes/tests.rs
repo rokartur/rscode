@@ -2049,9 +2049,113 @@ fn an_opaque_accepted_shell_during_a_theme_preview_withdraws_the_request(cx: &mu
     assert_eq!(request(cx), Some(Some(4)), "the user's glass pick requests the blur");
     workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark 2026", SettingTarget::Preview, cx));
     assert_eq!(request(cx), Some(Some(4)), "a preview alone leaves the authorized request alone");
+    std::fs::write(&settings_path, r##"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4, "workbench.colorCustomizations": { "editor.background": "#101010" } }"##).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(Some(4)), "a customization of another color leaves the request alone");
     std::fs::write(&settings_path, r##"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4, "workbench.colorCustomizations": { "modernUI.shellBackground": "#112233" } }"##).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert_eq!(request(cx), Some(None), "an opaque accepted shell during a preview withdraws the request now");
+    std::fs::write(&settings_path, r#"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4 }"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(Some(4)), "removing the opaque customization restores the authorized request during the preview");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An accepted theme that becomes unreadable while a preview is shown still decides the preview's KWin request:
+/// `picked_theme_glass` evaluates the accepted theme retained when the preview began, never a reload from disk, so
+/// a reload error cannot read as an opaque accepted shell and withdraw the request.
+#[gpui::test]
+fn a_preview_checks_the_retained_accepted_theme_not_a_reload(cx: &mut TestAppContext) {
+    use super::{KwinDesktop, SettingTarget};
+    let _desktop = shared_desktop_test_lock();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let repo = app_root.parent().unwrap().to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-preview-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let glass_dir = dir.join("liquid-glass");
+    std::fs::create_dir_all(glass_dir.join("themes")).unwrap();
+    std::fs::copy(repo.join("port/extensions/liquid-glass/package.json"), glass_dir.join("package.json")).unwrap();
+    let glass_theme = glass_dir.join("themes/liquid-glass.json");
+    std::fs::copy(repo.join("port/extensions/liquid-glass/themes/liquid-glass.json"), &glass_theme).unwrap();
+    let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&glass_dir, true).unwrap()];
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(glass_dir.join("package.json")).unwrap()).unwrap();
+    let theme = load_theme(&extensions, "Liquid Glass").unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings_path = dir.join("User/settings.json");
+    std::fs::write(&settings_path, r#"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4 }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext| {
+        let id = workbench.entity_id();
+        KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want)
+    };
+    assert_eq!(request(cx), Some(Some(4)), "the user's glass pick requests the blur");
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark 2026", SettingTarget::Preview, cx));
+    assert_eq!(request(cx), Some(Some(4)), "a preview alone leaves the authorized request alone");
+    std::fs::remove_file(&glass_theme).unwrap();
+    std::fs::write(&settings_path, r##"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4, "workbench.colorCustomizations": { "editor.background": "#101010" } }"##).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(Some(4)), "an unreadable accepted theme file does not read as an opaque shell");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A theme the picker accepted keeps its KWin blur authority across a restart: the pick is written to the profile's
+/// storage, so a fresh window on that profile's storage takes the same glass theme as the user's pick.
+#[gpui::test]
+fn an_accepted_theme_pick_survives_a_restart(cx: &mut TestAppContext) {
+    use super::KwinDesktop;
+    let _desktop = shared_desktop_test_lock();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let repo = app_root.parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-restart-pick-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.glass.blur": 4 }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), None)));
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (first, cx) = cx.add_window_view(|_, cx| {
+        let theme = load_theme(&extensions, "Liquid Glass").unwrap();
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    first.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext, id: gpui::EntityId| KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want);
+    assert_eq!(request(cx, first.entity_id()), Some(None), "the contributed default is no pick yet");
+    first.update(cx, |workbench, cx| workbench.accept_color_theme("Liquid Glass", cx));
+    assert_eq!(request(cx, first.entity_id()), Some(Some(4)), "accepting the default glass theme is a pick");
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (second, cx) = cx.add_window_view(|_, cx| {
+        let theme = load_theme(&extensions, "Liquid Glass").unwrap();
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    second.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    assert_eq!(second.read_with(cx, |workbench, _| workbench.picked_theme.clone()), Some("Liquid Glass".to_string()), "the profile storage keeps the accepted pick");
+    assert_eq!(request(cx, second.entity_id()), Some(Some(4)), "a fresh window on the same profile storage takes the accepted glass pick");
     let _ = std::fs::remove_dir_all(dir);
 }
 

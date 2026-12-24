@@ -42,6 +42,10 @@ const KWIN_BLUR_MAX: i64 = 15;
 /// original back only while KWin still holds one of the recorded targets (or already holds the original), so a
 /// record that outlived its restore does not overwrite a strength chosen in Plasma afterwards.
 pub(super) const KWIN_BLUR_ORIGINAL_KEY: &str = "glass.kwinBlurOriginal";
+/// The profile storage key that holds the color theme the picker accepted (`Workbench::picked_theme`): accepting
+/// the theme a default contributes writes no setting (`update_value_derived` drops a value equal to the default), so
+/// the pick is kept in the profile's own storage to survive a restart and keep its KWin blur authority.
+pub(super) const PICKED_THEME_KEY: &str = "glass.pickedTheme";
 /// A KWin tool that has not exited by then is killed: every sync runs on the background executor, this bounds one call.
 #[cfg(target_os = "linux")]
 const KWIN_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -252,11 +256,12 @@ impl Workbench {
     /// theme the user picked (`user_picked_theme`), never a default an extension contributes; a workspace that picks
     /// the theme setting its host scheme uses (`color_theme_setting_id`) or a shell colour (`glass_from_workspace`)
     /// draws glass but does not write KWin's blur; and a theme the picker previews (`theme_preview`) starts no
-    /// request of its own — it keeps the request the settings authorized, while a setting that stops authorizing it
-    /// (blur back to 0, a workspace asking for the glass, or the accepted shell turned opaque by a customization —
-    /// `picked_theme_glass`) withdraws it now instead of waiting for the preview to end. The saved value lives in the
-    /// shared application storage so a fresh process on another profile finds it and restores the desktop. Nothing
-    /// runs until the workbench has the real profile storage
+    /// request of its own — the request follows the settings' authorization, computed from the accepted theme
+    /// retained when the preview began (`accepted_theme`) and the current `window.glass.blur`, withdrawing it at once
+    /// when a setting stops authorizing the blur (blur back to 0, a workspace asking for the glass, or the accepted
+    /// shell turned opaque by a customization — `picked_theme_glass`) and restoring it when the shell turns
+    /// translucent again. The saved value lives in the shared application storage so a fresh process on another profile finds it
+    /// and restores the desktop. Nothing runs until the workbench has the real profile storage
     /// (`restore_profile_state`, then `start_kwin_blur`): the placeholder storage of `Workbench::new` must not take
     /// the first snapshot. The tools run on the desktop's own background task (`KwinDesktop::schedule`), which
     /// outlives the window that asked.
@@ -281,7 +286,9 @@ impl Workbench {
             if strength.is_none() || workspace_glass || !self.picked_theme_glass(picked.as_deref(), &customizations) {
                 None
             } else {
-                KwinDesktop::shared().request_of(&window).flatten()
+                // The accepted theme asks for the glass again (a customization was removed): the request follows the
+                // setting, not a previous withdrawal.
+                strength
             }
         } else if self.theme.glass() && picked.as_deref() == Some(self.theme.settings_id.as_str()) && !workspace_glass {
             strength
@@ -292,14 +299,14 @@ impl Workbench {
         KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
     }
 
-    /// Whether the theme the user's settings pick (`picked`) asks for glass with `customizations` as the settings'
+    /// Whether the accepted theme (`picked`) asks for glass with `customizations` as the settings'
     /// `workbench.colorCustomizations`: while a preview is shown `self.theme` is the previewed theme, so the accepted
-    /// theme is loaded from the registry and checked with the current customizations, never the preview theme's glass
-    /// state.
+    /// theme is the one retained when the preview began (`accepted_theme`), checked with the current customizations —
+    /// never the preview theme's glass state and never reloaded from disk (a reload error cannot read as opaque).
     fn picked_theme_glass(&self, picked: Option<&str>, customizations: &Value) -> bool {
-        picked
-            .and_then(|id| self.color_themes.iter().find(|entry| entry.settings_id == id))
-            .and_then(|entry| entry.load().ok())
+        let accepted = if self.theme_preview { self.accepted_theme.as_ref() } else { Some(&self.theme) };
+        accepted
+            .filter(|theme| picked == Some(theme.settings_id.as_str()))
             .is_some_and(|theme| theme.glass_with_customizations(customizations))
     }
 
@@ -589,6 +596,7 @@ impl Workbench {
         }
         // Reading the theme the settings name is no picker preview: the preview guard lifts before the sync.
         self.theme_preview = false;
+        self.accepted_theme = None;
         // The rendered theme can be the same one while the setting that selects it changed (`window.autoDetectColorScheme`),
         // in which case `set_color_theme` skips `customize_theme`: the blur reconciliation runs here regardless.
         self.sync_kwin_blur(cx);
@@ -634,6 +642,9 @@ impl Workbench {
         self.set_color_theme(settings_id, SettingTarget::Auto, cx);
         if self.theme.settings_id != settings_id {
             self.picked_theme = previous;
+        } else {
+            // The pick survives a restart: accepting a default an extension contributes writes no setting.
+            self.profile_storage.lock().unwrap().set(PICKED_THEME_KEY, settings_id.to_owned());
         }
     }
 
@@ -642,8 +653,16 @@ impl Workbench {
     /// load leaves the current one, as the picker's error path does. A previewed theme is not one the user picked:
     /// it paints the window without asking KWin for the blur until the theme is accepted.
     pub fn set_color_theme(&mut self, settings_id: &str, target: SettingTarget, cx: &mut Context<Self>) {
+        let was_preview = self.theme_preview;
         let changed = self.theme.settings_id != settings_id;
         self.theme_preview = target == SettingTarget::Preview;
+        // A preview paints another theme over the accepted one: keep the accepted theme for the KWin checks
+        // (`picked_theme_glass`) while the preview is shown, and drop it once the preview ends.
+        match (self.theme_preview, was_preview) {
+            (true, false) => self.accepted_theme = Some(self.theme.clone()),
+            (false, _) => self.accepted_theme = None,
+            (true, true) => {}
+        }
         if changed {
             let Some(entry) = self.color_themes.iter().find(|entry| entry.settings_id == settings_id) else { return };
             let theme = match entry.load() {
@@ -829,11 +848,6 @@ impl KwinDesktop {
         }
         self.settle_request();
         self.rearm_exhausted();
-    }
-
-    /// The request this window holds, `None` when the desktop has not seen it yet.
-    fn request_of(&self, window: &WeakEntity<Workbench>) -> Option<Option<i64>> {
-        self.windows.iter().find(|(requesting, _)| requesting.entity_id() == window.entity_id()).map(|(_, want)| *want)
     }
 
     /// A request arriving after the retries for the current request were spent rearms them: KWin may have recovered

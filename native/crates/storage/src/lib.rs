@@ -48,9 +48,10 @@ enum Baseline {
     /// The committed row read before the write: a replay applies the change only while the row still holds it, so
     /// a queued write never overwrites a row another handle changed since.
     Committed(Option<String>),
-    /// The read before the write failed: whether another handle changed the row since is unknown, so the automatic
-    /// replay drops the change and takes the committed row for the cache. Repeating the refused `set`/`delete`
-    /// explicitly (`set`, `delete`, `set_durable`, `delete_durable`) attempts the database operation again.
+    /// The read before the write failed (a durable record write): whether another handle changed the row since is
+    /// unknown, so the automatic replay drops the change and takes the committed row for the cache. Repeating the
+    /// refused `set_durable`/`delete_durable` explicitly attempts the database operation again. The plain `set` and
+    /// `delete` map a failed read to `Unread` (`plain_baseline`) and replay unconditionally, as they did before.
     Unknown,
 }
 
@@ -116,8 +117,8 @@ impl Storage {
     }
 
     pub fn set(&mut self, key: &str, value: String) {
-        // An equal cached value is no write — except over a queued one: repeating a set the database refused retries
-        // the database operation itself, while the automatic replay would drop a change queued without a baseline.
+        // An equal cached value is no write — except over a queued one: repeating a set the database refused writes
+        // the database operation itself now instead of waiting for the pending queue to flush.
         if self.items.get(key) == Some(&value) && !self.pending_writes.contains_key(key) {
             return;
         }
@@ -131,7 +132,7 @@ impl Storage {
         let Some(connection) = self.connection.as_ref() else { return };
         // The row the database commits as the baseline, not the cache: this handle's cache can be older than a row
         // another handle already wrote, and replaying against the stale cache would drop the queued change.
-        let baseline = baseline_of(connection, key);
+        let baseline = plain_baseline(connection, key);
         let value = &self.items[key];
         let result = write_item(connection, key, value);
         if let Err(error) = result {
@@ -146,8 +147,7 @@ impl Storage {
     pub fn delete(&mut self, key: &str) {
         let previous = self.items.remove(key);
         // A queued delete that failed is retried even though the item is already out of the cache: repeating the
-        // delete attempts the database operation itself, while the automatic replay would drop a change queued
-        // without a baseline.
+        // delete writes the database operation itself now instead of waiting for the pending queue to flush.
         if previous.is_none() && !self.opened_busy && !self.pending_writes.contains_key(key) {
             return;
         }
@@ -158,7 +158,7 @@ impl Storage {
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
-        let baseline = baseline_of(connection, key);
+        let baseline = plain_baseline(connection, key);
         let result = delete_item(connection, key);
         if let Err(error) = result {
             self.queue(key, None, baseline);
@@ -221,10 +221,11 @@ impl Storage {
     /// replaced (`baseline_of`, `stored_item` before the write, never this handle's cache): the replay applies it
     /// only while the database still holds that baseline, so a queued write cannot overwrite a row another handle
     /// changed since. A handle that could not read the row (`Baseline::Unread`: opened while the database was locked)
-    /// replays its queued changes unconditionally, while a failed read (`Baseline::Unknown`) drops the change on
-    /// replay and takes the committed row. A key that already has a queued change takes the newest request's
-    /// baseline, so a later change replayed after another handle committed against it is not skipped, and keeps the
-    /// older baseline only when that read failed.
+    /// replays its queued changes unconditionally, while a failed read of a durable write (`Baseline::Unknown`) drops
+    /// the change on replay and takes the committed row; the plain setters map a failed read to `Unread`
+    /// (`plain_baseline`). A key that already has a queued change takes the newest request's baseline, so a later
+    /// change replayed after another handle committed against it is not skipped, and keeps the older baseline only when
+    /// that read failed.
     fn queue(&mut self, key: &str, value: Option<String>, baseline: Baseline) {
         let baseline = match self.pending_writes.get(key) {
             Some(queued) if matches!(baseline, Baseline::Unknown) => queued.baseline.clone(),
@@ -544,6 +545,17 @@ fn baseline_of(connection: &Connection, key: &str) -> Baseline {
     }
 }
 
+/// The baseline for a plain `set` or `delete`: a read the database refused replays unconditionally, as before the
+/// durable record existed, so a lock that refuses both the read and the write never drops an acknowledged change
+/// once the lock clears (workspace trust and extension state write through the plain setters). Only the durable
+/// setters keep `Baseline::Unknown` and drop an unknown-baseline change on replay.
+fn plain_baseline(connection: &Connection, key: &str) -> Baseline {
+    match baseline_of(connection, key) {
+        Baseline::Unknown => Baseline::Unread,
+        baseline => baseline,
+    }
+}
+
 /// Upstream writes strings, which SQLite stores as TEXT; a BLOB written by another tool is read as UTF-8.
 fn text(value: ValueRef) -> String {
     match value {
@@ -796,11 +808,11 @@ mod tests {
         assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
     }
 
-    /// A change queued while another connection's exclusive lock refused both the row read and the write cannot
-    /// know what it would overwrite: once the lock clears, the replay drops it and keeps the row the concurrent
-    /// connection committed.
+    /// A change the plain `set`/`delete` queued while another connection's exclusive lock refused both the row read
+    /// and the write replays unconditionally once the lock clears, as before the durable record existed: a refused
+    /// read never drops a caller's acknowledged change (workspace trust mementos, extension state).
     #[test]
-    fn busy_set_and_delete_are_dropped_when_the_baseline_read_failed() {
+    fn busy_set_and_delete_replay_on_drop_preserving_concurrent_writes() {
         let dir = test_dir("busy-write-replay");
         let path = dir.join("storage.db");
         insert(&mut Storage::open(&path), &sample_items());
@@ -821,7 +833,9 @@ mod tests {
 
         let mut expected = expected_sample_map();
         expected.insert("concurrent".into(), "kept".into());
-        assert_eq!(read_file_items(&path), expected, "a change queued without a baseline is not replayed over the committed rows");
+        expected.insert("blocked".into(), "value".into());
+        expected.remove("foo");
+        assert_eq!(read_file_items(&path), expected, "the plain changes replay once the lock clears");
         assert_eq!(read_file_items(&backup_path(&path)), expected);
     }
 
@@ -1049,14 +1063,14 @@ mod tests {
         blocker.execute_batch("ROLLBACK").unwrap();
         drop(blocker);
 
-        // Next successful write opportunistically flushes pending writes too. The queued set had no baseline to
-        // replay against (the exclusive lock refused its read), so the flush drops it instead of writing blind.
+        // Next successful write opportunistically flushes pending writes too. The plain set queued while the lock
+        // refused both the read and the write replays once the lock is gone, as before the durable record existed.
         storage.set("flush_trigger", "ok".into());
         assert!(storage.pending_writes.is_empty());
-        assert_eq!(read_file_items(&path).get("queued").map(String::as_str), None, "a set queued without a baseline is not replayed");
+        assert_eq!(read_file_items(&path).get("queued").map(String::as_str), Some("val"), "a plain set queued during the lock replays on the next flush");
         assert_eq!(read_file_items(&path).get("flush_trigger").map(String::as_str), Some("ok"));
         drop(storage);
-        assert_eq!(read_item(&backup_path(&path), "queued").as_deref(), None);
+        assert_eq!(read_item(&backup_path(&path), "queued").as_deref(), Some("val"));
     }
 
     #[test]
@@ -1308,17 +1322,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Repeating a `set` the exclusive lock refused retries the database write itself once the lock clears instead of
-    /// going through the automatic replay, which drops a change queued without a baseline.
+    /// Repeating a `set` the exclusive lock refused writes the database operation itself once the lock clears
+    /// instead of waiting for the pending queue to flush.
     #[test]
-    fn explicit_set_retry_writes_after_a_refused_unknown_baseline() {
+    fn explicit_set_retry_writes_a_refused_busy_set() {
         let dir = test_dir("explicit-set-retry");
         let path = dir.join("storage.db");
         let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(50));
         let blocker = Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
         storage.set("blocked", "value".into());
-        assert_eq!(storage.pending_writes.len(), 1, "the lock refuses the baseline read and the write");
+        assert_eq!(storage.pending_writes.len(), 1, "the lock refuses the read and the write");
         blocker.execute_batch("COMMIT").unwrap();
         drop(blocker);
         storage.set("blocked", "value".into());
@@ -1328,10 +1342,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Repeating a `delete` the exclusive lock refused retries the database delete itself once the lock clears,
+    /// Repeating a `delete` the exclusive lock refused writes the database delete itself once the lock clears,
     /// although the cache no longer holds the key.
     #[test]
-    fn explicit_delete_retry_drops_the_row_after_a_refused_unknown_baseline() {
+    fn explicit_delete_retry_drops_a_refused_busy_delete() {
         let dir = test_dir("explicit-delete-retry");
         let path = dir.join("storage.db");
         insert(&mut Storage::open(&path), &sample_items());
@@ -1339,7 +1353,7 @@ mod tests {
         let blocker = Connection::open(&path).unwrap();
         blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
         storage.delete("foo");
-        assert_eq!(storage.pending_writes.len(), 1, "the lock refuses the baseline read and the delete");
+        assert_eq!(storage.pending_writes.len(), 1, "the lock refuses the read and the delete");
         blocker.execute_batch("COMMIT").unwrap();
         drop(blocker);
         storage.delete("foo");

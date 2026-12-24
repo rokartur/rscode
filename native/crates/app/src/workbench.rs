@@ -359,10 +359,14 @@ pub struct Workbench {
     /// Whether the rendered theme is a color theme the picker previewed and the user has not accepted: a preview
     /// paints the window but is not the theme the settings name, so it never touches KWin's blur request.
     theme_preview: bool,
+    /// The accepted theme while a picker preview is shown: the KWin checks (`picked_theme_glass`) evaluate the
+    /// current customizations against this theme's loaded colors instead of reloading it from disk.
+    accepted_theme: Option<Theme>,
     /// The color theme the picker accepted, when the settings keep no value for it: accepting the theme a default
     /// contributes writes no setting (`update_value_derived` drops a user value equal to the default), so the pick
-    /// is kept here and decides KWin's blur request as an explicit choice would. The pick belongs to the profile
-    /// that made it: `restore_profile_state` clears it when the window takes another profile's storage.
+    /// is kept here and in the profile's storage (`themes::PICKED_THEME_KEY`, so it survives a restart) and decides
+    /// KWin's blur request as an explicit choice would. The pick belongs to the profile
+    /// that made it: `restore_profile_state` reads the pick of the storage the window takes.
     picked_theme: Option<String>,
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
@@ -900,6 +904,7 @@ impl Workbench {
         let mut workbench = Workbench {
             theme,
             theme_preview: false,
+            accepted_theme: None,
             picked_theme: None,
             window_glass,
             color_themes: Vec::new(),
@@ -1391,9 +1396,10 @@ impl Workbench {
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
-        // The accepted pick belongs to the profile that made it: the destination profile's settings decide its
-        // own pick (`user_picked_theme`), not a theme accepted in the profile the window came from.
-        self.picked_theme = None;
+        // The accepted pick belongs to the profile that made it and is kept in its storage: the destination profile's
+        // settings decide its own pick (`user_picked_theme`), and the stored pick of a theme accepted in the picker
+        // (which wrote no setting) follows the profile's storage across a restart.
+        self.picked_theme = self.profile_storage.lock().unwrap().get(themes::PICKED_THEME_KEY).map(str::to_owned);
         self.kwin_blur_ready = true;
         self.load_command_history();
         self.load_quick_input_view_state();

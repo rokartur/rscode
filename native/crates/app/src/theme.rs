@@ -365,6 +365,13 @@ const ANSI_SETTINGS: [&str; 16] = [
     "ansiBrightBlack", "ansiBrightRed", "ansiBrightGreen", "ansiBrightYellow", "ansiBrightBlue", "ansiBrightMagenta", "ansiBrightCyan", "ansiBrightWhite",
 ];
 
+/// An alpha as the workbench paints it: two decimals, as `Color.toString` writes it into the workbench's `--vscode-*`
+/// variables, and then 8 bits, as Blink paints it. `color` scales by `window.glass.opacity` before rounding, and
+/// `glass_for` decides on the same rounded alpha, so a shell alpha that paints opaque does not ask for glass.
+fn painted_alpha(alpha: f32) -> f32 {
+    ((alpha * 100.).round() / 100. * 255.).round() / 255.
+}
+
 impl Theme {
     /// The theme's color, else the registry default; `None` where upstream resolves to no color.
     /// The alpha has two decimals, as `Color.toString` writes it into the workbench's `--vscode-*` variables, and
@@ -373,7 +380,7 @@ impl Theme {
         let color = self.resolve(key)?;
         // `window.glass.opacity` scales what a glass theme leaves to the desktop; an opaque color is the theme's own.
         let opacity = if color.a < 1. && self.glass() { self.glass_opacity } else { 1. };
-        Some(Rgba { a: ((color.a * opacity * 100.).round() / 100. * 255.).round() / 255., ..color })
+        Some(Rgba { a: painted_alpha(color.a * opacity), ..color })
     }
 
     /// A translucent `modernUI.shellBackground` that the theme or a customization writes out is the theme asking for
@@ -392,7 +399,8 @@ impl Theme {
         self.glass_for(&self.color_customizations(colors))
     }
 
-    /// `glass()` for a set of `custom_colors`: `defines` and `resolve` of `modernUI.shellBackground`.
+    /// `glass()` for a set of `custom_colors`: `defines` and `resolve` of `modernUI.shellBackground`, decided on the
+    /// alpha `color()` paints (`painted_alpha`).
     fn glass_for(&self, custom_colors: &HashMap<String, Option<Rgba>>) -> bool {
         const SHELL: &str = "modernUI.shellBackground";
         let defined = match custom_colors.get(SHELL) {
@@ -404,7 +412,7 @@ impl Theme {
             Some(None) => self.default_color(SHELL),
             None => self.theme_color(SHELL),
         };
-        defined && color.is_some_and(|color| color.a < 1.)
+        defined && color.is_some_and(|color| painted_alpha(color.a) < 1.)
     }
 
     /// The background appearance a theme asks for: a glass theme blurs the desktop behind the window, any other
@@ -2080,6 +2088,20 @@ mod tests {
         assert_eq!(hex(theme.flattened(tabs, editor)), "#12161e59", "glass keeps the tab strip's alpha");
         theme.set_customizations(&json!({}), &json!({}));
         assert!(!theme.glass(), "without the customization the theme is opaque again");
+    }
+
+    /// `glass_for` decides on the alpha `color` paints: `#112233FE` rounds to 1.00 at two decimals, so the shell
+    /// paints opaque and asks for no glass; the next step down still paints translucent.
+    #[test]
+    fn a_shell_alpha_that_paints_opaque_does_not_ask_for_a_glass_window() {
+        let mut theme = builtin_theme("Dark 2026");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#112233FE" }), &json!({}));
+        assert_eq!(hex(theme.color("modernUI.shellBackground").unwrap()), "#112233ff");
+        assert!(!theme.glass(), "the painted alpha is opaque, so the shell asks for no glass");
+        assert!(!theme.glass_with_customizations(&json!({ "modernUI.shellBackground": "#112233FE" })));
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#112233FD" }), &json!({}));
+        assert!(theme.glass(), "a painted alpha below 1 still asks for glass");
+        assert!(theme.glass_with_customizations(&json!({ "modernUI.shellBackground": "#112233FD" })));
     }
 
     /// Only a `modernUI.shellBackground` written out asks for glass: a translucent `titleBar.activeBackground` that the
