@@ -87,12 +87,12 @@ Tokenization is the hot path a large file makes heavy. TextMate tokenizes the li
 
 | | TextMate | Tree-sitter |
 |---|---|---|
-| First 50 lines colored, grammar loaded (`first colored lines`) | 2.52 ms | 1.73 ms |
-| Loading the grammar (TextMate: with the first lines) | 24.6 ms | 63.3 ms |
-| Whole file tokenized (`whole file`) | 4.98 s | 0.70 s |
-| A keystroke at line 25,000 tokenized again (`keystroke at line 25000`) | 11.1 µs, 1 line | 19.0 ms, 2 chunks |
-| Resident memory after the whole file | +89,600 KiB | +98,864 KiB |
-| Rust heap held | +23,990 KiB | +22,721 KiB |
+| First 50 lines colored, grammar loaded (`first colored lines`) | 1.65 ms, 4.58 M cycles | 1.73 ms |
+| Loading the grammar (TextMate: with the first lines) | 18.5 ms, 51.1 M cycles | 63.3 ms |
+| Whole file tokenized (`whole file`) | 3.33 s, 9.45 G cycles | 0.70 s |
+| A keystroke at line 25,000 tokenized again (`keystroke at line 25000`) | 3.69 µs, 11.0 K cycles, 1 line | 19.0 ms, 2 chunks |
+| Resident memory after the whole file | +45,552 KiB | +98,864 KiB |
+| Rust heap held | +23,915 KiB | +22,721 KiB |
 
 The tree-sitter work is off the main thread; TextMate's is on it, in slices. Tree-sitter's grammar load is mostly the highlights query, which the module cache does not keep.
 
@@ -116,7 +116,7 @@ The machine is shared, and its load changes a time by about 30%. `port/tools/per
 | Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` (also runs the tree-sitter variant) | p95 per edit is 16 ms or more, on the main thread for tree-sitter |
 | Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median, p95, or p99 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`, which fails at p95 of 16 ms or more |
 | Render counts | `port/tools/checks/cargo-test part_view` | A part draws that did not change |
-| Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
+| Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 50 ms or more per keystroke |
 | Command Palette | `cargo gc test --release -p app -- --ignored command_palette_keystroke_time --nocapture` | Filtering the palette menu's commands while typing "toggle word wrap" takes 16 ms or more per keystroke |
 | Branch switch | `cargo gc test --release -p app -- --ignored a_branch_switch_with_many_tabs --nocapture` | 30,000 changed files with 50 tabs open take 16 ms or more at the median |
 | Memory over a session | `port/tools/infra/studio --lane 'port/tools/perf/memory-soak'` with `MODE` browse, typing or all, after `port/tools/macos/package-app` | The window process's footprint over the last 5 rounds is over 1.3 times that of rounds 3 to 7 (`port/notes.md`, issue 116) |
