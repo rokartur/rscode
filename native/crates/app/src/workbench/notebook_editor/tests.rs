@@ -66,6 +66,7 @@ fn a_file_backed_notebook_keeps_its_name_and_represents_its_path(cx: &mut TestAp
         workbench.sync_window_title(window);
         assert_eq!(workbench.lifecycle.represented_filename.as_deref(), Some(path));
         workbench.update_setting("window.title", json!("${activeEditorLong}${separator}${activeFolderShort}"));
+        assert_eq!(workbench.window_title_variable("activeEditorLanguageId").as_deref(), Some("python"), "the focused cell's language");
         assert_eq!(workbench.window_title(), format!("{}{}notes", crate::quick_input::path_label(path, None), config::registry::DEFAULT_WINDOW_TITLE_SEPARATOR));
     });
 }

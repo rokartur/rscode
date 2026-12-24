@@ -87,18 +87,20 @@ impl Workbench {
         })
     }
 
-    /// windowTitle.ts `isCustomTitleFormat`: `window.title` or `window.titleSeparator` is configured.
+    /// windowTitle.ts `isCustomTitleFormat`: `window.title` or `window.titleSeparator` is configured, or an extension's
+    /// `configurationDefaults` changes its default.
     pub(super) fn is_custom_title_format(&self) -> bool {
         let settings = self.settings.lock().unwrap();
-        ["window.title", "window.titleSeparator"].iter().any(|key| {
+        [("window.title", DEFAULT_WINDOW_TITLE), ("window.titleSeparator", DEFAULT_WINDOW_TITLE_SEPARATOR)].iter().any(|(key, default)| {
             let inspected = settings.configuration.inspect(key, &Overrides::default());
             [inspected.application, inspected.user_local, inspected.workspace, inspected.workspace_folder, inspected.layout].iter().any(|layer| layer.value.is_some())
+                || inspected.default_value.is_some_and(|value| value != *default)
         })
     }
 
     /// A variable of `getWindowTitle` the port can supply. `folderLocation`, `remoteName`, `focusedView`,
     /// `activeEditorState` and the variables views register stay empty.
-    fn window_title_variable(&self, name: &str) -> Option<String> {
+    pub(super) fn window_title_variable(&self, name: &str) -> Option<String> {
         let workspace = self.workspace();
         let editor = self.title_editor();
         let active_editor_short = || editor.map(|editor| self.editor_name(editor));
@@ -112,7 +114,7 @@ impl Workbench {
                 Some(file) => path_label(&file, None),
                 None => active_editor_short()?,
             },
-            "activeEditorLanguageId" => editor?.document().language_id.clone(),
+            "activeEditorLanguageId" => self.editors.active()?.document().language_id.clone(),
             "activeFolderShort" => self.title_file()?.parent()?.file_name()?.to_string_lossy().into_owned(),
             "activeFolderMedium" => path_label(self.title_file()?.parent()?, workspace),
             "activeFolderLong" => path_label(self.title_file()?.parent()?, None),
@@ -134,9 +136,9 @@ impl Workbench {
         })
     }
 
-    /// EditorResourceAccessor `getOriginalUri` of the title's editor: a notebook's tab stands for its file.
+    /// EditorResourceAccessor `getOriginalUri` of the title's editor: a notebook's or custom editor's tab stands for its file.
     fn title_file(&self) -> Option<PathBuf> {
-        let resource = self.active_notebook_resource().or_else(|| self.title_editor().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())));
+        let resource = self.active_notebook_resource().or_else(|| self.title_editor().map(|editor| self.breadcrumbs_resource(editor, None)));
         resource.filter(|(scheme, _)| scheme == "file").map(|(_, path)| path)
     }
 

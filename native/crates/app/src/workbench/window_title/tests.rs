@@ -52,6 +52,10 @@ fn template_fills_variables_and_keeps_a_separator_only_between_values() {
 }
 
 fn workbench<'a>(file: &Path, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    workbench_with(config::registry::Registry::with_extensions(&[]), file, cx)
+}
+
+fn workbench_with<'a>(registry: config::registry::Registry, file: &Path, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -60,7 +64,7 @@ fn workbench<'a>(file: &Path, cx: &'a mut TestAppContext) -> (Entity<Workbench>,
     let _ = std::fs::remove_dir_all(&user);
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), "{}").unwrap();
-    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(registry, user, None)));
     cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.open_file(file.to_path_buf(), true, window, cx);
@@ -113,6 +117,40 @@ fn the_command_center_shows_a_configured_window_title(cx: &mut TestAppContext) {
     assert_eq!(label(cx), "a\u{23ce}b\u{23ce}c");
     set(&workbench, cx, "window.title", json!(""));
     assert_eq!(label(cx), "Search");
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// windowTitle.ts `isCustomTitleFormat`: an extension's `configurationDefaults` also makes the title custom.
+#[gpui::test]
+fn the_command_center_shows_a_title_an_extension_sets_as_the_default(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-title-default-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let extension = json!({ "contributes": { "configurationDefaults": { "window.title": "MyTitle" } } });
+    let (workbench, cx) = workbench_with(config::registry::Registry::with_extensions(&[("test.title", &extension)]), &file, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.command_center_label()), "MyTitle");
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// EditorResourceAccessor `getOriginalUri`: a custom editor's title variables come from its file, not its webview panel.
+#[gpui::test]
+fn the_window_title_has_the_file_of_a_custom_editor(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-title-custom-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let (workbench, cx) = workbench(&file, cx);
+    let long = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.window_title_variable("activeEditorLong"));
+    let expected = long(cx);
+    workbench.update(cx, |workbench, _| {
+        let custom = crate::workbench::custom_editors::CustomEditor {
+            resource: exthost::scan::file_uri(&file),
+            resolved: true,
+            backup_id: None,
+            navigation: crate::workbench::custom_editors::Navigation::None,
+            outline: None,
+            diff: None,
+        };
+        workbench.add_custom_document_editor("test.preview", "Preview".into(), &json!({}), false, Some(custom), false);
+    });
+    assert_eq!(long(cx), expected);
     std::fs::remove_file(&file).unwrap();
 }
 
