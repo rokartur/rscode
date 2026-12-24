@@ -1842,13 +1842,17 @@ impl Workbench {
         });
         let text_focus = cx.on_focus(&focus, window, move |workbench, window, cx| {
             workbench.empty_editor_hint_text_focused(window, cx);
-            let Some(editor) = workbench.editors.active_mut() else { return };
+            let Some(editor) = workbench.editors.active() else { return };
             // A picked command runs before GPUI reports the restored focus; upstream's delayed query, started on
             // focus, is cancelled by that command's edit (`onDidChangeModelContent` stops it).
             let returned = blurred_at.take().is_none_or(|(model, version)| model != editor.model_id || version == editor.text_model().version_id);
             let reactivated = deactivated.take();
             if returned && !reactivated {
-                editor.refresh_highlights();
+                if workbench.occurrences_highlight_focus_returned()
+                    && let Some(editor) = workbench.editors.active_mut()
+                {
+                    editor.refresh_highlights();
+                }
             }
             if !reactivated {
                 workbench.multicursor_text_focus_changed(true, window, cx);
@@ -1874,11 +1878,21 @@ impl Workbench {
     pub(super) fn editor_text_focus_returned(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let at = (editor.model_id, editor.text_model().version_id);
+        // The focus listener reports the same return at once when GPUI gives the editor the focus: the
+        // generation captured here tells the delayed callback that report already ran the query, settled
+        // or not, so it repeats nothing.
+        let generation = self.occurrences_highlight_return_generation();
         cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let Some(editor) = workbench.editors.active_mut().filter(|editor| (editor.model_id, editor.text_model().version_id) == at) else { return };
-                editor.refresh_highlights();
+                if !workbench.editors.active().is_some_and(|editor| (editor.model_id, editor.text_model().version_id) == at) {
+                    return;
+                }
+                if workbench.occurrences_highlight_delayed_focus_returned(generation)
+                    && let Some(editor) = workbench.editors.active_mut()
+                {
+                    editor.refresh_highlights();
+                }
                 cx.notify();
             });
         })
@@ -1887,8 +1901,9 @@ impl Workbench {
 
     fn editor_widget_blurred(&mut self, blurred_at: &Cell<Option<(u32, u32)>>, cx: &mut Context<Self>) {
         self.text_drag = None;
+        self.occurrences_highlight_blurred();
         if let Some(editor) = self.editors.active_mut() {
-            editor.highlights.clear();
+            editor.clear_highlights();
             blurred_at.set(Some((editor.model_id, editor.text_model().version_id)));
         }
         self.editor_blurred_auto_save(cx);

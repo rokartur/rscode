@@ -881,6 +881,14 @@ pub struct OpenEditor {
     cursor_states: cursor_undo::CursorStates,
     /// Occurrences of the word at the cursor, by line and char range.
     pub highlights: Vec<(usize, Range<usize>)>,
+    /// Bumped whenever `highlights` changes through `set_highlights`, `clear_highlights` or `take_highlights`,
+    /// so a per-frame reader can tell an unchanged list from a new one without comparing every occurrence.
+    pub highlights_generation: u64,
+    /// `editor.occurrencesHighlight` is `off` for this editor (wordHighlighter.ts
+    /// `createWordHighlighterIfPossible` makes no highlighter then), as the workbench last read it. It starts
+    /// `true`, before the workbench has read the setting for this editor, so opening or splitting a file never
+    /// scans it for occurrences first; the first render applies the setting and refreshes when it is on.
+    pub occurrences_highlight_off: bool,
     /// The last textual query of `refresh_highlights`: the model version, the word and its occurrences, which another
     /// selection on the same word and version shows again without scanning the document.
     word_query: Option<(u32, String, Vec<(usize, Range<usize>)>)>,
@@ -974,6 +982,31 @@ impl TextModel {
 }
 
 impl OpenEditor {
+    /// Replaces the word highlights, bumping `highlights_generation` when they actually change.
+    pub fn set_highlights(&mut self, highlights: Vec<(usize, Range<usize>)>) {
+        if self.highlights != highlights {
+            self.highlights = highlights;
+            self.highlights_generation = self.highlights_generation.wrapping_add(1);
+        }
+    }
+
+    /// Clears the word highlights, bumping `highlights_generation` when there were any.
+    pub fn clear_highlights(&mut self) {
+        if !self.highlights.is_empty() {
+            self.highlights.clear();
+            self.highlights_generation = self.highlights_generation.wrapping_add(1);
+        }
+    }
+
+    /// Takes the word highlights, bumping `highlights_generation` when there were any.
+    pub fn take_highlights(&mut self) -> Vec<(usize, Range<usize>)> {
+        let highlights = std::mem::take(&mut self.highlights);
+        if !highlights.is_empty() {
+            self.highlights_generation = self.highlights_generation.wrapping_add(1);
+        }
+        highlights
+    }
+
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
@@ -988,7 +1021,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), reveal_after_layout: None, max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), hidden_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), highlights_generation: 0, occurrences_highlight_off: true, word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), reveal_after_layout: None, max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), hidden_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1377,7 +1410,7 @@ impl EditorGroup {
             None => OpenEditor::new(missing(), false, model_id, self.undo_redo.clone()),
         };
         // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set in a peek is not.
-        editor.highlights.clear();
+        editor.clear_highlights();
         self.next_model_id += 1;
         editor.peek_preview = Some(self.next_model_id);
         match shown {
@@ -2523,6 +2556,9 @@ mod tests {
         };
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        assert!(editor.highlights.is_empty(), "no scan before the workbench applies the setting");
+        editor.occurrences_highlight_off = false;
+        editor.refresh_highlights();
         assert_eq!(editor.highlights, [(0, 0..4), (1, 5..9)]);
         editor.move_to(Position::new(0, 4), false);
         assert_eq!(editor.highlights.len(), 2);
@@ -2551,6 +2587,7 @@ mod tests {
         let mut group = EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        editor.occurrences_highlight_off = false;
         let scans = || OCCURRENCE_SCANS.with(std::cell::Cell::get);
         editor.move_to(Position::new(0, 1), false);
         let (before, highlights) = (scans(), editor.highlights.clone());
@@ -2582,6 +2619,7 @@ mod tests {
         let mut group = EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        editor.occurrences_highlight_off = false;
         editor.move_to(Position::new(0, 4), false);
         assert_eq!(editor.highlights, [(0, 4..6), (0, 9..11)]);
     }

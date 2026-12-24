@@ -400,7 +400,14 @@ impl OpenEditor {
     /// The word highlights of the primary selection (wordHighlighter.ts `_run`): none for a multi-line selection
     /// or one that reaches past the word at its start.
     pub fn refresh_highlights(&mut self) {
-        // wordHighlighter.ts `createWordHighlighterIfPossible`: none for a model too large for tokenization.
+        // wordHighlighter.ts `createWordHighlighterIfPossible`: no highlighter when
+        // `editor.occurrencesHighlight` is `off`, and none for a model too large for tokenization. This is
+        // the one gate for the textual scan: cursor moves and other editor paths call this directly, without
+        // the workbench refresh, whose own `off` check only stops the provider query and its shared state.
+        if self.occurrences_highlight_off {
+            self.clear_highlights();
+            return;
+        }
         if self.document().too_large_for_tokenization {
             return;
         }
@@ -415,16 +422,16 @@ impl OpenEditor {
         });
         drop(document);
         let Some(word) = word else {
-            self.highlights = Vec::new();
+            self.clear_highlights();
             return;
         };
         let version = self.text_model().version_id;
         if let Some((_, _, found)) = self.word_query.as_ref().filter(|(queried, queried_word, _)| *queried == version && *queried_word == word) {
-            self.highlights = found.clone();
+            self.set_highlights(found.clone());
             return;
         }
         let found = super::word_occurrences(&self.document().lines, &word);
-        self.highlights = found.clone();
+        self.set_highlights(found.clone());
         self.word_query = Some((version, word, found));
     }
 
@@ -1244,7 +1251,7 @@ impl OpenEditor {
         cursor::normalize(&mut self.selections, &mut self.last_added);
         self.validate_auto_closed();
         self.leftovers.clear();
-        self.highlights.clear();
+        self.clear_highlights();
         if !logged {
             return self.refresh_folding_ranges();
         }
@@ -1260,7 +1267,7 @@ impl OpenEditor {
         cursor::normalize(&mut self.selections, &mut self.last_added);
         self.validate_auto_closed();
         self.leftovers.clear();
-        self.highlights.clear();
+        self.clear_highlights();
         let mut model = self.text_model_mut();
         let document = &model.document;
         let indentation = document.indentation;
@@ -1640,7 +1647,10 @@ pub(super) mod tests {
         };
         let mut group = EditorGroup::default();
         group.open(document, true);
-        group.editors.remove(0)
+        let mut editor = group.editors.remove(0);
+        // The workbench applies `editor.occurrencesHighlight` (on here) before the first highlight refresh.
+        editor.occurrences_highlight_off = false;
+        editor
     }
 
     fn at(line: usize, column: usize) -> Position {
