@@ -3278,6 +3278,11 @@ mod tests {
         assert_eq!(lines(cx), ["/* let a = 1;", "    let b = 2; */"], "editor.action.blockComment");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "undo");
+        let block_lines = if crate::keybindings::OS == crate::keybindings::Os::Macintosh { "shift-alt-cmd-c" } else { "ctrl-shift-alt-c" };
+        cx.simulate_keystrokes(block_lines);
+        assert_eq!(lines(cx), ["/*", "let a = 1;", "    let b = 2;", "*/"], "editor.action.blockCommentLines");
+        cx.simulate_keystrokes(block_lines);
+        assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "editor.action.blockCommentLines removes");
 
         let second = dir.join("b.ts");
         std::fs::write(&second, "export function main() {\n\treturn 42;\n}\n").unwrap();

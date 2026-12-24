@@ -582,6 +582,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     // codeActionCommands.ts `contextKeyForSupportedActions`: shown when a provider offers the kind.
     (MenuId::EditorContext, None, "editor.action.refactor", "Refactor...", "1_modification", 2., Some("!editorReadonly && supportedCodeAction =~ /(\\s|^)refactor\\b/"), Some("!editorReadonly && editorHasCodeActionsProvider")),
     (MenuId::EditorContext, None, "editor.action.sourceAction", "Source Action...", "1_modification", 2.1, Some("!editorReadonly && supportedCodeAction =~ /(\\s|^)source\\b/"), Some("!editorReadonly && editorHasCodeActionsProvider")),
+    // Port feature (Artur), no upstream counterpart.
+    (MenuId::EditorContext, None, crate::editor::BLOCK_COMMENT_LINES, "Toggle Block Comment Around Lines", "1_modification", 3., Some("!editorReadonly"), None),
     (MenuId::EditorContext, None, "editor.action.clipboardCutAction", "Cut", "9_cutcopypaste", 1., Some("!editorReadonly"), None),
     (MenuId::EditorContext, None, "editor.action.clipboardCopyAction", "Copy", "9_cutcopypaste", 2., None, None),
     (MenuId::EditorContext, None, "editor.action.clipboardPasteAction", "Paste", "9_cutcopypaste", 4., Some("!editorReadonly"), None),

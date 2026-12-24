@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::commands::Commands;
 use crate::contextkey::{Context, Expr};
+use crate::editor::BLOCK_COMMENT_LINES;
 use crate::filters::{Matches, matches_base_contiguous_sub_string, matches_words, try_normalize_to_base};
 use crate::keybindings::ExtensionSource;
 use crate::notifications::Severity;
@@ -235,6 +236,7 @@ impl MenuItem {
 pub fn reference_label(id: &str) -> Option<&'static str> {
     REFERENCE["labels"][id]
         .as_str()
+        .or_else(|| (id == BLOCK_COMMENT_LINES).then_some("Toggle Block Comment Around Lines"))
         .or_else(|| (cfg!(target_os = "linux") && id == PASTE_SELECTION).then_some("Terminal: Paste Selection into Active Terminal"))
         .or_else(|| (cfg!(not(target_os = "macos")) && id == crate::menus::TOGGLE_MENU_BAR).then_some("View: Toggle Menu Bar"))
 }
@@ -566,6 +568,7 @@ pub const EDITOR_ACTIONS: &[(&str, &str, &str, Option<&str>)] = &[
     ("editor.action.addCommentLine", "Add Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.add", Some("!editorReadonly")),
     ("editor.action.removeCommentLine", "Remove Line Comment", "vs/editor/contrib/comment/browser/comment#comment.line.remove", Some("!editorReadonly")),
     ("editor.action.blockComment", "Toggle Block Comment", "vs/editor/contrib/comment/browser/comment#comment.block", Some("!editorReadonly")),
+    (BLOCK_COMMENT_LINES, "Toggle Block Comment Around Lines", "rscode/editor/comment#blockCommentLines", Some("!editorReadonly")),
     ("editor.action.revealDefinition", "Go to Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDecl.label", Some("editorHasDefinitionProvider")),
     ("editor.action.revealDefinitionAside", "Open Definition to the Side", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclToSide.label", Some("editorHasDefinitionProvider && !isInEmbeddedEditor")),
     ("editor.action.peekDefinition", "Peek Definition", "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.previewDecl.label", Some("editorHasDefinitionProvider && !inReferenceSearchEditor && !isInEmbeddedEditor")),

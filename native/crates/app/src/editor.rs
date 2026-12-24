@@ -68,7 +68,7 @@ pub mod word_operations;
 pub mod word_wrap;
 pub mod zoom;
 
-pub use comment::LineCommentKind;
+pub use comment::{BLOCK_COMMENT_LINES, LineCommentKind};
 pub use lines_operations::CaseTransform;
 pub use cursor::{Position, Selection, column_from_visible};
 use folding::{FoldingMarkers, FoldingModel};

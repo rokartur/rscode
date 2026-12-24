@@ -320,6 +320,116 @@ mod line_comment {
     }
 }
 
+/// Port feature: Toggle Block Comment Around Lines.
+mod block_comment_lines {
+    use super::*;
+
+    const SLASHES: Comments<'static> = Comments { line: Some("//"), line_no_indent: false, block: Some(("/*", "*/")) };
+
+    fn toggle_with(comments: Comments<'static>, lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
+        run(lines, given, expected, expected_selection, |text, selection| {
+            let comments_at = |_: usize, _: usize| comments;
+            let found = block_comments(text, selection.end().line, &comments_at);
+            block_comment_lines_command(text, selection, &found, &comments_at)
+        });
+    }
+
+    fn toggle(lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
+        toggle_with(SLASHES, lines, given, expected, expected_selection);
+    }
+
+    #[test]
+    fn wraps_the_line_of_a_caret_at_its_indentation() {
+        toggle(&["a", "\tb", "c"], (2, 2, 2, 2), &["a", "\t/*", "\tb", "\t*/", "c"], (3, 2, 3, 2));
+        toggle(&["a"], (1, 1, 1, 1), &["/*", "a", "*/"], (2, 1, 2, 1));
+        toggle(&["a"], (1, 2, 1, 2), &["/*", "a", "*/"], (2, 2, 2, 2));
+    }
+
+    #[test]
+    fn wraps_the_whole_lines_of_a_rough_selection() {
+        toggle(&["  first", "    second", "third"], (2, 6, 1, 4), &["  /*", "  first", "    second", "  */", "third"], (3, 6, 2, 4));
+        toggle(&["first", "second", "third"], (1, 2, 3, 1), &["/*", "first", "second", "*/", "third"], (2, 2, 4, 1));
+        toggle(&["", "  a"], (1, 1, 2, 2), &["  /*", "", "  a", "  */"], (2, 1, 3, 2));
+    }
+
+    #[test]
+    fn unwraps_from_any_line_of_the_comment() {
+        let (commented, plain) = (["x", "  /*", "  a", "  b", "  */", "y"], ["x", "  a", "  b", "y"]);
+        toggle(&commented, (2, 4, 2, 4), &plain, (2, 1, 2, 1));
+        toggle(&commented, (3, 4, 3, 4), &plain, (2, 4, 2, 4));
+        toggle(&commented, (5, 3, 5, 3), &plain, (3, 4, 3, 4));
+        toggle(&commented, (1, 1, 3, 2), &plain, (1, 1, 2, 2));
+        toggle(&commented, (4, 2, 6, 2), &plain, (3, 2, 4, 2));
+    }
+
+    #[test]
+    fn unwraps_tokens_that_share_a_line_with_text() {
+        toggle(&["/* a */"], (1, 4, 1, 4), &["a"], (1, 1, 1, 1));
+        toggle(&["\t/*a */ b();"], (1, 2, 1, 2), &["\ta b();"], (1, 2, 1, 2));
+        toggle(&["/* é", "b */"], (2, 1, 2, 1), &["é", "b"], (2, 1, 2, 1));
+        toggle(&["/**/"], (1, 1, 1, 1), &[""], (1, 1, 1, 1));
+        toggle(&["/* */"], (1, 1, 1, 1), &[""], (1, 1, 1, 1));
+        toggle(&["/*", "*/"], (1, 1, 1, 1), &[""], (1, 1, 1, 1));
+    }
+
+    #[test]
+    fn a_line_between_two_comments_is_not_in_one() {
+        toggle(&["/* a */", "b", "/* c */"], (2, 1, 2, 1), &["/* a */", "/*", "b", "*/", "/* c */"], (3, 1, 3, 1));
+        toggle(&["/* a */ x();", "b", "/* c */"], (2, 1, 2, 1), &["/* a */ x();", "/*", "b", "*/", "/* c */"], (3, 1, 3, 1));
+    }
+
+    #[test]
+    fn a_token_after_other_text_starts_no_comment() {
+        toggle(&["glob('src/*.ts');", "b", "glob('**/x');"], (2, 1, 2, 1), &["glob('src/*.ts');", "/*", "b", "*/", "glob('**/x');"], (3, 1, 3, 1));
+    }
+
+    #[test]
+    fn leaves_blank_lines_and_languages_without_two_distinct_tokens_alone() {
+        toggle(&["a", "  "], (2, 2, 2, 2), &["a", "  "], (2, 2, 2, 2));
+        toggle_with(Comments::default(), &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
+        toggle_with(Comments { block: Some(("\"\"\"", "\"\"\"")), ..Comments::default() }, &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
+    }
+
+    #[test]
+    fn cursors_on_one_line_or_in_one_comment_toggle_it_once() {
+        let languages = typescript();
+        let mut model = editor("a b\nc\nd", "\r\n");
+        model.set_selections(vec![selection((3, 2, 3, 2)), selection((1, 1, 1, 1)), selection((1, 4, 1, 4))]);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines, ["/*", "a b", "*/", "c", "/*", "d", "*/"]);
+        assert_eq!(model.selections, [selection((6, 2, 6, 2)), selection((2, 1, 2, 1))], "the primary cursor stays the first");
+        model.undo();
+        assert_eq!(model.document().lines, ["a b", "c", "d"], "one undo step");
+
+        let mut model = editor("/*\na\nb\n*/", "\n");
+        model.set_selections(vec![selection((2, 1, 2, 1)), selection((3, 1, 3, 1))]);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines, ["a", "b"]);
+    }
+
+    #[test]
+    fn takes_the_tokens_of_an_embedded_language() {
+        // The configuration of `jsx-tags` is in the javascript extension.
+        let extensions = std::path::Path::new(env!("VSCODE_SRC")).join("extensions");
+        let languages = Languages::new(&["typescript-basics", "javascript"].map(|name| exthost::scan::scan_extension(&extensions.join(name), true).unwrap()));
+        let source = "const a = (\n  <p>\n    <b />\n  </p>\n);";
+        let mut model = editor(source, "\n");
+        model.document_mut().language_id = "typescriptreact".into();
+        model.document_mut().tokens = crate::syntax::Tokenization::new(languages.grammars.grammar("typescriptreact"));
+        let tokenize = |model: &OpenEditor| {
+            let document = model.document();
+            document.tokens.tokenize_viewport(&document.lines, 0, document.lines.len() - 1);
+        };
+        tokenize(&model);
+        model.set_selections(vec![selection((3, 6, 3, 6))]);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines, ["const a = (", "  <p>", "    {/*", "    <b />", "    */}", "  </p>", ");"]);
+        tokenize(&model);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines.join("\n"), source);
+    }
+}
+
 mod block_comment {
     use super::*;
 

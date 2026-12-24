@@ -17,7 +17,7 @@ use crate::commands::Outcome;
 use crate::editor::auto_closing::{self, AutoClose};
 use crate::editor::auto_indent::{AutoIndent, Strategy};
 use crate::editor::word_operations::{self, AutoClosing, WordClassifier, WordDelete};
-use crate::editor::{CaseTransform, ContentChanged, LineCommentKind, OpenEditor, Pasted, Position, Selection, VerticalReveal, clipboard, commands, smart_select};
+use crate::editor::{BLOCK_COMMENT_LINES, CaseTransform, ContentChanged, LineCommentKind, OpenEditor, Pasted, Position, Selection, VerticalReveal, clipboard, commands, smart_select};
 
 type EditorCommand = fn(&mut OpenEditor) -> Option<ContentChanged>;
 
@@ -245,6 +245,15 @@ impl Workbench {
                 false => workbench.run_comment_action(kind, cx),
             });
         }
+        self.commands.register(BLOCK_COMMENT_LINES, |workbench, _, _, cx| {
+            if workbench.edit_blocked(false, cx) {
+                return Outcome::done();
+            }
+            let Some(editor) = workbench.editors.active_mut() else { return Outcome::done() };
+            let selections_before = editor.selections.clone();
+            let change = editor.block_comment_lines(&workbench.languages);
+            workbench.editor_command_ran(change, selections_before, cx)
+        });
         let unicode_highlight_actions = [
             ("editor.action.unicodeHighlight.disableHighlightingOfAmbiguousCharacters", "editor.unicodeHighlight.ambiguousCharacters"),
             ("editor.action.unicodeHighlight.disableHighlightingOfInvisibleCharacters", "editor.unicodeHighlight.invisibleCharacters"),
