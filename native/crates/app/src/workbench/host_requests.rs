@@ -184,6 +184,9 @@ impl Workbench {
                 return Err(binary());
             }
             let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap());
+            if document.too_large_for_syncing {
+                return Err(too_large());
+            }
             self.editors.resolve_placeholder(document);
             self.editors_changed(cx);
             cx.notify();
