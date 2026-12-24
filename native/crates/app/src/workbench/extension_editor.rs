@@ -3,6 +3,7 @@
 //! Changelog render the extension's markdown in a webview with the upstream document styles; the Details tab
 //! has the Installation, Marketplace, Categories and Resources side panel.
 
+use crate::nls::localize_key;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -17,6 +18,7 @@ use super::Workbench;
 use super::extension_features::{self, ColumnWidths, FeatureData};
 use super::list_scroll::ListId;
 use super::opener::{OpenOptions, Target};
+use super::text_selection::TextSurface;
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
 use crate::webview::{self, Webview};
@@ -42,6 +44,7 @@ pub struct ExtensionEditor {
     pub tab: Tab,
     readme: Markdown,
     changelog: Markdown,
+    has_local_changelog: bool,
     /// The webview of the shown markdown tab and the tab it shows.
     webview: Option<(Tab, Webview)>,
     /// The selected feature of the Features tab.
@@ -67,18 +70,25 @@ impl Workbench {
     /// `openExtension`: the extension's editor, reused when it is open; a click in the list opens it as preview.
     pub(super) fn open_extension_editor(&mut self, extension: Extension, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = extension.identifier().id;
-        let path = PathBuf::from(format!("{}", id.to_lowercase()));
+        let path = match extension.gallery.as_ref().filter(|gallery| gallery.store_kind == exthost::stores::StoreKind::Static) {
+            Some(gallery) => PathBuf::from(format!("{}@{}", id.to_lowercase(), gallery.store)),
+            None => PathBuf::from(id.to_lowercase()),
+        };
         // editorGroupFinder.ts `handleModalEditorPart`: an editor opened without preserveFocus closes the modal.
         if !preview {
             self.close_modal_editor(window, cx);
         }
         self.leave_locked_group(EXTENSION_EDITOR_SCHEME, &path);
+        let has_local_changelog = has_local_changelog(extension.local.as_ref());
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(EXTENSION_EDITOR_SCHEME, &path)) {
             self.editors.activate(index);
+            if let Some(editor) = self.extension_editors.iter_mut().find(|editor| editor.path == path) {
+                editor.has_local_changelog = has_local_changelog;
+            }
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
+            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -108,17 +118,39 @@ impl Workbench {
 
     /// The editor's extension as the workbench now knows it.
     fn editor_extension(&self, editor: &ExtensionEditor) -> Option<Extension> {
-        let mut extension = self.find_extension(&editor.id)?;
-        if extension.gallery.is_none() {
-            extension.gallery = editor.gallery.clone();
+        if let Some(gallery) = &editor.gallery {
+            let local = self.local_extensions_where(|installed| installed.id.eq_ignore_ascii_case(&editor.id));
+            return Some(self.gallery_extension(gallery, &local));
         }
-        Some(extension)
+        self.find_extension(&editor.id)
+    }
+
+    /// Selecting the header leaves GPUI logically blurred, so Windows needs the exact pane's WebView2 to return native keyboard focus.
+    #[cfg(target_os = "windows")]
+    pub(super) fn release_extension_selection_keyboard(&self, surface: TextSurface) {
+        let TextSurface::Extension(group, model) = surface else { return };
+        if group != self.editors.id && self.editors.group(group).is_none() { return; }
+        let Some((pane, _)) = self.editors.group_active(group) else { return };
+        if pane.model_id != model || pane.document().scheme != EXTENSION_EDITOR_SCHEME { return; }
+        let webview = self.extension_editors.iter().find(|editor| editor.path == pane.document().path).and_then(|editor| editor.webview.as_ref());
+        if let Some((_, webview)) = webview {
+            webview.release_keyboard();
+        }
     }
 
     /// After a change: editors whose extension was uninstalled keep their gallery entry; the markdown stays.
     pub(super) fn refresh_extension_editors(&mut self) {
-        let open: Vec<PathBuf> = self.editors.editors.iter().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
+        let open: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
         self.extension_editors.retain(|editor| open.contains(&editor.path));
+        self.refresh_extension_changelogs();
+    }
+
+    pub(super) fn refresh_extension_changelogs(&mut self) {
+        let installed = &self.extensions_viewlet.installed;
+        for editor in &mut self.extension_editors {
+            let local = installed.iter().find(|local| local.id.eq_ignore_ascii_case(&editor.id));
+            editor.has_local_changelog = has_local_changelog(local);
+        }
     }
 
     /// The README or CHANGELOG: the installed copy's file, else the gallery asset (`ExtensionEditor.extensionReadme`).
@@ -133,13 +165,22 @@ impl Workbench {
             return;
         }
         let Some(extension) = self.editor_extension(editor) else { return };
-        let local = extension.local.as_ref().map(|local| local.location.clone());
+        let local = extension.local.as_ref().filter(|local| {
+            extension.gallery.as_ref().is_none_or(|gallery| local.description[exthost::stores::STORE_KEY] == gallery.store)
+        }).map(|local| local.location.clone());
+        let zed = extension.local.as_ref().filter(|local| local.description[exthost::zed_manifest::MANIFEST_KEY].is_object()).map(|local| {
+            let text = |key: &str| local.description[key].as_str().unwrap_or_default().to_owned();
+            (local.description["repository"]["url"].as_str().map(str::to_owned), text("name"), text("description"))
+        });
         let gallery = extension.gallery.clone();
         let name = if tab == Tab::Details { "readme" } else { "changelog" };
         let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
             if let Some(text) = local.as_deref().and_then(|folder| local_markdown(folder, name)) {
                 return Ok(text);
+            }
+            if let (None, Some((repository, id, description)), "readme") = (&gallery, &zed, name) {
+                return Ok(exthost::stores::zed::readme(repository.as_deref(), id, description, &crate::VERSION));
             }
             let gallery_extension = gallery.ok_or(())?;
             let text = if name == "readme" { stores.get_readme(&gallery_extension) } else { stores.get_changelog(&gallery_extension) };
@@ -162,6 +203,7 @@ impl Workbench {
     }
 
     fn switch_extension_tab(&mut self, path: &Path, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_selection.retain_extension_selection(None);
         if let Some(editor) = self.extension_editors.iter_mut().find(|editor| editor.path == path) {
             editor.tab = tab;
             editor.webview = None;
@@ -170,18 +212,24 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The modal editor group (Settings UI, Profiles, Workspace Trust, etc.) draws over the editor grid, so an
+    /// extension editor's native webview must hide while the modal is open too.
+    fn extension_editor_webview_covered(&self) -> bool {
+        self.webview_covered() || self.modal_group_open()
+    }
+
     /// Runs each render: the active extension editor's markdown has its webview, the others none.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::webview::supported() {
+        if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
-        let covered = self.webview_covered();
+        let covered = self.extension_editor_webview_covered();
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         for editor in &mut self.extension_editors {
             let shown = active.as_deref() == Some(editor.path.as_path());
             if !shown {
@@ -209,7 +257,7 @@ impl Workbench {
             webview.send("styles", theme_styles.clone());
             // allowScripts: WebKit runs no listener in a frame sandboxed without scripts, so the host page's link clicks
             // (pre/index.html `handleInnerClick`) never fire; the CSP's `script-src 'none'` still blocks the readme's own.
-            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
+            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Readme title"), "Readme") } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Changelog title"), "Changelog") }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
             editor.webview = Some((editor.tab, webview));
             editor.webview_at_start = true;
         }
@@ -266,25 +314,32 @@ impl Workbench {
     pub(super) fn extension_editor_name(&self, path: &Path) -> String {
         let editor = self.extension_editors.iter().find(|editor| editor.path == path);
         let name = editor.and_then(|editor| self.editor_extension(editor)).map(|extension| extension.display_name().to_owned());
-        format!("Extension: {}", name.unwrap_or_else(|| path.to_string_lossy().into_owned()))
+        crate::nls::localize_args("vs/workbench/contrib/extensions/common/extensionsInput#extensionsInputName", "Extension: {0}", &[&name.unwrap_or_else(|| path.to_string_lossy().into_owned())])
     }
 
     /// The body of an extension editor (extensionEditor.css `.extension-editor`).
     pub(super) fn extension_editor_body(&self, path: &Path, window: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(editor) = self.extension_editors.iter().find(|editor| editor.path == path) else { return div().flex_1() };
-        let Some(extension) = self.editor_extension(editor) else { return div().flex_1() };
+        let surface = TextSurface::Extension(self.editors.id, self.editors.pane_editor().expect("extension editor is drawn in a pane").model_id);
+        let finish_selection = self.text_selection.begin_extension(surface);
+        let Some((editor, extension)) = self.extension_editors.iter().find(|editor| editor.path == path)
+            .and_then(|editor| self.editor_extension(editor).map(|extension| (editor, extension)))
+        else {
+            finish_selection();
+            return div().flex_1();
+        };
+        let header = self.extension_editor_header(surface, &extension, cx).relative().child(super::panel::size_tracker(editor.header_bounds.clone()));
         let manifest = extension.local.as_ref().map(|local| local.description.clone());
-        let has_changelog = extension.local.as_ref().is_some_and(|local| local_markdown_path(&local.location, "changelog").is_some()) || extension.gallery.as_ref().is_some_and(|gallery| gallery.changelog.is_some());
-        let mut tabs = vec![(Tab::Details, "Details")];
+        let has_changelog = editor.has_local_changelog || extension.gallery.as_ref().is_some_and(|gallery| gallery.changelog.is_some());
+        let mut tabs = vec![(Tab::Details, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#details"), "Details"))];
         if manifest.is_some() || extension.gallery.as_ref().is_some_and(|gallery| gallery.manifest.is_some()) {
-            tabs.push((Tab::Features, "Features"));
+            tabs.push((Tab::Features, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#features"), "Features")));
         }
         if has_changelog {
-            tabs.push((Tab::Changelog, "Changelog"));
+            tabs.push((Tab::Changelog, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#changelog"), "Changelog")));
         }
         let content = match editor.tab {
-            Tab::Details => self.extension_details(editor, &extension, cx),
-            Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
+            Tab::Details => self.extension_details(surface, editor, &extension, cx),
+            Tab::Changelog => self.extension_markdown_area(surface, editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noChangelog"), "No Changelog available.")),
             Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), window, cx),
         };
         // extensionEditor.ts `layoutPage`: past half of the page, the header scrolls away and the tabs fill the page.
@@ -298,9 +353,8 @@ impl Workbench {
             .map(|body| if scrolls { body.flex_none().h(page_height) } else { body.flex_1() })
             .child(self.extension_navbar(path, editor.tab, &tabs, cx))
             .child(div().flex_1().min_h_0().flex().child(content));
-        let header = self.extension_editor_header(&extension, cx).relative().child(super::panel::size_tracker(editor.header_bounds.clone()));
         let page = div().id(EXTENSION_PAGE).flex_1().min_h_0().flex().flex_col().overflow_hidden().track_scroll(&editor.page).mx(px(16.)).child(header).child(body);
-        div()
+        let root = div()
             .debug_selector(|| "extension-editor-page".into())
             .flex_1()
             .min_h_0()
@@ -310,7 +364,15 @@ impl Workbench {
             .child(self.extension_page_wheel(cx))
             .child(super::panel::size_tracker(editor.page_bounds.clone()))
             .child(page)
-            .child(self.page_scroll_layer(EXTENSION_PAGE, &editor.page, cx))
+            .child(self.page_scroll_layer(EXTENSION_PAGE, &editor.page, cx));
+        finish_selection();
+        self.text_selection_root(surface, root, cx)
+    }
+
+    fn extension_selectable(&self, surface: TextSurface, element: Div, text: impl Into<gpui::SharedString>, separator: &'static str) -> Div {
+        let text = text.into();
+        let styled = gpui::StyledText::new(text.clone());
+        element.relative().cursor_text().child(self.selectable_text(surface, styled.layout(), text, separator)).child(styled)
     }
 
     /// extensionEditor.ts `scrollsPageDown`: scrolling down scrolls the header out of view before what is under the
@@ -337,15 +399,16 @@ impl Workbench {
         .size_full()
     }
 
-    fn extension_editor_header(&self, extension: &Extension, cx: &mut Context<Self>) -> Div {
+    fn extension_editor_header(&self, surface: TextSurface, extension: &Extension, cx: &mut Context<Self>) -> Div {
         let description_color = self.foreground_or("foreground");
+        let mut title = div().flex().items_center().child(self.extension_selectable(surface, div().text_size(px(26.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap(), extension.display_name().to_owned(), "\n"));
         let mut subtitle = div().pt(px(6.)).line_height(px(20.)).flex().flex_wrap().items_center();
         let entry = |content: Div, last: bool| {
             content.when(!last, |content| content.border_r_1().border_color(gpui::rgba(0x808080b3)).mr(px(14.)).pr(px(14.)))
         };
         let install_count = extension.install_count().filter(|count| *count > 0.);
         let rating = extension.rating().filter(|_| extension.gallery.is_some());
-        subtitle = subtitle.child(entry(div().child(extension.publisher_display_name().to_owned()), install_count.is_none() && rating.is_none()));
+        subtitle = subtitle.child(entry(self.extension_selectable(surface, div(), extension.publisher_display_name().to_owned(), "\n"), install_count.is_none() && rating.is_none()));
         if let Some(count) = install_count {
             subtitle = subtitle.child(entry(div().flex().items_center().child(self.icon("cloud-download", 16., 16., description_color)).child(div().ml(px(6.)).child(group_thousands(count as u64))), rating.is_none()));
         }
@@ -374,9 +437,11 @@ impl Workbench {
         if !extension.is_builtin() && !(self.auto_update_on() && !extension.enablement.is_enabled()) {
             let checked = self.is_auto_update_enabled_for(extension);
             let id = extension.identifier().id;
+            let checkbox = div().id("extension-auto-update");
+            #[cfg(test)]
+            let checkbox = checkbox.debug_selector(|| "extension-auto-update".into());
             actions = actions.child(
-                div()
-                    .id("extension-auto-update")
+                checkbox
                     .cursor_pointer()
                     .mr(px(6.))
                     .flex()
@@ -394,7 +459,7 @@ impl Workbench {
                             .justify_center()
                             .when(checked, |checkbox| checkbox.child(self.icon("check", 16., 16., self.foreground_or("checkbox.foreground")))),
                     )
-                    .child("Auto Update")
+                    .child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableAutoUpdateLabel"), "Auto Update").into_owned())
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         drop(workbench.execute_command("workbench.extensions.action.toggleAutoUpdateForExtension", vec![json!(id)], window, cx));
                     })),
@@ -403,18 +468,19 @@ impl Workbench {
         // `ExtensionEditorManageExtensionAction` shows for every state.
         {
             let id = extension.identifier().id;
+            let source = extension.store().map(str::to_owned);
             actions = actions.child(self.icon("gear", 22., 16., self.foreground_or("icon.foreground")).id("extension-editor-manage").rounded(px(4.)).cursor_pointer().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let Some(extension) = workbench.find_extension(&id) else { return };
+                    let selected = workbench.extension_editors.iter().find(|editor| editor.id == id && editor.gallery.as_ref().map(|g| g.store.as_str()) == source.as_deref());
+                    let Some(extension) = selected.and_then(|editor| workbench.editor_extension(editor)).or_else(|| workbench.find_extension(&id)) else { return };
                     workbench.show_manage_extension_menu(extension, true, event.position, window, cx);
                 }),
             ));
         }
-        let mut title = div().flex().items_center().child(div().text_size(px(26.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(extension.display_name().to_owned()));
         if extension.is_builtin() {
-            title = title.child(div().ml(px(10.)).text_size(px(10.)).italic().child("Built-In"));
+            title = title.child(div().ml(px(10.)).text_size(px(10.)).italic().child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#builtin"), "Built-in").into_owned()));
         }
         // extensionEditor.ts `VersionWidget`: a `code.version` "pre-release" only for an installed pre-release.
         if extension.pre_release() {
@@ -429,20 +495,22 @@ impl Workbench {
             .overflow_hidden()
             .text_size(px(14.))
             .child(self.extension_icon(extension, 128.))
-            .child(div().pl(px(12.)).overflow_hidden().child(title).child(subtitle).child(div().mt(px(10.)).child(extension.description().to_owned())).child(actions))
+            .child(div().pl(px(12.)).overflow_hidden().child(title).child(subtitle).child(self.extension_selectable(surface, div().mt(px(10.)).debug_selector(|| "extension-description".into()), extension.description().to_owned(), "\n")).when_some(not_available(extension), |header, line| header.child(div().mt(px(4.)).child(line))).child(actions))
     }
 
     /// The navbar: 36px, the tabs in panel title colors, the checked one underlined.
-    fn extension_navbar(&self, path: &Path, active: Tab, tabs: &[(Tab, &'static str)], cx: &mut Context<Self>) -> Div {
+    fn extension_navbar(&self, path: &Path, active: Tab, tabs: &[(Tab, std::borrow::Cow<'static, str>)], cx: &mut Context<Self>) -> Div {
         let mut navbar = div().h(px(37.)).flex_none().flex().pl(px(20.)).border_b_1().border_color(self.color("panelSection.border"));
-        for (tab, label) in tabs.iter().copied() {
+        for (tab, label) in tabs {
+            let tab = *tab;
             let checked = tab == active;
             let path = path.to_owned();
             let foreground = if checked { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
             let hover = self.foreground_or("panelTitle.activeForeground");
             navbar = navbar.child(
                 div()
-                    .id(label)
+                    .id(tab as usize)
+                    .when(tab == Tab::Changelog, |tab| tab.debug_selector(|| "extension-changelog-tab".into()))
                     .cursor_pointer()
                     .h_full()
                     .px(px(10.))
@@ -460,23 +528,23 @@ impl Workbench {
     }
 
     /// Details: the README (75% at most, centered) and the 25% side panel.
-    fn extension_details(&self, editor: &ExtensionEditor, extension: &Extension, cx: &mut Context<Self>) -> Div {
+    fn extension_details(&self, surface: TextSurface, editor: &ExtensionEditor, extension: &Extension, cx: &mut Context<Self>) -> Div {
         let webview = editor.webview.as_ref().filter(|(tab, _)| *tab == Tab::Details).map(|(_, webview)| webview);
         div()
             .flex_1()
             .min_w_0()
             .flex()
-            .child(div().flex_1().min_w_0().max_w(gpui::relative(0.75)).mx_auto().h_full().flex().child(self.extension_markdown_area(webview, &editor.readme, "No README available.")))
-            .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(extension, cx)))
+            .child(div().flex_1().min_w_0().max_w(gpui::relative(0.75)).mx_auto().h_full().flex().child(self.extension_markdown_area(surface, webview, &editor.readme, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noReadme"), "No README available."))))
+            .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(surface, extension, cx)))
     }
 
     /// A markdown tab: the webview placed over an empty box, or the no-content text.
-    fn extension_markdown_area(&self, webview: Option<&Webview>, markdown: &Markdown, no_content: &str) -> Div {
+    fn extension_markdown_area(&self, surface: TextSurface, webview: Option<&Webview>, markdown: &Markdown, no_content: &str) -> Div {
         if let Some(Err(())) = markdown {
-            return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(no_content.to_owned()));
+            return div().flex_1().child(self.extension_selectable(surface, div().ml(px(20.)).mt(px(13.)).debug_selector(|| "extension-markdown-fallback".into()), no_content.to_owned(), "\n"));
         }
         // `place` unhides the view: a covered one stays hidden.
-        let view = webview.filter(|_| !self.webview_covered()).map(Webview::view);
+        let view = webview.filter(|_| !self.extension_editor_webview_covered()).map(Webview::view);
         div().flex_1().min_h_0().h_full().child(
             canvas(
                 move |bounds, window, cx| {
@@ -492,57 +560,64 @@ impl Workbench {
     }
 
     /// `AdditionalDetailsWidget`: Installation, Marketplace, Categories and Resources.
-    fn additional_details(&self, extension: &Extension, cx: &mut Context<Self>) -> Div {
+    fn additional_details(&self, surface: TextSurface, extension: &Extension, cx: &mut Context<Self>) -> Div {
         let mut sections: Vec<Div> = Vec::new();
-        let rows = |title: &str, entries: Vec<(&str, String, bool)>| {
+        let rows = |title: &str, entries: Vec<(std::borrow::Cow<'static, str>, String, bool)>| {
             let mut info = div().flex().flex_col();
             for (index, (name, value, code)) in entries.into_iter().enumerate() {
-                let value = if code { div().font_family("Menlo").child(value) } else { div().child(value) };
+                let name = self.extension_selectable(surface, div().w(gpui::relative(0.4)).overflow_hidden().debug_selector(|| format!("extension-label-{index}")), name.into_owned(), "\n");
+                let value = self.extension_selectable(surface, div().when(code, |value| value.font_family("Menlo")).debug_selector(|| format!("extension-info-{index}")), value, "\t");
                 info = info.child(
-                    div().text_size(px(11.7)).flex().gap(px(6.)).px(px(4.)).py(px(2.)).when(index % 2 == 0, |row| row.bg(gpui::rgba(0x8282820a))).child(div().w(gpui::relative(0.4)).overflow_hidden().text_ellipsis().child(name.to_owned())).child(div().flex_1().min_w_0().child(value)),
+                    div().text_size(px(11.7)).flex().gap(px(6.)).px(px(4.)).py(px(2.)).when(index % 2 == 0, |row| row.bg(gpui::rgba(0x8282820a))).child(name).child(div().flex_1().min_w_0().child(value)),
                 );
             }
             div().child(div().text_size(px(15.6)).pb(px(12.)).child(title.to_owned())).child(info)
         };
         if let Some(local) = &extension.local {
-            let mut entries = vec![("Identifier", local.id.clone(), true)];
+            let mut entries = vec![(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#id"), "Identifier"), local.id.clone(), true)];
             if !extension.is_builtin() {
-                entries.push(("Version", extension.version().to_owned(), true));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Version"), "Version"), extension.version().to_owned(), true));
             }
             if let Some(installed) = extension.installed_timestamp() {
-                entries.push(("Last Updated", from_now(installed as f64), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#last updated"), "Last Updated"), from_now(installed as f64), false));
             }
             let source = local.description["__metadata"]["source"].as_str().unwrap_or_default();
             if !extension.is_builtin() && source != "gallery" {
-                entries.push(("Source", if source == "vsix" { "VSIX".into() } else { "Local".into() }, false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#source"), "Source"), if source == "vsix" { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#vsix"), "VSIX").into() } else { localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#other"), "Local").into() }, false));
             }
             if let Some(size) = local.description["__metadata"]["size"].as_u64() {
-                entries.push(("Size", format_size(size), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#size"), "Size"), format_size(size), false));
+            }
+            if let Some(authors) = authors(extension) {
+                entries.push(("Authors".into(), authors, false));
             }
             match self.stores.installed_store(local) {
                 exthost::stores::InstalledStore::None => {}
-                exthost::stores::InstalledStore::Enabled(store) => entries.push(("Store", store.name.clone(), false)),
-                exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store", format!("{} (disabled)", store.name), false)),
-                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store", "removed".into(), false)),
+                exthost::stores::InstalledStore::Enabled(store) => entries.push(("Store".into(), store.name.clone(), false)),
+                exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store".into(), format!("{} (disabled)", store.name), false)),
+                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store".into(), "removed".into(), false)),
             }
-            sections.push(rows("Installation", entries));
+            sections.push(rows(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Install Info"), "Installation"), entries));
         }
         if let Some(gallery) = &extension.gallery {
             let mut entries = Vec::new();
             if extension.local.is_none() {
-                entries.push(("Identifier", gallery.id.clone(), true));
-                entries.push(("Version", gallery.version.clone(), true));
+                if let Some(authors) = authors(extension) {
+                    entries.push(("Authors".into(), authors, false));
+                }
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#id"), "Identifier"), gallery.id.clone(), true));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Version"), "Version"), gallery.version.clone(), true));
                 if let Some(store) = self.stores.get(&gallery.store) {
-                    entries.push(("Store", store.name.clone(), false));
+                    entries.push(("Store".into(), store.name.clone(), false));
                 }
             }
             if let Some(published) = super::extensions_view::iso_millis(&gallery.release_date) {
-                entries.push(("Published", from_now(published), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#published"), "Published"), from_now(published), false));
             }
             if let Some(updated) = super::extensions_view::iso_millis(&gallery.last_updated) {
-                entries.push(("Last Released", from_now(updated), false));
+                entries.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#last released"), "Last Released"), from_now(updated), false));
             }
-            sections.push(rows("Marketplace", entries));
+            sections.push(rows(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Marketplace Info"), "Marketplace"), entries));
         }
         let categories = extension.categories();
         if !categories.is_empty() {
@@ -550,14 +625,13 @@ impl Workbench {
             for category in categories {
                 list = list.child(div().border_1().border_color(gpui::rgba(0x88888873)).px(px(4.)).py(px(2.)).rounded(px(2.)).text_size(px(11.7)).mr(px(6.)).mb(px(3.)).child(category));
             }
-            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child("Categories")).child(list));
+            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#categories"), "Categories").into_owned())).child(list));
         }
         let resources = extension.gallery.as_ref().map(gallery_resources).unwrap_or_default();
         if !resources.is_empty() {
             let link = self.color("textLink.foreground");
             let mut list = div().flex().flex_col();
-            for (label, uri) in resources {
-                let icon = if label == "Repository" { "repo" } else { "link-external" };
+            for (label, icon, uri) in resources {
                 list = list.child(
                     div()
                         .id(gpui::SharedString::from(format!("resource-{label}")))
@@ -567,11 +641,11 @@ impl Workbench {
                         .px(px(4.))
                         .py(px(2.))
                         .child(self.icon(icon, 16., 16., self.foreground_or("foreground")))
-                        .child(div().pl(px(4.)).text_color(link).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.to_owned()))
+                        .child(div().pl(px(4.)).text_color(link).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into_owned()))
                         .on_click(move |_, _, cx| cx.open_url(&uri)),
                 );
             }
-            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child("Resources")).child(list));
+            sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#resources"), "Resources").into_owned())).child(list));
         }
         let count = sections.len();
         let mut content = div().id("additional-details").p(px(12.)).flex().flex_col();
@@ -584,13 +658,13 @@ impl Workbench {
 
     /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's table or markdown on the right.
     fn extension_features(&self, editor: &ExtensionEditor, extension: &Extension, manifest: Option<&Value>, window: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(manifest) = manifest else { return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed.")) };
-        let features = extension_features::features(manifest, extension.running);
+        let Some(manifest) = manifest else { return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#noFeatures"), "No features contributed.").into_owned())) };
+        let mut features = extension_features::features(manifest, extension.running);
         if features.is_empty() {
-            return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed."));
+            return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#noFeatures"), "No features contributed.").into_owned()));
         }
         let selected = editor.feature.min(features.len() - 1);
-        let list_width = extension_features::features_list_width(features.iter().map(|(_, label)| *label), window);
+        let list_width = extension_features::features_list_width(features.iter().map(|(_, label)| label.as_ref()), window);
         let mut list = div().w(px(list_width)).flex_none().flex().flex_col().pt(px(8.));
         for (index, (_, label)) in features.iter().enumerate() {
             let path = editor.path.clone();
@@ -616,7 +690,7 @@ impl Workbench {
                     })),
             );
         }
-        let (id, label) = features[selected];
+        let (id, label) = features.swap_remove(selected);
         let content = match id {
             "runtimeStatus" => {
                 let id = &extension.identifier().id;
@@ -638,7 +712,7 @@ impl Workbench {
             },
         };
         let content = div().relative().debug_selector(|| "feature-content".into()).child(super::panel::size_tracker(editor.feature_content.clone())).child(content);
-        let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned())).child(content);
+        let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.into_owned())).child(content);
         // extensionFeaturesTab.ts `ExtensionFeatureView`: the body in a DomScrollableElement with the default options.
         let detail = self.dom_scrollable("feature-detail", None, detail, cx).flex_1();
         div().flex_1().min_w_0().flex().child(list).child(detail)
@@ -671,7 +745,7 @@ const BUILTIN_README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["
 fn scrolls_down(event: &ScrollEvent) -> bool {
     let (x, y) = match event.delta {
         ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-        ScrollDelta::Lines(delta) => (delta.x, delta.y),
+        ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
     };
     y < 0. && y.abs() >= x.abs()
 }
@@ -686,6 +760,10 @@ fn is_builtin(installed: &[exthost::scan::ScannedExtension], id: &str) -> bool {
 fn local_markdown_path(folder: &Path, name: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(folder).ok()?;
     entries.flatten().map(|entry| entry.path()).find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case(name)) && path.is_file())
+}
+
+fn has_local_changelog(local: Option<&exthost::scan::ScannedExtension>) -> bool {
+    local.is_some_and(|local| local_markdown_path(&local.location, "changelog").is_some())
 }
 
 fn local_markdown(folder: &Path, name: &str) -> Option<String> {
@@ -743,10 +821,11 @@ fn format_size(size: u64) -> String {
     const KB: f64 = 1024.;
     let size = size as f64;
     match () {
-        _ if size < KB => format!("{size}B"),
-        _ if size < KB * KB => format!("{:.2}KB", size / KB),
-        _ if size < KB * KB * KB => format!("{:.2}MB", size / KB / KB),
-        _ => format!("{:.2}GB", size / KB / KB / KB),
+        _ if size < KB => crate::nls::localize_args("vs/platform/files/common/files#sizeB", "{0}B", &[&size.to_string()]),
+        _ if size < KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeKB", "{0}KB", &[&format!("{:.2}", size / KB)]),
+        _ if size < KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeMB", "{0}MB", &[&format!("{:.2}", size / KB / KB)]),
+        _ if size < KB * KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        _ => crate::nls::localize_args("vs/platform/files/common/files#sizeTB", "{0}TB", &[&format!("{:.2}", size / KB / KB / KB / KB)]),
     }
 }
 
@@ -772,36 +851,86 @@ fn from_now_at(date_millis: f64, now: f64) -> String {
         _ if seconds < year => ((seconds / month).round(), "month"),
         _ => ((seconds / year).round(), "year"),
     };
-    let plural = if value == 1. { "" } else { "s" };
-    match future {
-        true => format!("in {value} {unit}{plural}"),
-        false => format!("{value} {unit}{plural} ago"),
-    }
+    let number = value.to_string();
+    let relative = match (unit, value == 1., future) {
+        ("second", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.singular.fullWord", "{0} second", &[&number]),
+        ("second", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.singular.ago.fullWord", "{0} second ago", &[&number]),
+        ("second", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.plural.fullWord", "{0} seconds", &[&number]),
+        ("second", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.seconds.plural.ago.fullWord", "{0} seconds ago", &[&number]),
+        ("minute", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.singular.fullWord", "{0} minute", &[&number]),
+        ("minute", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.singular.ago.fullWord", "{0} minute ago", &[&number]),
+        ("minute", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.plural.fullWord", "{0} minutes", &[&number]),
+        ("minute", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.minutes.plural.ago.fullWord", "{0} minutes ago", &[&number]),
+        ("hour", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.singular.fullWord", "{0} hour", &[&number]),
+        ("hour", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.singular.ago.fullWord", "{0} hour ago", &[&number]),
+        ("hour", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.plural.fullWord", "{0} hours", &[&number]),
+        ("hour", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.hours.plural.ago.fullWord", "{0} hours ago", &[&number]),
+        ("day", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.singular", "{0} day", &[&number]),
+        ("day", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.singular.ago", "{0} day ago", &[&number]),
+        ("day", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.plural", "{0} days", &[&number]),
+        ("day", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.days.plural.ago", "{0} days ago", &[&number]),
+        ("week", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.singular.fullWord", "{0} week", &[&number]),
+        ("week", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.singular.ago.fullWord", "{0} week ago", &[&number]),
+        ("week", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.plural.fullWord", "{0} weeks", &[&number]),
+        ("week", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.weeks.plural.ago.fullWord", "{0} weeks ago", &[&number]),
+        ("month", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.singular.fullWord", "{0} month", &[&number]),
+        ("month", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.singular.ago.fullWord", "{0} month ago", &[&number]),
+        ("month", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.plural.fullWord", "{0} months", &[&number]),
+        ("month", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.months.plural.ago.fullWord", "{0} months ago", &[&number]),
+        ("year", true, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.singular.fullWord", "{0} year", &[&number]),
+        ("year", true, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.singular.ago.fullWord", "{0} year ago", &[&number]),
+        ("year", false, true) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.plural.fullWord", "{0} years", &[&number]),
+        ("year", false, false) => crate::nls::localize_args("vs/base/common/date#date.fromNow.years.plural.ago.fullWord", "{0} years ago", &[&number]),
+        _ => unreachable!(),
+    };
+    if future { crate::nls::localize_args("vs/base/common/date#date.fromNow.in", "in {0}", &[&relative]) } else { relative }
 }
 
 /// The Resources section of a gallery extension; Marketplace only when its store has a page for it.
-fn gallery_resources(gallery: &exthost::stores::GalleryExtension) -> Vec<(&'static str, String)> {
+fn gallery_resources(gallery: &exthost::stores::GalleryExtension) -> Vec<(std::borrow::Cow<'static, str>, &'static str, String)> {
     let mut resources = Vec::new();
     if let Some(repository) = &gallery.repository {
-        resources.push(("Repository", repository.clone()));
+        resources.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#repository"), "Repository"), "repo", repository.clone()));
     }
     if let Some(license) = &gallery.license {
-        resources.push(("License", license.uri.clone()));
+        resources.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#license"), "License"), "link-external", license.uri.clone()));
     }
     if !gallery.detail_link.is_empty() {
-        resources.push(("Marketplace", gallery.detail_link.clone()));
+        resources.push((localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#Marketplace"), "Marketplace"), "link-external", gallery.detail_link.clone()));
     }
     resources
+}
+
+/// A Zed extension's authors, without their email addresses.
+fn authors(extension: &Extension) -> Option<String> {
+    let authors: Vec<&str> = match (&extension.gallery, &extension.local) {
+        (Some(gallery), _) => gallery.authors.iter().map(String::as_str).collect(),
+        (None, Some(local)) => local.description[exthost::zed_manifest::MANIFEST_KEY]["authors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
+        (None, None) => Vec::new(),
+    };
+    let names: Vec<&str> = authors.into_iter().map(exthost::stores::zed::author_name).filter(|name| !name.is_empty()).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// The parts of a Zed extension the port leaves out (port/notes.md "Zed extension bridge").
+fn not_available(extension: &Extension) -> Option<String> {
+    let parts = match (&extension.gallery, &extension.local) {
+        (Some(gallery), _) => exthost::zed_manifest::left_out_parts(&gallery.provides),
+        (None, Some(local)) => exthost::zed_manifest::left_out_parts(&exthost::zed_manifest::provides(&local.description[exthost::zed_manifest::MANIFEST_KEY])),
+        (None, None) => Vec::new(),
+    };
+    (!parts.is_empty()).then(|| format!("Not available in RSCode: {}", parts.join(", ")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extensions_model::ExtensionState;
 
     #[test]
     fn the_marketplace_resource_needs_a_store_page() {
         let gallery = exthost::stores::GalleryExtension { repository: Some("https://github.com/pub/ext".into()), detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
-        let labels = |gallery: &exthost::stores::GalleryExtension| gallery_resources(gallery).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        let labels = |gallery: &exthost::stores::GalleryExtension| gallery_resources(gallery).into_iter().map(|(label, _, _)| label).collect::<Vec<_>>();
         assert_eq!(labels(&gallery), ["Repository", "Marketplace"]);
         assert_eq!(labels(&exthost::stores::GalleryExtension { detail_link: String::new(), ..gallery }), ["Repository"]);
     }
@@ -812,6 +941,7 @@ mod tests {
         assert_eq!(group_thousands(999), "999");
         assert_eq!(format_size(512), "512B");
         assert_eq!(format_size(2048), "2.00KB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024 * 1024), "3.00TB");
         let day = 86_400_000.;
         let now = 1_000_000_000_000.;
         assert_eq!(from_now_at(now - 5. * day, now), "5 days ago");
@@ -862,6 +992,77 @@ mod tests {
         assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
         click(&workbench, true, cx);
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
+    }
+
+    #[gpui::test]
+    fn auto_update_can_be_unchecked_before_installing_a_marketplace_extension(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+
+        let gallery = exthost::stores::GalleryExtension { id: "Pub.Ext".into(), name: "ext".into(), display_name: "Extension".into(), publisher: "Pub".into(), ..Default::default() };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_setting("extensions.autoUpdate", json!(true));
+            assert!(workbench.find_extension(&gallery.id).is_none(), "the extension is absent from installed and Marketplace results");
+            let extension = workbench.gallery_extension(&gallery, &[]);
+            assert_eq!(extension.state, ExtensionState::Uninstalled);
+            workbench.open_extension_editor(extension, false, window, cx);
+        });
+        cx.run_until_parked();
+
+        let checkbox = cx.debug_bounds("extension-auto-update").expect("the editor shows Auto Update before installation");
+        let auto_update_enabled = |cx: &mut gpui::VisualTestContext| {
+            workbench.read_with(cx, |workbench, _| workbench.is_auto_update_enabled_for(&workbench.find_extension(&gallery.id).unwrap()))
+        };
+        assert!(auto_update_enabled(cx));
+        cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(!auto_update_enabled(cx));
+        workbench.read_with(cx, |workbench, _| {
+            let storage = workbench.profile_storage.lock().unwrap();
+            assert_eq!(storage.get("extensions.autoUpdate"), Some(r#"["-pub.ext"]"#));
+        });
+    }
+
+    #[gpui::test]
+    fn extension_editor_webview_is_covered_while_modal_settings_is_open(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let installed = exthost::scan::ScannedExtension {
+            id: "test.ext".into(),
+            location: app_root.join("extensions/theme-defaults"),
+            description: json!({ "name": "ext", "publisher": "test", "version": "1.0.0" }).into(),
+        };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.extensions_viewlet.installed = vec![installed];
+            let extension = workbench.find_extension("test.ext").unwrap();
+            workbench.open_extension_editor(extension, false, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(!workbench.modal_group_open());
+            assert!(!workbench.extension_editor_webview_covered());
+        });
+        let grid = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_settings_editor(None, None, window, cx));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.with_group(grid, |workbench| {
+                assert!(workbench.modal_group_open());
+                assert_eq!(workbench.editors.active().unwrap().document().scheme, EXTENSION_EDITOR_SCHEME);
+                workbench.update_extension_editor_webviews(window, cx);
+                assert!(workbench.extension_editor_webview_covered());
+            });
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.close_modal_group(window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(!workbench.modal_group_open());
+            assert!(!workbench.extension_editor_webview_covered());
+        });
     }
 
     /// The Settings feature of Markdown Language Features in an editor 900px wide, the side bar hidden; with its count of features.
@@ -926,6 +1127,142 @@ mod tests {
         });
         cx.run_until_parked();
         (workbench, cx)
+    }
+
+    #[gpui::test]
+    fn finishing_the_readme_preserves_an_unchanged_header_selection(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = show_long_description(cx, 1024.);
+        let start = cx.debug_bounds("extension-description").unwrap().origin + point(px(0.5), px(2.));
+        let end = start + point(px(85.), px(0.));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        let selected = workbench.read_with(cx, |workbench, _| workbench.text_selection.to_text());
+        assert!(!selected.is_empty());
+        workbench.update_in(cx, |workbench, window, cx| {
+            let editor = &mut workbench.extension_editors[0];
+            let path = editor.path.clone();
+            editor.readme = None;
+            workbench.load_extension_markdown(&path, Tab::Details, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(matches!(workbench.extension_editors[0].readme.as_ref(), Some(Ok(_))));
+            assert_eq!(workbench.text_selection.to_text(), selected);
+        });
+    }
+
+    #[gpui::test]
+    fn extension_details_copy_the_selected_text(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = show_long_description(cx, 1800.);
+        workbench.update_in(cx, |workbench, _, cx| {
+            let manifest = std::sync::Arc::make_mut(&mut workbench.extensions_viewlet.installed[0].description);
+            manifest["description"] = json!("A synthetic description.");
+            manifest["installedTimestamp"] = json!(1700000000000u64);
+            workbench.extension_editors[0].readme = Some(Err(()));
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), Path::new(env!("VSCODE_SRC")).join("no-user-keybindings.json"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (selector, expected) in [("extension-description", "A synthetic description."), ("extension-info-0", "vscode.markdown-language-features"), ("extension-markdown-fallback", "No README available."), ("extension-label-1", "Last Updated")] {
+            if selector == "extension-label-1" {
+                cx.simulate_resize(gpui::size(px(620.), px(600.)));
+                cx.run_until_parked();
+            }
+            let bounds = cx.debug_bounds(selector).expect("the text is visible");
+            let start = bounds.origin + point(px(0.5), px(2.));
+            let end = bounds.bottom_right() - point(px(1.), px(2.));
+            let none = gpui::Modifiers::none();
+            cx.simulate_mouse_down(start, MouseButton::Left, none);
+            cx.simulate_mouse_move(end, MouseButton::Left, none);
+            cx.simulate_mouse_up(end, MouseButton::Left, none);
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(expected), "{selector}");
+        }
+        workbench.update_in(cx, |workbench, window, cx| {
+            let path = workbench.extension_editors[0].path.clone();
+            workbench.switch_extension_tab(&path, Tab::Features, window, cx);
+            assert!(workbench.text_selection.to_text().is_empty());
+        });
+
+        cx.simulate_resize(gpui::size(px(1800.), px(600.)));
+        cx.run_until_parked();
+        let part_renders = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| drop(window.draw(cx)));
+            workbench.read_with(cx, |workbench, cx| {
+                use super::super::{layout::Part, part_view::CachedPart};
+                [CachedPart::Grid(Part::Editor), CachedPart::StatusBar].map(|part| workbench.part_view_entity(part).unwrap().read(cx).renders)
+            })
+        };
+        let description = cx.debug_bounds("extension-description").unwrap();
+        let start = description.origin + point(px(0.5), px(2.));
+        let end = description.bottom_right() - point(px(1.), px(2.));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.run_until_parked();
+        let before = part_renders(cx);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.run_until_parked();
+        let after = part_renders(cx);
+        assert!(after[0] > before[0], "the selected text redraws");
+        assert_eq!(after[1], before[1], "drag leaves the status bar cached");
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+
+        let selected = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.text_selection.to_text());
+        assert_eq!(selected(cx), "A synthetic description.");
+        workbench.update_in(cx, |workbench, _, cx| {
+            workbench.extensions_viewlet.builtins = workbench.extensions_viewlet.installed.clone();
+            workbench.refresh_extensions_views(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(selected(cx), "A synthetic description.", "unchanged metadata preserves the selection");
+        workbench.update_in(cx, |workbench, _, cx| {
+            std::sync::Arc::make_mut(&mut workbench.extensions_viewlet.builtins[0].description)["description"] = json!("A replacement description.");
+            workbench.refresh_extensions_views(cx);
+        });
+        cx.run_until_parked();
+        assert!(selected(cx).is_empty(), "rescan must not copy stale offsets from the replacement description");
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        assert!(!selected(cx).is_empty());
+        workbench.update_in(cx, |workbench, _, cx| {
+            let id = "vscode.markdown-language-features".to_owned();
+            workbench.extensions_viewlet.gallery.insert(id.clone(), GalleryExtension { id, store: "disabled-fixture".into(), description: "Gallery description.".into(), ..GalleryExtension::default() });
+            workbench.refresh_extensions_views(cx);
+        });
+        cx.run_until_parked();
+        assert!(selected(cx).is_empty(), "the gallery description replaces the old selectable text");
+        let description = cx.debug_bounds("extension-description").unwrap();
+        let start = description.origin + point(px(0.5), px(2.));
+        let end = description.bottom_right() - point(px(1.), px(2.));
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        assert_eq!(selected(cx), "Gallery description.");
+        workbench.update_in(cx, |workbench, _, cx| workbench.stores_changed(cx));
+        cx.run_until_parked();
+        assert!(selected(cx).is_empty(), "removed gallery text must not select its local replacement");
+        let description = cx.debug_bounds("extension-description").unwrap();
+        let start = description.origin + point(px(0.5), px(2.));
+        let end = description.bottom_right() - point(px(1.), px(2.));
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        assert_eq!(selected(cx), "A replacement description.");
+        let model = workbench.update_in(cx, |workbench, _, cx| {
+            let model = workbench.editors.pane_editor().unwrap().model_id;
+            workbench.extensions_viewlet.builtins.clear();
+            workbench.refresh_extensions_views(cx);
+            model
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.pane_editor().map(|pane| pane.model_id), Some(model));
+            assert!(workbench.find_extension("vscode.markdown-language-features").is_none());
+            assert!(workbench.text_selection.to_text().is_empty(), "a still-open tab cannot copy a removed extension");
+        });
     }
 
     /// A wheel near the bottom right of the page: over the side panel of the Details tab, or the header that hides it.
@@ -999,4 +1336,20 @@ mod tests {
         assert!(up_inside < px(0.), "a wheel up inside the README leaves the page");
         assert_eq!(up_from_start, px(0.), "a wheel up from the README's start scrolls the page up");
     }
+    /// A Zed extension's page names its authors without their email and the parts the port leaves out, from the store's
+    /// row or, once installed, from its `extension.toml`.
+    #[test]
+    fn a_zed_page_names_its_authors_and_the_parts_left_out() {
+        let gallery = GalleryExtension { authors: vec!["Jane Doe <jane@example.com>".into(), "Max".into()], provides: vec!["grammars".into(), "slash-commands".into(), "context-servers".into()], ..GalleryExtension::default() };
+        let row = Extension { local: None, gallery: Some(gallery), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false };
+        assert_eq!(authors(&row).as_deref(), Some("Jane Doe, Max"));
+        assert_eq!(not_available(&row).as_deref(), Some("Not available in RSCode: Context Servers, Slash Commands"));
+        let manifest = json!({ "authors": ["Jane Doe <jane@example.com>"], "grammars": { "toml": {} } });
+        let description = json!({ "name": "toml", "publisher": "zed", "version": "1.0.0", "zedManifest": manifest });
+        let local = exthost::scan::ScannedExtension { id: "zed.toml".into(), location: PathBuf::new(), description: description.into() };
+        let installed = Extension { local: Some(local), gallery: None, state: crate::extensions_model::ExtensionState::Installed, ..row };
+        assert_eq!(authors(&installed).as_deref(), Some("Jane Doe"));
+        assert_eq!(not_available(&installed), None);
+    }
+
 }

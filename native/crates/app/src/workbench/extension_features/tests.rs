@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::{Cell, ColumnWidths, FeatureData, feature_data, features, table_column_widths};
 
-fn rows(data: FeatureData) -> (Vec<&'static str>, Vec<Vec<Cell>>) {
+fn rows(data: FeatureData) -> (Vec<std::borrow::Cow<'static, str>>, Vec<Vec<Cell>>) {
     match data {
         FeatureData::Table { headers, rows } => (headers, rows),
         FeatureData::Markdown(markdown) => panic!("a table, not markdown {markdown:?}"),
@@ -170,4 +170,49 @@ fn a_table_that_fits_lays_its_columns_out_naturally() {
     assert_eq!(table_column_widths(&columns(&[(10., 50.), (10., 150.)]), 400.), [100., 300.]);
     assert_eq!(table_column_widths(&columns(&[(10., 110.), (10., 10.)]), 70.), [60., 10.]);
     assert_eq!(table_column_widths(&columns(&[(10., 50.), (10., 150.)]), 0.), [50., 150.], "not laid out yet");
+}
+
+#[test]
+fn language_pack_feature_translates_headers_and_keeps_manifest_values() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/localization/common/localization.contribution": {
+            "localizations": "Pakiety językowe", "language id": "Identyfikator", "localizations language name": "Język"
+        }
+    }));
+    let manifest = json!({"contributes": {"localizations": [{"languageId": "de", "languageName": "German", "localizedLanguageName": "Deutsch"}]}});
+    let features = features(&manifest, false);
+    assert_eq!(features[0].1, "Pakiety językowe");
+    let (headers, cells) = rows(feature_data(&manifest, features[0].0));
+    assert_eq!(headers, ["Identyfikator", "Język", "Language Name (Localized)"]);
+    assert_eq!(cells[0], [text("de"), text("German"), text("Deutsch")]);
+}
+
+#[test]
+fn commands_handle_a_non_array_command_palette_menu() {
+    for invalid in [json!(null), json!({}), json!(false)] {
+        let manifest = json!({ "contributes": {
+            "commands": [{ "command": "a.run", "title": "Run" }],
+            "menus": { "commandPalette": invalid },
+        } });
+        let (_, rows) = rows(feature_data(&manifest, "commands"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], markdown("`a.run`"));
+        assert_eq!(rows[0][3], markdown("`commandPalette`"));
+    }
+}
+
+#[test]
+fn a_zed_package_lists_what_it_contributes_and_its_language_servers() {
+    let folder = std::env::temp_dir().join(format!("zed-features-{}", std::process::id()));
+    exthost::zed_manifest::test_support::write_package(&folder);
+    let mut extensions = vec![exthost::scan::scan_extension(&folder, false).unwrap()];
+    std::fs::remove_dir_all(&folder).unwrap();
+    exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
+    let manifest = &extensions[0].description;
+    let labels: Vec<_> = features(manifest, false).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(labels, ["Debuggers", "Language Servers", "Programming Languages", "Settings", "Settings Default Overrides", "Themes"]);
+    assert_eq!(rows(feature_data(manifest, "zedLanguageServers")), (vec!["ID".into(), "Languages".into()], vec![vec![text("taplo"), text("TOML")]]));
+    let (_, languages) = rows(feature_data(manifest, "languages"));
+    let toml = languages.iter().find(|row| row[0] == text("toml")).expect("the TOML language");
+    assert_eq!(toml[3], text("\u{2714}\u{fe0e}"), "the TOML language has a grammar");
 }

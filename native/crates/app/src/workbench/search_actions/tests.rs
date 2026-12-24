@@ -14,6 +14,9 @@ use crate::languages::Languages;
 use crate::menus::MenuAction;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+#[cfg(not(target_os = "macos"))]
+use crate::workbench::input_box_view::InputId;
+use crate::workbench::layout::Part;
 use crate::workbench::search_view::{MessagePart, RowKey, SearchField, SideBarView, keep_before_ellipsis};
 
 fn search<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
@@ -83,6 +86,29 @@ fn find_in_files_searches_the_folder_with_the_options(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// searchView.ts `validateQuery` reports the first missing folder in the query after restricting it to open editors.
+#[gpui::test]
+fn missing_open_editor_folder_is_the_search_error(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-missing-open-folder", cx);
+    let outside = dir.with_extension("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let file = outside.join("only.txt");
+    std::fs::write(&file, "alpha").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    cx.run_until_parked();
+    std::fs::remove_dir_all(&outside).unwrap();
+
+    let config = crate::search_editor::SearchConfiguration { query: "alpha".into(), only_open_editors: true, ..Default::default() };
+    let expected = format!("Search path not found: {}", outside.display());
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.text_query(&config).unwrap_err(), expected);
+        // A window with no workspace used to index an empty folder list on this error path.
+        workbench.folder = None;
+        assert_eq!(workbench.text_query(&config).unwrap_err(), expected);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// queryBuilder.ts `commonQuery` with `onlyOpenEditors` takes the resources of `editorGroupsService.groups`, every
 /// group's: a file open only in another group is searched.
 #[gpui::test]
@@ -103,6 +129,26 @@ fn the_message_words_take_their_exact_width(cx: &mut TestAppContext) {
     let left = |selector: &'static str, cx: &mut VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
     // NoopTextSystem: "4 results in 2 files - " is 23 chars of 7.8px, 179.4, on the 0.5px device grid at 2x.
     assert_eq!(left("search-message-link-0", cx) - left("search-message", cx) - 22., 179.5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// searchWidget.ts `setWidth`: `replaceInput.width = width - 28`, so the replace input follows the side bar's width.
+#[gpui::test]
+fn the_replace_input_follows_the_width_of_the_side_bar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-replace-width", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "replace": "omega" })], cx);
+    let mut widths_at = |side_bar: f32| {
+        workbench.update_in(cx, |workbench, window, _| {
+            workbench.part_grid.grid.as_mut().expect("laid out by the first render").resize(Part::SideBar, side_bar);
+            window.refresh();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        ["search-query-box", "search-replace-box"].map(|selector| f32::from(cx.debug_bounds(selector).expect(selector).size.width))
+    };
+    let [query, replace] = widths_at(260.);
+    let [wide_query, wide_replace] = widths_at(400.);
+    assert_eq!(wide_query - query, 140., "the side bar took the width");
+    assert_eq!((query - replace, wide_query - wide_replace), (28., 28.));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -171,6 +217,28 @@ fn opening_a_result_selects_the_match_in_the_editor(cx: &mut TestAppContext) {
     });
     assert_eq!(selection.0, dir.join("a.txt"));
     assert_eq!((selection.1.line, selection.1.column, selection.2.line, selection.2.column), (0, 6, 0, 10));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// searchActionsNav.ts `OpenMatchToSide` (Ctrl+Enter on every platform): the focused match opens in a new group to
+/// the side, selected, and that group's editor has the focus.
+#[gpui::test]
+fn ctrl_enter_opens_a_result_to_the_side(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-open-side", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "beta", "triggerSearch": true })], cx);
+    run(&workbench, "search.action.focusSearchList", Vec::new(), cx);
+    cx.simulate_keystrokes("down ctrl-enter");
+    cx.run_until_parked();
+    let (groups, active, path, selection) = workbench.update_in(cx, |workbench, window, _| {
+        let order = workbench.groups_in_grid_order();
+        let editor = workbench.editors.active().unwrap();
+        let selection = editor.selection();
+        assert!(workbench.editor_focus.is_focused(window), "the opened editor has the focus");
+        (order.len(), order.iter().position(|group| *group == workbench.editors.id).unwrap(), editor.document().path.clone(), (selection.start().line, selection.start().column, selection.end().column))
+    });
+    assert_eq!((groups, active), (2, 1), "a new group to the side, active");
+    assert_eq!(path, dir.join("a.txt"));
+    assert_eq!(selection, (0, 6, 10));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -247,6 +315,35 @@ fn the_results_select_several_rows(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Off macOS an input moves and deletes by words with Ctrl, as Chromium's `<input>` does, with the default keybindings
+/// loaded: none of them takes the key first.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_moves_and_deletes_by_words_in_an_input(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-ctrl-words", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "one two three" })], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.input_focus(InputId::Search(SearchField::Query)).clone(), cx);
+        workbench.edit_input_box(InputId::Search(SearchField::Query), window, cx, |input| input.selection = (13, 13));
+    });
+    let mut press = |keys: &str| {
+        cx.simulate_keystrokes(keys);
+        workbench.read_with(cx, |workbench, _| {
+            let input = &workbench.search.input(SearchField::Query).value;
+            (input.value.clone(), input.selection)
+        })
+    };
+    let at = |value: &str, anchor, caret| (value.to_string(), (anchor, caret));
+    assert_eq!(press("ctrl-left"), at("one two three", 8, 8));
+    assert_eq!(press("ctrl-shift-left"), at("one two three", 8, 4), "Shift extends the selection");
+    assert_eq!(press("ctrl-home"), at("one two three", 0, 0));
+    assert_eq!(press("ctrl-right"), at("one two three", 3, 3));
+    assert_eq!(press("ctrl-delete"), at("one three", 3, 3));
+    assert_eq!(press("ctrl-end"), at("one three", 9, 9));
+    assert_eq!(press("ctrl-backspace"), at("one ", 4, 4));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn find_in_files_seeds_the_query_from_the_editor_word(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-seed", cx);
@@ -278,6 +375,32 @@ fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) 
             })
             .collect()
     })
+}
+
+#[gpui::test]
+fn copy_path_preserves_home_components(cx: &mut TestAppContext) {
+    let root = Path::new(if cfg!(windows) { r"C:\fixture" } else { "/fixture" });
+    let home = root.join("home");
+    // Re-run just this test with its own HOME; never change the test runner's shared environment.
+    if std::env::var_os("HOME").as_deref() != Some(home.as_os_str()) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "workbench::search_actions::tests::copy_path_preserves_home_components"])
+            .env("HOME", &home).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+
+    let (dir, workbench, cx) = search("search-copy-path", cx);
+    let sibling = root.join("home-other").join("a.txt");
+    let child = home.join("a.txt");
+    let child_label = if cfg!(windows) { child.to_string_lossy() } else { "~/a.txt".into() };
+    for (path, label) in [(&sibling, sibling.to_string_lossy()), (&child, child_label)] {
+        workbench.update_in(cx, |workbench, _, _| workbench.search.focused = Some(RowKey::File(path.clone())));
+        run(&workbench, "search.action.copyPath", Vec::new(), cx);
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(label.as_ref()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -368,6 +491,29 @@ fn open_in_editor_serializes_the_results_into_a_search_editor(cx: &mut TestAppCo
     let ranges = workbench.read_with(cx, |workbench, _| workbench.search_editors.values().next().unwrap().match_ranges.clone());
     assert_eq!(ranges.len(), 1);
     assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().is_dirty()));
+}
+
+/// searchEditorModel.test.ts "match foreground preserves normal syntax colors and follows high contrast themes"
+/// (1.151.0, #352678): the matches' text keeps its syntax color, but takes `editor.findMatchHighlightForeground` in
+/// the high contrast themes.
+#[gpui::test]
+fn search_editor_match_foreground_follows_only_the_high_contrast_themes(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = search("search-editor-match-foreground", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alphabet", "triggerSearch": true })], cx);
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("search.searchEditor.defaultNumberOfContextLines", Some(&json!(0))).unwrap());
+    run(&workbench, "search.action.openInEditor", Vec::new(), cx);
+    let themes = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+    let mut colors = Vec::new();
+    for theme in ["Dark Modern", "Default High Contrast", "Default High Contrast Light", "Light Modern"] {
+        let theme = load_theme(std::slice::from_ref(&themes), theme).unwrap();
+        colors.push(workbench.update(cx, |workbench, _| {
+            workbench.theme = theme;
+            let editor = workbench.editors.active().unwrap();
+            workbench.search_editor_text_styles(editor, 3, 4).into_iter().map(|(range, style)| (range, style.color.map(gpui::Rgba::from).map(crate::webview::css_color))).collect::<Vec<_>>()
+        }));
+    }
+    // "  1: alphabet alpha": the match is "alphabet", after the 5 columns of the line number.
+    assert_eq!(colors, [vec![], vec![(5..13, Some("#ffffff".to_owned()))], vec![(5..13, Some("#000000".to_owned()))], vec![]]);
 }
 
 #[gpui::test]
@@ -471,4 +617,23 @@ fn the_history_hint_follows_the_history_keybindings(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.set_user_keybindings(crate::keybindings::user_keybindings(&dir.join("keybindings.json"))));
     assert!(!workbench.read_with(cx, |workbench, _| workbench.show_history_keybinding_hint()));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// listService.ts `ResourceNavigator.onPointer` (rscode#1208): a middle click on a match opens it pinned with the focus
+/// kept in the Search view; on a file row it toggles the row.
+#[gpui::test]
+fn a_middle_click_opens_the_match_pinned_and_keeps_the_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-middle-click", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "beta", "triggerSearch": true })], cx);
+    let file = RowKey::File(dir.join("a.txt"));
+    workbench.update_in(cx, |workbench, window, cx| workbench.search_row_middle_clicked(&file, window, cx));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.search.collapsed.get(&file).copied()), Some(true), "the file row collapses");
+    workbench.update_in(cx, |workbench, window, cx| workbench.search_row_middle_clicked(&file, window, cx));
+    let found = RowKey::Match(dir.join("a.txt"), [0, 6, 0, 10]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.search_row_middle_clicked(&found, window, cx));
+    cx.run_until_parked();
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.preview)));
+    assert_eq!(active, Some((dir.join("a.txt"), false)), "open and pinned");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.focus.is_focused(window)), "the Search view keeps the focus");
+    std::fs::remove_dir_all(dir).unwrap();
 }

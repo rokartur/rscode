@@ -43,12 +43,15 @@ fn line_match_remove() {
 #[test]
 fn adding_a_raw_match_adds_a_file_match_with_line_matches() {
     let mut result = SearchResult::default();
-    result.add(0, Path::new("/root/1"), &[text_search_match("preview 1", one_line(1, 1, 4)), text_search_match("preview 1", one_line(1, 4, 11)), text_search_match("preview 2", one_line(1, 0, 1))]);
+    let mut grouped = text_search_match("preview 1", one_line(1, 1, 4));
+    grouped["rangeLocations"].as_array_mut().unwrap().push(text_search_match("preview 1", one_line(1, 4, 9))["rangeLocations"][0].clone());
+    result.add(0, Path::new("/root/1"), &[grouped, text_search_match("preview 2", one_line(1, 0, 1))]);
     assert_eq!(result.count(), 3);
     assert_eq!(result.files.len(), 1);
     let matches = &result.files[0].matches;
+    assert!(std::ptr::eq(matches[1].text(), matches[2].text()));
     let summary: Vec<(&str, SearchRange)> = matches.iter().map(|found| (found.text(), found.range)).collect();
-    assert_eq!(summary, vec![("preview 2", one_line(1, 0, 1)), ("preview 1", one_line(1, 1, 4)), ("preview 1", one_line(1, 4, 11))]);
+    assert_eq!(summary, vec![("preview 2", one_line(1, 0, 1)), ("preview 1", one_line(1, 1, 4)), ("preview 1", one_line(1, 4, 9))]);
 }
 
 #[test]
@@ -215,6 +218,20 @@ fn case_operations() {
 }
 
 #[test]
+fn case_operations_consume_the_remaining_capture_once() {
+    assert_eq!(pattern(r"\L$1", "(ΟΣ)", true).replace_string("ΟΣ", false).as_deref(), Some("ος"));
+    assert_eq!(pattern(r"\u\L$1", "(aΟΣ)", true).replace_string("aΟΣ", false).as_deref(), Some("Aος"));
+    assert_eq!(pattern(r"\U\U\U$1-\l$2", "(a)(B)", true).replace_string("aB", false).as_deref(), Some("A-b"));
+}
+
+#[test]
+fn case_operations_count_utf16_units_without_splitting_a_surrogate_pair() {
+    for (replace, expected) in [(r"\u\u$1", "𐐨abc"), (r"\u\U$1", "𐐨ABC"), (r"\u\u\u$1", "𐐨Abc"), (r"\U$1", "𐐀ABC")] {
+        assert_eq!(pattern(replace, "(𐐨abc)", true).replace_string("𐐨abc", false).as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn case_operations_no_false_positive() {
     assert_eq!(pattern("\\left $1", "(pattern)", true).replace_string("pattern", false).as_deref(), Some("\\left pattern"));
     assert_eq!(pattern("\\hi \\left $1", "(pattern)", true).replace_string("pattern", false).as_deref(), Some("\\hi \\left pattern"));
@@ -307,4 +324,29 @@ fn model_context_lines() {
     assert_eq!(model_context(&[1], 1), vec![1, 3]);
     assert_eq!(model_context(&[1, 2], 1), vec![1, 4]);
     assert_eq!(model_context(&[0, 99], 1), vec![2, 99]);
+}
+
+#[test]
+fn localized_search_messages_preserve_patterns_and_replacements() {
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/search/browser/searchView": {
+                "noResultsIncludesExcludes": "Pomiń {1}, szukaj w {0}",
+                "search.file.result": "{0} wynik w {1} pliku",
+                "search.file.results": "{0} wyniki w {1} pliku",
+                "search.files.results": "Pliki: {1}, wyniki: {0}",
+                "removeAll.occurrences.files.confirmation.message": "Zamienić na {2} w {1} plikach ({0})?",
+                "replaceAll.occurrences.files.message": "Zamieniono {0} na {2}."
+            }
+        }));
+        let (message, link) = no_results_message(true, false, "src/{1}", "*.rs");
+        assert_eq!(message, "Pomiń *.rs, szukaj w src/{1}");
+        assert_eq!(link.label(), "Search again in all files");
+        assert_eq!(result_count_message(1, 1), "1 wynik w 1 pliku");
+        assert_eq!(result_count_message(3, 1), "3 wyniki w 1 pliku");
+        assert_eq!(result_count_message(3, 2), "Pliki: 2, wyniki: 3");
+        assert_eq!(replace_all_confirmation_message(3, 2, "$1 {0}"), "Zamienić na $1 {0} w 2 plikach (3)?");
+        assert_eq!(after_replace_all_message(3, 2, "$1 {0}"), "Zamieniono 3 na $1 {0}.");
+    }
+    assert_eq!(result_count_message(3, 2), "3 results in 2 files");
 }

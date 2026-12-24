@@ -1,8 +1,8 @@
 //! links.ts, getLinks.ts and links.css: the providers' links of the active model, underlined; with the
-//! multi-cursor modifier's opposite (Cmd with `editor.multiCursorModifier` alt) a link under the pointer turns
+//! multi-cursor modifier's opposite (Cmd, Ctrl off macOS, with `editor.multiCursorModifier` alt) a link under the pointer turns
 //! `editorLink.activeForeground` with a pointer cursor and a click opens it (`ClickLinkGesture`).
 
-use gpui::{Context, HighlightStyle, Hsla, Modifiers, Task, UnderlineStyle, Window, px};
+use gpui::{AppContext, Context, HighlightStyle, Hsla, Modifiers, Task, UnderlineStyle, Window, px};
 use serde_json::{Value, json};
 use std::ops::Range;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use super::content_hover::{Anchor, Part, PartContent, Participant};
 use super::opener::{ContributedOpeners, OpenOptions, Target};
 use crate::commands::Outcome;
 use crate::editor::{ContentChanged, OpenEditor, Position, char_column, expand_tabs, utf16_column};
+use crate::keybindings::{OS, Os};
 use crate::language_features::Candidate;
 use crate::link_computer::compute_links;
 use crate::notifications::{Notification, Severity};
@@ -91,7 +92,7 @@ impl Workbench {
     fn schedule_links(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.links.compute = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(request) = workbench.update(cx, |workbench, _| workbench.request_links()) else { return };
+            let Ok(request) = workbench.update(cx, |workbench, cx| workbench.request_links(cx)) else { return };
             let Some((model_id, version_id, calls)) = request else { return };
             let mut lists = Vec::new();
             for (handle, call) in calls {
@@ -106,7 +107,7 @@ impl Workbench {
     }
 
     /// `computeLinksNow`: every provider of the model, newest first (`ordered(model).reverse()`).
-    fn request_links(&mut self) -> Option<(u32, u32, Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)>)> {
+    fn request_links(&self, cx: &Context<Self>) -> Option<(u32, u32, Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)>)> {
         let editor = self.editors.active()?;
         if !self.links_enabled(editor) {
             return None;
@@ -124,19 +125,18 @@ impl Workbench {
             .map(|registration| registration.handle)
             .filter(|handle| synchronized || matches!(*handle, WORKER_LINK_PROVIDER | OUTPUT_LINK_PROVIDER))
             .collect();
-        let lines = editor.document().lines.clone();
-        let folders = self.workspace_folders();
         let calls = handles
             .into_iter()
             .map(|handle| match handle {
-                WORKER_LINK_PROVIDER => {
+                WORKER_LINK_PROVIDER | OUTPUT_LINK_PROVIDER => {
                     let (sender, receiver) = futures::channel::oneshot::channel();
-                    let _ = sender.send(Ok(worker_links(&lines)));
-                    (handle, receiver)
-                }
-                OUTPUT_LINK_PROVIDER => {
-                    let (sender, receiver) = futures::channel::oneshot::channel();
-                    let _ = sender.send(Ok(crate::output::links::compute_links(&lines, &folders)));
+                    let lines = editor.document().lines.clone();
+                    let folders = self.workspace_folders();
+                    cx.background_spawn(async move {
+                        let links = if handle == WORKER_LINK_PROVIDER { worker_links(&lines) } else { crate::output::links::compute_links(&lines, &folders) };
+                        let _ = sender.send(Ok(links));
+                    })
+                    .detach();
                     (handle, receiver)
                 }
                 _ => (handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentLinks", vec![json!(handle), uri.clone()])),
@@ -169,7 +169,7 @@ impl Workbench {
         self.links.caches = lists.iter().filter_map(|(handle, list)| Some((*handle, list["cacheId"].as_u64()?))).collect();
         self.links.active = None;
         self.update_active_link(cx);
-        cx.notify();
+        self.notify_active_editor_parts(cx);
     }
 
     fn release_links(&mut self) {
@@ -214,12 +214,10 @@ impl Workbench {
         }
     }
 
-    /// `hasTriggerModifier`: Cmd when the multi-cursor modifier is Alt, else Alt, and no other modifier counts.
+    /// `hasTriggerModifier`: Cmd (Ctrl off macOS) when the multi-cursor modifier is Alt, else Alt, and no other
+    /// modifier counts.
     fn link_trigger_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.multi_cursor_modifier_is_cmd() {
-            true => modifiers.alt,
-            false => modifiers.platform,
-        }
+        self.link_modifiers(modifiers).0
     }
 
     /// `getLinkOccurrence`: the link whose range holds the position, edges included.
@@ -273,7 +271,7 @@ impl Workbench {
             };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let Some(url) = url else {
-                    workbench.notify(Notification::new(Severity::Warning, "Failed to open this link because its target is missing."));
+                    workbench.notify(Notification::new(Severity::Warning, crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#missing.url"), "Failed to open this link because its target is missing.").into_owned()));
                     return;
                 };
                 let target = link_target(&url, model_path.as_deref());
@@ -327,8 +325,12 @@ impl Workbench {
         }
         let text = &editor.document().lines[anchor.line];
         let column = utf16_column(text, anchor.start) + 1;
-        let use_meta_key = !self.multi_cursor_modifier_is_cmd();
-        let kb = if use_meta_key { "cmd + click" } else { "option + click" };
+        let kb = match (!self.multi_cursor_modifier_is_cmd(), OS == Os::Macintosh) {
+            (true, true) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.meta.mac"), "cmd + click"),
+            (true, false) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.meta"), "ctrl + click"),
+            (false, true) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.alt.mac"), "option + click"),
+            (false, false) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.alt"), "alt + click"),
+        };
         let mut parts = Vec::new();
         for link in &self.links.list {
             let line = anchor.line + 1;
@@ -337,7 +339,7 @@ impl Workbench {
             }
             let start = Position::new(link.start.0 - 1, char_column(&editor.document().lines[link.start.0 - 1], link.start.1 - 1));
             let end = Position::new(link.end.0 - 1, char_column(&editor.document().lines[link.end.0 - 1], link.end.1 - 1));
-            let content = hover_message(&link.dto, kb);
+            let content = hover_message(&link.dto, &kb);
             parts.push(Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![content]), source: None, copy_content: url_text(&link.dto["url"], false) });
         }
         parts
@@ -356,7 +358,7 @@ impl Workbench {
         let registrations: Vec<(u64, bool)> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| (registration.handle, registration.supports_resolve)).collect();
         let call = self.host.caller();
         let (sender, receiver) = futures::channel::oneshot::channel();
-        cx.spawn(async move |_, _| {
+        cx.background_spawn(async move {
             let mut links: Vec<Link> = Vec::new();
             let mut caches = Vec::new();
             for (handle, _) in &registrations {
@@ -453,14 +455,14 @@ fn hover_message(dto: &Value, kb: &str) -> Value {
     let is_command = url.as_deref().is_some_and(|url| url.to_ascii_lowercase().starts_with("command:"));
     let label = match dto["tooltip"].as_str() {
         Some(tooltip) => tooltip.to_owned(),
-        None if is_command => "Execute command".to_owned(),
-        None => "Follow link".to_owned(),
+        None if is_command => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.executeCmd"), "Execute command").into_owned(),
+        None => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.follow"), "Follow link").into_owned(),
     };
     let Some(url) = url else {
         return json!({ "value": escape_markdown(&format!("{label} ({kb})")) });
     };
     let title = match is_command {
-        true => url["command:".len()..].split(['?', '#']).next().filter(|id| !id.is_empty()).map(|id| format!(" \"{}\"", escape_link_title(&format!("Execute command {id}")))).unwrap_or_default(),
+        true => url["command:".len()..].split(['?', '#']).next().filter(|id| !id.is_empty()).map(|id| format!(" \"{}\"", escape_link_title(&crate::nls::localize_args("vs/editor/contrib/links/browser/links#tooltip.explanation", "Execute command {0}", &[id])))).unwrap_or_default(),
         false => String::new(),
     };
     let destination = escape_link_destination(&url.replace(' ', "%20"));
@@ -469,7 +471,7 @@ fn hover_message(dto: &Value, kb: &str) -> Value {
 
 /// htmlContent.ts `escapeMarkdownLinkDestination`: blanks and controls percent-encoded, `\()<>` escaped, so the url
 /// cannot close the trusted link and start another.
-fn escape_link_destination(target: &str) -> String {
+pub(super) fn escape_link_destination(target: &str) -> String {
     let mut escaped = String::new();
     for character in target.chars() {
         match character {
@@ -490,7 +492,7 @@ fn escape_link_destination(target: &str) -> String {
 }
 
 /// htmlContent.ts `escapeMarkdownLinkTitle`: line breaks as spaces, NUL replaced, `&\"()` and tabs as character references.
-fn escape_link_title(title: &str) -> String {
+pub(super) fn escape_link_title(title: &str) -> String {
     let mut escaped = String::new();
     for character in title.replace("\r\n", " ").replace(['\r', '\n'], " ").chars() {
         match character {
@@ -512,7 +514,7 @@ fn url_text(url: &Value, skip_encoding: bool) -> Option<String> {
 }
 
 /// `MarkdownString.appendText` of one line: `escapeMarkdownSyntaxTokens`, blanks as `&nbsp;`, `>` escaped.
-fn escape_markdown(text: &str) -> String {
+pub(super) fn escape_markdown(text: &str) -> String {
     let mut escaped = String::new();
     let leading_blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
     for (index, character) in text.char_indices() {
@@ -531,7 +533,7 @@ fn escape_markdown(text: &str) -> String {
 }
 
 /// `escapeMarkdownLinkText`: line breaks as spaces, all ASCII punctuation escaped.
-fn escape_link_text(text: &str) -> String {
+pub(super) fn escape_link_text(text: &str) -> String {
     let mut escaped = String::new();
     for character in text.replace("\r\n", " ").replace(['\r', '\n'], " ").chars() {
         if character.is_ascii_punctuation() {

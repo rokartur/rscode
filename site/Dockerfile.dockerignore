@@ -1,7 +1,9 @@
 *
 !README.md
-!port/assets/icon.png
-!port/assets/screenshot.png
+!funding.json
+!port/assets/
+!port/AppIcon.png
+!port/AppIcon.ico
 !site
 site/node_modules
 site/out

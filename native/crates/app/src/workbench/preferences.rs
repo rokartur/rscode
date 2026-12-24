@@ -10,6 +10,7 @@ use config::json::{NodeType, ParseOptions, Segment, parse_tree};
 use config::json_edit::{FormattingOptions, set_property};
 use config::model::is_override_key;
 use config::service::Target;
+use config::service::layout::LAYOUT_SETTINGS_SCHEME;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -69,12 +70,18 @@ impl Workbench {
     }
 }
 
+/// Internal routing for preferencesService.ts openLayoutSettings, including
+/// the original layout resource on a configurationEditing.ts error action.
+pub(super) const OPEN_LAYOUT_SETTINGS: &str = "_workbench.action.openLayoutSettings";
+pub(super) const SWITCH_TO_SETTINGS_JSON: &str = "settings.switchToJSON";
+
 /// `sanitizeOpenSettingsArgs`: the query, the setting to reveal (`revealSetting.key`, `.edit`) and `openToSide`.
 #[derive(Default)]
 struct OpenSettingsOptions {
     query: Option<String>,
     reveal_setting: Option<(String, bool)>,
     open_to_side: bool,
+    in_current_group: bool,
 }
 
 impl OpenSettingsOptions {
@@ -85,20 +92,68 @@ impl OpenSettingsOptions {
             query: args["query"].as_str().map(str::to_string),
             reveal_setting: reveal["key"].as_str().map(|key| (key.to_string(), reveal["edit"].as_bool().unwrap_or(false))),
             open_to_side: args["openToSide"].as_bool().unwrap_or(false),
+            ..Self::default()
         }
     }
 }
 
 impl Workbench {
     pub(super) fn register_preferences_commands(&mut self) {
+        self.commands.register(OPEN_LAYOUT_SETTINGS, |workbench, args, window, cx| {
+            let id = args.first().and_then(|options| options["layoutId"].as_str()).map(str::to_owned)
+                .or_else(|| workbench.settings.lock().unwrap().layout_settings().map(|layout| layout.id.clone()));
+            let Some(id) = id else {
+                workbench.notify(Notification::new(
+                    Severity::Info,
+                    crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#switchToNamedLayoutFirst"), "Switch to a named layout first to change layout settings.").into_owned(),
+                ));
+                return Outcome::done();
+            };
+            let path = PathBuf::from(config::service::layout::layout_settings_path(&id));
+            let mut options = OpenSettingsOptions::sanitize(&args);
+            workbench.reveal_queried_setting(&mut options);
+            let mut show = json!({ "pinned": true });
+            if args.first().is_some_and(|options| options["openInCurrentGroup"] == true) {
+                show["position"] = if workbench.editors.id == crate::editor::MODAL_GROUP {
+                    json!(super::modal_editor_group::MODAL_GROUP_POSITION)
+                } else {
+                    json!(workbench.groups_in_grid_order().iter().position(|&group| group == workbench.editors.id))
+                };
+            } else if workbench.uses_modal_group() {
+                workbench.enter_modal_group(window, cx);
+            } else if options.open_to_side {
+                workbench.activate_column(&json!(super::webview_panels::SIDE_GROUP), Some((LAYOUT_SETTINGS_SCHEME, &path)));
+            }
+            let uri = crate::editor::uri_value(LAYOUT_SETTINGS_SCHEME, &path);
+            if let Err(error) = workbench.try_show_text_document(&uri, &show, window, cx) {
+                return Outcome::error(error["message"].as_str().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/layoutSettingsFileSystemProvider#layoutSettingsNotFound"), "The layout does not exist.").into_owned()));
+            }
+            if let Some((key, edit)) = options.reveal_setting {
+                workbench.reveal_setting(&key, edit, cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("workbench.action.openSettingsJson", |workbench, args, window, cx| workbench.open_settings_json(Target::UserLocal, None, OpenSettingsOptions::sanitize(&args), window, cx));
+        self.commands.register(SWITCH_TO_SETTINGS_JSON, |workbench, _, window, cx| {
+            if !workbench.editors.pane_editor().is_some_and(|editor| editor.document().is(super::modal_editor_group::PREFERENCES_EDITOR_SCHEME, Path::new(super::modal_editor_group::SETTINGS_EDITOR_PATH))) {
+                return Outcome::done();
+            }
+            // settingsEditor2.ts `switchToSettingsFile`: keep the settings target, the query and the editor group.
+            let query = crate::settings_editor::parse_query(&workbench.settings_editor.search.value).query;
+            let target = workbench.settings_editor.target;
+            if target == Target::Layout {
+                return workbench.execute_command(OPEN_LAYOUT_SETTINGS, vec![json!({ "openInCurrentGroup": true, "query": query })], window, cx);
+            }
+            let folder = workbench.settings_editor.folder.clone();
+            workbench.open_settings_json(target, folder.as_deref(), OpenSettingsOptions { query: Some(query), in_current_group: true, ..Default::default() }, window, cx)
+        });
         // `openApplicationSettings`: the default profile's settings.json, the user settings in the default profile.
         self.commands.register("workbench.action.openApplicationSettingsJson", |workbench, args, window, cx| {
             workbench.open_settings_json(Target::Application, None, OpenSettingsOptions::sanitize(&args), window, cx)
         });
         self.commands.register("workbench.action.openWorkspaceSettingsFile", |workbench, args, window, cx| {
             if workbench.settings.lock().unwrap().workspace.is_none() {
-                workbench.notify(Notification::new(Severity::Info, "Open a folder or workspace first to create workspace or folder settings."));
+                workbench.notify(Notification::new(Severity::Info, crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#openFolderFirst"), "Open a folder or workspace first to create workspace or folder settings.").into_owned()));
                 return Outcome::done();
             }
             workbench.open_settings_json(Target::Workspace, None, OpenSettingsOptions::sanitize(&args), window, cx)
@@ -224,8 +279,27 @@ impl Workbench {
         lines.join("\n")
     }
 
-    /// `open` with `jsonEditor: true`, then `openSettingsJson`: a query naming a setting reveals it.
-    fn open_settings_json(&mut self, target: Target, folder: Option<&Path>, mut options: OpenSettingsOptions, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    /// layoutSettingsFileSystemProvider.ts readFile. The URI remains stable
+    /// across a layout switch, and JSONC keeps comments on subsequent edits.
+    pub(super) fn layout_settings_document(&mut self, path: &Path) -> Result<crate::editor::TextDocument, String> {
+        let text = self.read_layout_text(path)?;
+        let settings = self.settings.lock().unwrap();
+        Ok(crate::editor::TextDocument::from_text(LAYOUT_SETTINGS_SCHEME, path, &text, "utf8".into(), Some("jsonc"), &self.languages, &settings))
+    }
+
+    pub(super) fn layout_write_error(&mut self, layout_id: &str, error: String) {
+        use crate::notifications::{Action, Run};
+        let mut notification = Notification::new(Severity::Error, error);
+        notification.primary.push(Action {
+            id: OPEN_LAYOUT_SETTINGS.into(),
+            label: "Open Settings".into(),
+            run: Run::Command(OPEN_LAYOUT_SETTINGS.into(), vec![json!({ "layoutId": layout_id })]),
+        });
+        self.notify(notification);
+    }
+
+    /// `open` with `jsonEditor: true`: a query naming a setting reveals it.
+    fn reveal_queried_setting(&self, options: &mut OpenSettingsOptions) {
         if let Some(query) = options.query.take().filter(|_| options.reveal_setting.is_none()) {
             let query = query.trim();
             let key = match query.strip_prefix("@id:") {
@@ -234,6 +308,11 @@ impl Workbench {
             };
             options.reveal_setting = key.map(|key| (key, false));
         }
+    }
+
+    /// `openSettingsJson`.
+    fn open_settings_json(&mut self, target: Target, folder: Option<&Path>, mut options: OpenSettingsOptions, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.reveal_queried_setting(&mut options);
         let created = self.settings.lock().unwrap().create_settings_if_not_exists(target, folder);
         let path = match created {
             Some(Ok(path)) => path,
@@ -245,13 +324,29 @@ impl Workbench {
             Target::Workspace | Target::WorkspaceFolder => "file",
             _ => files::user_data::SCHEME,
         };
+        let split_json = self.setting("workbench.settings.useSplitJSON") == json!(true) || self.setting("workbench.settings.openDefaultSettings") == json!(true);
         // `getEditorGroupFromOptions`: the modal group comes first, else SIDE_GROUP for `openToSide`.
-        if options.open_to_side && !self.uses_modal_group() {
-            self.activate_column(&json!(super::webview_panels::SIDE_GROUP), Some((scheme, &path)));
+        if options.in_current_group && split_json {
+            // `doOpenSplitJSON` selects SplitSettingsEditorInput instead of the custom editor for the resource.
+            self.leave_panel_group();
+            self.detach_custom_editors(&crate::editor::uri_value(scheme, &path));
+            self.open_text_file(scheme, path, true, window, cx);
+        } else if options.in_current_group {
+            let source = self.editors.pane_editor().map(|editor| (self.editors.id, editor.model_id));
+            if source.is_some() && self.custom_editor_for(scheme, &path).is_some() {
+                let resource = crate::editor::uri_value(scheme, &path);
+                return self.open_with_resolver_in_group(&resource, None, json!({ "pinned": true }), source, window, cx);
+            } else {
+                self.open_file_in_active_group(scheme, path, true, window, cx);
+            }
+        } else {
+            if options.open_to_side && !self.uses_modal_group() {
+                self.activate_column(&json!(super::webview_panels::SIDE_GROUP), Some((scheme, &path)));
+            }
+            self.open_preferences_file(scheme, path, window, cx);
         }
-        self.open_preferences_file(scheme, path, window, cx);
         // `doOpenSplitJSON`: the default settings of the target beside the file, read-only (`SplitSettingsEditorInput`).
-        if self.setting("workbench.settings.useSplitJSON") == json!(true) || self.setting("workbench.settings.openDefaultSettings") == json!(true) {
+        if split_json {
             self.show_side_by_side(Path::new(default_settings_resource(target)), window, cx);
         }
         if let Some((key, edit)) = options.reveal_setting {
@@ -288,14 +383,7 @@ impl Workbench {
             && edit
             && let Some(value) = default_value
         {
-            let text = editor.document().lines.join("\n");
-            let indentation = editor.document().indentation;
-            let options = FormattingOptions { tab_size: indentation.tab_size, insert_spaces: indentation.insert_spaces, eol: editor.document().eol.to_string() };
-            let edits: Vec<_> = set_property(&text, &path, Some(&value), &options)
-                .into_iter()
-                .map(|edit| (position_at(&text, edit.offset), position_at(&text, edit.offset + edit.length), edit.content.replace("\r\n", "\n"), false))
-                .collect();
-            self.run_indenting(|editor, _| editor.execute_edits(edits, None, EditReason::Unknown("jsonEditing")).into_iter().collect(), cx);
+            self.edit_active_json_property(&path, &value, cx);
             setting = setting_ranges(&self.editors.active().expect("still active").document().lines, &path);
         }
         let Some(setting) = setting else { return };
@@ -333,8 +421,21 @@ impl Workbench {
         }
     }
 
-    fn set_active_position(&mut self, position: Position) {
-        self.editors.active_mut().expect("an active settings editor").set_selections(vec![Selection::caret(position)]);
+    /// JSONEditingService edits on the open model, preserving unsaved text and the editor's undo history.
+    pub(super) fn edit_active_json_property(&mut self, path: &[Segment], value: &Value, cx: &mut Context<Self>) {
+        self.run_indenting(|editor, _| {
+            let document = editor.document();
+            let text = document.lines.join("\n");
+            let options = FormattingOptions { tab_size: document.indentation.tab_size, insert_spaces: document.indentation.insert_spaces, eol: document.eol.to_string() };
+            let edits = set_property(&text, path, Some(value), &options).into_iter()
+                .map(|edit| (position_at(&text, edit.offset), position_at(&text, edit.offset + edit.length), edit.content.replace("\r\n", "\n"), false)).collect();
+            drop(document);
+            editor.execute_edits(edits, None, EditReason::Unknown("jsonEditing")).into_iter().collect()
+        }, cx);
+    }
+
+    pub(super) fn set_active_position(&mut self, position: Position) {
+        self.editors.active_mut().expect("an active editor").set_selections(vec![Selection::caret(position)]);
     }
 
     /// workspaceCommands.ts `_workbench.pickWorkspaceFolder`: the workspace folders in a quick pick with `options`
@@ -353,7 +454,7 @@ impl Workbench {
             })
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(options["placeHolder"].as_str().unwrap_or("Select workspace folder").to_string());
+        input.placeholder = Some(options["placeHolder"].as_str().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/workbench/browser/actions/workspaceCommands#workspaceFolderPickerPlaceholder"), "Select workspace folder").into_owned()));
         input.match_on_description = options["matchOnDescription"].as_bool().unwrap_or(true);
         input.match_on_detail = options["matchOnDetail"].as_bool().unwrap_or(false);
         input.ignore_focus_out = options["ignoreFocusOut"].as_bool().unwrap_or(false);
@@ -364,7 +465,7 @@ impl Workbench {
 
 /// The label `openDefaultKeybindingsFile` opens its resource with.
 pub(super) fn editor_label(document: &TextDocument) -> Option<String> {
-    document.is("vscode", Path::new(DEFAULT_KEYBINDINGS)).then(|| "Default Keybindings".to_string())
+    document.is("vscode", Path::new(DEFAULT_KEYBINDINGS)).then(|| crate::nls::localize_key(Some("vs/workbench/services/preferences/browser/preferencesService#defaultKeybindings"), "Default Keybindings").into_owned())
 }
 
 /// `KeybindingIO.writeKeybindingItem` of a default keybinding; an item without a keybinding writes nothing.

@@ -8,7 +8,17 @@ use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value, json};
 
+use crate::external_terminal;
 use crate::model::{ConfigurationModel, is_override_key};
+
+/// windowTitle.ts `defaultWindowTitle`: macOS shows the dirty state and the product itself.
+pub const DEFAULT_WINDOW_TITLE: &str = if cfg!(target_os = "macos") {
+    "${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}"
+} else {
+    "${dirty}${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}${separator}${appName}"
+};
+/// windowTitle.ts `defaultWindowTitleSeparator`.
+pub const DEFAULT_WINDOW_TITLE_SEPARATOR: &str = if cfg!(target_os = "macos") { " \u{2014} " } else { " - " };
 
 /// `ConfigurationScope`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,8 +88,8 @@ pub struct Property {
 
 #[derive(Clone, Default)]
 pub struct Registry {
-    keys: Vec<String>,
-    properties: HashMap<String, Property>,
+    keys: Arc<Vec<String>>,
+    properties: Arc<HashMap<String, Property>>,
     /// `configurationDefaultsOverrides`: the merged value each key's `configurationDefaults` contributions give it.
     default_overrides: Vec<(String, Value, Option<String>)>,
     /// `registerOverrideIdentifiers`: the language ids languagesRegistry.ts registers.
@@ -106,10 +116,10 @@ pub struct Registry {
     cached_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
 
-/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
+/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/generate/dump-settings.
 const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 /// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
-/// dumped with port/tools/dump-settings; null for one it does not register.
+/// dumped with port/tools/generate/dump-settings; null for one it does not register.
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
 /// RSCode's own settings, in the same shape.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
@@ -158,6 +168,27 @@ impl Registry {
         }
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
+            apply_platform_font_defaults(&mut settings);
+            // The macOS dump holds the macOS defaults; desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`.
+            for (key, default) in [
+                ("window.openWithoutArgumentsInNewWindow", "on"),
+                ("window.title", DEFAULT_WINDOW_TITLE),
+                ("window.titleSeparator", DEFAULT_WINDOW_TITLE_SEPARATOR),
+            ] {
+                if let Some(schema) = settings.get_mut(key) {
+                    schema["default"] = json!(default);
+                }
+            }
+        }
+        // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
+        for (key, default) in [
+            ("terminal.external.windowsExec", external_terminal::default_windows_terminal()),
+            ("terminal.external.osxExec", external_terminal::DEFAULT_TERMINAL_OSX.to_owned()),
+            ("terminal.external.linuxExec", external_terminal::default_linux_terminal()),
+        ] {
+            if let Some(Value::Object(schema)) = settings.get_mut(key) {
+                schema.insert("default".into(), Value::String(default));
+            }
         }
         for (key, schema) in settings {
             if schema["included"] == false {
@@ -240,6 +271,7 @@ impl Registry {
         registry.debuggers = crate::debuggers::debuggers(extensions);
         registry.list_folding_range_providers(extensions);
         registry.list_default_formatters(extensions, &[]);
+        registry.list_color_themes(extensions);
         registry.finish();
         if extensions.is_empty() {
             let model = registry.default_model();
@@ -254,7 +286,7 @@ impl Registry {
     /// formatActionsMultiple.ts `_updateConfigValues`: `editor.defaultFormatter` offers None, then the extensions with
     /// code: the ones with a registered formatter first, then Formatters or Programming Languages, each group by name.
     pub fn list_default_formatters(&mut self, extensions: &[(&str, &Value)], formatter_ids: &[String]) {
-        let Some(property) = self.properties.get_mut("editor.defaultFormatter") else { return };
+        let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.defaultFormatter") else { return };
         let mut with_code: Vec<_> = extensions.iter().filter(|(_, description)| description.get("main").is_some() || description.get("browser").is_some()).collect();
         let is_boosted = |description: &Value| description["categories"].as_array().is_some_and(|categories| categories.iter().any(|category| category == "Formatters" || category == "Programming Languages"));
         let has_formatter = |id: &str| formatter_ids.iter().any(|formatter| formatter.eq_ignore_ascii_case(id));
@@ -278,7 +310,7 @@ impl Registry {
     pub fn list_code_actions_on_save(&mut self, source_kinds: &[&str]) {
         for kind in source_kinds {
             let description = format!("Controls whether '{kind}' actions should be run on file save.");
-            if let Some(property) = self.properties.get_mut("editor.codeActionsOnSave")
+            if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
                 Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
@@ -295,7 +327,7 @@ impl Registry {
                     "description": description,
                 });
             }
-            if let Some(property) = self.properties.get_mut("notebook.codeActionsOnSave")
+            if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("notebook.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
                 Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
@@ -317,7 +349,7 @@ impl Registry {
     /// folding.contribution.ts `_updateConfigValues`: `editor.defaultFoldingRangeProvider` offers All, then the
     /// extensions with code, Programming Languages first, each group by name.
     fn list_folding_range_providers(&mut self, extensions: &[(&str, &Value)]) {
-        let Some(property) = self.properties.get_mut("editor.defaultFoldingRangeProvider") else { return };
+        let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.defaultFoldingRangeProvider") else { return };
         let mut with_code: Vec<_> = extensions.iter().filter(|(_, description)| description.get("main").is_some() || description.get("browser").is_some()).collect();
         let is_language = |description: &Value| description["categories"].as_array().is_some_and(|categories| categories.iter().any(|category| category == "Programming Languages"));
         with_code.sort_by_key(|(_, description)| (!is_language(description), description["name"].as_str().unwrap_or_default().to_lowercase()));
@@ -333,6 +365,40 @@ impl Registry {
         schema["enum"] = Value::Array(ids);
         schema["enumItemLabels"] = Value::Array(labels);
         schema["markdownEnumDescriptions"] = Value::Array(descriptions);
+    }
+
+    /// workbench/services/themes/common/themeConfiguration.ts `updateColorThemeConfigurationSchemas`: the five color
+    /// theme settings list the `contributes.themes` of the enabled extensions, sorted by label
+    /// (`ColorThemeData.fromExtensionTheme`).
+    fn list_color_themes(&mut self, extensions: &[(&str, &Value)]) {
+        let mut themes = Vec::new();
+        for (_, description) in extensions {
+            for theme in description["contributes"]["themes"].as_array().into_iter().flatten() {
+                let Some(path) = theme["path"].as_str().filter(|path| !path.is_empty()) else { continue };
+                let label = theme["label"].as_str().filter(|label| !label.is_empty()).map(str::to_owned).unwrap_or_else(|| theme_path_basename(path));
+                let settings_id = theme["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned).unwrap_or_else(|| label.clone());
+                let theme_description = theme["description"].as_str().unwrap_or_default().to_owned();
+                themes.push((settings_id, label, theme_description));
+            }
+        }
+        themes.sort_by(|(_, a, _), (_, b, _)| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+        let ids = Value::Array(themes.iter().map(|(id, _, _)| Value::String(id.clone())).collect());
+        let labels = Value::Array(themes.iter().map(|(_, label, _)| Value::String(label.clone())).collect());
+        let descriptions = Value::Array(themes.iter().map(|(_, _, description)| Value::String(description.clone())).collect());
+        let properties = Arc::make_mut(&mut self.properties);
+        for key in [
+            "workbench.colorTheme",
+            "workbench.preferredDarkColorTheme",
+            "workbench.preferredLightColorTheme",
+            "workbench.preferredHighContrastColorTheme",
+            "workbench.preferredHighContrastLightColorTheme",
+        ] {
+            let Some(property) = properties.get_mut(key) else { continue };
+            let schema = Arc::make_mut(&mut property.schema);
+            schema["enum"] = ids.clone();
+            schema["enumItemLabels"] = labels.clone();
+            schema["enumDescriptions"] = descriptions.clone();
+        }
     }
 
     /// The `configuration` contribution of one extension's package.json (`configurationExtPoint` handler).
@@ -398,6 +464,16 @@ impl Registry {
             if js_truthy(&schema["agentHost"]) {
                 report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'agentHost' property on configuration '{key}'.")));
             }
+            // 1.151.0 (#352790): only core settings can let a named layout define them; the property is deleted.
+            let schema = match js_truthy(&schema["layoutOverridable"]) {
+                true => {
+                    report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'layoutOverridable' property on configuration '{key}'.")));
+                    let mut schema = schema.clone();
+                    schema.as_object_mut().expect("checked to be an object").remove("layoutOverridable");
+                    std::borrow::Cow::Owned(schema)
+                }
+                false => std::borrow::Cow::Borrowed(schema),
+            };
             accepted.push((key.clone(), schema));
         }
         let sub_nodes = &node["allOf"];
@@ -407,10 +483,10 @@ impl Registry {
         for (key, schema) in accepted {
             // `included: false` goes to the excluded properties, which only policies and experiments read.
             if schema["included"] == false {
-                self.excluded.insert(key, Arc::new(schema.clone()));
+                self.excluded.insert(key, Arc::new(schema.into_owned()));
                 continue;
             }
-            let mut schema = schema.clone();
+            let mut schema = schema.into_owned();
             schema["section"] = section.clone();
             let scope = schema["scope"].as_str().map_or(Scope::Window, Scope::parse);
             let restricted = schema["restricted"].as_bool().unwrap_or_else(|| restricted.contains(&key.as_str()));
@@ -481,13 +557,22 @@ impl Registry {
         }
     }
 
+    /// Core properties as a workbench contribution registers them, for tests of what only core settings may declare.
+    #[cfg(test)]
+    pub(crate) fn register_core_properties(&mut self, properties: &Value) {
+        for (key, schema) in properties.as_object().into_iter().flatten() {
+            let default = schema.get("default").cloned();
+            self.insert(key.clone(), Property { scope: Scope::Window, restricted: false, default: Value::Null, default_default: default, source: None, schema: Arc::new(schema.clone()) });
+        }
+    }
+
     fn insert(&mut self, key: String, property: Property) {
         self.cached_default_model = None;
         self.cached_context_keys = None;
         if !self.properties.contains_key(&key) {
-            self.keys.push(key.clone());
+            Arc::make_mut(&mut self.keys).push(key.clone());
         }
-        self.properties.insert(key, property);
+        Arc::make_mut(&mut self.properties).insert(key, property);
     }
 
     /// Resolves every default (`updatePropertyDefaultValue`) and adds a `[lang]` property per language default
@@ -509,11 +594,12 @@ impl Registry {
                 self.insert(key, Property { schema: Arc::new(schema), scope: Scope::Window, restricted: false, default: Value::Null, default_default: Some(value), source });
             }
         }
-        for property in self.properties.values_mut() {
+        let properties = Arc::make_mut(&mut self.properties);
+        for property in properties.values_mut() {
             property.default = property.default_default.clone().unwrap_or_else(|| default_for_type(&property.schema["type"]));
         }
         for (key, value, source) in &self.default_overrides {
-            let Some(property) = self.properties.get_mut(key) else { continue };
+            let Some(property) = properties.get_mut(key) else { continue };
             if is_override_key(key) || property.schema["disallowConfigurationDefault"] != true || source.is_none() {
                 property.default = value.clone();
             }
@@ -522,6 +608,11 @@ impl Registry {
 
     pub fn property(&self, key: &str) -> Option<&Property> {
         self.properties.get(key)
+    }
+
+    /// configuration.ts `isLayoutOverridableSetting` (1.151.0): a named layout can define the setting's value.
+    pub fn is_layout_overridable(&self, key: &str) -> bool {
+        self.properties.get(key).is_some_and(|property| property.schema["layoutOverridable"] == true)
     }
 
     /// Registered keys in registration order.
@@ -534,11 +625,8 @@ impl Registry {
         if let Some(model) = &self.cached_default_model {
             return (**model).clone();
         }
-        let mut model = ConfigurationModel::default();
-        for key in &self.keys {
-            model.set_value(key, self.properties[key].default.clone());
-        }
-        model
+        // configurations.ts resetConfigurationModel uses Object.keys. insert already keeps this list unique.
+        ConfigurationModel::from_unique_keys(&self.keys, |key| self.properties[key].default.clone())
     }
 
     /// Precomputed `config.*` context keys for `default_model()`, when cached.
@@ -590,10 +678,27 @@ fn windows_settings() -> Map<String, Value> {
     settings
 }
 
-/// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, so the macOS dump in
-/// core-settings.json has none.
+/// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, and
+/// workbench.contribution.ts `window.menuBarVisibility` `included: isWindows || isLinux || isWeb`, so the macOS dump in
+/// core-settings.json has neither.
 fn windows_and_linux_settings() -> Map<String, Value> {
     let Value::Object(settings) = json!({
+        "window.menuBarVisibility": {
+            "type": "string",
+            "enum": ["classic", "visible", "toggle", "hidden", "compact"],
+            "markdownEnumDescriptions": [
+                "Menu is displayed at the top of the window and only hidden in full screen mode.",
+                "Menu is always visible at the top of the window even in full screen mode.",
+                "Menu is hidden but can be displayed at the top of the window via the Alt key.",
+                "Menu is always hidden.",
+                "Menu is displayed as a compact button in the side bar. This value is ignored when `#window.titleBarStyle#` is `native` and `#window.menuStyle#` is either `native` or `inherit`.",
+            ],
+            "default": "classic",
+            "scope": 1,
+            "markdownDescription": "Control the visibility of the menu bar. A setting of 'toggle' means that the menu bar is hidden and a single press of the Alt key will show it. A setting of 'compact' will move the menu into the side bar.",
+            "section": { "id": "window", "title": "Window", "order": 8 },
+            "restricted": false,
+        },
         "window.controlsStyle": {
             "type": "string",
             "enum": ["native", "custom", "hidden"],
@@ -607,6 +712,38 @@ fn windows_and_linux_settings() -> Map<String, Value> {
         unreachable!("an object literal")
     };
     settings
+}
+
+/// The font defaults of the platform: fontInfo.ts `EDITOR_FONT_DEFAULTS` (`DEFAULT_WINDOWS_FONT_FAMILY`,
+/// `DEFAULT_LINUX_FONT_FAMILY`, size 14 off macOS) and terminalConfiguration.ts `defaultTerminalFontSize`. The macOS
+/// dump in core-settings.json has Menlo and 12.
+fn platform_font_defaults() -> [(&'static str, Value); 3] {
+    let family = if cfg!(windows) { "Consolas, 'Courier New', monospace" } else { "'Droid Sans Mono', monospace" };
+    [("editor.fontFamily", json!(family)), ("editor.fontSize", json!(14)), ("terminal.integrated.fontSize", json!(14))]
+}
+
+/// Replaces the macOS font defaults of the dump, in each setting and in the copy `notebook.editorOptionsCustomizations`
+/// holds of the editor ones.
+fn apply_platform_font_defaults(settings: &mut Map<String, Value>) {
+    fn set(schema: &mut Value, default: &Value) {
+        schema["default"] = default.clone();
+        if schema.get("defaultDefaultValue").is_some() {
+            schema["defaultDefaultValue"] = default.clone();
+        }
+    }
+    for (key, default) in platform_font_defaults() {
+        if let Some(schema) = settings.get_mut(key) {
+            set(schema, &default);
+        }
+        if let Some(schema) = settings.get_mut("notebook.editorOptionsCustomizations").and_then(|schema| schema.pointer_mut("/allOf/0/properties")).and_then(|properties| properties.get_mut(key)) {
+            set(schema, &default);
+        }
+    }
+}
+
+fn theme_path_basename(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).to_owned()
 }
 
 /// `getDefaultValue(type)`.
@@ -640,12 +777,59 @@ fn default_for_type(type_: &Value) -> Value {
 mod tests {
     use super::*;
 
+    // fontInfo.ts `EDITOR_FONT_DEFAULTS` and terminalConfiguration.ts `defaultTerminalFontSize`: Menlo 12 on macOS only.
+    #[test]
+    fn the_font_defaults_follow_the_platform() {
+        let registry = Registry::with_extensions(&[]);
+        let default = |key: &str| registry.properties[key].default_default.clone().unwrap();
+        let (family, size) = if cfg!(target_os = "macos") {
+            ("Menlo, Monaco, 'Courier New', monospace", 12)
+        } else if cfg!(windows) {
+            ("Consolas, 'Courier New', monospace", 14)
+        } else {
+            ("'Droid Sans Mono', monospace", 14)
+        };
+        assert_eq!((default("editor.fontFamily"), default("editor.fontSize"), default("terminal.integrated.fontSize")), (json!(family), json!(size), json!(size)));
+        let notebook = &registry.properties["notebook.editorOptionsCustomizations"].schema["allOf"][0]["properties"];
+        assert_eq!((&notebook["editor.fontFamily"]["default"], &notebook["editor.fontSize"]["default"]), (&json!(family), &json!(size)));
+    }
+
     #[test]
     fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
         let registry = Registry::with_extensions(&[]);
         assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
         assert_eq!(windows_settings()["security.restrictUNCAccess"]["default"], json!(true));
         assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
+    }
+
+    /// workbench.contribution.ts registers `window.menuBarVisibility` on Windows and Linux only.
+    #[test]
+    fn the_menu_bar_visibility_setting_is_registered_off_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let property = registry.properties.get("window.menuBarVisibility");
+        assert_eq!(property.is_some(), cfg!(not(target_os = "macos")));
+        if let Some(property) = property {
+            assert_eq!(property.scope, Scope::Application);
+            assert_eq!(property.schema["enum"], json!(["classic", "visible", "toggle", "hidden", "compact"]));
+            assert_eq!(property.schema["default"], json!("classic"));
+        }
+    }
+
+    /// desktop.contribution.ts: `window.openWithoutArgumentsInNewWindow` defaults to `isMacintosh ? 'off' : 'on'`; on
+    /// Linux a second launch without arguments (the dock's New Window) must open a window, not focus the last one.
+    #[test]
+    fn a_second_launch_without_arguments_opens_a_window_except_on_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let expected = if cfg!(target_os = "macos") { "off" } else { "on" };
+        assert_eq!(registry.properties["window.openWithoutArgumentsInNewWindow"].default, json!(expected));
+    }
+
+    /// workbench.contribution.ts registers windowTitle.ts's defaults, which differ on macOS.
+    #[test]
+    fn the_window_title_settings_default_to_the_platforms_title() {
+        let registry = Registry::with_extensions(&[]);
+        assert_eq!(registry.properties["window.title"].default, json!(DEFAULT_WINDOW_TITLE));
+        assert_eq!(registry.properties["window.titleSeparator"].default, json!(DEFAULT_WINDOW_TITLE_SEPARATOR));
     }
 
     #[test]
@@ -673,6 +857,50 @@ mod tests {
         let schema = &registry.properties["editor.defaultFormatter"].schema;
         assert_eq!(schema["enum"], json!([null, "vscode.typescript-language-features", "vscode.css-language-features", "esbenp.prettier", "vscode.git"]));
         assert_eq!(schema["enumItemLabels"], json!(["None", "TS", "CSS", "Prettier", "Git"]));
+    }
+
+    #[test]
+    fn color_theme_settings_list_only_themes_from_enabled_extensions() {
+        let color_theme_keys = [
+            "workbench.colorTheme",
+            "workbench.preferredDarkColorTheme",
+            "workbench.preferredLightColorTheme",
+            "workbench.preferredHighContrastColorTheme",
+            "workbench.preferredHighContrastLightColorTheme",
+        ];
+        let defaults = json!({
+            "contributes": {
+                "themes": [
+                    { "id": "Visual Studio Dark", "label": "Dark (Visual Studio)", "uiTheme": "vs-dark", "path": "./themes/dark_vs.json" },
+                    { "label": "Dark Modern", "uiTheme": "vs-dark", "path": "./themes/dark_modern.json" },
+                    { "label": "Missing Path", "uiTheme": "vs-dark" },
+                ]
+            }
+        });
+        let custom = json!({
+            "contributes": {
+                "themes": [
+                    { "id": "custom.dawn", "label": "Amber Dawn", "description": "Warm light theme", "uiTheme": "vs", "path": "./themes/dawn.json" },
+                    { "uiTheme": "hc-black", "path": "./themes/untitled.json" },
+                ]
+            }
+        });
+
+        let registry = Registry::with_extensions(&[("vscode.theme-defaults", &defaults), ("example.custom", &custom)]);
+        for key in color_theme_keys {
+            let schema = &registry.properties[key].schema;
+            assert_eq!(schema["enum"], json!(["custom.dawn", "Visual Studio Dark", "Dark Modern", "untitled.json"]), "{key} enum");
+            assert_eq!(schema["enumItemLabels"], json!(["Amber Dawn", "Dark (Visual Studio)", "Dark Modern", "untitled.json"]), "{key} enumItemLabels");
+            assert_eq!(schema["enumDescriptions"], json!(["Warm light theme", "", "", ""]), "{key} enumDescriptions");
+        }
+
+        let empty = Registry::with_extensions(&[]);
+        for key in color_theme_keys {
+            let schema = &empty.properties[key].schema;
+            assert_eq!(schema["enum"], json!([]), "{key} empty enum");
+            assert_eq!(schema["enumItemLabels"], json!([]), "{key} empty enumItemLabels");
+            assert_eq!(schema["enumDescriptions"], json!([]), "{key} empty enumDescriptions");
+        }
     }
 
     #[test]
@@ -722,6 +950,29 @@ mod tests {
         let properties = json!({ "app": { "type": "string", "default": "a", "scope": "application" }, "win": { "type": "string", "default": "a" } });
         let registry = registry(properties, &[json!({ "app": "b", "win": "b" })]);
         assert_eq!((&registry.property("app").unwrap().default, &registry.property("win").unwrap().default), (&json!("a"), &json!("b")));
+    }
+
+    #[test]
+    fn default_model_matches_set_value_in_registration_order() {
+        let mut registry = Registry::default();
+        registry.register_core_properties(&json!({
+            "z": { "default": 1 },
+            "z.child": { "default": 2 },
+            "editor.tabSize": { "default": 4 },
+            "[rust][js]": { "default": { "editor.tabSize": 2 } },
+            "[rust]": { "default": { "editor.tabSize": 3 } }
+        }));
+        registry.register_core_properties(&json!({ "z": { "default": 5 } }));
+        registry.finish();
+        let mut reference = ConfigurationModel::default();
+        for key in registry.keys() {
+            reference.set_value(key, registry.properties[key].default.clone());
+        }
+        let model = registry.default_model();
+        assert_eq!(model.to_json().to_string(), reference.to_json().to_string());
+        assert_eq!(model.get_value(Some("z")), Some(json!(5)));
+        assert_eq!(model.get_value(Some("z.child")), None);
+        assert_eq!(model.get_override_value(Some("editor.tabSize"), "rust"), Some(json!(3)));
     }
 
     /// configurations.test.ts `DefaultConfiguration` cases without events: the port builds the registry once per

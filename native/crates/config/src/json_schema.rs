@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 use crate::model::is_override_key;
 use crate::registry::{Registry, Scope};
 
-/// The schemas the settings schemas `$ref`, as the reference serves them (compressed), dumped by port/tools/dump-settings
+/// The schemas the settings schemas `$ref`, as the reference serves them (compressed), dumped by port/tools/generate/dump-settings
 /// with its built-in extensions; `referenced_schema` adds the installed extensions' contributions.
-pub const REFERENCED_SCHEMAS: [(&str, &str); 9] = [
+pub const REFERENCED_SCHEMAS: [(&str, &str); 11] = [
     ("vscode://schemas/workbench-colors", include_str!("../schemas/workbench-colors.json")),
     ("vscode://schemas/token-styling", include_str!("../schemas/token-styling.json")),
     ("vscode://schemas/textmate-colors", include_str!("../schemas/textmate-colors.json")),
@@ -24,6 +24,11 @@ pub const REFERENCED_SCHEMAS: [(&str, &str); 9] = [
     // snippets.contribution.ts: configuration-editing's jsonValidation names them for snippets files.
     ("vscode://schemas/snippets", include_str!("../schemas/snippets.json")),
     ("vscode://schemas/global-snippets", include_str!("../schemas/global-snippets.json")),
+    // extensionsFileTemplate.ts `ExtensionsConfigurationSchema`: configuration-editing's jsonValidation names it for .vscode/extensions.json.
+    ("vscode://schemas/extensions", include_str!("../schemas/extensions.json")),
+    // desktop.contribution.ts `registerJSONSchemas`: the schema of argv.json, which configuration-editing's jsonValidation
+    // names; its platform's own flags are added in `referenced_schema` (rscode#1294).
+    ("vscode://schemas/argv", include_str!("../schemas/argv.json")),
 ];
 
 /// The `REFERENCED_SCHEMAS` schema at `uri`. Its colors, token types and modifiers and debuggers include the ones
@@ -34,6 +39,7 @@ pub fn referenced_schema(registry: &Registry, uri: &str) -> Option<String> {
         "vscode://schemas/workbench-colors" => add_colors,
         "vscode://schemas/token-styling" => add_token_types_and_modifiers,
         "vscode://schemas/launch" => set_debuggers,
+        "vscode://schemas/argv" => add_platform_argv_flags,
         _ => return Some(content.to_owned()),
     };
     let mut schema: Value = serde_json::from_str(content).expect("a dumped schema is JSON");
@@ -41,6 +47,18 @@ pub fn referenced_schema(registry: &Registry, uri: &str) -> Option<String> {
     inline_definitions(&mut schema, &definitions);
     add_contributions(&mut schema, registry);
     Some(compressed_content(&schema))
+}
+
+/// desktop.contribution.ts: the argv.json flags of Linux (`isLinux`) and Windows (`isWindows`) only.
+fn add_platform_argv_flags(schema: &mut Value, _registry: &Registry) {
+    let properties = &mut schema["properties"];
+    if cfg!(target_os = "linux") {
+        properties["force-renderer-accessibility"] = json!({ "type": "boolean", "description": "Forces the renderer to be accessible. ONLY change this if you are using a screen reader on Linux. On other platforms the renderer will automatically be accessible. This flag is automatically set if you have editor.accessibilitySupport: on." });
+        properties["password-store"] = json!({ "type": "string", "description": "Configures the backend used to store secrets on Linux. This argument is ignored on Windows & macOS." });
+    }
+    if cfg!(windows) {
+        properties["enable-rdp-display-tracking"] = json!({ "type": "boolean", "description": "Ensures that maximized windows gets restored to correct display during RDP reconnection." });
+    }
 }
 
 /// Undoes `compressed_content`: each `#/$defs/` reference replaced by its definition.
@@ -324,7 +342,7 @@ pub const KEYBINDINGS_SCHEMA_ID: &str = "vscode://schemas/keybindings";
 pub const INLINE_COMPLETION_PROVIDERS_SCHEMA_ID: &str = "vscode://schemas/inlineCompletionProviderIdArgs";
 
 /// keybindingService.ts `KeybindingsJsonSchema.updateSchema`: the reference's schema for its core commands, dumped by
-/// port/tools/dump-settings, with the extensions' commands added to the command names and
+/// port/tools/generate/dump-settings, with the extensions' commands added to the command names and
 /// codeActionsContribution.ts `getKeybindingSchemaAdditions` built from the provided code action kinds.
 pub fn keybindings_schema(registry: &Registry) -> Value {
     let mut schema: Value = serde_json::from_str(include_str!("../schemas/keybindings.json")).expect("keybindings.json is JSON");
@@ -366,6 +384,7 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
     let mut all = Map::new();
     let mut by_scope: HashMap<Scope, Map<String, Value>> = HashMap::new();
     let mut resource_language = Map::new();
+    let mut layout = Map::new();
     for key in registry.keys() {
         let property = registry.property(key).expect("a registered key");
         if is_override_key(key) {
@@ -374,6 +393,9 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
         }
         let mut schema = (*property.schema).clone();
         schema["default"] = property.default.clone();
+        if registry.is_layout_overridable(key) {
+            layout.insert(key.clone(), schema.clone());
+        }
         all.insert(key.clone(), schema.clone());
         if property.scope == Scope::LanguageOverridable {
             resource_language.insert(key.clone(), schema.clone());
@@ -448,6 +470,7 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
         ("vscode://schemas/settings/machine", settings_schema(properties(&[Scope::ApplicationMachine, Scope::Machine, Scope::MachineOverridable, Scope::Window, Scope::Resource]))),
         ("vscode://schemas/settings/workspace", workspace),
         ("vscode://schemas/settings/folder", folder),
+        ("vscode://schemas/settings/layout", json!({ "properties": layout, "additionalProperties": true, "allowTrailingCommas": true, "allowComments": true })),
         ("vscode://schemas/settings/configurationDefaults", config_defaults),
     ]
 }

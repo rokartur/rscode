@@ -138,15 +138,9 @@ impl Workbench {
                     (Some(index), true) => (index + 1).min(last),
                     (Some(index), false) => index.saturating_sub(1),
                 };
-                // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
                 if focus != Some(next) {
-                    let mut selected = tree.selected.clone();
-                    match selected.contains(&paths[next]) {
-                        true => selected.retain(|path| Some(path) != focus.map(|index| &paths[index])),
-                        false => selected.push(paths[next].clone()),
-                    }
+                    crate::list_tree::expand_multi_selection(&mut tree.selected, focus.map(|index| &paths[index]), &paths[next]);
                     tree.focused = Some(paths[next].clone());
-                    tree.selected = selected;
                 }
                 self.reveal_explorer_focus(false);
                 cx.notify();
@@ -189,6 +183,28 @@ impl Workbench {
         cx.notify();
         if !is_dir {
             self.open_explorer_file(focused, !preserve_focus, window, cx);
+        }
+    }
+
+    /// listService.ts `ResourceNavigator.onPointer` for a middle click (rscode#1208): the row is selected as a click
+    /// selects it and a file opens pinned with the focus kept in the Explorer; a folder toggles as a click toggles it
+    /// (abstractTree.ts `onViewPointer` takes the middle button too). With `workbench.list.openMode` `doubleClick`
+    /// nothing opens.
+    pub(super) fn explorer_row_middle_clicked(&mut self, path: &std::path::Path, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.list_click_mode();
+        window.focus(&self.explorer.focus.clone(), cx);
+        let Some(tree) = self.folder.as_mut() else { return };
+        tree.click_select(path, false, false);
+        cx.notify();
+        match is_dir {
+            true if mode.expand_on_double_click => {}
+            true => tree.toggle(path),
+            false if mode.open_on_double_click => {}
+            false => {
+                self.open_explorer_file(path.to_path_buf(), true, window, cx);
+                // `preserveFocus: true`: the pinned editor opens without taking the focus.
+                window.focus(&self.explorer.focus.clone(), cx);
+            }
         }
     }
 

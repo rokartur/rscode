@@ -24,7 +24,7 @@ How an extension gets on disk and into a window: the folders, the scan, the stor
 - Built-in extensions: `<app root>/extensions`, or the folder in `VSCODE_GPUI_EXTENSIONS`, plus the product.json `builtInExtensions` under `<app root>/.build/builtInExtensions` (`app/src/main.rs::scan_system_extensions`). Nothing writes there at run time.
 - User extensions: `<user data>/extensions`, or `--extensions-dir`. One folder per extension, named `<publisher>.<name>-<version>` for a VSIX and `exthost/src/stores/mod.rs::extension_key` for a store install (it adds `-<targetPlatform>`).
 - `extensions.json` is the list of what a profile has installed. The default profile's file is in the extensions folder; another profile has its own file and shares the folders. The default profile's file also holds the application scoped extensions of every profile (`port/notes.md`, "Application scope").
-- `.obsolete` lists `<id>-<version>` keys of folders to delete at the next start. A folder that starts with `.` is an install in progress, one that ends in `.vsctmp` a delete in progress. `exthost/src/extension_management.rs::clean_up` removes the `.vsctmp` folders and the folder each `.obsolete` key names, once per process start, before any window. Nothing removes a `.` folder that a killed install left.
+- `.obsolete` lists the actual extension folder names to delete at the next start, including a gallery target platform suffix. Startup cleanup also recognizes legacy `<id>-<version>` keys and removes matching platform folders that no profile uses. A folder that starts with `.` is an install in progress, one that ends in `.vsctmp` a delete in progress. `exthost/src/extension_management.rs::clean_up` removes the `.vsctmp` folders and the folder each `.obsolete` key names, once per process start, before any window. Nothing removes a `.` folder that a killed install left.
 - Store downloads: `<user data>/CachedExtensionVSIXs/<store id>/<key>`, a folder per store, so two stores' packages of one id and version stay apart (`exthost/src/stores/mod.rs::download_location`). A VSIX cached at the folder's root before the per-store folders is never read again, and, like every cached VSIX, never removed.
 
 The layout is upstream's (`extensionsProfileScannerService.ts`, `extensionManagementService.ts` `ExtensionsScanner`), down to the old `location` each entry keeps beside `relativeLocation`.
@@ -91,7 +91,7 @@ The signature is not upstream's scheme. Upstream checks a PKCS#7 signature chain
 
 ## Stores
 
-The setting `extensions.stores` (application scope, so a workspace cannot add a store) lists the stores beside the product's, each `{ id, name, type, url, enabled, verify }`. Its default, the product's stores, is Open VSX alone (`open-vsx`); `port/product.json` `extensionStores` holds the same list, and `the_product_stores_are_the_setting_default` keeps the two equal. `exthost/src/stores/mod.rs::Stores::from_settings` builds the stores:
+The setting `extensions.stores` (application scope, so a workspace cannot add a store) lists the stores beside the product's, each `{ id, name, type, url, enabled, verify }`. The defaults are Open VSX (`open-vsx`) and Zed Community (`zed-community`). `port/product.json` `extensionStores` holds the same list, and `the_product_stores_are_the_setting_default` keeps the two equal. `exthost/src/stores/mod.rs::Stores::from_settings` builds the stores:
 
 | Question | Answer | Where |
 |---|---|---|
@@ -116,28 +116,79 @@ The Extensions view searches every enabled store at once (`extensions_view.rs::l
 | `@store:` | `@store:"<name>"` or `@store:<id>` narrows a search, the recommendations and an installed query to one enabled store; Filter > Store (shown with more than one enabled store) types it. | `Query::store`, `Workbench::parse_query`, `manage_stores.rs::register_store_searches` |
 | Installs | A row's Install button and dropdown pass its store (`extensions.install` with `[id, false, store]`); the manage menu passes the store of its row (`ExtensionsViewlet::menu_store`, cleared when the menu closes); Install Specific Version lists and installs from the row's store. | `install_dropdown`, `install_another_version` |
 | Extension page | More Info has `Store` (the name, `(disabled)` after a disabled one, or `removed`). | `extension_editor.rs` |
-| Extensions: Manage Stores... | `workbench.extensions.action.manageStores`, also in the view's `...` menu: a multi-select pick of every store, checked when enabled. Accepting writes only the difference from the product: a product store gets an entry only while it is off. A store the user added has Remove Store, after a dialog when extensions of this profile came from it. | `show_manage_stores`, `set_enabled`, `remove_store` |
+| Extensions: Manage Stores... | `workbench.extensions.action.manageStores`, also in the view's `...` menu: a multi-select pick of every store, checked when enabled. Use **Move Up** and **Move Down** to change priority. Accept to save the order and checked stores together. Escape discards pending changes. A store the user added has Remove Store, after a dialog when extensions of this profile came from it. | `show_manage_stores`, `set_enabled`, `remove_store` |
 | Add Store... | The pick's button: a URL `is_store_url` accepts, probed in the background (`Stores::probe`), a name defaulting to the host, an id from the host, then a confirmation; a store that signs nothing joins with `verify: "none"` and the confirmation says the check is lost. | `add_store_event`, `new_store`, `confirm_store` |
 | settings.json | A store turned to `verify: "none"` by hand is announced by a warning notification. | `extension_management.rs::stores_changed` |
 
-Trusted publishers (`extensions.trustedPublishers`) are keyed by `GalleryExtension::publisher_trust_key`: a product or policy store's key is upstream's bare publisher; a store the user added prefixes the store's host (`<host[:port]>/<publisher>`, `Store::publisher_authority`), so a publisher name on one added store is never trusted on another. The trust dialog names that host (`split_trust_key`).
+Trusted publishers (`extensions.trustedPublishers`) are keyed by `GalleryExtension::publisher_trust_key`: Zed Community uses `github.com/<owner>`, other product and policy stores use upstream's bare publisher, and a store the user added prefixes the store's host (`<host[:port]>/<publisher>`, `Store::publisher_authority`), so a publisher name on one added store is never trusted on another. The trust dialog names that host (`split_trust_key`).
+
+### Store priority
+
+In **Extensions: Manage Stores...**, move the preferred store to the top. For example, move **Zed Community** above **Open VSX** to ask it first when installing by ID. The first enabled store with the requested extension wins. Choosing Install on a particular search result uses that row’s store. Changing the order keeps installed extensions on their original update source.
+
+The default text search takes one result from each store in priority order, then repeats. Explicit sorting and the empty search still rank by their sort key. To set the same priority in settings.json, list every store in the desired order. Product entries can inherit all fields by specifying only their IDs. Omitted product stores precede the entries in the list.
+
+```json
+{
+  "extensions.stores": [
+    { "id": "zed-community" },
+    { "id": "open-vsx" }
+  ]
+}
+```
+
+## Zed extensions
+
+Search for `@store:zed-community` in Extensions to browse the public theme catalog or install a theme from the command line with `--install-extension zed.catppuccin`. To turn it off, clear **Zed Community** in **Extensions: Manage Stores...**. The store uses a reviewed subset of [the community index](https://github.com/zed-industries/extensions). Each editor build includes one version per theme extension. Registry policies still replace the default list.
+
+The catalog search runs locally. Opening details can load a README from GitHub. On installation, `exthost/src/stores/zed/catalog.rs::package` fetches the manifest, license and themes from the author's pinned GitHub commit and verifies every SHA-256 digest before packaging. The editor uses no hosted Zed API. This catalog excludes executable code and compiled grammars.
+
+To refresh the snapshot, run `bun port/tools/extensions/zed-catalog.ts` with GitHub CLI access. Append theme IDs to add candidates. Review repository ownership, licenses, versions and file hashes in the diff. Run `port/tools/checks/cargo-test -p exthost public_catalog_live_packages --ignored` with network access to install each package into a temporary profile and check its theme contributions.
+
+### Additional registries
+
+Add a compatible registry through **Extensions: Manage Stores...** → **Add Store...** or in the application setting `extensions.stores`. A Zed registry serves built packages with `extension.toml` at the archive root. The installer accepts up to 512 MiB of unpacked file data. A source repository by itself cannot supply the compiled grammars and extension code.
+
+```json
+{
+  "extensions.stores": [
+    { "id": "my-zed", "name": "My Zed", "type": "zed", "url": "https://extensions.example.org", "verify": "none" }
+  ]
+}
+```
+
+Replace the example URL with a registry you trust and have permission to use. Zed packages are unsigned. Add Store asks before saving the exception. A manual entry must explicitly set `verify` to `none`. Search with `@store:my-zed`, or install by identifier with `--install-extension zed.toml`. Updates follow the saved store id. Disabling the store stops its updates and keeps installed packages.
+
+`exthost/src/stores/zed.rs::ZedStore` queries the registry and downloads a gzip tar archive. `exthost/src/extension_management.rs::UserExtensions::install_gallery` checks the id and version and extracts to a temporary directory. `exthost/src/zed_manifest.rs::scan` converts declarative contributions to the same descriptions consumed by the workbench. Themes, file icons, snippets and language configurations work in Restricted Mode. A Zed tree-sitter grammar fills in when no TextMate grammar is registered and provides document symbols from its outline query. Embedded-language injections are unsupported. AI contributions and context servers are omitted.
+
+The WASM host in `native/crates/zed_extensions` implements Zed extension APIs through 0.8.0. In trusted workspaces `app/src/workbench/zed_code.rs::Workbench::zed_target` supplies the component for a command. The built-in `port/extensions/zed-support` uses the VS Code language client and registers debug adapter factories. Trusting a workspace lets these extensions download and launch native programs. The WASM runtime does not sandbox those programs.
+
+For tests install the fixture target with `cd native && rustup target add wasm32-wasip2`. From the repository root run `port/tools/checks/cargo-test -p exthost zed`, `port/tools/checks/cargo-test -p zed_extensions`, `port/tools/checks/cargo-test -p app zed` and `bun test port/extensions/zed-support`. After building the extension host run `port/tools/checks/cargo-test -p app --ignored the_bridge`.
 
 ## Built-in extensions
 
-The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/fetch-builtin-extensions` puts in place.
+The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/build/fetch-builtin-extensions` puts in place.
 
 - A built-in cannot be uninstalled, and the workbench refuses a gallery install of its id (`install_from_gallery_verifying`). A VSIX or a CLI install of the same id becomes a user extension that shadows it, and uninstalling that copy puts the built-in back (`WindowExtensions::run`, `Job::Uninstall`).
-- To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.
+- To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/package/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.
 - Which extensions of the scanned set run is a separate question: enablement, workspace trust and proposed API ([extension-host.md](extension-host.md), "Extensions as data").
 
 ## Check a change
 
-- `port/tools/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
-- `port/tools/cargo-test -p exthost stores`: the stores of the settings, merge by id, store URLs, trust keys, routing, updates, the per-store download folders; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
-- `port/tools/cargo-test -p exthost sign` and `port/tools/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
-- `port/tools/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.
-- `port/tools/cargo-test -p app extension_management`: the workbench path against a local gallery server, the watcher (`extensions_installed_by_another_source_start_and_stop`).
-- `port/tools/cargo-test -p app cli_process`: the CLI commands, the stores of its settings and policies.
-- `port/tools/cargo-test -p app manage_stores`: the merged search, error rows and Retry, no enabled store, `@store:`, Manage Stores, Remove Store, Add Store, installs from a row's store.
-- `port/tools/extensions-check` (on the Studio, after `port/tools/build-exthost`): packs the fixture VSIXs and installs and uninstalls them in a running app; `PORT_GALLERY=1` adds an install from Open VSX.
+- `port/tools/checks/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
+- `port/tools/checks/cargo-test -p exthost stores`: the stores of the settings, merge by id, store URLs, trust keys, routing, updates, the per-store download folders; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
+- `port/tools/checks/cargo-test -p exthost sign` and `port/tools/checks/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
+- `port/tools/checks/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.
+- `port/tools/checks/cargo-test -p app extension_management`: the workbench path against a local gallery server, the watcher (`extensions_installed_by_another_source_start_and_stop`).
+- `port/tools/checks/cargo-test -p app cli_process`: the CLI commands, the stores of its settings and policies.
+- `port/tools/checks/cargo-test -p app manage_stores`: the merged search, error rows and Retry, no enabled store, `@store:`, Manage Stores, Remove Store, Add Store, installs from a row's store.
+- `port/tools/extensions/extensions-check` (on the Studio, after `port/tools/build/build-exthost`): packs the fixture VSIXs and installs and uninstalls them in a running app; `PORT_GALLERY=1` adds an install from Open VSX.
 - `exthost/src/bin/exthost-probe.rs` with `--install-vsix <file> --uninstall <id>`: the same against a host, without a window.
+
+## Signed static stores
+
+RSCode adds signed static indexes alongside the gallery protocol in upstream extensionGalleryService.ts. Follow the [registry guide](../registry/README.md) to build, sign, mirror and withdraw VSIX packages. A static entry in application settings uses type `static`, the full HTTPS index URL, its registry ID and an independently confirmed Ed25519 `publicKey`. Enterprise policy can supply these settings. A workspace cannot add a store.
+
+With a signed registry enabled, RSCode waits two minutes after opening a window before automatic checks that can fetch a signed index. This includes updates to extensions from that registry or a local VSIX, workspace recommendations and missing dependency lookups. Updates tied to Open VSX and Zed Community keep their normal schedule. Search or choose **Check for Extension Updates** to query immediately.
+
+Disable a source through **Extensions: Manage Stores...** or set its `enabled` field to false. Check the URL, public key, clock, signed revision and engine minimum if a query fails. If an update fails, restore service at the original source and retry it. A registry signature authenticates bytes from that source. Review the publisher before allowing code to run. The gallery exceptions for unsigned installation and disabled signature checks do not apply to static downloads.

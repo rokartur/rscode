@@ -553,6 +553,25 @@ fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn a_pinch_over_a_multi_diff_file_zooms_the_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-pinch", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("editor.mouseWheelZoom", json!(true));
+        drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let modified = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id);
+    let position = cx.debug_bounds(format!("text-area-{modified}").leak()).unwrap().center();
+    cx.simulate_event(gpui::PinchEvent { position, delta: 0.1, ..Default::default() });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editor_zoom.level()) > 0.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// diffEditorItemTemplate.ts: each file side is a code editor drawn where the list shows it. A press focuses that
 /// side; the modified side takes typing and undo and its diff follows, the original stays read-only, and find opens
 /// over the focused side.
@@ -560,6 +579,9 @@ fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
 fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, px};
     let (dir, workbench, receiver, cx) = workbench_in("multi-diff-editing", cx);
+    // A test window starts inactive, and an inactive window's editor draws no cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
     let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
@@ -1035,5 +1057,36 @@ fn the_sash_resizes_a_files_split_and_every_files_while_synced(cx: &mut TestAppC
     cx.simulate_mouse_up(sash, MouseButton::Left, Modifiers::none());
     assert_eq!(ratios(cx), [left_again, left_again, None, left_again], "a double click resets the file's split");
     assert_eq!(split(cx).0 + gutter, half);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+/// (`_linesContent.setLeft`): inline, a file's deleted lines scroll sideways with its modified editor's lines.
+#[gpui::test]
+fn the_inline_deleted_lines_scroll_sideways_with_the_modified_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-deleted-scroll-left", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(300))).unwrap();
+    std::fs::write(dir.join("b.txt"), format!("one\nthree\n{}\n", "x".repeat(300))).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx.debug_bounds("multi-diff-deleted-line-0-2").expect("the deleted line 2 of the first file is drawn");
+
+    workbench.update(cx, |workbench, cx| {
+        let modified = workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id;
+        workbench.with_code_editor(modified, |workbench| {
+            let viewport = workbench.editors.viewport;
+            assert!(workbench.editors.active_mut().unwrap().set_scroll(0., 200., viewport), "the modified line is wider than the viewport");
+            workbench.editor_scrolled(cx);
+        });
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("multi-diff-deleted-line-0-2").expect("the deleted line 2 of the first file is drawn");
+    assert_eq!(after.left(), before.left() - px(200.), "the deleted line moves left by the scroll left");
     std::fs::remove_dir_all(dir).unwrap();
 }

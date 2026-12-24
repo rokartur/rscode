@@ -60,3 +60,34 @@ fn preview_opens_a_window_on_a_transient_profile_that_goes_with_it(cx: &mut Test
     let previewed = main.read_with(cx, |workbench, _| workbench.user_data_profiles.editor.new_profile.as_ref().unwrap().preview.clone()).unwrap();
     assert!(previewed.is_none(), "Create after the window closed makes a new profile");
 }
+
+#[test]
+fn import_actions_translate_without_changing_the_profile_url() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor": {
+            "import from url": "Importuj z adresu URL", "import from file": "Wybierz plik..."
+        }
+    }));
+    let url = "https://example.org/Default.code-profile";
+    let items = super::import_items(url);
+    let [super::Entry::Item(from_url), super::Entry::Item(file)] = items.as_slice() else { panic!() };
+    assert_eq!(from_url.label, url);
+    assert_eq!(from_url.description.as_deref(), Some("Importuj z adresu URL"));
+    assert_eq!(file.label, "Wybierz plik...");
+}
+
+/// Export Profile reads the profile's extensions, whose `local_extensions` locks the profile storage; the template
+/// must not hold that lock (or the settings') already, or the main thread waits on itself (rscode#1546).
+#[gpui::test]
+fn exporting_a_profile_with_the_user_extensions_read_does_not_lock_twice(cx: &mut TestAppContext) {
+    let data = profiles_service("export", cx);
+    let window = cx.update(|cx| open_window(WindowRequest::default(), cx));
+    let template = window
+        .update(cx, |workbench, _, _| {
+            workbench.extensions_viewlet.user = Some(exthost::extension_management::UserExtensions::new(data.join("extensions"), "1.0.0"));
+            let profile = workbench.user_data_profiles.state.as_ref().unwrap().current.clone();
+            workbench.profile_template(&profile, "Exported")
+        })
+        .unwrap();
+    assert_eq!(template["name"], "Exported");
+}

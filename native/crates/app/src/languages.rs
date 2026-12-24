@@ -54,6 +54,7 @@ pub struct Languages {
     /// `firstLine` patterns in registration order, anchored at the line start (languagesRegistry.ts).
     first_lines: Vec<(String, onig::Regex)>,
     pub grammars: textmate::Registry,
+    zed_grammars: HashMap<String, Arc<TreeSitterGrammar>>,
     pub brackets: HashMap<String, LanguageBrackets>,
     rules: HashMap<String, LanguageRules>,
     /// Each language's configuration file, the priority 0 entry of languageConfigurationRegistry.ts.
@@ -65,14 +66,17 @@ pub struct Languages {
 
 impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
-        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
-        languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
+        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), zed_grammars: HashMap::new(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
+        let plain_text = crate::nls::localize_key(Some("vs/editor/common/languages/modesRegistry#plainText.alias"), "Plain Text").into_owned();
+        languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": [plain_text, "text"] }), None);
         // languageConfigurationRegistry.ts registers plaintext's configuration itself.
         let pairs = ["{}", "[]", "()", "<>", "\"\"", "''", "``"].map(|pair| serde_json::json!({ "open": &pair[..1], "close": &pair[1..] }));
         let plaintext = serde_json::json!({ "brackets": [["(", ")"], ["[", "]"], ["{", "}"]], "surroundingPairs": pairs, "colorizedBracketPairs": [], "folding": { "offSide": true } });
         languages.configure(PLAINTEXT, &plaintext);
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
+        // scm.contribution.ts: the SCM input's language, without aliases so the language picker hides it.
+        languages.register(&serde_json::json!({ "id": "scminput", "extensions": [], "aliases": [], "mimetypes": ["text/x-scm-input"] }), None);
         for extension in extensions {
             let Some(contribution) = extension.description["contributes"].get("languages") else { continue };
             let error = |message: String| crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, message);
@@ -83,7 +87,18 @@ impl Languages {
             for language in contributed {
                 match language_reject(language) {
                     Some(reject) => error(reject),
-                    None => languages.register(language, Some(&extension.location)),
+                    None => {
+                        languages.register(language, Some(&extension.location));
+                        if let (Some(id), Some(path), false) = (language["id"].as_str(), language[exthost::zed_manifest::CONFIGURATION_KEY].as_str(), language[exthost::zed_manifest::MAPPED_KEY] == true) {
+                            match exthost::zed_manifest::read_language_configuration(&extension.location.join(path)) {
+                                Ok(config) => {
+                                    languages.configure(id, &config);
+                                    languages.file_configurations.insert(id.into(), config);
+                                }
+                                Err(reason) => error(format!("{path}: {reason:#}")),
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -96,12 +111,28 @@ impl Languages {
                         if let Some(warning) = warning {
                             report(crate::notifications::Severity::Warning, warning);
                         }
-                        languages.grammars.register(&extension.location, grammar);
+                        if grammar.get(exthost::zed_manifest::TREE_SITTER_KEY).is_some() {
+                            if let Some(grammar) = TreeSitterGrammar::from_zed(extension, grammar) {
+                                languages.zed_grammars.insert(grammar.language_id.clone(), Arc::new(grammar));
+                            } else {
+                                report(crate::notifications::Severity::Error, "Invalid tree-sitter grammar contribution.".into());
+                            }
+                        } else {
+                            languages.grammars.register(&extension.location, grammar);
+                        }
                     }
                 }
             }
         }
         languages
+    }
+
+    /// A Zed grammar fills a language with no TextMate grammar, independent of extension scan order.
+    pub fn tree_sitter_grammar(&self, language: &str, settings: &config::service::Settings) -> Option<Arc<TreeSitterGrammar>> {
+        tree_sitter_grammar(language, settings).or_else(|| {
+            let grammar = self.zed_grammars.get(language)?;
+            self.grammars.scope_name(language).is_none().then(|| grammar.clone())
+        })
     }
 
     /// tokenizationTextModelPart.ts `_createTokenBackend`: tree-sitter's backend where `tree_sitter_grammar` gives one,
@@ -110,7 +141,7 @@ impl Languages {
         if too_large {
             return crate::syntax::Tokenization::new(None);
         }
-        match tree_sitter_grammar(language_id, settings) {
+        match self.tree_sitter_grammar(language_id, settings) {
             Some(grammar) => crate::syntax::Tokenization::tree_sitter(grammar, lines),
             None => crate::syntax::Tokenization::new(self.grammars.grammar(language_id)),
         }
@@ -123,26 +154,30 @@ impl Languages {
         let present = |key: &str| truthy(grammar.get(key));
         let language = &grammar["language"];
         if present("language") && !language.as_str().is_some_and(|language| self.ids.iter().any(|id| id == language)) {
-            return Err(format!("Unknown language in `contributes.grammars.language`. Provided value: {}", js_string(grammar.get("language"))));
+            return Err(crate::nls::localize_args("vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.language", "Unknown language in `contributes.{0}.language`. Provided value: {1}", &["grammars", &js_string(grammar.get("language"))]));
         }
         if !present("scopeName") || !grammar["scopeName"].is_string() {
-            return Err(format!("Expected string in `contributes.grammars.scopeName`. Provided value: {}", js_string(grammar.get("scopeName"))));
+            return Err(crate::nls::localize_args("vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.scopeName", "Expected string in `contributes.{0}.scopeName`. Provided value: {1}", &["grammars", &js_string(grammar.get("scopeName"))]));
         }
         let Some(path) = grammar["path"].as_str().filter(|path| !path.is_empty()) else {
-            return Err(format!("Expected string in `contributes.grammars.path`. Provided value: {}", js_string(grammar.get("path"))));
+            return Err(crate::nls::localize_args("vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.path.0", "Expected string in `contributes.{0}.path`. Provided value: {1}", &["grammars", &js_string(grammar.get("path"))]));
         };
         if present("injectTo") && !grammar["injectTo"].as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string)) {
-            return Err(format!("Invalid value in `contributes.grammars.injectTo`. Must be an array of language scope names. Provided value: {}", grammar["injectTo"]));
+            return Err(crate::nls::localize_args("vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.injectTo", "Invalid value in `contributes.{0}.injectTo`. Must be an array of language scope names. Provided value: {1}", &["grammars", &grammar["injectTo"].to_string()]));
         }
         if present("embeddedLanguages") && !grammar["embeddedLanguages"].is_object() {
-            return Err(format!("Invalid value in `contributes.grammars.embeddedLanguages`. Must be an object map from scope name to language. Provided value: {}", grammar["embeddedLanguages"]));
+            return Err(crate::nls::localize_args("vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.embeddedLanguages", "Invalid value in `contributes.{0}.embeddedLanguages`. Must be an object map from scope name to language. Provided value: {1}", &["grammars", &grammar["embeddedLanguages"].to_string()]));
         }
         if present("tokenTypes") && !grammar["tokenTypes"].is_object() {
-            return Err(format!("Invalid value in `contributes.grammars.tokenTypes`. Must be an object map from scope name to token type. Provided value: {}", grammar["tokenTypes"]));
+            return Err(crate::nls::localize_args("vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.tokenTypes", "Invalid value in `contributes.{0}.tokenTypes`. Must be an object map from scope name to token type. Provided value: {1}", &["grammars", &grammar["tokenTypes"].to_string()]));
         }
         let location = crate::extension_point_messages::join_path(extension_location, path);
         Ok((!location.starts_with(extension_location)).then(|| {
-            format!("Expected `contributes.grammars.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.", crate::extension_point_messages::uri_path(&location), crate::extension_point_messages::uri_path(extension_location))
+            crate::nls::localize_args(
+                "vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl#invalid.path.1",
+                "Expected `contributes.{0}.path` ({1}) to be included inside extension's folder ({2}). This might make the extension non-portable.",
+                &["grammars", &crate::extension_point_messages::uri_path(&location), &crate::extension_point_messages::uri_path(extension_location)],
+            )
         }))
     }
 
@@ -274,7 +309,7 @@ impl Languages {
 
     /// `guessLanguageIdByFilepathOrFirstLine`: `None` when no association matches.
     pub fn guess_language<'a>(&'a self, path: &Path, first_line: &str) -> Option<&'a str> {
-        let path = resource_path(path);
+        let path = resource_path(&path.to_string_lossy(), cfg!(windows));
         let filename = path.rsplit('/').next().unwrap_or(&path);
         let mut pattern_match: Option<&Association> = None;
         let mut extension_match: Option<&Association> = None;
@@ -309,7 +344,7 @@ impl Languages {
     /// The `files.associations` language of a path (`userConfigured` associations): the longest pattern that
     /// matches, against the whole path when the pattern has a `/`, else the file name, ignoring case.
     pub fn configured_language(associations: &Value, path: &Path) -> Option<String> {
-        let path = resource_path(path);
+        let path = resource_path(&path.to_string_lossy(), cfg!(windows));
         let filename = path.rsplit('/').next().unwrap_or(&path);
         let mut best: Option<(&str, &str)> = None;
         for (pattern, id) in associations.as_object()? {
@@ -334,6 +369,11 @@ impl Languages {
     /// `getLanguageIdByLanguageName`: the language one of its aliases or its id names, ignoring case.
     pub fn id_by_name(&self, name: &str) -> Option<&str> {
         self.lowercase_names.get(&name.to_lowercase()).map(String::as_str)
+    }
+
+    /// `getLanguageName`: `None` for a language that is not registered or has no name, as one with empty `aliases`.
+    pub fn language_name(&self, id: &str) -> Option<&str> {
+        self.names.get(id).map(String::as_str)
     }
 
     pub fn name<'a>(&'a self, id: &'a str) -> &'a str {
@@ -423,29 +463,39 @@ impl Languages {
     }
 }
 
-/// languagesAssociations.ts matches against the URI's path, lowercased: slashes on Windows too.
-fn resource_path(path: &Path) -> String {
-    let path = path.to_string_lossy().to_lowercase();
-    if cfg!(windows) { path.replace('\\', "/") } else { path }
+/// languagesAssociations.ts matches against the URI's path, lowercased: slashes on Windows too. `windows` selects
+/// that separator normalization; tests pass it explicitly to cover Windows paths on every host.
+pub(crate) fn resource_path(path: &str, windows: bool) -> String {
+    let path = path.to_lowercase();
+    if windows { path.replace('\\', "/") } else { path }
 }
 
 /// languageService.ts `isValidLanguageExtensionPoint`: why the contributed language is rejected.
 fn language_reject(language: &Value) -> Option<String> {
     if !crate::contextkey::truthy(Some(language)) {
-        return Some("Empty value for `contributes.languages`".into());
+        return Some(crate::nls::localize_args("vs/workbench/services/language/common/languageService#invalid.empty", "Empty value for `contributes.{0}`", &["languages"]));
     }
     if !language["id"].is_string() {
-        return Some("property `id` is mandatory and must be of type `string`".into());
+        return Some(crate::nls::localize_args("vs/workbench/services/language/common/languageService#require.id", "property `{0}` is mandatory and must be of type `string`", &["id"]));
     }
     let optional = |key: &str, valid: fn(&Value) -> bool| language.get(key).is_none_or(valid);
     let string_array = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(Value::is_string));
-    for (key, valid, kind) in [("extensions", string_array as fn(&Value) -> bool, "string[]"), ("filenames", string_array, "string[]"), ("firstLine", Value::is_string, "string"), ("configuration", Value::is_string, "string"), ("aliases", string_array, "string[]"), ("mimetypes", string_array, "string[]")] {
+    // Upstream checks each property in its own call, its message naming the expected type.
+    let checks: [(&str, fn(&Value) -> bool, &str, &str); 6] = [
+        ("extensions", string_array, "property `{0}` can be omitted and must be of type `string[]`", "vs/workbench/services/language/common/languageService#opt.extensions"),
+        ("filenames", string_array, "property `{0}` can be omitted and must be of type `string[]`", "vs/workbench/services/language/common/languageService#opt.filenames"),
+        ("firstLine", Value::is_string, "property `{0}` can be omitted and must be of type `string`", "vs/workbench/services/language/common/languageService#opt.firstLine"),
+        ("configuration", Value::is_string, "property `{0}` can be omitted and must be of type `string`", "vs/workbench/services/language/common/languageService#opt.configuration"),
+        ("aliases", string_array, "property `{0}` can be omitted and must be of type `string[]`", "vs/workbench/services/language/common/languageService#opt.aliases"),
+        ("mimetypes", string_array, "property `{0}` can be omitted and must be of type `string[]`", "vs/workbench/services/language/common/languageService#opt.mimetypes"),
+    ];
+    for (key, valid, english, message_key) in checks {
         if !optional(key, valid) {
-            return Some(format!("property `{key}` can be omitted and must be of type `{kind}`"));
+            return Some(crate::nls::localize_args(message_key, english, &[key]));
         }
     }
     if !optional("icon", |icon| icon["light"].is_string() && icon["dark"].is_string()) {
-        return Some("property `icon` can be omitted and must be of type `object` with properties `light` and `dark` of type `string`".into());
+        return Some(crate::nls::localize_args("vs/workbench/services/language/common/languageService#opt.icon", "property `{0}` can be omitted and must be of type `object` with properties `{1}` and `{2}` of type `string`", &["icon", "light", "dark"]));
     }
     None
 }
@@ -522,6 +572,35 @@ mod tests {
         let messages = |id: &str| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
         assert_eq!(messages("test.languages-object"), ["Invalid `contributes.languages`. Expected an array."]);
         assert_eq!(messages("test.languages-invalid"), ["property `extensions` can be omitted and must be of type `string[]`", "property `icon` can be omitted and must be of type `object` with properties `light` and `dark` of type `string`"]);
+    }
+
+    /// languageService.ts `isValidLanguageExtensionPoint` messages.
+    #[test]
+    fn language_declaration_messages_follow_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/services/language/common/languageService": {
+                "invalid.empty": "Leerer Wert für `contributes.{0}`",
+                "require.id": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` sein",
+                "opt.extensions": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `string[]` sein",
+                "opt.filenames": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `string[]` sein",
+                "opt.firstLine": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `string` sein",
+                "opt.configuration": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `string` sein",
+                "opt.aliases": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `string[]` sein",
+                "opt.mimetypes": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `string[]` sein",
+                "opt.icon": "Die Eigenschaft `{0}` kann weggelassen werden und muss vom Typ `object` mit den Eigenschaften `{1}` und `{2}` vom Typ `string` sein",
+            },
+        }));
+        let reject = |language: Value| language_reject(&language).unwrap();
+        assert_eq!(reject(serde_json::json!(null)), "Leerer Wert für `contributes.languages`");
+        assert_eq!(reject(serde_json::json!({})), "Die Eigenschaft `id` ist erforderlich und muss vom Typ `string` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "extensions": "x" })), "Die Eigenschaft `extensions` kann weggelassen werden und muss vom Typ `string[]` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "filenames": 1 })), "Die Eigenschaft `filenames` kann weggelassen werden und muss vom Typ `string[]` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "firstLine": 1 })), "Die Eigenschaft `firstLine` kann weggelassen werden und muss vom Typ `string` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "configuration": 1 })), "Die Eigenschaft `configuration` kann weggelassen werden und muss vom Typ `string` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "aliases": 1 })), "Die Eigenschaft `aliases` kann weggelassen werden und muss vom Typ `string[]` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "mimetypes": 1 })), "Die Eigenschaft `mimetypes` kann weggelassen werden und muss vom Typ `string[]` sein");
+        assert_eq!(reject(serde_json::json!({ "id": "a", "icon": { "light": 1 } })), "Die Eigenschaft `icon` kann weggelassen werden und muss vom Typ `object` mit den Eigenschaften `light` und `dark` vom Typ `string` sein");
+        assert_eq!(language_reject(&serde_json::json!({ "id": "a" })), None);
     }
 
     /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint`: an invalid grammar is an error message of the
@@ -615,5 +694,44 @@ mod tests {
         assert_eq!(language("/w/Build.KTS").as_deref(), Some("groovy"));
         assert_eq!(language("/w/data1.tsv").as_deref(), Some("csv"));
         assert_eq!(language("/w/data12.tsv"), None);
+    }
+
+    /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint` messages.
+    #[test]
+    fn grammar_validation_messages_follow_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/services/textMate/browser/textMateTokenizationFeatureImpl": {
+                "invalid.language": "Unbekannte Sprache in `contributes.{0}.language`. Angegebener Wert: {1}",
+                "invalid.scopeName": "Zeichenfolge in `contributes.{0}.scopeName` erwartet. Angegebener Wert: {1}",
+                "invalid.path.0": "Zeichenfolge in `contributes.{0}.path` erwartet. Angegebener Wert: {1}",
+                "invalid.injectTo": "Ungültiger Wert in `contributes.{0}.injectTo`. Muss ein Array von Sprachbereichsnamen sein. Angegebener Wert: {1}",
+                "invalid.embeddedLanguages": "Ungültiger Wert in `contributes.{0}.embeddedLanguages`. Muss eine Objektzuordnung von Bereichsnamen zu Sprache sein. Angegebener Wert: {1}",
+                "invalid.tokenTypes": "Ungültiger Wert in `contributes.{0}.tokenTypes`. Muss eine Objektzuordnung von Bereichsnamen zu Tokentyp sein. Angegebener Wert: {1}",
+                "invalid.path.1": "`contributes.{0}.path` ({1}) sollte innerhalb des Erweiterungsordners ({2}) liegen. Dies könnte die Erweiterung nicht portabel machen.",
+            },
+        }));
+        let languages = Languages::new(&[]);
+        let root = Path::new("/ext");
+        let error = |grammar: Value| languages.validate_grammar(root, &grammar).unwrap_err();
+        assert_eq!(error(serde_json::json!({ "language": "nope", "scopeName": "s", "path": "g.tmLanguage.json" })), "Unbekannte Sprache in `contributes.grammars.language`. Angegebener Wert: nope");
+        assert_eq!(error(serde_json::json!({ "path": "g.tmLanguage.json" })), "Zeichenfolge in `contributes.grammars.scopeName` erwartet. Angegebener Wert: undefined");
+        assert_eq!(error(serde_json::json!({ "scopeName": "s" })), "Zeichenfolge in `contributes.grammars.path` erwartet. Angegebener Wert: undefined");
+        assert_eq!(error(serde_json::json!({ "scopeName": "s", "path": "g.tmLanguage.json", "injectTo": "x" })), "Ungültiger Wert in `contributes.grammars.injectTo`. Muss ein Array von Sprachbereichsnamen sein. Angegebener Wert: \"x\"");
+        assert_eq!(error(serde_json::json!({ "scopeName": "s", "path": "g.tmLanguage.json", "embeddedLanguages": 1 })), "Ungültiger Wert in `contributes.grammars.embeddedLanguages`. Muss eine Objektzuordnung von Bereichsnamen zu Sprache sein. Angegebener Wert: 1");
+        assert_eq!(error(serde_json::json!({ "scopeName": "s", "path": "g.tmLanguage.json", "tokenTypes": 1 })), "Ungültiger Wert in `contributes.grammars.tokenTypes`. Muss eine Objektzuordnung von Bereichsnamen zu Tokentyp sein. Angegebener Wert: 1");
+        assert_eq!(
+            languages.validate_grammar(root, &serde_json::json!({ "scopeName": "s", "path": "../g.tmLanguage.json" })).unwrap().unwrap(),
+            "`contributes.grammars.path` (/g.tmLanguage.json) sollte innerhalb des Erweiterungsordners (/ext) liegen. Dies könnte die Erweiterung nicht portabel machen."
+        );
+    }
+
+    /// modesRegistry.ts `plainText.alias`: the language picker's name for plain text.
+    #[test]
+    fn the_plaintext_alias_follows_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/editor/common/languages/modesRegistry": { "plainText.alias": "Nur Text" },
+        }));
+        let languages = Languages::new(&[]);
+        assert_eq!(languages.name(PLAINTEXT), "Nur Text");
     }
 }

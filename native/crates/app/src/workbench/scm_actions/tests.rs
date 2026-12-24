@@ -139,9 +139,12 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
         workbench.update_in(cx, |workbench, window, _| {
             let mut context = workbench.key_context(window);
             workbench.scm_view_context(&mut context);
-            let actions = super::flatten_submenus(workbench.menu_actions_outside(MenuId::ScmTitle, "navigation", &context));
-            actions.into_iter().filter_map(|action| match action {
-                MenuAction::Command { id, checked, enabled, .. } => Some((id, checked, enabled)),
+            let actions = workbench.menu_actions_outside(MenuId::ScmTitle, "navigation", &context);
+            let [MenuAction::Submenu { title, actions, .. }] = &actions[..] else { panic!("View & Sort stays a submenu: {actions:?}") };
+            assert_eq!(title, "View & Sort");
+            assert!(matches!(&actions[0], MenuAction::Submenu { title, .. } if title == "Repositories"), "{actions:?}");
+            actions.iter().filter_map(|action| match action {
+                MenuAction::Command { id, checked, enabled, .. } => Some((id.clone(), *checked, *enabled)),
                 _ => None,
             }).collect::<Vec<_>>()
         })
@@ -176,6 +179,48 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
     assert_eq!(context["scmViewAreAllRepositoriesCollapsed"], json!(true));
 }
 
+/// menus.ts `SCMTitleMenu.updateTitleActions`: `getActionBarActions` keeps `scm/title` submenus nested rather than
+/// flattening them into the top-level "More Actions..." menu.
+#[gpui::test]
+fn contributed_scm_title_submenus_stay_nested_in_more_actions(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    use crate::workbench::view_panes::SCM_CHANGES_VIEW;
+    let (workbench, _receiver, cx) = workbench_in("scm-title-submenus", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let commit_submenu = MenuId::Api(100);
+        let stash_submenu = MenuId::Api(101);
+        let item = |menu, entry, title: &str, group: &str| MenuItem { menu, entry, title: title.into(), group: group.into(), order: 0., when: None };
+        workbench.menus.push(item(MenuId::ScmTitle, Entry::Submenu { submenu: commit_submenu, toggled: None }, "Commit", "2_commit"));
+        workbench.menus.push(item(commit_submenu, Entry::Command { id: "git.commit".into(), precondition: None, toggled: None, alt: None }, "Commit", ""));
+        workbench.menus.push(item(MenuId::ScmTitle, Entry::Submenu { submenu: stash_submenu, toggled: None }, "Stash", "6_stash"));
+        workbench.menus.push(item(stash_submenu, Entry::Command { id: "git.stash".into(), precondition: None, toggled: None, alt: None }, "Stash", ""));
+
+        let mut context = workbench.key_context(window);
+        workbench.scm_view_context(&mut context);
+        workbench.show_more_actions(SCM_CHANGES_VIEW, MenuId::ScmTitle, &context, gpui::point(gpui::px(10.), gpui::px(10.)), Vec::new(), window, cx);
+    });
+    workbench.read_with(cx, |workbench, _| {
+        let actions = &workbench.context_menu.as_ref().expect("the more actions menu opens").levels[0].actions;
+        let submenu_titles: Vec<&str> = actions
+            .iter()
+            .filter_map(|action| match action {
+                MenuAction::Submenu { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(submenu_titles.contains(&"View & Sort"), "View & Sort stays a submenu: {actions:?}");
+        assert!(submenu_titles.contains(&"Commit"), "Commit stays a submenu: {actions:?}");
+        assert!(submenu_titles.contains(&"Stash"), "Stash stays a submenu: {actions:?}");
+        let stash = actions.iter().find_map(|action| match action {
+            MenuAction::Submenu { title, actions, .. } if title == "Stash" => Some(actions),
+            _ => None,
+        });
+        assert!(stash.is_some_and(|items| items.iter().any(|item| matches!(item, MenuAction::Command { id, .. } if id == "git.stash"))), "Stash submenu holds git.stash: {stash:?}");
+        assert!(!actions.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "git.stash")), "git.stash must not be flattened into the top-level menu: {actions:?}");
+    });
+}
+
 /// panecomposite.ts `getSecondaryActions`: Changes alone in Source Control (Graph hidden) puts the Views submenu and
 /// a separator before its own "..." actions.
 #[gpui::test]
@@ -201,11 +246,98 @@ fn a_merged_changes_view_shows_the_views_submenu_in_its_more_actions(cx: &mut Te
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     cx.run_until_parked();
     let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].actions.clone());
+    // toolbar.ts `setActions`: the actions hidden from the toolbar go before its secondary ones.
+    assert!(matches!(&menu[..2], [MenuAction::Command { id, .. }, MenuAction::Separator] if id == "workbench.scm.action.setTreeViewModeNavigation"), "{menu:?}");
+    let menu = &menu[2..];
     let MenuAction::Submenu { title, actions, .. } = &menu[0] else { panic!("the Views submenu comes first: {menu:?}") };
     assert_eq!(title, "Views");
     assert!(actions.iter().any(|action| matches!(action, MenuAction::Command { title, enabled: true, checked: false, .. } if title == "Graph")), "{actions:?}");
     assert!(matches!(menu[1], MenuAction::Separator));
-    assert!(matches!(&menu[2], MenuAction::Command { id, .. } if id == "workbench.scm.action.setListViewMode"), "{menu:?}");
+    assert!(matches!(&menu[2], MenuAction::Submenu { title, .. } if title == "View & Sort"), "{menu:?}");
+}
+
+/// toolbar.ts `WorkbenchToolBar` with menuService.ts `PersistedMenuHideState` (#1330): the context menu of a title action
+/// hides it into the "..." and lists every action to show or hide; `menu.hiddenCommands` keeps VS Code's shape, and
+/// Reset Menu shows only while an action is not in its default state.
+#[gpui::test]
+fn a_title_action_is_hidden_into_more_actions_and_reset(cx: &mut TestAppContext) {
+    use crate::menus::{CommandIcon, Entry, MenuItem};
+    use crate::workbench::view_panes::SCM_CHANGES_VIEW;
+    use gpui::{MouseButton, MouseDownEvent, point, px, size};
+
+    let (workbench, _receiver, cx) = workbench_in("scm-hide-action", cx);
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.command_icons = crate::menus::command_icons(&[]);
+        for (order, id, title, icon) in [(1., "test.beaker", "Beaker", "beaker"), (2., "test.rocket", "Rocket", "rocket")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::ScmTitle, entry, title: title.into(), group: "navigation".into(), order, when: None });
+            workbench.command_icons.insert(id.into(), CommandIcon::Codicon(icon.into()));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    let labels = |workbench: &Workbench| -> Vec<String> {
+        let label = |action: &MenuAction| match action {
+            MenuAction::Command { title, checked, .. } => format!("{}{title}", if *checked { "* " } else { "" }),
+            MenuAction::Submenu { title, .. } => format!("{title} >"),
+            MenuAction::Separator => "-".into(),
+        };
+        workbench.context_menu.as_ref().expect("the menu opens").levels[0].actions.iter().map(label).collect()
+    };
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        ["codicon-beaker", "codicon-rocket"].map(|icon| cx.debug_bounds(icon).is_some())
+    };
+    let context_menu = |cx: &mut VisualTestContext, icon: &'static str| {
+        let position = cx.debug_bounds(icon).unwrap().center();
+        cx.simulate_event(MouseDownEvent { button: MouseButton::Right, position, click_count: 1, ..Default::default() });
+        workbench.read_with(cx, |workbench, _| labels(workbench))
+    };
+    let run = |cx: &mut VisualTestContext, id: &str| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let run = workbench.context_menu.as_ref().unwrap().item_runs[id].clone();
+            workbench.hide_context_menu(window, cx);
+            run(workbench, window, cx);
+        });
+    };
+    let more = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut context = workbench.key_context(window);
+            workbench.scm_view_context(&mut context);
+            workbench.show_more_actions(SCM_CHANGES_VIEW, MenuId::ScmTitle, &context, point(px(10.), px(10.)), Vec::new(), window, cx);
+            let labels = labels(workbench);
+            workbench.hide_context_menu(window, cx);
+            labels
+        })
+    };
+    let stored = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("menu.hiddenCommands").map(str::to_owned));
+
+    // View as Tree's icon.
+    let tree_drawn = |cx: &mut VisualTestContext| cx.debug_bounds("codicon-list-flat").is_some();
+
+    assert_eq!(drawn(cx), [true, true]);
+    assert!(!tree_drawn(cx));
+    assert_eq!(more(cx), ["View as Tree", "-", "Views >", "-", "View & Sort >"], "View as Tree is hidden by default");
+    assert_eq!(context_menu(cx, "codicon-beaker"), ["Configure Keybinding", "Hide 'Beaker'", "-", "View as Tree", "* Beaker", "* Rocket"]);
+    run(cx, "hide/SCMTitle/test.beaker");
+    assert_eq!(drawn(cx), [false, true]);
+    assert_eq!(more(cx), ["View as Tree", "Beaker", "-", "Views >", "-", "View & Sort >"]);
+    assert_eq!(stored(cx).as_deref(), Some(r#"{"SCMTitle":["test.beaker"]}"#));
+
+    assert_eq!(context_menu(cx, "codicon-rocket"), ["Configure Keybinding", "Hide 'Rocket'", "-", "View as Tree", "Beaker", "* Rocket", "-", "Reset Menu"]);
+    run(cx, "toggle/SCMTitle/workbench.scm.action.setTreeViewModeNavigation");
+    assert_eq!(drawn(cx), [false, true]);
+    assert!(tree_drawn(cx), "an action hidden by default shows once toggled");
+    assert_eq!(more(cx), ["Beaker", "-", "Views >", "-", "View & Sort >"]);
+    context_menu(cx, "codicon-rocket");
+    run(cx, "resetThisMenu");
+    assert_eq!(drawn(cx), [true, true]);
+    assert!(!tree_drawn(cx));
+    assert_eq!(more(cx), ["View as Tree", "-", "Views >", "-", "View & Sort >"]);
+    assert_eq!(stored(cx).as_deref(), Some("{}"));
 }
 
 /// menuEntryActionViewItem.ts `SubmenuEntryActionViewItem`: a submenu in an inline group draws its icon, which opens
@@ -339,6 +471,88 @@ fn the_changes_tree_draws_indent_guides(cx: &mut TestAppContext) {
     assert_eq!(f32::from(guide.origin.x - group.origin.x), 16.);
     let pane = cx.debug_bounds("scm-list").expect("the view draws its list");
     assert_eq!(f32::from(group.origin.x - pane.origin.x), 4.);
+}
+
+/// scmViewPane.ts `shouldAlignSCMTreeIconsAndTwisties` and views.css `align-icons-and-twisties`: in tree mode a
+/// theme with folder icons keeps the twistie space on a file row, so a file's icon lines up with a folder's icon at
+/// the same depth. scm.css `/` modernUI padding.css: a folder's bubble dot (11px) and a file's status letters (a
+/// 16px box) end at the same edge, and iconlabel.css `.label-separator` halves the `/` between compressed folder names.
+#[gpui::test]
+fn the_changes_tree_aligns_a_files_icon_with_a_folders_icon(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-tree-icon-indent", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let modern = exthost::scan::scan_extension(&app_root.join("extensions/theme-modern-icons"), true).unwrap();
+    let file_icons = crate::file_icons::FileIconTheme::load(&[modern], "vscode-modern-icons").unwrap();
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = |handle: u64, path: &str| json!([handle, { "scheme": "file", "path": path }, [null, null], "Modified", false, false, "", null, null, null]);
+    let groups = json!([[2, "workingTree", "Changes", {}, false]]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), groups, json!([[2, [[0, 0, [raw(1, "/w/repo/lib/sub/a.ts"), raw(2, "/w/repo/b.ts")]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.file_icons = Some(file_icons);
+        let mut decorations = workbench.decorations.borrow_mut();
+        decorations.register(9);
+        let modified = crate::decorations::DecorationData { weight: 0, bubble: true, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/lib/sub/a.ts"), Some(modified.clone()));
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/b.ts"), Some(modified));
+        drop(decorations);
+        // Git's folder and file menus carry different inline action counts; hidden actions take no width.
+        for (menu, count) in [(MenuId::ScmResourceFolderContext, 2usize), (MenuId::ScmResourceStateContext, 3usize)] {
+            for index in 0..count {
+                workbench.menus.push(crate::menus::MenuItem { menu, entry: crate::menus::Entry::Command { id: format!("git.case{index}").into(), precondition: None, toggled: None, alt: None }, title: "Stage".into(), group: "inline".into(), order: index as f64, when: None });
+            }
+        }
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    // The folder row's selectors carry the path's display form, platform separator included.
+    let folder_icon = if cfg!(windows) { "scm-folder-0-2-lib\\sub-icon" } else { "scm-folder-0-2-lib/sub-icon" };
+    let folder = cx.debug_bounds(folder_icon).expect("the tree shows the lib folder's icon");
+    let file = cx.debug_bounds("scm-resource-icon-0-2-2").expect("the tree shows the root file's icon");
+    assert_eq!(f32::from(file.origin.x - folder.origin.x), 0., "a file's icon lines up with a folder's icon at the same depth");
+    let folder_badge = cx.debug_bounds(if cfg!(windows) { "scm-folder-badge-0-2-lib\\sub" } else { "scm-folder-badge-0-2-lib/sub" }).expect("the folder shows its bubbling children");
+    let file_badge = cx.debug_bounds("scm-resource-badge-0-2-2").expect("the file shows its status letter");
+    assert_eq!(folder_badge.right(), file_badge.right(), "the folder bubble ends where the file status box does");
+    assert_eq!((f32::from(folder_badge.size.width), f32::from(folder_badge.size.height)), (11., 11.), "the folder bubble is as wide as its glyph");
+    assert_eq!((f32::from(file_badge.size.width), f32::from(file_badge.size.height)), (16., 16.), "the file status box is 16px square");
+    let file_row = cx.debug_bounds("scm-resource-0-2-2").expect("the tree shows the root file row");
+    assert_eq!(f32::from(file_row.right() - file_badge.right()), 8., "the status box keeps the row's 8px trailing gap");
+    assert!(cx.debug_bounds("scm-folder-separator").is_some(), "the compressed folder label draws its separator");
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("workbench.tree.indent", Some(&json!(12))).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let wider = cx.debug_bounds(folder_icon).expect("the folder icon redraws at the wider indent");
+    assert_eq!(f32::from(wider.origin.x - folder.origin.x), 4., "workbench.tree.indent sets the tree indent per level");
+}
+
+/// scmViewPane.ts `open` under workbench.list.openMode `doubleClick`: a single click only selects the resource;
+/// the double click runs `$executeResourceCommand` with the focus moved to the opened editor.
+#[gpui::test]
+fn a_changes_row_opens_on_double_click_in_double_click_open_mode(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-open-mode-double", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = json!([1, { "scheme": "file", "path": "/w/repo/a.ts" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("workbench.list.openMode", Some(&json!("doubleClick"))).unwrap();
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let center = cx.debug_bounds("scm-resource-0-2-1").expect("the view shows the resource row").center();
+    cx.simulate_click(center, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!receiver.try_iter().any(|message| message.method == "$executeResourceCommand"), "a single click only selects");
+    cx.simulate_event(gpui::MouseDownEvent { position: center, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { position: center, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count: 2 });
+    cx.run_until_parked();
+    let call = receiver.try_iter().find(|message| message.method == "$executeResourceCommand").expect("the double click opens the resource");
+    assert_eq!(call.args, [json!(0), json!(2), json!(1), json!(false)]);
 }
 
 /// scmViewPane.ts `onListContextMenu` and util.ts `collectContextMenuActions`: a repository, resource group or
@@ -512,13 +726,60 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The extension host sends the repository root and the resources as `URI.file` components: on Windows the path is
+/// `/c:/...` with forward slashes, not the model's `C:\...`, so the active editor's repository and resource are matched
+/// by their fsPath (`scmService.getRepository`, activity.ts `SCMActiveResourceContextKeyController`).
+#[gpui::test]
+fn the_active_resource_matches_file_uris_as_the_extension_host_sends_them(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource-uri", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-uri-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let uri = |path: &Path| crate::uri::Uri::file(&path.to_string_lossy()).to_json();
+    let mut args = register(4, "");
+    args[4] = uri(&dir);
+    request(&workbench, cx, "$registerSourceControl", args);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    let keys = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+        })
+    };
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm4"))));
+    let raw = json!([1, uri(&dir.join("a.txt")), [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(4), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm4"))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A non-file model keeps its URI's query in its path (`uri_parts`), so `a.txt?ref` is the resource `a.txt` with the
+/// query `ref`: the file name check before `uri_parts` must not leave it out.
+#[gpui::test]
+fn the_active_resource_matches_a_non_file_uri_with_a_query(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource-query", cx);
+    let mut args = register(5, "");
+    args[4] = json!({ "scheme": "scm-test", "path": "/repo" });
+    request(&workbench, cx, "$registerSourceControl", args);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_text_file("scm-test", std::path::PathBuf::from("/repo/a.txt?ref"), true, window, cx));
+    cx.run_until_parked();
+    let raw = json!([1, { "scheme": "scm-test", "path": "/repo/a.txt", "query": "ref" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(5), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    let keys = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+    });
+    assert_eq!(keys, (Some(json!(true)), Some(json!("scm5"))));
+}
+
 /// git 1.148.0 package.json: "Opening the Git repository..." while `git.openingLocation`, and Open Merge Editor in the
 /// Command Palette on a file with merge conflicts.
 #[test]
 fn git_1_148_scm_welcome_and_open_merge_editor_follow_their_context_keys() {
     use crate::workbench::views_welcome::{SCM_VIEW, view_contents, visible_contents};
     let git = exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/git"), true).unwrap();
-    let context = |opening: bool| std::collections::HashMap::from([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
+    let context = |opening: bool| crate::contextkey::KeyContext::from_iter([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
     let contents = view_contents(SCM_VIEW, std::slice::from_ref(&git));
     let shown = |opening: bool| visible_contents(&contents, &context(opening)).into_iter().any(|content| content.content == "Opening the Git repository...");
     assert!(shown(true));
@@ -539,4 +800,25 @@ fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut 
         workbench.scm_repositories().iter().map(|provider| provider.handle).collect::<Vec<_>>()
     });
     assert_eq!(order, [2, 1, 0]);
+}
+
+#[test]
+fn scm_menus_use_the_owning_views_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/scm/browser/scmViewPane": {
+            "repositorySingleSelectionMode": "Wybierz jedno repozytorium",
+            "setTreeViewMode": "Drzewo zmian"
+        },
+        "vs/workbench/contrib/scm/browser/scmHistoryViewPane": { "setTreeViewMode": "Drzewo historii" },
+        "vs/workbench/contrib/scm/browser/scm.contribution": { "open in integrated terminal": "Otwórz w zintegrowanym terminalu" }
+    }));
+    let items = super::menu_items();
+    let has = |menu, title: &str| items.iter().any(|item| item.menu == menu && item.title == title);
+    for menu in [MenuId::ScmRepositories, MenuId::ScmSourceControlTitle] {
+        assert!(has(menu, "Wybierz jedno repozytorium"));
+        assert!(has(menu, "Select Multiple Repositories"));
+    }
+    assert!(has(MenuId::ScmViewSort, "Drzewo zmian"));
+    assert!(has(MenuId::ScmHistoryTitle, "Drzewo historii"));
+    assert!(has(MenuId::ScmSourceControl, "Otwórz w zintegrowanym terminalu"));
 }

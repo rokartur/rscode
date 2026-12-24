@@ -41,7 +41,7 @@ impl Workbench {
     }
 
     /// `standaloneColorPickerVisible` and `standaloneColorPickerFocused`.
-    pub(super) fn standalone_color_picker_context(&self, context: &mut std::collections::HashMap<String, serde_json::Value>, window: &Window) {
+    pub(super) fn standalone_color_picker_context(&self, context: &mut crate::contextkey::KeyContext, window: &Window) {
         let visible = self.color_detector.standalone.is_some();
         context.insert("standaloneColorPickerVisible".into(), json!(visible));
         context.insert("standaloneColorPickerFocused".into(), json!(visible && self.standalone_color_picker_focus.is_focused(window)));
@@ -60,7 +60,7 @@ impl Workbench {
         let selections: Vec<_> = editor.selections.iter().map(|selection| (selection.start(), selection.end())).collect();
         // `createColorHover`: the document color containing the selection, else black at the selection with the
         // default provider.
-        let found = self.editor_colors(editor).iter().rev().find(|color| color.start <= start && end <= color.end).cloned();
+        let found = self.editor_colors(editor).iter().rev().find(|color| color.start <= start && end <= color.end).map(|color| color.within(&editor.document().lines));
         let found_in_editor = found.is_some();
         let data = found.unwrap_or(ColorData { start, end, color: [0., 0., 0., 1.], handle: None });
         let pending: oneshot::Receiver<HoverColorPicker> = self.create_color_hover(editor, &data, cx);

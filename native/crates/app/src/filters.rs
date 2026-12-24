@@ -262,6 +262,22 @@ pub struct ParsedLabel {
     pub icon_offsets: Vec<usize>,
 }
 
+/// iconLabels.ts escapeIcons: keep an existing escape and leave plain text borrowed.
+pub fn escape_icons(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("$(") {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let chars: Vec<_> = input.chars().collect();
+    let mut result = String::with_capacity(input.len());
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '$' && (i == 0 || chars[i - 1] != '\\') && icon_marker_length(&chars[i..]).is_some() {
+            result.push('\\');
+        }
+        result.push(ch);
+    }
+    std::borrow::Cow::Owned(result)
+}
+
 pub fn parse_label_with_icons(input: &str) -> ParsedLabel {
     let chars: Vec<char> = input.chars().collect();
     let mut text = String::new();
@@ -588,11 +604,16 @@ const ARROW_LEFT_LEFT: u8 = 3;
 
 /// `fuzzyScore` of filters.ts: the matrix of pattern rows by word columns, at most 128 of each.
 pub fn fuzzy_score(pattern: &str, pattern_low: &str, pattern_start: usize, word: &str, word_low: &str, word_start: usize, options: FuzzyScoreOptions) -> Option<FuzzyScore> {
+    let pattern_len = pattern.chars().count().min(FUZZY_MAX_LEN);
+    // Most words lack the pattern: they are told before anything is allocated.
+    let mut rest = word_low.chars().skip(word_start);
+    if !pattern_low.chars().take(pattern_len).skip(pattern_start).all(|wanted| rest.any(|found| found == wanted)) {
+        return None;
+    }
     let pattern: Vec<char> = pattern.chars().collect();
     let pattern_low: Vec<char> = pattern_low.chars().collect();
     let word: Vec<char> = word.chars().collect();
     let word_low: Vec<char> = word_low.chars().collect();
-    let pattern_len = pattern.len().min(FUZZY_MAX_LEN);
     let word_len = word.len().min(FUZZY_MAX_LEN);
 
     if pattern_start >= pattern_len || word_start >= word_len || pattern_len - pattern_start > word_len - word_start {
@@ -616,9 +637,10 @@ pub fn fuzzy_score(pattern: &str, pattern_low: &str, pattern_start: usize, word:
 
     let columns = word_len - word_start + 1;
     let rows = pattern_len - pattern_start + 1;
-    let mut table = vec![vec![0i32; columns]; rows];
-    let mut diag = vec![vec![0i32; columns]; rows];
-    let mut arrows = vec![vec![0u8; columns]; rows];
+    let at = |row: usize, column: usize| row * columns + column;
+    let mut table = vec![0i32; rows * columns];
+    let mut diag = vec![0i32; rows * columns];
+    let mut arrows = vec![0u8; rows * columns];
     let mut has_strong_first_match = false;
 
     for (row, pattern_pos) in (pattern_start..pattern_len).enumerate().map(|(index, pos)| (index + 1, pos)) {
@@ -629,27 +651,27 @@ pub fn fuzzy_score(pattern: &str, pattern_low: &str, pattern_start: usize, word:
         for word_pos in min_pos..next_max_pos {
             let column = word_pos - word_start + 1;
             let score = (word_pos <= max_pos)
-                .then(|| fuzzy_char_score(&pattern, &pattern_low, pattern_pos, pattern_start, &word, &word_low, word_pos, word_len, word_start, diag[row - 1][column - 1] == 0, &mut has_strong_first_match))
+                .then(|| fuzzy_char_score(&pattern, &pattern_low, pattern_pos, pattern_start, &word, &word_low, word_pos, word_len, word_start, diag[at(row - 1, column - 1)] == 0, &mut has_strong_first_match))
                 .flatten();
 
-            let diag_score = score.map(|score| score + table[row - 1][column - 1]);
+            let diag_score = score.map(|score| score + table[at(row - 1, column - 1)]);
             let can_come_left = word_pos > min_pos;
-            let left_score = if can_come_left { table[row][column - 1] + if diag[row][column - 1] > 0 { -5 } else { 0 } } else { 0 };
-            let can_come_left_left = word_pos > min_pos + 1 && diag[row][column - 1] > 0;
-            let left_left_score = if can_come_left_left { table[row][column - 2] + if diag[row][column - 2] > 0 { -5 } else { 0 } } else { 0 };
+            let left_score = if can_come_left { table[at(row, column - 1)] + if diag[at(row, column - 1)] > 0 { -5 } else { 0 } } else { 0 };
+            let can_come_left_left = word_pos > min_pos + 1 && diag[at(row, column - 1)] > 0;
+            let left_left_score = if can_come_left_left { table[at(row, column - 2)] + if diag[at(row, column - 2)] > 0 { -5 } else { 0 } } else { 0 };
 
             if can_come_left_left && (!can_come_left || left_left_score >= left_score) && diag_score.is_none_or(|diag_score| left_left_score >= diag_score) {
-                table[row][column] = left_left_score;
-                arrows[row][column] = ARROW_LEFT_LEFT;
-                diag[row][column] = 0;
+                table[at(row, column)] = left_left_score;
+                arrows[at(row, column)] = ARROW_LEFT_LEFT;
+                diag[at(row, column)] = 0;
             } else if can_come_left && diag_score.is_none_or(|diag_score| left_score >= diag_score) {
-                table[row][column] = left_score;
-                arrows[row][column] = ARROW_LEFT;
-                diag[row][column] = 0;
+                table[at(row, column)] = left_score;
+                arrows[at(row, column)] = ARROW_LEFT;
+                diag[at(row, column)] = 0;
             } else {
-                table[row][column] = diag_score.expect("fuzzy_score: no path into a reachable cell");
-                arrows[row][column] = ARROW_DIAG;
-                diag[row][column] = diag[row - 1][column - 1] + 1;
+                table[at(row, column)] = diag_score.expect("fuzzy_score: no path into a reachable cell");
+                arrows[at(row, column)] = ARROW_DIAG;
+                diag[at(row, column)] = diag[at(row - 1, column - 1)] + 1;
             }
         }
     }
@@ -660,14 +682,14 @@ pub fn fuzzy_score(pattern: &str, pattern_low: &str, pattern_start: usize, word:
 
     let mut row = rows - 1;
     let mut column = columns as isize - 1;
-    let mut result = FuzzyScore { score: table[row][column as usize], word_start, positions: vec![] };
+    let mut result = FuzzyScore { score: table[at(row, column as usize)], word_start, positions: vec![] };
     let mut backwards_diag_length = 0;
     let mut max_match_column = 0;
 
     while row >= 1 {
         let mut diag_column = column;
         loop {
-            match arrows[row][diag_column as usize] {
+            match arrows[at(row, diag_column as usize)] {
                 ARROW_LEFT_LEFT => diag_column -= 2,
                 ARROW_LEFT => diag_column -= 1,
                 _ => break,
@@ -680,7 +702,7 @@ pub fn fuzzy_score(pattern: &str, pattern_low: &str, pattern_start: usize, word:
         if backwards_diag_length > 1
             && pattern_low[pattern_start + row - 1] == word_low[word_start + column as usize - 1]
             && !is_upper_case_at(&word, &word_low, diag_column + word_start as isize - 1)
-            && backwards_diag_length + 1 > diag[row][diag_column as usize]
+            && backwards_diag_length + 1 > diag[at(row, diag_column as usize)]
         {
             diag_column = column;
         }

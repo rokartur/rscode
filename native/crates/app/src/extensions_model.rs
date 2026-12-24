@@ -45,7 +45,7 @@ impl Extension {
 
     pub fn identifier(&self) -> Identifier {
         if let Some(gallery) = &self.gallery {
-            return Identifier { id: gallery.id.clone(), uuid: Some(gallery.uuid.clone()) };
+            return Identifier { id: gallery.id.clone(), uuid: (!gallery.uuid.is_empty()).then(|| gallery.uuid.clone()) };
         }
         let local = self.local.as_ref().expect("an extension is installed or from the gallery");
         Identifier { id: local.id.clone(), uuid: local.description["uuid"].as_str().map(str::to_owned) }
@@ -560,18 +560,12 @@ pub fn contributes(manifest: &Value, feature: &str) -> bool {
 }
 
 /// `filterInstalledExtensions` default order: incompatible, outdated, restart required, the rest; in each group
-/// the running ones first, then language packs, then by name.
+/// the running ones and language packs first, then the rest; each by name.
 fn installed_order(extensions: Vec<&Extension>) -> Vec<&Extension> {
     let default_sort = |a: &&Extension, b: &&Extension| -> Ordering {
-        match (a.running, b.running) {
-            (true, true) => locale_compare(a.display_name(), b.display_name()),
-            (false, false) if a.is_language_pack() => Ordering::Less,
-            (false, false) if b.is_language_pack() => Ordering::Greater,
-            (false, false) => locale_compare(a.display_name(), b.display_name()),
-            _ if (a.running && b.is_language_pack()) || (b.running && a.is_language_pack()) => locale_compare(a.display_name(), b.display_name()),
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-        }
+        let a_active = a.running || a.is_language_pack();
+        let b_active = b.running || b.is_language_pack();
+        b_active.cmp(&a_active).then_with(|| locale_compare(a.display_name(), b.display_name()))
     };
     let group = |extension: &Extension| match () {
         _ if extension.enablement == EnablementState::DisabledByInvalidExtension => 0,

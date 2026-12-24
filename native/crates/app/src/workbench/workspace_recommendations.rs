@@ -1,6 +1,7 @@
 //! Workspace recommendations actions (extensionsActions.ts, extensionsViews.ts, extensionRecommendationNotificationService.ts):
 //! the startup prompt, Install Workspace Recommended Extensions and the two Configure Recommended Extensions commands.
 
+use crate::nls::localize_key;
 use std::path::{Path, PathBuf};
 
 use config::json::{ParseOptions, Segment, parse_tree};
@@ -60,7 +61,7 @@ impl Workbench {
                         })
                         .collect();
                     let mut input = QuickInput::new(0, Kind::QuickPick);
-                    input.placeholder = Some("Select workspace folder".into());
+                    input.placeholder = Some(localize_key(Some("vs/workbench/browser/actions/workspaceCommands#workspaceFolderPickerPlaceholder"), "Select workspace folder").into_owned());
                     input.match_on_description = true;
                     input.set_items(items);
                     let id = workbench.quick_inputs.add(input, Owner::ExtensionsFolder(folders.iter().map(|(_, folder)| folder.to_path_buf()).collect()));
@@ -69,6 +70,14 @@ impl Workbench {
                     Outcome::done()
                 }
             }
+        });
+        self.commands.register("_extensions.productRecommendations.review", |workbench, args, window, cx| {
+            if let [Value::String(source), Value::String(id)] = args.as_slice()
+                && workbench.product_recommendations().iter().any(|(store, extension)| store == source && extension == id)
+            {
+                workbench.search_extensions(&format!("@store:{source} @id:{id}"), window, cx);
+            }
+            Outcome::done()
         });
         self.commands.register("_extensions.workspaceRecommendations.dontShowAgain", |workbench, _, _, _| {
             workbench.workspace_storage.lock().unwrap().set(recommendations::DONOT_SHOW_WORKSPACE_RECOMMENDATIONS_KEY, "true".into());
@@ -92,22 +101,61 @@ impl Workbench {
                 let folder = folders[handle as usize].clone();
                 self.hide_quick_input_by_id(id, window, cx);
                 let outcome = self.open_extensions_file(&folder, window, cx);
-                super::quick_access::show_failure("Configure Recommended Extensions (Workspace Folder)".into(), outcome, window, cx);
+                super::quick_access::show_failure(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#configureWorkspaceFolderRecommendedExtensions"), "Configure Recommended Extensions (Workspace Folder)").into(), outcome, window, cx);
             }
             Event::Hide => self.quick_inputs.remove(id),
             _ => {}
         }
     }
 
-    /// `promptWorkspaceRecommendations`, 5 s after startup: unless the repository or the settings opted out, the
-    /// recommendations not installed yet that Open VSX knows.
+    fn product_recommendations(&self) -> Vec<(String, String)> {
+        recommendations::product_recommendations(crate::product::get("extensionDistribution"), crate::product::get("extensionStores"), &self.stores)
+    }
+
+    fn prompt_product_recommendations(&mut self, tips: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if self.ignores_recommendation_notifications() {
+            return;
+        }
+        for (source, id) in tips {
+            if self.extensions_viewlet.installed.iter().any(|extension| extension.id.eq_ignore_ascii_case(&id)) {
+                continue;
+            }
+            let Some(key) = recommendations::pending_product_tip(&self.profile_storage.lock().unwrap(), &source, &id) else { continue };
+            let mut notification = Notification::new(Severity::Info, format!("RSCode recommends the '{id}' extension from '{source}'."));
+            notification.sticky = true;
+            notification.primary = vec![Action {
+                id: "workbench.notification.choice.0".into(),
+                label: "Show Extension".into(),
+                run: Run::Command("_extensions.productRecommendations.review".into(), vec![json!(source), json!(id)]),
+            }];
+            if self.notify(notification).is_some() {
+                self.profile_storage.lock().unwrap().set(&key, "true".into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Share the upstream workspace prompt delay. Product tips need no workspace or startup query.
     pub(super) fn schedule_workspace_recommendations_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.settings.lock().unwrap().workspace.is_none() {
+        let product = crate::product::get("extensionDistribution").as_object().is_some_and(|rules| !rules.is_empty());
+        let workspace = self.settings.lock().unwrap().workspace.is_some();
+        if !workspace && !product {
             return;
         }
         cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(PROMPT_DELAY).await;
-            let _ = workbench.update(cx, |workbench, cx| workbench.prompt_workspace_recommendations(cx));
+            let Ok(delay) = workbench.update(cx, |workbench, cx| {
+                if product {
+                    workbench.prompt_product_recommendations(workbench.product_recommendations(), cx);
+                }
+                workbench.registry_startup_delay(cx)
+            }) else { return };
+            if workspace {
+                if !delay.is_zero() {
+                    cx.background_executor().timer(delay).await;
+                }
+                let _ = workbench.update(cx, |workbench, cx| workbench.prompt_workspace_recommendations(cx));
+            }
         })
         .detach();
     }
@@ -139,12 +187,12 @@ impl Workbench {
                 let mut notification = Notification::new(Severity::Info, recommendations::prompt_message(&named));
                 notification.sticky = true;
                 notification.primary = vec![
-                    Action { id: "workbench.notification.choice.0".into(), label: "Install".into(), run: Run::Command("_extensions.workspaceRecommendations.install".into(), ids) },
-                    Action { id: "workbench.notification.choice.1".into(), label: "Show Recommendations".into(), run: Run::Command("workbench.extensions.action.showRecommendedExtensions".into(), Vec::new()) },
+                    Action { id: "workbench.notification.choice.0".into(), label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#install"), "Install").into(), run: Run::Command("_extensions.workspaceRecommendations.install".into(), ids) },
+                    Action { id: "workbench.notification.choice.1".into(), label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#show recommendations"), "Show Recommendations").into(), run: Run::Command("workbench.extensions.action.showRecommendedExtensions".into(), Vec::new()) },
                 ];
                 notification.secondary = vec![Action {
                     id: "workbench.notification.choice.2".into(),
-                    label: "Don't Show Again for this Repository".into(),
+                    label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#donotShowAgain"), "Don't Show Again for this Repository").into(),
                     run: Run::Command("_extensions.workspaceRecommendations.dontShowAgain".into(), Vec::new()),
                 }];
                 workbench.notify(notification);
@@ -168,7 +216,7 @@ impl Workbench {
     fn install_workspace_recommendations(&mut self, cx: &mut Context<Self>) {
         let ids = self.uninstalled_workspace_recommendations();
         if ids.is_empty() {
-            self.notify(Notification::new(Severity::Info, "There are no extensions to install."));
+            self.notify(Notification::new(Severity::Info, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#no local extensions"), "There are no extensions to install.")));
             cx.notify();
             return;
         }
@@ -185,7 +233,7 @@ impl Workbench {
         if created {
             let written = std::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| std::fs::write(&path, EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long())));
             if let Err(error) = written {
-                return Outcome::error(format!("Unable to create 'extensions.json' file inside the '.vscode' folder ({error})."));
+                return Outcome::error(crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsActions#OpenExtensionsFile.failed", "Unable to create 'extensions.json' file inside the '.vscode' folder ({0}).", &[&error.to_string()]));
             }
         }
         self.open_at_recommendations(path, &[Segment::Key("recommendations".into())], created, window, cx);
@@ -222,8 +270,8 @@ impl Workbench {
         let recommended_folders: Vec<_> = local_folders.iter().copied().filter(|(_, path)| recommends(&recommendations::read_folder_config(path))).collect();
         let add = !workspace_recommended && recommended_folders.is_empty();
         let (folders, workspace_file, placeholder) = match add {
-            true => (local_folders, workspace.file.clone(), "Add extension recommendation to"),
-            false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), "Remove extension recommendation from"),
+            true => (local_folders, workspace.file.clone(), localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#select for add"), "Add extension recommendation to")),
+            false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#select for remove"), "Remove extension recommendation from")),
         };
         let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|(_, path)| (folder_extensions_file(path), &[][..])).collect();
         targets.extend(workspace_file.map(|file| (file, &["extensions"][..])));
@@ -234,10 +282,10 @@ impl Workbench {
             let (file, prefix) = &targets[0];
             return self.notify_recommendation_write(write_recommendation(file, prefix, &id, add), cx);
         }
-        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some("Workspace Folder".into()), ..Item::default() })).collect();
+        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some(localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace folder"), "Workspace Folder").into()), ..Item::default() })).collect();
         if targets.len() > folders.len() {
             items.push(Entry::Separator(None));
-            items.push(Entry::Item(Item { handle: folders.len() as i64, label: "Workspace".into(), ..Item::default() }));
+            items.push(Entry::Item(Item { handle: folders.len() as i64, label: localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace"), "Workspace").into(), ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into());
@@ -318,4 +366,35 @@ fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> st
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(file, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_sync::HostSync;
+    use crate::languages::Languages;
+    use crate::theme::load_theme;
+    use exthost::scan::scan_extension;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn product_distribution_offers_review_once_and_skips_builtins(cx: &mut TestAppContext) {
+        let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let builtin = scan_extension(&root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(std::slice::from_ref(&builtin), "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let tips = vec![("test".into(), builtin.id.clone()), ("test".into(), "pub.theme".into())];
+            workbench.extensions_viewlet.installed.push(builtin);
+            let before = workbench.notifications.model.items.len();
+            workbench.prompt_product_recommendations(tips.clone(), cx);
+            assert_eq!(workbench.notifications.model.items.len(), before + 1);
+            let item = &workbench.notifications.model.items[0];
+            assert_eq!(item.primary.len(), 1);
+            assert_eq!(item.primary[0].run, Run::Command("_extensions.productRecommendations.review".into(), vec![json!("test"), json!("pub.theme")]));
+            workbench.close_notification(item.key, window, cx);
+            workbench.prompt_product_recommendations(tips, cx);
+            assert_eq!(workbench.notifications.model.items.len(), before);
+        });
+    }
 }
