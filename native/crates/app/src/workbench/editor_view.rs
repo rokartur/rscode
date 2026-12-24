@@ -252,7 +252,7 @@ impl Workbench {
             .map(|lower| match connected {
                 true => lower.bg(self.tab_strip_background()),
                 // tabs.css: the pills' strip is editorGroupHeader.tabsBackground over the editor's, 2px in from the start.
-                false => lower.bg(self.pill_tab_strip_background()).when(!self.legacy_tab_sizing(), |bar| bar.pl(px(2.))),
+                false => lower.bg(self.pill_tab_strip_background()).pl(px(2.)),
             })
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .children(bottom_line)
@@ -551,13 +551,7 @@ impl Workbench {
     /// modernUI.contribution.ts `useConnectedEditorTabs`: `workbench.experimental.modernUIEditorTabStyle` is `connected`,
     /// else the tabs are tabs.css pills.
     pub(super) fn connected_editor_tabs(&self) -> bool {
-        self.setting("workbench.experimental.modernUIEditorTabStyle") == "connected" && !self.legacy_tab_sizing()
-    }
-
-    /// multieditortabscontrol.css supplies the Legacy sizing rules. Modern tabs.css overrides
-    /// the Fit minimum and flex growth for both pills and connected tabs.
-    fn legacy_tab_sizing(&self) -> bool {
-        self.setting("workbench.experimental.modernUI") == false
+        self.setting("workbench.experimental.modernUIEditorTabStyle") == "connected"
     }
 
     /// The tab bar of a row of tabs: the pinned tabs' or the others' with two bars, else the one bar.

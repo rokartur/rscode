@@ -13,7 +13,7 @@ const SHORT: &str = "short.ts";
 const NORMAL: &str = "a-normal-filename-with-details.ts";
 const MEDIUM: &str = "a-somewhat-longer-medium-length-filename.ts";
 const LONG: &str = "an-exceptionally-long-filename-with-more-details-with-more-details-with-more-details-with-more-details.ts";
-const STYLES: [&str; 3] = ["legacy", "pill", "connected"];
+const STYLES: [&str; 2] = ["pill", "connected"];
 
 struct Title(Entity<Workbench>);
 
@@ -74,7 +74,7 @@ impl<'a> Tabs<'a> {
     }
 
     fn style(&mut self, style: &str) {
-        self.set(json!({"workbench.experimental.modernUI": style != "legacy", "workbench.experimental.modernUIEditorTabStyle": if style == "connected" { "connected" } else { "pill" }}));
+        self.set(json!({"workbench.experimental.modernUIEditorTabStyle": if style == "connected" { "connected" } else { "pill" }}));
     }
 
     fn layout(&mut self, width: f32) {
@@ -96,35 +96,6 @@ impl<'a> Tabs<'a> {
             wb.editors_changed(cx);
         });
         self.cx.run_until_parked();
-    }
-}
-
-#[gpui::test]
-fn legacy_fit_tabs_use_the_smaller_of_120_and_available_width(cx: &mut TestAppContext) {
-    let mut tabs = Tabs::new("minimum", &[SHORT, LONG], cx);
-    tabs.style("legacy");
-    for width in [300., 95., 300.] {
-        tabs.layout(width);
-        assert_eq!(tabs.tab(0).size.width, px(width.min(120.)));
-        assert_eq!(tabs.tab(1).size.width, px(width));
-    }
-}
-
-#[gpui::test]
-fn wrapped_legacy_fit_tabs_grow_to_fill_their_row_beyond_the_unwrapped_cap(cx: &mut TestAppContext) {
-    for names in [[SHORT, MEDIUM, LONG], [SHORT, LONG, MEDIUM]] {
-        let mut tabs = Tabs::new("growth", &names, cx);
-        tabs.style("legacy");
-        tabs.set(json!({"workbench.editor.wrapTabs": true}));
-        for _ in 0..2 {
-            tabs.layout(700.);
-            let [first, end, last] = [0, 1, 2].map(|i| tabs.tab(i));
-            assert_eq!(end.top(), first.top());
-            assert_eq!(end.left(), first.right());
-            assert!(end.size.width > px(400.), "{end:?}");
-            assert_eq!(end.right(), px(700.));
-            assert!(last.top() >= end.bottom() && last.right() <= px(700.));
-        }
     }
 }
 
@@ -166,6 +137,23 @@ fn fit_preview_tabs_truncate_long_labels_without_losing_their_accessible_name(cx
     }
 }
 
+/// An explicit `workbench.experimental.modernUI: false` changes no tab geometry: compact pinned tabs stay
+/// 28px and the connected tab style stays connected (the Legacy 38px compact width and pill fallback are gone).
+#[gpui::test]
+fn explicit_modern_ui_false_keeps_the_modern_tab_geometry(cx: &mut TestAppContext) {
+    let mut tabs = Tabs::new("modern-ui-false", &[LONG, SHORT], cx);
+    tabs.wb.update(tabs.cx, |wb, _| wb.editors.stick(0));
+    tabs.set(json!({"workbench.editor.pinnedTabSizing": "compact"}));
+    for style in STYLES {
+        tabs.style(style);
+        tabs.set(json!({"workbench.experimental.modernUI": false}));
+        let connected = tabs.wb.read_with(tabs.cx, |wb, _| wb.connected_editor_tabs());
+        assert_eq!(connected, style == "connected", "{style}");
+        tabs.layout(1200.);
+        assert_eq!(tabs.tab(0).size.width, px(28.), "{style}");
+    }
+}
+
 #[gpui::test]
 fn fit_tabs_preserve_compact_and_shrink_pinned_widths(cx: &mut TestAppContext) {
     let mut tabs = Tabs::new("pinned", &[LONG, SHORT], cx);
@@ -175,7 +163,7 @@ fn fit_tabs_preserve_compact_and_shrink_pinned_widths(cx: &mut TestAppContext) {
         for mode in ["compact", "shrink"] {
             tabs.set(json!({"workbench.editor.pinnedTabSizing": mode}));
             tabs.layout(1200.);
-            let width = if mode == "shrink" { 80. } else if style == "legacy" { 38. } else { 28. };
+            let width = if mode == "shrink" { 80. } else { 28. };
             assert_eq!(tabs.tab(0).size.width, px(width));
             assert_eq!(tabs.tab(1).left(), tabs.tab(0).right());
         }
@@ -290,28 +278,9 @@ fn shrink_tabs_continue_to_use_available_space_for_exceptionally_long_labels(cx:
 }
 
 #[gpui::test]
-fn wrapped_legacy_fit_tabs_preserve_pinned_row_end_widths(cx: &mut TestAppContext) {
-    let mut tabs = Tabs::new("pinned-wrap", &["pinned-a.ts", "pinned-b.ts", "pinned-c.ts", SHORT], cx);
-    tabs.style("legacy");
-    tabs.wb.update(tabs.cx, |wb, _| {
-        for index in 0..3 {
-            wb.editors.stick(index);
-        }
-    });
-    for (mode, width, slot) in [("compact", 110., 38.), ("shrink", 230., 80.)] {
-        tabs.set(json!({"workbench.editor.pinnedTabSizing": mode, "workbench.editor.pinnedTabsOnSeparateRow": true, "workbench.editor.wrapTabs": true}));
-        tabs.layout(width);
-        assert_eq!(tabs.tab(1).size.width, px(slot));
-        assert_eq!(tabs.tab(1).left(), px(slot));
-        assert!(tabs.tab(2).top() >= tabs.tab(1).bottom());
-        assert!(tabs.tab(3).top() >= tabs.tab(2).bottom());
-    }
-}
-
-#[gpui::test]
-fn wrapped_legacy_fit_tabs_reserve_editor_actions_across_repeated_layouts(cx: &mut TestAppContext) {
+fn wrapped_fit_tabs_reserve_editor_actions_across_repeated_layouts(cx: &mut TestAppContext) {
     let mut tabs = Tabs::new("actions", &[SHORT, LONG], cx);
-    tabs.style("legacy");
+    tabs.style("pill");
     tabs.set(json!({"workbench.editor.wrapTabs": true, "workbench.editor.editorActionsLocation": "default"}));
     for width in [300., 160., 480., 160., 300.] {
         for inactive in [false, true, false] {
@@ -324,7 +293,7 @@ fn wrapped_legacy_fit_tabs_reserve_editor_actions_across_repeated_layouts(cx: &m
             let toolbar = tabs.cx.debug_bounds("editor-tab-toolbar").unwrap();
             let last = tabs.tab(1);
             assert!(last.top() >= tabs.tab(0).bottom() && last.right() <= toolbar.left(), "{width}: {last:?}, {toolbar:?}");
-            assert_eq!(last.size.width, toolbar.left().min(px(400.)));
+            assert_eq!(last.size.width, (toolbar.left() - px(4.)).min(px(400.)));
             assert_eq!(toolbar.right(), px(width));
             assert!(tabs.close(1).right() <= last.right());
         }
@@ -336,9 +305,9 @@ fn wrapped_legacy_fit_tabs_reserve_editor_actions_across_repeated_layouts(cx: &m
 }
 
 #[gpui::test]
-fn wrapped_legacy_fit_tabs_reflow_on_resize_and_release_row_end_bases(cx: &mut TestAppContext) {
+fn wrapped_fit_tabs_reflow_on_resize_and_release_row_end_bases(cx: &mut TestAppContext) {
     let mut tabs = Tabs::new("reflow", &[SHORT, MEDIUM, LONG, &format!("second-{LONG}")], cx);
-    tabs.style("legacy");
+    tabs.style("pill");
     tabs.set(json!({"workbench.editor.wrapTabs": true}));
     for (width, expected) in [(700., [0, 0, 1, 2]), (1000., [0, 0, 0, 1]), (700., [0, 0, 1, 2])] {
         tabs.layout(width);

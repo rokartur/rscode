@@ -158,20 +158,9 @@ fn workbench_migrations() -> Vec<Migration> {
             }
             pairs
         }),
-        migration("workbench.experimental.floatingPanels", |value, read| {
-            let mut pairs = vec![pair("workbench.experimental.floatingPanels", None)];
-            if *value == json!(true) && read("workbench.experimental.modernUI").is_none() {
-                pairs.push(pair("workbench.experimental.modernUI", Some(json!(true))));
-            }
-            pairs
-        }),
-        migration("workbench.experimental.styleOverrides", |value, read| {
-            let mut pairs = vec![pair("workbench.experimental.styleOverrides", None)];
-            if value.as_array().is_some_and(|overrides| !overrides.is_empty()) && read("workbench.experimental.modernUI").is_none() {
-                pairs.push(pair("workbench.experimental.modernUI", Some(json!(true))));
-            }
-            pairs
-        }),
+        // The old keys only switched the Modern UI on, which is always on; they just go.
+        migration("workbench.experimental.floatingPanels", |_, _| vec![pair("workbench.experimental.floatingPanels", None)]),
+        migration("workbench.experimental.styleOverrides", |_, _| vec![pair("workbench.experimental.styleOverrides", None)]),
     ]
 }
 

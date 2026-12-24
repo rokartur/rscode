@@ -50,8 +50,9 @@ pub(super) enum TabWidth {
 }
 
 impl TabWidth {
-    pub(super) fn fit(max: f32, legacy: bool) -> Self {
-        Self::Fit { min: if legacy { max.min(TAB_WIDTH_FIT) } else { 0. }, max }
+    pub(super) fn fit(max: f32) -> Self {
+        // tabs.css overrides the Legacy Fit minimum (`min-width: 0 !important`).
+        Self::Fit { min: 0., max }
     }
 }
 
@@ -222,7 +223,7 @@ impl Workbench {
                 let max = self.setting("workbench.editor.tabSizingFixedMaxWidth").as_f64().unwrap_or(160.) as f32;
                 TabWidth::Exact((available / count.max(1) as f32).clamp(min, max.max(min)))
             }
-            _ => TabWidth::fit(cap, self.legacy_tab_sizing()),
+            _ => TabWidth::fit(cap),
         }
     }
 
@@ -233,7 +234,7 @@ impl Workbench {
             return None;
         }
         match self.setting("workbench.editor.pinnedTabSizing").as_str() {
-            Some("compact") => Some(if self.legacy_tab_sizing() { 38. } else { 28. }),
+            Some("compact") => Some(28.),
             Some("shrink") => Some(80.),
             _ => None,
         }

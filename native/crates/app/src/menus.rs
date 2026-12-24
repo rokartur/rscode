@@ -535,11 +535,11 @@ const WORKBENCH_MENUS: &[Row] = &[
         "Layout Density",
         "2_configuration",
         8.,
-        Some("config.workbench.experimental.modernUI == true && config.workbench.namedLayouts.enabled != true || config.workbench.experimental.modernUI == true && config.workbench.layoutControl.enabled == false || config.workbench.experimental.modernUI == true && !titleBarVisible || config.workbench.experimental.modernUI == true && isSessionsWindow"),
+        Some("config.workbench.namedLayouts.enabled != true || config.workbench.layoutControl.enabled == false || !titleBarVisible || isSessionsWindow"),
         None,
     ),
     // namedLayouts.contribution.ts `NamedLayoutsMenu`: `1_state` and `4_manage`; Save Layout is in no menu.
-    (MenuId::NamedLayoutsMenu, Some(MenuId::LayoutDensityMenu), "", "Layout Density", "1_state", 4., Some("config.workbench.experimental.modernUI == true"), None),
+    (MenuId::NamedLayoutsMenu, Some(MenuId::LayoutDensityMenu), "", "Layout Density", "1_state", 4., None, None),
     (MenuId::NamedLayoutsMenu, None, "workbench.action.newLayout", "New Layout...", "4_manage", 2., None, Some("config.workbench.namedLayouts.enabled == true")),
     (MenuId::NamedLayoutsMenu, None, "workbench.action.renameLayout", "Rename Layout...", "4_manage", 3., Some("config.workbench.namedLayouts.enabled == true && hasNamedLayouts"), Some("config.workbench.namedLayouts.enabled == true && hasNamedLayouts")),
     (MenuId::NamedLayoutsMenu, None, "workbench.action.customizeLayout", "Customize Layout...", "4_manage", 4., None, None),

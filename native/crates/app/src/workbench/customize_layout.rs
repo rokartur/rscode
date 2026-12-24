@@ -28,7 +28,6 @@ enum VisualIcon {
 }
 
 const SIDE_BAR_LEFT: &str = "config.workbench.sideBar.location == 'left'";
-const MODERN_UI: &str = "config.workbench.experimental.modernUI == true";
 
 const fn toggle(command: &'static str, active: &'static str, key: &'static str, label: &'static str, icon: VisualIcon) -> LayoutItem {
     LayoutItem { command, active, key, label, icon, toggle: true }
@@ -157,10 +156,6 @@ impl Workbench {
         let mut entries = Vec::new();
         let mut handle = 0;
         for (section_key, section, items) in SECTIONS {
-            if *section_key == "vs/workbench/browser/actions/layoutActions#layoutDensity" && !holds(MODERN_UI) {
-                handle += items.len() as i64;
-                continue;
-            }
             entries.push(Entry::Separator(Some(crate::nls::localize_key(Some(section_key), section).into_owned())));
             for item in *items {
                 let active = holds(item.active);

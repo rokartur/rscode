@@ -22,7 +22,7 @@ use config::service::Target;
 use config::workspace::WorkspaceFolder;
 use serde_json::{Value, json};
 
-use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH, SCROLLBAR_WIDTH_MODERN};
+use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH_MODERN};
 use super::Workbench;
 use super::explorer_actions::DraggedItems;
 use super::panel::PanelView;
@@ -2360,7 +2360,7 @@ impl Workbench {
         let fixed_cols = self.terminal_view.instance(id).and_then(|instance| instance.fixed_cols);
         // `_evaluateColsAndRows`: a fixed width leaves 5px for its horizontal scroll bar.
         let scroll_bar_height = if fixed_cols.is_some() { 5. } else { 0. };
-        let padded = self.setting("workbench.experimental.modernUI") == true && !self.terminal_view.editor_instances.contains(&id) && !detached;
+        let padded = !self.terminal_view.editor_instances.contains(&id) && !detached;
         let padding_block = if padded { grid::PADDING_BLOCK } else { 0. };
         let pane_height = f32::from(bounds.size.height);
         let (fitted_cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, pane_height - 2. * padding_block - scroll_bar_height);
@@ -2416,7 +2416,7 @@ impl Workbench {
     }
 
     pub(super) fn terminal_scrollbar_width(&self) -> f32 {
-        if self.setting("workbench.experimental.modernUI") == true { SCROLLBAR_WIDTH_MODERN } else { SCROLLBAR_WIDTH }
+        SCROLLBAR_WIDTH_MODERN
     }
 
     /// The xterm.js options the settings set: `scrollback`, `wordSeparator`, `vtExtensions.kittyKeyboard` and

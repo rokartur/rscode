@@ -588,6 +588,7 @@ fn the_layouts_menu_lists_the_layouts_with_the_active_one_checked_what_the_windo
     window.workbench.update_in(cx, |workbench, window, cx| workbench.delete_named_layout(&debug, window, cx));
     let without_named_layouts = named_layouts_menu(&window, cx);
     let switch_to_deleted = window.workbench.read_with(cx, |workbench, _| workbench.commands.get(&format!("workbench.action.switchToLayout.{debug}")).is_some());
+    // `workbench.experimental.modernUI: false` changes nothing: the density entry stays.
     set_user_setting(&window, "workbench.experimental.modernUI", json!(false), cx);
     let without_modern_ui = named_layouts_menu(&window, cx).remove(1);
 
@@ -597,7 +598,7 @@ fn the_layouts_menu_lists_the_layouts_with_the_active_one_checked_what_the_windo
     assert_eq!(default_active, vec![vec!["Default (checked)".to_owned(), "Debug".to_owned()], shows.clone(), manage]);
     assert_eq!(without_named_layouts, vec![vec!["Default (checked)".to_owned()], shows.clone(), vec!["New Layout...".to_owned(), "Customize Layout...".to_owned()]]);
     assert!(!switch_to_deleted, "a deleted layout has no command");
-    assert_eq!(without_modern_ui, shows[..3].to_vec());
+    assert_eq!(without_modern_ui, shows);
 }
 
 #[gpui::test]

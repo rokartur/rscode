@@ -115,9 +115,8 @@ impl Workbench {
             return None;
         }
         let wrap = self.tab_wrap(self.editors.id);
-        let legacy = self.legacy_tab_sizing();
         let connected = self.connected_editor_tabs();
-        let (padding, gutter) = if connected { (CONNECTED_PADDING, CONNECTED_GUTTER) } else if legacy { (0., 0.) } else { (0., PILL_GUTTER) };
+        let (padding, gutter) = if connected { (CONNECTED_PADDING, CONNECTED_GUTTER) } else { (0., PILL_GUTTER) };
         let available = wrap.strip_width.get() - padding;
         if available <= 0. {
             return None;
@@ -130,7 +129,6 @@ impl Workbench {
         let toolbar = wrap.toolbar_width.get();
         let count = self.editors.editors.len();
         let sizing = self.tab_width(available - toolbar - add_tab, count - split, FIT_TAB_MAX_WIDTH);
-        let fit = matches!(sizing, TabWidth::Fit { .. });
         let measured = wrap.widths.borrow();
         let widths: Vec<f32> = self.editors.editors.iter().enumerate().map(|(index, editor)| {
             self.sticky_tab_width(index).or_else(|| match sizing {
@@ -139,19 +137,8 @@ impl Workbench {
                 TabWidth::Exact(width) => Some(width),
             })
         }).collect::<Option<_>>()?;
-        let (mut rows, mut fitted) = if legacy && fit && add_tab == 0. {
-            // multieditortabscontrol.css .last-tab: even the 120px minimum yields to the toolbar.
-            let mut fitted: Vec<_> = widths.iter().map(|w| w.min(available)).collect();
-            let last = fitted.len() - 1;
-            if self.sticky_tab_width(last).is_none() {
-                fitted[last] = fitted[last].min((available - toolbar).max(0.));
-            }
-            (wrap_rows(&fitted[split..], available, toolbar)?, fitted)
-        } else {
-            let (rows, mut fitted) = wrap_rows_with_add_tab(&widths[split..], available, gutter, add_tab, toolbar)?;
-            fitted.splice(0..0, widths[..split].iter().map(|w| w.min(available)));
-            (rows, fitted)
-        };
+        let (mut rows, mut fitted) = wrap_rows_with_add_tab(&widths[split..], available, gutter, add_tab, toolbar)?;
+        fitted.splice(0..0, widths[..split].iter().map(|w| w.min(available)));
         if split > 0 {
             let mut pinned = wrap_rows(&fitted[..split], available, 0.)?;
             pinned.extend(rows.into_iter().map(|row| row.start + split..row.end + split));
@@ -161,16 +148,7 @@ impl Workbench {
         if !overflows || self.wrapped_strip_height(rows.len()) > wrap.group_height.get() {
             return None;
         }
-        // multiEditorTabsControl.ts legacyFitWidths and .sizing-fit.last-in-row:not(:last-child).
-        // Break rows at the capped bases first. Only the last ordinary Fit tab grows into the spare space.
-        if legacy && fit {
-            for row in &rows {
-                let Some(end) = row.clone().last() else { continue };
-                if row.end != widths.len() && row.end != split && self.sticky_tab_width(end).is_none() {
-                    fitted[end] = available - fitted[row.start..end].iter().sum::<f32>();
-                }
-            }
-        }
+        // tabs.css (`flex: 0 0 auto !important`): a wrapped Fit row end does not grow into the spare space.
         let slots = widths.into_iter().zip(fitted).map(|(base, width)| if base == width { sizing } else { TabWidth::Exact(width) }).collect();
         Some((rows, slots))
     }
@@ -195,7 +173,7 @@ impl Workbench {
                 if widths.borrow().contains_key(&id) {
                     return self.tab(index, active, row, sizing, window, cx);
                 }
-                TabWidth::fit(FIT_TAB_MAX_WIDTH, self.legacy_tab_sizing())
+                TabWidth::fit(FIT_TAB_MAX_WIDTH)
             }
             _ => sizing,
         };

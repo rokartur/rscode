@@ -51,5 +51,87 @@
     "description": "RSCode: the look of the Dock icon. It follows the system's light or dark appearance; Finder and Launchpad keep the default icon.",
     "section": { "id": "window", "title": "Window", "order": 8 },
     "restricted": false
-  }
+  },
+  "workbench.experimental.modernUI": {
+    "type": "boolean",
+    "default": true,
+    "description": "Ignored in RSCode: the Modern UI is always enabled. Kept so VS Code settings files stay valid.",
+    "experiment": { "mode": "auto" },
+    "section": { "id": "workbench", "title": "Workbench", "order": 7 },
+    "scope": 4,
+    "restricted": false,
+    "tags": ["onExP"]
+  },
+    "window.density.layout": {
+      "type": "string",
+      "enum": [
+        "default",
+        "compact"
+      ],
+      "enumDescriptions": [
+        "Uses the standard spacing between workbench parts and a taller title bar in the Agents window.",
+        "Removes the gaps between workbench parts and reduces their internal spacing to provide more room for content. Uses a shorter title bar in the Agents window."
+      ],
+      "default": "default",
+      "markdownDescription": "Controls the spacing density of the workbench layout. Applies in the Agents window and in editor windows.",
+      "layoutOverridable": true,
+      "section": {
+        "id": "workbench",
+        "title": "Workbench",
+        "order": 7
+      },
+      "scope": 4,
+      "restricted": false
+    },
+    "workbench.experimental.modernUIUppercaseViewHeaders": {
+      "type": "boolean",
+      "default": false,
+      "tags": [
+        "experimental"
+      ],
+      "markdownDescription": "Controls whether view headers, side bar titles, and panel tabs use uppercase text.",
+      "section": {
+        "id": "workbench",
+        "title": "Workbench",
+        "order": 7
+      },
+      "scope": 4,
+      "restricted": false
+    },
+    "workbench.modernUIFrostedGlass": {
+      "type": "boolean",
+      "default": true,
+      "scope": 1,
+      "included": true,
+      "markdownDescription": "Adds a softly blurred background to menus, the Command Palette, and other pop-ups. Available in the Agents window and in editor windows. Always respects reduced transparency in your operating system's accessibility settings, as well as `#workbench.reduceTransparency#`. Uses solid backgrounds in high contrast themes or when the effect isn't supported. Turn this off if you notice display or performance issues. Your operating system's own menus and dialogs are unchanged.",
+      "section": {
+        "id": "workbench",
+        "title": "Workbench",
+        "order": 7
+      },
+      "restricted": false
+    },
+    "workbench.experimental.modernUIEditorTabStyle": {
+      "type": "string",
+      "enum": [
+        "connected",
+        "pill"
+      ],
+      "enumDescriptions": [
+        "Connect the active tab to the editor surface with an outside border and curved shoulders.",
+        "Show editor tabs as separate rounded pills."
+      ],
+      "default": "connected",
+      "tags": [
+        "experimental"
+      ],
+      "markdownDescription": "Controls the editor tab style, and the chat and side-panel tab style in the Agents window. High contrast themes retain explicit selection and focus borders.",
+      "section": {
+        "id": "workbench",
+        "title": "Workbench",
+        "order": 7
+      },
+      "scope": 4,
+      "restricted": false
+    }
 }

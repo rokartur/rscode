@@ -345,7 +345,7 @@ fn the_github_share_items_fill_the_share_submenus() {
 fn the_manage_menu_lists_the_global_activity_items() {
     let registry = workbench_menus();
     let actions = menu_actions(&registry, MenuId::GlobalActivity, &no_context());
-    let without_tasks = ["workbench.action.showCommands", "-", "workbench.action.openSettings", "workbench.view.extensions", "workbench.action.openGlobalKeybindings", "workbench.action.openSnippets", "Themes"];
+    let without_tasks = ["workbench.action.showCommands", "-", "workbench.action.openSettings", "workbench.view.extensions", "workbench.action.openGlobalKeybindings", "workbench.action.openSnippets", "Themes", "Layout Density"];
     assert_eq!(ids(&actions), without_tasks);
     let context = HashMap::from([("shellExecutionSupported".to_owned(), json!(true)), ("processExecutionSupported".to_owned(), json!(true))]);
     let actions = menu_actions(&registry, MenuId::GlobalActivity, &context);
@@ -357,12 +357,12 @@ fn the_manage_menu_lists_the_global_activity_items() {
     }
 }
 
-/// modernUI.contribution.test.ts: Layout Density follows Themes in the Manage menu while the modern UI is on, and
+/// modernUI.contribution.test.ts: Layout Density follows Themes in the Manage menu, and
 /// its options are checked by `window.density.layout`.
 #[test]
 fn layout_density_is_in_the_manage_menu_with_the_current_density_checked() {
     let registry = workbench_menus();
-    let context = HashMap::from([("config.workbench.experimental.modernUI".to_owned(), json!(true)), ("config.window.density.layout".to_owned(), json!("compact"))]);
+    let context = HashMap::from([("config.window.density.layout".to_owned(), json!("compact"))]);
     assert_eq!(ids(&menu_actions(&registry, MenuId::GlobalActivity, &context)).last(), Some(&"Layout Density"));
     let options = menu_actions(&registry, MenuId::LayoutDensityMenu, &context);
     let checked: Vec<_> = options.iter().map(|action| match action {
@@ -502,7 +502,6 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
     }));
     let registry = workbench_menus();
     let context = HashMap::from([
-        ("config.workbench.experimental.modernUI".to_string(), json!(true)),
         ("config.workbench.namedLayouts.enabled".to_string(), json!(true)),
         ("hasNamedLayouts".to_string(), json!(true)),
         ("workspaceHasCommenting".to_string(), json!(true)),

@@ -10,9 +10,8 @@ use crate::terminal::TerminalInstance;
 use crate::terminal::sticky_scroll::StickyScroll;
 use crate::terminal::colors::{TerminalColors, ensure_contrast_ratio};
 
-/// xtermTerminal.ts `TerminalScrollbarWidth` under `workbench.experimental.modernUI`, else the classic width.
+/// xtermTerminal.ts `TerminalScrollbarWidth` under the Modern UI.
 pub const SCROLLBAR_WIDTH_MODERN: f32 = 10.;
-pub const SCROLLBAR_WIDTH: f32 = 14.;
 /// terminal.css `.xterm` padding-left: the gutter left of the grid.
 pub const GUTTER: f32 = 20.;
 /// modernUI padding.css `.part.panel .integrated-terminal .xterm { top: 0; padding-block }`: above and below the grid.
