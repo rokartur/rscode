@@ -1764,15 +1764,15 @@ How the desktop's own strength comes back (`app/src/workbench/themes.rs`, `KwinD
 
 - One state per process holds each window's request. The strongest request wins. One background task at a time runs the KWin tools, each killed after `KWIN_TOOL_TIMEOUT`.
 - Before the first write, the desktop's strength goes on file in the application storage under `glass.kwinBlurOriginal`, as `<original>:<target>` (or `<original>:<previous>:<target>` while a new target has not landed). A record that the file did not keep means no override.
-- The original is written back when the setting returns to `0`, the theme is no longer glass, the last glass window closes or the app quits. After a crash the next start does it. If KWin holds a strength that the record did not write, the user changed it in Plasma: the record is dropped and nothing is written.
+- The original is written back when the setting returns to `0`, the theme is no longer glass, the last glass window closes or the app quits. After a crash the next start does it, unless a glass theme and the setting still ask for blur: then the override goes on and the original stays on record. If KWin holds a strength that the record did not write, the user changed it in Plasma: without a request the record is dropped and nothing is written, with one that strength becomes the original.
 - A request that KWin did not confirm is retried `KWIN_BLUR_ATTEMPTS` times. While the blur effect is off and a record is held, the check repeats every `KWIN_BLUR_RECHECK`.
-- `storage/src/lib.rs::Storage::set_durable`, `delete_durable` and `get_durable` answer for the file, not the cache. A refused durable write replays only while the row still holds what it replaced (`Baseline`). Plain writes replay unconditionally, as before.
+- `storage/src/lib.rs::Storage::set_durable`, `delete_durable` and `get_durable` answer for the file, not the cache. A refused durable write replays only while the row still holds what it replaced (`Baseline`). Plain writes replay unconditionally, as before, and so does a durable write on a handle that opened while the database was locked: it never read the row. The KWin record is not written there, since `get_durable` fails first.
 
 Known limits, accepted with the feature:
 
 - Two processes with different user data folders are not coordinated: the second can record the first one's override as the desktop's own strength, which then stays after both quit.
 - The same can happen with one user data folder when the second launch cannot reach the running instance.
-- If the quit wait ends before KWin answers, the override stays until the next start of a version that has this feature.
+- If the quit wait ends before KWin answers, the override stays until a version that has this feature starts with nothing asking for blur.
 
 ## VS Code's speed mechanisms and the algorithms behind them (rscode#1659, rscode#1660)
 

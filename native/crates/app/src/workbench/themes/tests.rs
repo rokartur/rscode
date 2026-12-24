@@ -1497,21 +1497,12 @@ fn the_glass_button_action_bar_holds_one_item_after_repeated_draws(cx: &mut Test
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `KwinDesktop::shared` is one per test process while every `TestAppContext` numbers its entities from the start:
-/// two tests' workbenches can share an `EntityId`, so tests that register into or read the shared desktop take this
-/// lock instead of withdrawing each other's windows.
-fn shared_desktop_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// KWin reconciliation is gated on the real profile storage: the placeholder storage of `Workbench::new` takes no
 /// snapshot and records no request, and `restore_profile_state` opens the gate before `start_kwin_blur` hands the
 /// window's request in.
 #[gpui::test]
 fn kwin_reconciliation_starts_only_once_the_profile_storage_is_installed(cx: &mut TestAppContext) {
     use super::KwinDesktop;
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
     let dir = std::env::temp_dir().join(format!("code-gpui-themes-kwin-start-{}", std::process::id()));
@@ -1572,7 +1563,6 @@ fn a_request_after_spent_retries_rearms_the_restore(cx: &mut TestAppContext) {
 fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx: &mut TestAppContext) {
     use super::KwinDesktop;
     use config::workspace::Workspace;
-    let _desktop = shared_desktop_test_lock();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
     let theme = load_theme(&extensions, "Liquid Glass").unwrap();
@@ -1614,7 +1604,6 @@ fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx
 #[gpui::test]
 fn a_previewed_theme_does_not_take_the_desktop_blur_until_it_is_picked(cx: &mut gpui::TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -1661,7 +1650,6 @@ fn a_previewed_theme_does_not_take_the_desktop_blur_until_it_is_picked(cx: &mut 
 fn blur_steps_are_only_for_a_window_whose_own_glass_asks_for_the_blur(cx: &mut TestAppContext) {
     use super::KwinDesktop;
     use config::workspace::Workspace;
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -1729,7 +1717,6 @@ fn blur_steps_are_only_for_a_window_whose_own_glass_asks_for_the_blur(cx: &mut T
 #[gpui::test]
 fn an_extensions_translucent_default_does_not_take_the_desktop_blur(cx: &mut TestAppContext) {
     use super::KwinDesktop;
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -1773,7 +1760,6 @@ fn an_extensions_translucent_default_does_not_take_the_desktop_blur(cx: &mut Tes
 #[gpui::test]
 fn a_customization_during_a_theme_preview_does_not_take_the_desktop_blur(cx: &mut TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -1870,7 +1856,6 @@ fn an_application_layer_theme_selection_is_a_user_pick() {
 #[gpui::test]
 fn accepting_a_glass_theme_reconciles_the_blur_after_writing_its_setting(cx: &mut TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -1910,7 +1895,6 @@ fn accepting_a_glass_theme_reconciles_the_blur_after_writing_its_setting(cx: &mu
 #[gpui::test]
 fn an_opaque_accepted_shell_during_a_theme_preview_withdraws_the_request(cx: &mut TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -1959,7 +1943,6 @@ fn an_opaque_accepted_shell_during_a_theme_preview_withdraws_the_request(cx: &mu
 #[gpui::test]
 fn a_preview_checks_the_retained_accepted_theme_not_a_reload(cx: &mut TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let dir = std::env::temp_dir().join(format!("code-gpui-themes-preview-reload-{}", std::process::id()));
@@ -2008,7 +1991,6 @@ fn a_preview_checks_the_retained_accepted_theme_not_a_reload(cx: &mut TestAppCon
 #[gpui::test]
 fn accepting_a_theme_that_fails_to_load_keeps_the_preview_snapshot(cx: &mut TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];
@@ -2057,7 +2039,6 @@ fn accepting_a_theme_that_fails_to_load_keeps_the_preview_snapshot(cx: &mut Test
 #[gpui::test]
 fn extensions_default_color_customizations_do_not_take_the_desktop_blur(cx: &mut TestAppContext) {
     use super::KwinDesktop;
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
     let defaults = json!({
@@ -2105,7 +2086,6 @@ fn extensions_default_color_customizations_do_not_take_the_desktop_blur(cx: &mut
 #[gpui::test]
 fn setting_blur_to_zero_during_a_theme_preview_withdraws_the_request(cx: &mut TestAppContext) {
     use super::{KwinDesktop, SettingTarget};
-    let _desktop = shared_desktop_test_lock();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("extensions/builtin/liquid-glass"), true).unwrap()];

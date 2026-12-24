@@ -2,7 +2,7 @@
 //! `SelectColorThemeCommandId`, `SelectFileIconThemeCommandId` and `InstalledThemesPicker`) and `setColorTheme` and
 //! `setFileIconTheme` of workbenchThemeService.ts.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{Bounds, Context, Pixels, Task, WeakEntity, Window};
@@ -812,10 +812,18 @@ struct KwinDesktop {
 }
 
 impl KwinDesktop {
-    /// The one desktop every window reconciles against.
+    /// Each test's App hands out the same entity ids, so tests running side by side need a desktop each.
+    #[cfg(test)]
     fn shared() -> std::sync::MutexGuard<'static, KwinDesktop> {
-        static DESKTOP: OnceLock<Mutex<KwinDesktop>> = OnceLock::new();
-        DESKTOP.get_or_init(|| Mutex::new(KwinDesktop::default())).lock().unwrap()
+        thread_local!(static DESKTOP: &'static Mutex<KwinDesktop> = Box::leak(Box::default()));
+        DESKTOP.with(|desktop| *desktop).lock().unwrap()
+    }
+
+    /// The one desktop every window reconciles against.
+    #[cfg(not(test))]
+    fn shared() -> std::sync::MutexGuard<'static, KwinDesktop> {
+        static DESKTOP: std::sync::LazyLock<Mutex<KwinDesktop>> = std::sync::LazyLock::new(Default::default);
+        DESKTOP.lock().unwrap()
     }
 
     /// Records what this window asks for (`Some(strength)` holds that override, `None` for none) and settles the
