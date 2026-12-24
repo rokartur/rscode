@@ -3,7 +3,7 @@ name: CI
 # Repository checks, crate tests, SAFETY clippy checks, and smoke runs.
 # Pull requests run Linux x64 tests + clippy (and macOS when macOS-specific/build/Cargo files change);
 # push to main and workflow_dispatch run macOS + Linux x64 tests, clippy and smoke runs (CD).
-# A pull request that changes only documents runs `checks` alone (port/tools/ci/ci-changes).
+# A pull request that changes only documents runs `changes`, `checks` and `markdown` (port/tools/ci/ci-changes).
 # Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/infra/studio --lane).
 on:
   push:
@@ -50,6 +50,17 @@ jobs:
             printf 'rust=true\ndeps=true\nmacos=true\n'
           fi | tee -a "$GITHUB_OUTPUT"
 
+  markdown:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check local Markdown links and images
+        # The vendored Notify README links to two upgrade guides absent from this copy.
+        run: npx --yes --ignore-scripts readme-vet@0.3.0 --all --ignore native/vendor/notify/README.md
+
   checks:
     needs: changes
     runs-on: ubuntu-24.04
@@ -63,9 +74,6 @@ jobs:
       - run: bun port/tools/ledger/ledger-check.ts
       - run: bun test port/tools port/extensions port/node-pty
       - run: bun port/tools/ci/docs-check.ts
-      - name: Check local Markdown links and images
-        # The vendored Notify README links to two upgrade guides absent from this copy.
-        run: npx --yes --ignore-scripts readme-vet@0.3.0 --all --ignore native/vendor/notify/README.md
       - if: needs.changes.outputs.deps == 'true'
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
