@@ -228,6 +228,9 @@ pub struct Pane {
     /// The gallery's total for a gallery query, the pages after the first load on scroll.
     pub total: usize,
     pub loading: bool,
+    /// The query being loaded is the view's `show` or a store's Retry, not the pager's next page: the container shows
+    /// its progress bar.
+    showing: bool,
     /// The message of an empty or failed result (`IMessage`).
     pub message: Option<(Severity, String)>,
     /// A `setExpanded` waiting for the view's pane to be laid out.
@@ -323,6 +326,8 @@ pub struct ExtensionsViewlet {
     pub(super) profile_change: Option<Task<()>>,
     /// The gallery queries sent for any view, counted across rebuilds of the views.
     pub(super) requests: usize,
+    /// The handle of the container's progress while a view's `show` is out.
+    progress: Option<u64>,
     /// The extension a manage menu was opened on, whose Install asks the store of that row: id and store.
     pub(super) menu_store: Option<(String, String)>,
 }
@@ -354,6 +359,7 @@ impl ExtensionsViewlet {
             profile_watcher: None,
             profile_change: None,
             requests: 0,
+            progress: None,
             menu_store: None,
         }
     }
@@ -929,6 +935,7 @@ impl Workbench {
                 extensions: Vec::new(),
                 total: 0,
                 loading: false,
+                showing: false,
                 message: None,
                 expand: None,
                 scroll: UniformListScrollHandle::new(),
@@ -941,7 +948,22 @@ impl Workbench {
         for index in 0..self.extensions_viewlet.panes.len() {
             self.load_pane(index, cx);
         }
+        self.update_extensions_progress(cx);
         cx.notify();
+    }
+
+    /// extensionsViewlet.ts `progress`: `withProgress` at `ProgressLocation.Extensions` until every view's `show`
+    /// settles; a failed one and one a newer query replaced settle too.
+    fn update_extensions_progress(&mut self, cx: &mut Context<Self>) {
+        let showing = self.extensions_viewlet.panes.iter().any(|pane| pane.loading && pane.showing);
+        match self.extensions_viewlet.progress {
+            None if showing => self.extensions_viewlet.progress = Some(self.start_own_progress(&Value::from(5), cx)),
+            Some(handle) if !showing => {
+                self.extensions_viewlet.progress = None;
+                self.end_activity_progress(handle, cx);
+            }
+            _ => {}
+        }
     }
 
     /// `extensions.stores` changed: every view loads again from the stores now enabled.
@@ -956,6 +978,7 @@ impl Workbench {
             pane.total = 0;
             self.load_pane(index, cx);
         }
+        self.update_extensions_progress(cx);
         cx.notify();
     }
 
@@ -970,6 +993,7 @@ impl Workbench {
 
     /// `ExtensionsListView.show(query)`: local queries filter the installed extensions, the others ask the gallery.
     fn load_pane(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.extensions_viewlet.panes[index].showing = true;
         let pane = &self.extensions_viewlet.panes[index];
         let query = self.parse_query(&pane.query);
         let descriptor = &pane.descriptor;
@@ -1013,6 +1037,7 @@ impl Workbench {
         if expands {
             pane.expand = Some(count > 0);
         }
+        self.update_extensions_progress(cx);
         self.update_extensions_panes(cx);
     }
 
@@ -1161,6 +1186,7 @@ impl Workbench {
             return;
         }
         let pages = pane.stores.iter().filter(|paging| paging.has_more()).map(|paging| (paging.store.clone(), paging.pages_loaded + 1)).collect();
+        self.extensions_viewlet.panes[index].showing = false;
         self.query_stores(index, pages, cx);
     }
 
@@ -1173,7 +1199,9 @@ impl Workbench {
         }
         paging.error = None;
         let page = paging.pages_loaded + 1;
+        pane.showing = true;
         self.query_stores(index, vec![(store.to_owned(), page)], cx);
+        self.update_extensions_progress(cx);
         cx.notify();
     }
 
