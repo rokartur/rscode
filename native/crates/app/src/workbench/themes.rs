@@ -253,9 +253,10 @@ impl Workbench {
     /// the theme setting its host scheme uses (`color_theme_setting_id`) or a shell colour (`glass_from_workspace`)
     /// draws glass but does not write KWin's blur; and a theme the picker previews (`theme_preview`) starts no
     /// request of its own — it keeps the request the settings authorized, while a setting that stops authorizing it
-    /// (blur back to 0, or a workspace asking for the glass) withdraws it now instead of waiting for the preview to
-    /// end. The saved value lives in the shared application storage so a fresh process on another profile finds it
-    /// and restores the desktop. Nothing runs until the workbench has the real profile storage
+    /// (blur back to 0, a workspace asking for the glass, or the accepted shell turned opaque by a customization —
+    /// `picked_theme_glass`) withdraws it now instead of waiting for the preview to end. The saved value lives in the
+    /// shared application storage so a fresh process on another profile finds it and restores the desktop. Nothing
+    /// runs until the workbench has the real profile storage
     /// (`restore_profile_state`, then `start_kwin_blur`): the placeholder storage of `Workbench::new` must not take
     /// the first snapshot. The tools run on the desktop's own background task (`KwinDesktop::schedule`), which
     /// outlives the window that asked.
@@ -263,17 +264,25 @@ impl Workbench {
         if !self.kwin_blur_ready {
             return;
         }
-        let (strength, workspace_glass, picked) = {
+        let (strength, workspace_glass, picked, customizations) = {
             let settings = self.settings.lock().unwrap();
             let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
             let picked = self.picked_theme(&settings);
             // While a preview is shown the window's glass is the user's settings theme, not the previewed one.
             let theme_id = match self.theme_preview { true => picked.as_deref(), false => None }.unwrap_or(self.theme.settings_id.as_str());
-            (strength, glass_from_workspace(&settings, self.host_colors, theme_id), picked)
+            let customizations = match self.theme_preview {
+                true => settings.get_value(Some("workbench.colorCustomizations"), &Default::default()).unwrap_or_default(),
+                false => Value::Null,
+            };
+            (strength, glass_from_workspace(&settings, self.host_colors, theme_id), picked, customizations)
         };
         let window = cx.entity().downgrade();
         let want = if self.theme_preview {
-            if strength.is_none() || workspace_glass { None } else { KwinDesktop::shared().request_of(&window).flatten() }
+            if strength.is_none() || workspace_glass || !self.picked_theme_glass(picked.as_deref(), &customizations) {
+                None
+            } else {
+                KwinDesktop::shared().request_of(&window).flatten()
+            }
         } else if self.theme.glass() && picked.as_deref() == Some(self.theme.settings_id.as_str()) && !workspace_glass {
             strength
         } else {
@@ -281,6 +290,17 @@ impl Workbench {
         };
         KwinDesktop::shared().request(window, want);
         KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
+    }
+
+    /// Whether the theme the user's settings pick (`picked`) asks for glass with `customizations` as the settings'
+    /// `workbench.colorCustomizations`: while a preview is shown `self.theme` is the previewed theme, so the accepted
+    /// theme is loaded from the registry and checked with the current customizations, never the preview theme's glass
+    /// state.
+    fn picked_theme_glass(&self, picked: Option<&str>, customizations: &Value) -> bool {
+        picked
+            .and_then(|id| self.color_themes.iter().find(|entry| entry.settings_id == id))
+            .and_then(|entry| entry.load().ok())
+            .is_some_and(|theme| theme.glass_with_customizations(customizations))
     }
 
     /// Drops this window's KWin request and schedules the reconcile of what the remaining windows ask for.

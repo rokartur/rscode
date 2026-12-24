@@ -59,6 +59,9 @@ pub struct Theme {
     extension_colors: Arc<ExtensionColors>,
     /// `window.glass.opacity`: the share of the theme's own alpha a glass theme paints; 1 keeps the theme's colors.
     glass_opacity: f32,
+    /// Whether the theme asks for a glass window (`glass`): resolved once when the theme loads and again when
+    /// `set_customizations` applies the settings, so `color`, `flattened` and `on_workbench` do not resolve it per call.
+    glass_window: bool,
 }
 
 /// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
@@ -157,7 +160,9 @@ impl ColorThemeEntry {
             semantic_highlighting: file_semantic_highlighting,
             extension_colors: self.extension_colors.clone(),
             glass_opacity: 1.,
+            glass_window: false,
         };
+        theme.glass_window = theme.glass_for(&theme.custom_colors);
         theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
         theme.set_semantic_customizations(&Value::Null, &Value::Null);
         Ok(theme)
@@ -374,9 +379,32 @@ impl Theme {
     /// A translucent `modernUI.shellBackground` that the theme or a customization writes out is the theme asking for
     /// a glass window: `render` gives the window a `Blurred` background and `shell_background` and `title_bar` keep
     /// the alpha instead of compositing it onto an opaque color. A shell color left to its default inheritance
-    /// (`titleBar.activeBackground`) does not count: only a shell color that is defined asks for the glass.
+    /// (`titleBar.activeBackground`) does not count: only a shell color that is defined asks for the glass. The
+    /// answer is resolved when the theme loads and when `set_customizations` changes the user's colors.
     pub fn glass(&self) -> bool {
-        self.defines("modernUI.shellBackground") && self.resolve("modernUI.shellBackground").is_some_and(|color| color.a < 1.)
+        self.glass_window
+    }
+
+    /// Whether the theme asks for glass with `colors` as the settings' `workbench.colorCustomizations`, without
+    /// changing the theme: a previewed theme is not the theme the settings name, so the accepted theme is checked
+    /// against the current customizations.
+    pub fn glass_with_customizations(&self, colors: &Value) -> bool {
+        self.glass_for(&self.color_customizations(colors))
+    }
+
+    /// `glass()` for a set of `custom_colors`: `defines` and `resolve` of `modernUI.shellBackground`.
+    fn glass_for(&self, custom_colors: &HashMap<String, Option<Rgba>>) -> bool {
+        const SHELL: &str = "modernUI.shellBackground";
+        let defined = match custom_colors.get(SHELL) {
+            Some(color) => color.is_some(),
+            None => self.colors.contains_key(SHELL),
+        };
+        let color = match custom_colors.get(SHELL) {
+            Some(Some(color)) => Some(*color),
+            Some(None) => self.default_color(SHELL),
+            None => self.theme_color(SHELL),
+        };
+        defined && color.is_some_and(|color| color.a < 1.)
     }
 
     /// The background appearance a theme asks for: a glass theme blurs the desktop behind the window, any other
@@ -621,22 +649,31 @@ impl Theme {
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
     /// `[theme id]` block matching this theme, with the token rules appended after the theme's own.
     pub fn set_customizations(&mut self, colors: &Value, token_colors: &Value) {
-        self.custom_colors.clear();
-        for colors in [Some(colors.clone()), self.theme_specific(colors)].into_iter().flatten() {
-            for (key, value) in colors.as_object().into_iter().flatten() {
-                match value.as_str() {
-                    Some("default") => self.custom_colors.insert(key.clone(), None),
-                    // Color.fromHex: an unparsable value is red.
-                    Some(hex) => self.custom_colors.insert(key.clone(), Some(parse_hex(hex).unwrap_or(Rgba { r: 1., g: 0., b: 0., a: 1. }))),
-                    None => continue,
-                };
-            }
-        }
+        let custom_colors = self.color_customizations(colors);
+        self.custom_colors = custom_colors;
+        self.glass_window = self.glass_for(&self.custom_colors);
         let mut rules = self.token_rules.clone();
         for customizations in [Some(token_colors.clone()), self.theme_specific(token_colors)].into_iter().flatten() {
             custom_token_rules(&customizations, &mut rules);
         }
         self.tokens = crate::syntax::token_theme(self, &rules);
+    }
+
+    /// The theme's `custom_colors` for a `workbench.colorCustomizations` value: the settings' colors, then those of
+    /// every `[theme id]` block matching this theme.
+    fn color_customizations(&self, colors: &Value) -> HashMap<String, Option<Rgba>> {
+        let mut custom_colors = HashMap::new();
+        for colors in [Some(colors.clone()), self.theme_specific(colors)].into_iter().flatten() {
+            for (key, value) in colors.as_object().into_iter().flatten() {
+                match value.as_str() {
+                    Some("default") => custom_colors.insert(key.clone(), None),
+                    // Color.fromHex: an unparsable value is red.
+                    Some(hex) => custom_colors.insert(key.clone(), Some(parse_hex(hex).unwrap_or(Rgba { r: 1., g: 0., b: 0., a: 1. }))),
+                    None => continue,
+                };
+            }
+        }
+        custom_colors
     }
 
     /// `setCustomSemanticTokenColors`: `editor.semanticTokenColorCustomizations` after the theme's rules, over the

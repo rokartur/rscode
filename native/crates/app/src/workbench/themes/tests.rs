@@ -2012,6 +2012,49 @@ fn a_profile_switch_drops_the_accepted_theme_pick(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// When the accepted theme's shell turns opaque during a preview — here a user `workbench.colorCustomizations`
+/// `modernUI.shellBackground` — the window's authorized request is withdrawn at once instead of staying active
+/// until the preview ends; the preview's own theme is not what the check looks at.
+#[gpui::test]
+fn an_opaque_accepted_shell_during_a_theme_preview_withdraws_the_request(cx: &mut TestAppContext) {
+    use super::{KwinDesktop, SettingTarget};
+    let _desktop = shared_desktop_test_lock();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let repo = app_root.parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let theme = load_theme(&extensions, "Liquid Glass").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-preview-opaque-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings_path = dir.join("User/settings.json");
+    std::fs::write(&settings_path, r#"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4 }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext| {
+        let id = workbench.entity_id();
+        KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want)
+    };
+    assert_eq!(request(cx), Some(Some(4)), "the user's glass pick requests the blur");
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark 2026", SettingTarget::Preview, cx));
+    assert_eq!(request(cx), Some(Some(4)), "a preview alone leaves the authorized request alone");
+    std::fs::write(&settings_path, r##"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4, "workbench.colorCustomizations": { "modernUI.shellBackground": "#112233" } }"##).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(None), "an opaque accepted shell during a preview withdraws the request now");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// While a theme preview is shown, a setting change that stops authorizing the blur (here `window.glass.blur` set
 /// back to 0) withdraws the window's request at once instead of waiting for the preview to end; a setting change
 /// that keeps the authorization leaves the request alone.
