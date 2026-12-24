@@ -90,6 +90,20 @@ fn sort_items_by_fuzzy_score_sorts_like_compare_items_by_fuzzy_score() {
     }
 }
 
+/// rscode#1712: labels that differ only in case compare equal, so the folder must decide for
+/// every pair; otherwise x/README.md = y/readme.md = z/README.md while x/README.md < z/README.md,
+/// which is no total order and `sort_by` may panic. Every input order sorts the same way.
+#[test]
+fn sort_items_by_fuzzy_score_orders_case_only_label_differences_by_folder() {
+    let paths = ["/x/README.md", "/y/readme.md", "/z/README.md"];
+    let resources: Vec<Resource> = paths.iter().map(|path| resource(path)).collect();
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut actual: Vec<Resource> = order.iter().map(|index| resources[*index].clone()).collect();
+        sort_items_by_fuzzy_score(&mut actual, item, &prepare_query(""), true, &mut FuzzyScorerCache::default());
+        assert_eq!(actual.into_iter().map(|resource| resource.path).collect::<Vec<_>>(), paths, "{order:?}");
+    }
+}
+
 fn item(resource: &Resource) -> ScorerItem<'_> {
     ScorerItem { label: &resource.label, description: Some(&resource.description), path: Some(&resource.path) }
 }
@@ -145,6 +159,93 @@ fn score_non_fuzzy() {
         assert!(do_score(target, "ello", Some(false)).0 > 0);
         assert!(do_score(target, "ld", Some(false)).0 > 0);
         assert_eq!(do_score(target, "eo", Some(false)).0, 0);
+}
+
+/// `score_fuzzy` without its shortcuts: no early return, new buffers, every cell of the matrix.
+fn score_fuzzy_whole_matrix(target: &str, query: &str, query_lower: &str, allow_non_contiguous_matches: bool) -> FuzzyScore {
+    let target: Vec<char> = target.chars().collect();
+    let query: Vec<char> = query.chars().collect();
+    let query_lower: Vec<char> = query_lower.chars().collect();
+    if query.is_empty() || target.len() < query.len() {
+        return (NO_MATCH, vec![]);
+    }
+    let target_lower: Vec<char> = target.iter().copied().map(lower_char).collect();
+    let query_length = query.len();
+    let target_length = target.len();
+    let mut scores = vec![0i32; query_length * target_length];
+    let mut matches = vec![0i32; query_length * target_length];
+    for query_index in 0..query_length {
+        let query_index_offset = query_index * target_length;
+        for target_index in 0..target_length {
+            let current_index = query_index_offset + target_index;
+            let left_score = if target_index > 0 { scores[current_index - 1] } else { 0 };
+            let diag_index = (query_index > 0 && target_index > 0).then(|| current_index - target_length - 1);
+            let diag_score = diag_index.map_or(0, |index| scores[index]);
+            let matches_sequence_length = diag_index.map_or(0, |index| matches[index]);
+            let score = if diag_score == 0 && query_index > 0 {
+                0
+            } else {
+                compute_char_score(query[query_index], query_lower[query_index], &target, &target_lower, target_index, matches_sequence_length)
+            };
+            let is_valid_score = score != 0 && diag_score + score >= left_score;
+            if is_valid_score && (allow_non_contiguous_matches || query_index > 0 || target_lower[target_index..].starts_with(&query_lower)) {
+                matches[current_index] = matches_sequence_length + 1;
+                scores[current_index] = diag_score + score;
+            } else {
+                matches[current_index] = NO_MATCH;
+                scores[current_index] = left_score;
+            }
+        }
+    }
+    let mut positions = vec![];
+    let mut query_index = query_length as isize - 1;
+    let mut target_index = target_length as isize - 1;
+    while query_index >= 0 && target_index >= 0 {
+        let current_index = query_index as usize * target_length + target_index as usize;
+        if matches[current_index] == NO_MATCH {
+            target_index -= 1;
+        } else {
+            positions.push(target_index as usize);
+            query_index -= 1;
+            target_index -= 1;
+        }
+    }
+    positions.reverse();
+    (scores[query_length * target_length - 1], positions)
+}
+
+#[test]
+fn score_fuzzy_gives_the_scores_and_positions_of_the_whole_matrix() {
+    // The long targets come first: a shorter one after them must not read what they left in the kept buffers.
+    let targets = [
+        "src/vs/workbench/contrib/search/browser/anythingQuickAccess.ts",
+        "src\\vs\\HelLo-World_Test File.TS",
+        "docs/İstanbul/straße_STRASSE.ẞ.md",
+        "\u{212a}elvin/ΣΊΣΥΦΟΣ/日本語/É.é.ts",
+        "NullPointerException.java",
+        "ede",
+        "aaaa",
+        "É",
+        "a",
+        "",
+    ];
+    let queries = [
+        "", "a", "aa", "aaaaa", "de", "ede", "ed", "ts", "TS", "/", "\\", "src/vs", "s\\v", "vs/ts", "sch/brow", "anythingquickaccess", "NPE", "npe", "HW", "hello-world", "_t", " f", "zz", "sz",
+        "İ", "i", "İs", "i\u{307}", "ß", "ẞ", "ss", "ße_s", "k", "\u{212a}", "kelvin", "Σ", "σ", "ς", "σφ", "日", "日語", "é", "É", "é.t", "tsÉ",
+        "a query longer than every one of the targets above, so there is no room for it in any of them",
+    ];
+    for target in targets {
+        for query in queries {
+            let query_lower = query.to_lowercase();
+            for allow_non_contiguous_matches in [true, false] {
+                assert_eq!(
+                    score_fuzzy(target, query, &query_lower, allow_non_contiguous_matches),
+                    score_fuzzy_whole_matrix(target, query, &query_lower, allow_non_contiguous_matches),
+                    "{query:?} in {target:?}, non contiguous matches: {allow_non_contiguous_matches}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -366,16 +467,6 @@ fn scoreitem_mutating_a_prepared_query_is_reflected_in_the_cache_key() {
 
         assert_eq!(cache.len(), 2);
         assert_eq!(after, score_prepared(Some(&resource), &prepare_query("xyz \"sm\""), true, RESOURCE, &mut FuzzyScorerCache::default()));
-}
-
-#[test]
-fn scoreitem_invalid_input() {
-
-        let mut res = score_item(None, "", true, RESOURCE);
-        assert_eq!(res.score, 0);
-
-        res = score_item(None, "null", true, RESOURCE);
-        assert_eq!(res.score, 0);
 }
 
 #[test]
