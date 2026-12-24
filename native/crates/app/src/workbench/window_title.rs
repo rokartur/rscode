@@ -88,13 +88,13 @@ impl Workbench {
     }
 
     /// windowTitle.ts `isCustomTitleFormat`: `window.title` or `window.titleSeparator` is configured, or an extension's
-    /// `configurationDefaults` changes its default.
+    /// `configurationDefaults` changes the default title.
     pub(super) fn is_custom_title_format(&self) -> bool {
         let settings = self.settings.lock().unwrap();
-        [("window.title", DEFAULT_WINDOW_TITLE), ("window.titleSeparator", DEFAULT_WINDOW_TITLE_SEPARATOR)].iter().any(|(key, default)| {
+        ["window.title", "window.titleSeparator"].iter().any(|key| {
             let inspected = settings.configuration.inspect(key, &Overrides::default());
             [inspected.application, inspected.user_local, inspected.workspace, inspected.workspace_folder, inspected.layout].iter().any(|layer| layer.value.is_some())
-                || inspected.default_value.is_some_and(|value| value != *default)
+                || (*key == "window.title" && inspected.default_value.is_some_and(|value| value != DEFAULT_WINDOW_TITLE))
         })
     }
 
@@ -114,7 +114,7 @@ impl Workbench {
                 Some(file) => path_label(&file, None),
                 None => active_editor_short()?,
             },
-            "activeEditorLanguageId" => self.editors.active()?.document().language_id.clone(),
+            "activeEditorLanguageId" => self.editors.active().filter(|editor| editor.document().scheme != super::webview_panels::WEBVIEW_PANEL_SCHEME)?.document().language_id.clone(),
             "activeFolderShort" => self.title_file()?.parent()?.file_name()?.to_string_lossy().into_owned(),
             "activeFolderMedium" => path_label(self.title_file()?.parent()?, workspace),
             "activeFolderLong" => path_label(self.title_file()?.parent()?, None),

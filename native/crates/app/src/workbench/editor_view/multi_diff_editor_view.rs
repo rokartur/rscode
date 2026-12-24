@@ -1781,8 +1781,8 @@ impl Workbench {
             .overflow_hidden()
             .text_size(px(metrics.font_size))
             .font_weight(metrics.font_weight)
-            // domFontInfo.ts `applyFontInfo` on the deleted lines too: `editor.fontLigatures` as the text area's.
-            .when_some(model, |row, model| row.font_features(self.editor_option(model, &crate::workbench::editor_options::FONT_LIGATURES)))
+            // diffEditorViewZones.ts `RenderOptions.fromEditor(this._editors.modified)`; a deleted file has no modified editor.
+            .when_some(file.editor(ZoneSide::Modified).or(model), |row, editor| row.font_features(self.editor_option(editor, &crate::workbench::editor_options::FONT_LIGATURES)))
             .line_height(px(metrics.line_height))
             .text_color(self.color("editor.foreground"))
             .bg(self.color("editor.background"))

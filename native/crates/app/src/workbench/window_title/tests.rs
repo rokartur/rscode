@@ -125,9 +125,11 @@ fn the_command_center_shows_a_configured_window_title(cx: &mut TestAppContext) {
 fn the_command_center_shows_a_title_an_extension_sets_as_the_default(cx: &mut TestAppContext) {
     let file = std::env::temp_dir().join(format!("code-gpui-title-default-{}.txt", std::process::id()));
     std::fs::write(&file, "a").unwrap();
-    let extension = json!({ "contributes": { "configurationDefaults": { "window.title": "MyTitle" } } });
-    let (workbench, cx) = workbench_with(config::registry::Registry::with_extensions(&[("test.title", &extension)]), &file, cx);
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.command_center_label()), "MyTitle");
+    for (key, label) in [("window.title", "MyTitle"), ("window.titleSeparator", "Search")] {
+        let extension = json!({ "contributes": { "configurationDefaults": { key: "MyTitle" } } });
+        let (workbench, cx) = workbench_with(config::registry::Registry::with_extensions(&[("test.title", &extension)]), &file, cx);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.command_center_label()), label, "{key}");
+    }
     std::fs::remove_file(&file).unwrap();
 }
 
@@ -151,6 +153,7 @@ fn the_window_title_has_the_file_of_a_custom_editor(cx: &mut TestAppContext) {
         workbench.add_custom_document_editor("test.preview", "Preview".into(), &json!({}), false, Some(custom), false);
     });
     assert_eq!(long(cx), expected);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title_variable("activeEditorLanguageId")), None, "no code editor");
     std::fs::remove_file(&file).unwrap();
 }
 

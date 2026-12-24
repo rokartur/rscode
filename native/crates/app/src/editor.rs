@@ -1486,6 +1486,15 @@ impl EditorGroup {
         self.activate(index);
     }
 
+    /// The file of an editor placeholder, read again: its editors in every group show `document` where they are.
+    pub fn resolve_placeholder(&mut self, document: TextDocument) {
+        let resolved = OpenEditor::new(document, false, 0, self.undo_redo.clone());
+        let is_placeholder = |editor: &OpenEditor| editor.document().is(&resolved.document().scheme, &resolved.document().path);
+        for editor in self.all_editors_mut().filter(|editor| is_placeholder(editor)) {
+            *editor = OpenEditor { sticky: editor.sticky, last_active: editor.last_active, ..OpenEditor::of_model(resolved.model.clone(), editor.preview, editor.model_id) };
+        }
+    }
+
     /// `replaceEditors`: the editor at `index` shows `model`, in the old editor's place in the tabs and the recency order.
     pub fn replace_model(&mut self, index: usize, model: SharedModel) {
         self.next_model_id += 1;

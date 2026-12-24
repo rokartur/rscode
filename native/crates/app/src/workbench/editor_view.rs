@@ -142,17 +142,15 @@ impl Workbench {
                 // The single tab draws them in its title; a compact part has none.
                 _ if !breadcrumbs || show_tabs == "single" || self.drawing_compact_part() => part,
                 _ => part.child(self.breadcrumbs(self.active_text_editor_control().unwrap_or(editor), cx).opacity(self.unfocused_editor_opacity(window))),
-            })
-            .map(|part| match self.editors.active_diff() {
-                Some(crate::diff_editor::DiffInput { custom: Some(custom), .. }) => part.child(self.custom_editor_diff_body(custom.inline, cx)),
-                Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
-                None => part,
             });
-        if self.editors.active_diff().is_some() {
-            return part;
-        }
         // The editor's borrow and `self`'s mutable ones alternate: each case returns before the next borrows
         // either. The arms of one match would hold the editor's borrow over every `&mut self` call.
+        if let Some(inline) = self.editors.active_diff().and_then(|diff| diff.custom.as_ref()).map(|custom| custom.inline) {
+            return part.child(self.custom_editor_diff_body(inline, window, cx));
+        }
+        if let Some(diff) = self.editors.active_diff() {
+            return part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx));
+        }
         if self.playground_active() {
             return part;
         }
