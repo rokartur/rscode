@@ -368,6 +368,9 @@ pub struct Workbench {
     /// KWin's blur request as an explicit choice would. The pick belongs to the profile
     /// that made it: `restore_profile_state` reads the pick of the storage the window takes.
     picked_theme: Option<String>,
+    /// The writes of the picker-accepted theme to the profile storage, chained off the GPUI thread: each write waits
+    /// for the previous one, so the last accepted theme is the value the file keeps.
+    pub(super) picked_theme_save: Option<Task<()>>,
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
     window_glass: bool,
@@ -906,6 +909,7 @@ impl Workbench {
             theme_preview: false,
             accepted_theme: None,
             picked_theme: None,
+            picked_theme_save: None,
             window_glass,
             color_themes: Vec::new(),
             extensions: Vec::new(),

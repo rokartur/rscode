@@ -2110,6 +2110,103 @@ fn a_preview_checks_the_retained_accepted_theme_not_a_reload(cx: &mut TestAppCon
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A theme the picker accepts that fails to load while another theme is previewed leaves the preview state as it
+/// was: the accepted snapshot is still held, so an unrelated customization during the preview does not read the
+/// previewed theme as the accepted one and withdraw the user's blur request.
+#[gpui::test]
+fn accepting_a_theme_that_fails_to_load_keeps_the_preview_snapshot(cx: &mut TestAppContext) {
+    use super::{KwinDesktop, SettingTarget};
+    let _desktop = shared_desktop_test_lock();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let repo = app_root.parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let theme = load_theme(&extensions, "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-preview-failed-accept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings_path = dir.join("User/settings.json");
+    std::fs::write(&settings_path, r#"{ "window.glass.blur": 4 }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext| {
+        let id = workbench.entity_id();
+        KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want)
+    };
+    workbench.update(cx, |workbench, cx| workbench.accept_color_theme("Liquid Glass", cx));
+    assert_eq!(request(cx), Some(Some(4)), "accepting the default glass theme is a pick");
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark 2026", SettingTarget::Preview, cx));
+    let broken = dir.join("broken-theme");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("package.json"), r#"{ "name": "broken-theme", "publisher": "fixture", "version": "1.0.0", "engines": { "vscode": "*" }, "contributes": { "themes": [{ "label": "Broken Theme", "uiTheme": "vs-dark", "path": "./missing.json" }] } }"#).unwrap();
+    let broken = scan_extension(&broken, false).unwrap();
+    workbench.update(cx, |workbench, _| workbench.color_themes.extend(color_themes(std::slice::from_ref(&broken)).unwrap()));
+    workbench.update(cx, |workbench, cx| workbench.accept_color_theme("Broken Theme", cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.theme_preview && workbench.accepted_theme.is_some()), "the failed accept leaves the preview and its accepted snapshot in place");
+    std::fs::write(&settings_path, r##"{ "workbench.colorTheme": "Liquid Glass", "window.glass.blur": 4, "workbench.colorCustomizations": { "editor.background": "#101010" } }"##).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(Some(4)), "an unrelated customization does not withdraw the retained accepted theme's request");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An extension's `configurationDefaults` shell color changes how the picked opaque theme paints but does not
+/// authorize the desktop's KWin blur: only the user's own customization does.
+#[gpui::test]
+fn extensions_default_color_customizations_do_not_take_the_desktop_blur(cx: &mut TestAppContext) {
+    use super::KwinDesktop;
+    let _desktop = shared_desktop_test_lock();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
+    let defaults = json!({
+        "name": "glass-defaults",
+        "publisher": "fixture",
+        "version": "1.0.0",
+        "engines": { "vscode": "*" },
+        "contributes": { "configurationDefaults": { "workbench.colorCustomizations": { "modernUI.shellBackground": "#11223380" } } }
+    });
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-default-customization-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings_path = dir.join("User/settings.json");
+    std::fs::write(&settings_path, r#"{ "workbench.colorTheme": "Dark 2026", "window.glass.blur": 4 }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("fixture.glass-defaults", &defaults)]), dir.join("User"), None)));
+    assert_eq!(
+        settings.lock().unwrap().get_value(Some("workbench.colorCustomizations"), &Default::default()),
+        Some(json!({ "modernUI.shellBackground": "#11223380" })),
+        "the extension's default customization is the effective value"
+    );
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
+    cx.run_until_parked();
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext| {
+        let id = workbench.entity_id();
+        KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want)
+    };
+    assert_eq!(request(cx), Some(None), "an extension's default shell color does not authorize the KWin blur");
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.controls_kwin_blur()), "nor does the blur menu offer to step the desktop's strength");
+    std::fs::write(&settings_path, r##"{ "workbench.colorTheme": "Dark 2026", "window.glass.blur": 4, "workbench.colorCustomizations": { "modernUI.shellBackground": "#11223380" } }"##).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(Some(4)), "the user's own shell customization authorizes the blur");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.controls_kwin_blur()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A theme the picker accepted keeps its KWin blur authority across a restart: the pick is written to the profile's
 /// storage, so a fresh window on that profile's storage takes the same glass theme as the user's pick.
 #[gpui::test]

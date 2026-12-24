@@ -42,16 +42,16 @@ pub struct Storage {
 /// What the database held before a refused change was queued.
 #[derive(Clone)]
 enum Baseline {
-    /// A handle that opened while the database was locked never read the row: its queued changes replay
-    /// unconditionally.
+    /// A change that carries no baseline — a plain `set`/`delete` (no conflict result to hand back, so an
+    /// acknowledged workspace-trust or extension-state change is never dropped) or a handle that opened while the
+    /// database was locked and never read the row: its queued changes replay unconditionally.
     Unread,
     /// The committed row read before the write: a replay applies the change only while the row still holds it, so
     /// a queued write never overwrites a row another handle changed since.
     Committed(Option<String>),
     /// The read before the write failed (a durable record write): whether another handle changed the row since is
     /// unknown, so the automatic replay drops the change and takes the committed row for the cache. Repeating the
-    /// refused `set_durable`/`delete_durable` explicitly attempts the database operation again. The plain `set` and
-    /// `delete` map a failed read to `Unread` (`plain_baseline`) and replay unconditionally, as they did before.
+    /// refused `set_durable`/`delete_durable` explicitly attempts the database operation again.
     Unknown,
 }
 
@@ -130,13 +130,12 @@ impl Storage {
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
-        // The row the database commits as the baseline, not the cache: this handle's cache can be older than a row
-        // another handle already wrote, and replaying against the stale cache would drop the queued change.
-        let baseline = plain_baseline(connection, key);
+        // No baseline: plain setters have no conflict result to hand back, so a refused change replays unconditionally
+        // as it did before the durable record existed (workspace trust and extension state write through here).
         let value = &self.items[key];
         let result = write_item(connection, key, value);
         if let Err(error) = result {
-            self.queue(key, Some(value.clone()), baseline);
+            self.queue(key, Some(value.clone()), Baseline::Unread);
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -158,10 +157,10 @@ impl Storage {
             return;
         }
         let Some(connection) = self.connection.as_ref() else { return };
-        let baseline = plain_baseline(connection, key);
+        // No baseline: a plain delete replays unconditionally (see `set`).
         let result = delete_item(connection, key);
         if let Err(error) = result {
-            self.queue(key, None, baseline);
+            self.queue(key, None, Baseline::Unread);
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
@@ -217,15 +216,14 @@ impl Storage {
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
     }
 
-    /// Queues a change the database refused. A change queued behind a live connection remembers the committed row it
-    /// replaced (`baseline_of`, `stored_item` before the write, never this handle's cache): the replay applies it
-    /// only while the database still holds that baseline, so a queued write cannot overwrite a row another handle
-    /// changed since. A handle that could not read the row (`Baseline::Unread`: opened while the database was locked)
-    /// replays its queued changes unconditionally, while a failed read of a durable write (`Baseline::Unknown`) drops
-    /// the change on replay and takes the committed row; the plain setters map a failed read to `Unread`
-    /// (`plain_baseline`). A key that already has a queued change takes the newest request's baseline, so a later
-    /// change replayed after another handle committed against it is not skipped, and keeps the older baseline only when
-    /// that read failed.
+    /// Queues a change the database refused. A durable change queued behind a live connection remembers the
+    /// committed row it replaced (`baseline_of`, `stored_item` before the write, never this handle's cache): the
+    /// replay applies it only while the database still holds that baseline, so a queued write cannot overwrite a row
+    /// another handle changed since. A change with no baseline (`Baseline::Unread`: a plain `set`/`delete`, or a
+    /// handle that opened while the database was locked) replays unconditionally, while a failed read of a durable
+    /// write (`Baseline::Unknown`) drops the change on replay and takes the committed row. A key that already has a
+    /// queued change takes the newest request's baseline, so a durable change replayed after another handle committed
+    /// against it is not skipped, and keeps the older baseline only when that read failed.
     fn queue(&mut self, key: &str, value: Option<String>, baseline: Baseline) {
         let baseline = match self.pending_writes.get(key) {
             Some(queued) if matches!(baseline, Baseline::Unknown) => queued.baseline.clone(),
@@ -545,17 +543,6 @@ fn baseline_of(connection: &Connection, key: &str) -> Baseline {
     }
 }
 
-/// The baseline for a plain `set` or `delete`: a read the database refused replays unconditionally, as before the
-/// durable record existed, so a lock that refuses both the read and the write never drops an acknowledged change
-/// once the lock clears (workspace trust and extension state write through the plain setters). Only the durable
-/// setters keep `Baseline::Unknown` and drop an unknown-baseline change on replay.
-fn plain_baseline(connection: &Connection, key: &str) -> Baseline {
-    match baseline_of(connection, key) {
-        Baseline::Unknown => Baseline::Unread,
-        baseline => baseline,
-    }
-}
-
 /// Upstream writes strings, which SQLite stores as TEXT; a BLOB written by another tool is read as UTF-8.
 fn text(value: ValueRef) -> String {
     match value {
@@ -837,6 +824,33 @@ mod tests {
         expected.remove("foo");
         assert_eq!(read_file_items(&path), expected, "the plain changes replay once the lock clears");
         assert_eq!(read_file_items(&backup_path(&path)), expected);
+    }
+
+    /// A plain `set` or `delete` whose write the database refused (the row still readable) replays unconditionally
+    /// once the lock clears: its caller got no conflict result, so a row another handle changed meanwhile does not
+    /// drop the acknowledged workspace-trust or extension-state change (merge-base behavior).
+    #[test]
+    fn refused_plain_writes_replay_unconditionally_over_a_row_another_handle_changed() {
+        let dir = test_dir("plain-baseline-concurrent");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        let mut first = Storage::open(&path);
+        let mut second = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        first.set("key", "queued".into());
+        first.delete("foo");
+        assert_eq!(first.pending_writes.len(), 2, "the row still reads but the write is refused");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(second.set_durable("key", "other".into()), "another handle changes the queued row");
+        assert!(second.set_durable("foo", "granted".into()), "and the deleted row");
+        first.set("trigger", "x".into());
+        assert_eq!(read_item(&path, "key").as_deref(), Some("queued"), "the plain set replays over the other handle's row");
+        assert_eq!(read_item(&path, "foo"), None, "the plain delete replays too");
+        assert_eq!(first.get("key"), Some("queued"));
+        assert_eq!(first.get("foo"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

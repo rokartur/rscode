@@ -242,11 +242,14 @@ impl Workbench {
     }
 
     /// Whether this window's own glass asks for the desktop's blur: a glass theme the user's own settings pick — not
-    /// a default an extension contributes, not one a workspace picked (`glass_from_workspace`) — so
+    /// a default an extension contributes, not one a workspace picked (`glass_from_workspace`) — and the shell is
+    /// translucent through the theme's own colors or the user's own customizations (`user_color_customizations`), so
     /// `window.glass.blur` reaches KWin now instead of saving a preference a later glass window activates.
     fn controls_kwin_blur(&self) -> bool {
         let settings = self.settings.lock().unwrap();
-        self.theme.glass() && self.picked_theme(&settings).as_deref() == Some(self.theme.settings_id.as_str()) && !glass_from_workspace(&settings, self.host_colors, &self.theme.settings_id)
+        self.theme.glass_with_customizations(&user_color_customizations(&settings))
+            && self.picked_theme(&settings).as_deref() == Some(self.theme.settings_id.as_str())
+            && !glass_from_workspace(&settings, self.host_colors, &self.theme.settings_id)
     }
 
     /// Reconciles KWin's blur strength with this window's glass (`window.glass.blur`): a glass theme whose setting is
@@ -275,10 +278,7 @@ impl Workbench {
             let picked = self.picked_theme(&settings);
             // While a preview is shown the window's glass is the user's settings theme, not the previewed one.
             let theme_id = match self.theme_preview { true => picked.as_deref(), false => None }.unwrap_or(self.theme.settings_id.as_str());
-            let customizations = match self.theme_preview {
-                true => settings.get_value(Some("workbench.colorCustomizations"), &Default::default()).unwrap_or_default(),
-                false => Value::Null,
-            };
+            let customizations = user_color_customizations(&settings);
             (strength, glass_from_workspace(&settings, self.host_colors, theme_id), picked, customizations)
         };
         let window = cx.entity().downgrade();
@@ -290,7 +290,7 @@ impl Workbench {
                 // setting, not a previous withdrawal.
                 strength
             }
-        } else if self.theme.glass() && picked.as_deref() == Some(self.theme.settings_id.as_str()) && !workspace_glass {
+        } else if self.theme.glass_with_customizations(&customizations) && picked.as_deref() == Some(self.theme.settings_id.as_str()) && !workspace_glass {
             strength
         } else {
             None
@@ -299,7 +299,7 @@ impl Workbench {
         KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
     }
 
-    /// Whether the accepted theme (`picked`) asks for glass with `customizations` as the settings'
+    /// Whether the accepted theme (`picked`) asks for glass with `customizations` as the user's own
     /// `workbench.colorCustomizations`: while a preview is shown `self.theme` is the previewed theme, so the accepted
     /// theme is the one retained when the preview began (`accepted_theme`), checked with the current customizations —
     /// never the preview theme's glass state and never reloaded from disk (a reload error cannot read as opaque).
@@ -643,8 +643,18 @@ impl Workbench {
         if self.theme.settings_id != settings_id {
             self.picked_theme = previous;
         } else {
-            // The pick survives a restart: accepting a default an extension contributes writes no setting.
-            self.profile_storage.lock().unwrap().set(PICKED_THEME_KEY, settings_id.to_owned());
+            // The pick survives a restart: accepting a default an extension contributes writes no setting. The write
+            // runs on the background executor, chained behind the previous one so successive picks keep their order,
+            // off the GPUI thread and off the profile storage's SQLite I/O.
+            let storage = self.profile_storage.clone();
+            let value = settings_id.to_owned();
+            let previous = self.picked_theme_save.take();
+            self.picked_theme_save = Some(cx.background_executor().spawn(async move {
+                if let Some(previous) = previous {
+                    previous.await;
+                }
+                storage.lock().unwrap().set(PICKED_THEME_KEY, value);
+            }));
         }
     }
 
@@ -653,16 +663,12 @@ impl Workbench {
     /// load leaves the current one, as the picker's error path does. A previewed theme is not one the user picked:
     /// it paints the window without asking KWin for the blur until the theme is accepted.
     pub fn set_color_theme(&mut self, settings_id: &str, target: SettingTarget, cx: &mut Context<Self>) {
+        let preview = target == SettingTarget::Preview;
         let was_preview = self.theme_preview;
         let changed = self.theme.settings_id != settings_id;
-        self.theme_preview = target == SettingTarget::Preview;
         // A preview paints another theme over the accepted one: keep the accepted theme for the KWin checks
         // (`picked_theme_glass`) while the preview is shown, and drop it once the preview ends.
-        match (self.theme_preview, was_preview) {
-            (true, false) => self.accepted_theme = Some(self.theme.clone()),
-            (false, _) => self.accepted_theme = None,
-            (true, true) => {}
-        }
+        let accepted = (preview && !was_preview).then(|| self.theme.clone());
         if changed {
             let Some(entry) = self.color_themes.iter().find(|entry| entry.settings_id == settings_id) else { return };
             let theme = match entry.load() {
@@ -673,7 +679,17 @@ impl Workbench {
                 }
             };
             self.theme = theme;
-            if target == SettingTarget::Preview {
+        }
+        // Committed only after the load (if any) succeeded: a theme that fails to load leaves the preview state as it
+        // was, so the accepted snapshot is not dropped while the preview stays rendered.
+        if accepted.is_some() {
+            self.accepted_theme = accepted;
+        } else if !preview {
+            self.accepted_theme = None;
+        }
+        self.theme_preview = preview;
+        if changed {
+            if preview {
                 self.apply_theme_customizations();
             } else {
                 self.customize_theme(cx);
@@ -683,7 +699,7 @@ impl Workbench {
             self.host.send_syntax_highlighting_theme_changed();
             cx.notify();
         }
-        if target == SettingTarget::Preview {
+        if preview {
             return;
         }
         let mut settings = self.settings.lock().unwrap();
@@ -1108,6 +1124,21 @@ fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
 fn user_picked_theme(settings: &Settings, host: HostColorScheme) -> Option<String> {
     let layer = settings.configuration.inspect(color_theme_setting_id(settings, host), &Default::default());
     [layer.layout.value, layer.user_local.value, layer.application.value].into_iter().flatten().next().and_then(|value| value.as_str().map(str::to_owned))
+}
+
+/// The user's own `workbench.colorCustomizations` for the KWin checks: the application, user and named-layout layers,
+/// merged as the configuration merges object settings, never the extension `configurationDefaults` — a default an
+/// extension contributes changes how the window looks, not whether the window takes over KWin's blur (the shell
+/// color the settings resolve still paints glass; it just does not write the desktop's strength).
+fn user_color_customizations(settings: &Settings) -> Value {
+    let inspected = settings.configuration.inspect("workbench.colorCustomizations", &Default::default());
+    let mut merged = serde_json::Map::new();
+    for layer in [inspected.application.value, inspected.user_local.value, inspected.layout.value].into_iter().flatten() {
+        if let Value::Object(contents) = layer {
+            config::model::merge_contents(&mut merged, &contents);
+        }
+    }
+    Value::Object(merged)
 }
 
 /// Whether the window's glass comes from a workspace: a workspace's value for the theme setting the host scheme
