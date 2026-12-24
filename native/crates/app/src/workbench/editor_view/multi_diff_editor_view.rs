@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges_with, diagonal_fill};
 use super::diff_gutter::{GutterItem, HunkAction, hunk_context};
+use super::font_info::EditorFontStyled as _;
 use super::unchanged_regions_view::{BAR_BOX, bar_cursor};
 use crate::diff_editor::unchanged_regions::{RevealPreference, UnchangedDrag};
 use super::{EditorMetrics, Workbench};
@@ -1412,6 +1413,7 @@ impl Workbench {
             None => self.editors.active_tab().expect("drawn for the active tab").document().uri(),
         };
         let content_menu = self.multi_diff_floating_menu(&toolbar_context, resource, window, cx);
+        let font = self.global_editor_font(window);
         div()
             .id("multi-diff-editor")
             .flex_1()
@@ -1420,7 +1422,8 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .bg(self.color("multiDiffEditor.background"))
-            .font_family(self.global_editor_font(window).family)
+            .font_family(font.family)
+            .font_fallbacks(font.fallbacks)
             .child(measure)
             .children(editors)
             .children(rows)
@@ -1715,7 +1718,7 @@ impl Workbench {
             Row::Line { original: original_line, modified: Some(_) } => inline(self.multi_diff_original_number(original_line.filter(|_| original_numbers), metrics)),
             Row::Line { original: original_line, modified: None } => {
                 let line = original_line.expect("a row shows at least one line");
-                inline(self.multi_diff_line(file, original, line, original_numbers, modified_metrics))
+                inline(self.multi_diff_line(index, file, original, line, original_numbers, modified_metrics))
             }
         }
     }
@@ -1737,7 +1740,11 @@ impl Workbench {
     /// One inline deleted line of the original (0-based `index`), in a view zone of the modified editor: its number
     /// left of the editor with `original_number`, the margin background and sign, the line and character backgrounds
     /// of its change, indent guides and the highlighted text (inlineDiffDeletedCodeMargin.ts and renderLines.ts).
-    fn multi_diff_line(&self, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics) -> Div {
+    /// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+    /// (`_linesContent.setLeft`): the text, its guides and its character backgrounds move by the modified editor's
+    /// scroll left, the margin and the sign stay.
+    fn multi_diff_line(&self, file_index: usize, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics) -> Div {
+        let scroll_left = file.editor(ZoneSide::Modified).map_or(0., |editor| editor.scroll.left);
         let side = ZoneSide::Original;
         let line_number = index + 1;
         let changes = file.diff.as_ref().map_or(&[][..], |diff| &diff.diff.changes[..]);
@@ -1745,7 +1752,8 @@ impl Workbench {
         let decorations_width = metrics.decorations_width;
         let number_width = if original_number { metrics.line_numbers_width } else { 0. };
         let content_left = number_width + metrics.glyph_margin_width() + metrics.line_numbers_width + decorations_width;
-        let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left));
+        let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).overflow_hidden();
+        let mut scrolled = div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left));
         let document = model.map(|model| model.document());
         let text = document.as_ref().and_then(|document| document.lines.get(index));
         if let Some(change) = change {
@@ -1753,18 +1761,19 @@ impl Workbench {
             if let (Some(model), Some(text), false) = (model, text, change.modified.is_empty()) {
                 let layout = model.model_text_layout(index);
                 let ranges = char_ranges_with(change, side, line_number, text.chars().count(), metrics.char_width, true, |column| layout.text_x_at(column));
-                content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
+                scrolled = scrolled.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
             }
         }
         if let (Some(model), Some(text)) = (model, text) {
             let tab_size = model.document().indentation.tab_size;
             for level in 0..model.text_model().guides.get(index).copied().unwrap_or(0) {
                 let x = (level * model.document().indentation.indent_size()) as f32 * metrics.char_width;
-                content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(self.color("editorIndentGuide.background1")));
+                scrolled = scrolled.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(self.color("editorIndentGuide.background1")));
             }
             let highlights = model.document().tokens.highlights(&self.theme, &self.languages, &model.document().lines, index, tab_size, self.bracket_pair_colorization(model));
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            scrolled = scrolled.child(div().debug_selector(move || format!("multi-diff-deleted-line-{file_index}-{line_number}")).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
         }
+        let content = content.child(scrolled);
         div()
             .relative()
             .h(px(metrics.line_height))
@@ -1772,6 +1781,8 @@ impl Workbench {
             .overflow_hidden()
             .text_size(px(metrics.font_size))
             .font_weight(metrics.font_weight)
+            // domFontInfo.ts `applyFontInfo` on the deleted lines too: `editor.fontLigatures` as the text area's.
+            .when_some(model, |row, model| row.font_features(self.editor_option(model, &crate::workbench::editor_options::FONT_LIGATURES)))
             .line_height(px(metrics.line_height))
             .text_color(self.color("editor.foreground"))
             .bg(self.color("editor.background"))

@@ -10,6 +10,7 @@ use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, StyledText, Window, can
 use serde_json::{Value, json};
 
 use super::diff_sash::{DiffSplit, SashEdge};
+use super::font_info::EditorFontStyled as _;
 use super::unchanged_regions_view::{PLACEHOLDER_HEIGHT, zero_based};
 use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::workbench::comment_thread_floating::FloatingHost;
@@ -687,10 +688,11 @@ impl Workbench {
         let zones: Vec<&DiffZone> = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).collect();
         let scroll_top = modified.scroll.top;
         let height = self.editors.viewport.height;
+        // The pane is the original editor's margin: its zones do not scroll sideways.
         let mut rows = Vec::new();
         let mut top = self.editors.viewport.top_whitespace;
         for zone in zones.iter().filter(|zone| zone.after_line == 0) {
-            rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(top - scroll_top)).left_0().right_0());
+            rows.push(self.diff_zone_view(zone, line_height, content_left, 0.).absolute().top(px(top - scroll_top)).left_0().right_0());
             top += zone.height;
         }
         // hideUnchangedRegionsFeature.ts: the original editor's hidden areas, each with its placeholder above.
@@ -713,7 +715,7 @@ impl Workbench {
                 rows.push(self.original_line_number(input.diff.as_ref().map(|computed| &computed.diff), original, index, metrics).absolute().top(px(top - scroll_top)).left_0().right_0());
                 let mut zone_top = top + line_height;
                 for zone in zones.iter().filter(|zone| zone.after_line == index + 1) {
-                    rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
+                    rows.push(self.diff_zone_view(zone, line_height, content_left, 0.).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
                     zone_top += zone.height;
                 }
             }
@@ -725,7 +727,9 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .font_family(metrics.font_family)
+            .font_fallbacks(metrics.font_fallbacks)
             .font_weight(metrics.font_weight)
+            .font_features(self.editor_option(original, &crate::workbench::editor_options::FONT_LIGATURES))
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .bg(self.color("editor.background"))
@@ -746,7 +750,7 @@ impl Workbench {
     }
 
     /// A zone's view: the diagonal fill, or the inline view's deleted lines.
-    fn diff_zone_view(&self, zone: &DiffZone, line_height: f32, content_left: f32) -> Div {
+    fn diff_zone_view(&self, zone: &DiffZone, line_height: f32, content_left: f32, scroll_left: f32) -> Div {
         let height = zone.height;
         match &zone.content {
             ZoneContent::Fill => {
@@ -756,7 +760,7 @@ impl Workbench {
             ZoneContent::Deleted { original: lines, change } => {
                 let Some(input) = self.editors.active_diff() else { return div() };
                 let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
-                self.deleted_lines(original, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), line_height, content_left)
+                self.deleted_lines(original, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), line_height, content_left, scroll_left)
             }
         }
     }
@@ -778,7 +782,7 @@ impl Workbench {
             return self.unchanged_placeholder(input, *region, side, content_left, false, cx);
         }
         match placed_zones.iter().find(|placed| placed.0 == id) {
-            Some((_, zone)) => self.diff_zone_view(zone, self.editors.viewport.line_height, content_left).flex_none(),
+            Some((_, zone)) => self.diff_zone_view(zone, self.editors.viewport.line_height, content_left, editor.scroll.left).flex_none(),
             None => self.testing_diff_lens(editor, id, height, content_left).unwrap_or_else(|| div().h(px(height))).flex_none(),
         }
     }
@@ -802,7 +806,11 @@ impl Workbench {
     }
 
     /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
-    pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32) -> Div {
+    /// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+    /// (`_linesContent.setLeft`), and its `marginDomNode` in the margin: the text and its character backgrounds move
+    /// by `scroll_left`, the scroll of the editor that shows the zone, the margin and the sign stay.
+    #[allow(clippy::too_many_arguments, reason = "the lines and where the editor that shows them draws and scrolls")]
+    pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32, scroll_left: f32) -> Div {
         let tab_size = original.document().indentation.tab_size;
         let colorization = self.bracket_pair_colorization(original);
         let char_width = self.editors.viewport.char_width;
@@ -813,10 +821,10 @@ impl Workbench {
                 let Some(text) = document.lines.get(line_number - 1) else { break };
                 text.chars().count()
             };
-            let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).children(self.line_background(ZoneSide::Original));
+            let mut scrolled = div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left));
             if !change.modified.is_empty() {
                 let layout = original.model_text_layout(line_number - 1);
-                content = content.children(
+                scrolled = scrolled.children(
                     char_ranges_with(change, ZoneSide::Original, line_number, text_len, char_width, false, |column| layout.text_x_at(column))
                         .into_iter()
                         .map(|(left, width)| self.char_background(ZoneSide::Original, left, width)),
@@ -824,8 +832,9 @@ impl Workbench {
             }
             let text = &original.document().lines[line_number - 1];
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size, colorization);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
-            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
+            scrolled = scrolled.child(div().debug_selector(move || format!("diff-deleted-line-{line_number}")).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            let content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).overflow_hidden().children(self.line_background(ZoneSide::Original)).child(scrolled);
+            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
                 div()

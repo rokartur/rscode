@@ -174,16 +174,15 @@ impl Workbench {
         }
         let document = match (scheme, provider_content) {
             (config::service::layout::LAYOUT_SETTINGS_SCHEME, _) => self.layout_settings_document(path).map_err(|error| serialized_error(&error))?,
-            (_, Value::Array(_)) => {
+            // The disk branch keeps the stat for the save conflict check, but only when it reads the provider's file: a
+            // `vscode-userdata` path keeps its query, and on Windows its `/C:/...` form (`uri_parts`).
+            (scheme, Value::Array(_)) if !on_disk(scheme) || Path::new(&crate::uri::fs_path("file", uri["authority"].as_str().unwrap_or_default(), uri["path"].as_str().unwrap_or_default())) != path => {
                 let bytes: Vec<u8> = serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs");
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             (_, Value::String(text)) => TextDocument::from_text(scheme, path, text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap()),
-            (scheme, _) if on_disk(scheme) => {
-                let bytes = std::fs::read(path)
-                    .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display())))?;
-                TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
-            }
+            (scheme, _) if on_disk(scheme) => self.read_document_with_encoding(scheme, path, requested)
+                .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display())))?,
             // mainThreadDocuments.ts `_handleUntitledScheme`: an untitled model for the path, never over an existing file.
             ("untitled", _) if path.exists() => return Err(serialized_error(&format!("cannot open {}. Detail: file already exists", uri_string(scheme, path)))),
             ("untitled", _) => {
@@ -236,10 +235,15 @@ impl Workbench {
         if model.is_dirty() {
             return Err("Cannot re-open a dirty text document with different encoding. Save it first.".into());
         }
+        // Before the read, as `read_document_with_encoding`.
+        let stat = on_disk(scheme).then(|| super::text_files::stat(path)).flatten();
         let bytes = match on_disk(scheme) {
             true => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
             false => provider_bytes,
         };
+        if let Some(stat) = stat {
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
+        }
         let settings = self.settings.lock().unwrap();
         let resource = on_disk(scheme).then_some(path);
         let detected = bytes.as_deref().and_then(|bytes| crate::encoding_guess::detect(bytes, &settings, resource, false));
@@ -434,6 +438,10 @@ impl Workbench {
         let (scheme, ref path) = uri_parts(uri)?;
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
         model.mark_saved();
+        // The next save compares with the version the provider wrote.
+        if let Some(stat) = on_disk(scheme).then(|| super::text_files::stat(path)).flatten() {
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
+        }
         let model = self.editors.model(scheme, path).expect("just saved");
         self.host.send_saved(&self.editors, model, true);
         cx.notify();
@@ -451,7 +459,7 @@ impl Workbench {
         let (scheme, ref path) = uri_parts(uri)?;
         if !self.enter_requested_modal_group(&options["position"], window, cx) {
             self.activate_column(&options["position"], Some((scheme, path)));
-            let revealed = self.reveal_group(options, |editor| editor.document().is(scheme, path));
+            let revealed = self.reveal_group(options, |editor| editor.document().matches_tab_resource(scheme, path));
             if let Some(group) = revealed {
                 self.activate_group(group);
             } else if !super::editor_groups::explicit_group(&options["position"]) {
@@ -462,12 +470,12 @@ impl Workbench {
             }
         }
         let pinned = options["pinned"] == json!(true);
-        if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(scheme, path)) {
+        if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().matches_tab_resource(scheme, path)) {
             self.editors.activate(index);
             if pinned {
                 self.editors.pin(index);
             }
-        } else if let Some(index) = self.editors.models.iter().position(|model| model.document().is(scheme, path)) {
+        } else if let Some(index) = self.editors.models.iter().position(|model| model.document().matches_tab_resource(scheme, path)) {
             // editorGroupView.ts pins a dirty editor when it opens.
             let preview = !pinned && !self.editors.models[index].is_dirty();
             self.editors.show_model(index, preview);

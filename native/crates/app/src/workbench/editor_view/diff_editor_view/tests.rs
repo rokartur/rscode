@@ -902,3 +902,30 @@ fn the_sash_resizes_the_sides_of_a_side_by_side_diff(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+/// (`_linesContent.setLeft`): inline, the deleted lines scroll sideways with the modified editor's lines.
+#[gpui::test]
+fn the_inline_deleted_lines_scroll_sideways_with_the_modified_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-deleted-scroll-left", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(300))).unwrap();
+    std::fs::write(dir.join("b.txt"), format!("one\nthree\n{}\n", "x".repeat(300))).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx.debug_bounds("diff-deleted-line-2").expect("the deleted line 2 is drawn in a view zone");
+
+    workbench.update(cx, |workbench, cx| {
+        let viewport = workbench.editors.viewport;
+        assert!(workbench.editors.active_mut().unwrap().set_scroll(0., 200., viewport), "the modified line is wider than the viewport");
+        workbench.editor_scrolled(cx);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("diff-deleted-line-2").expect("the deleted line 2 is drawn in a view zone");
+    assert_eq!(after.left(), before.left() - gpui::px(200.), "the deleted line moves left by the scroll left");
+    std::fs::remove_dir_all(dir).unwrap();
+}

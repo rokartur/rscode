@@ -327,7 +327,7 @@ impl Workbench {
         let &(_, change) = widget.deleted_zones.iter().find(|(zone, _)| *zone == id)?;
         let original = self.quick_diff_original(widget)?;
         let mapping = &widget.diff.changes[change];
-        Some(self.deleted_lines(original, mapping.original, mapping, false, self.editors.viewport.line_height, content_left))
+        Some(self.deleted_lines(original, mapping.original, mapping, false, self.editors.viewport.line_height, content_left, editor.scroll.left))
     }
 
     /// The original model of the shown quick diff.
