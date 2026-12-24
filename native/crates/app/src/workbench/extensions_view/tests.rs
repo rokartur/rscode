@@ -226,3 +226,19 @@ fn the_command_line_flags_disable_extensions_at_startup() {
     assert_eq!(disabled(&["test.builtin".to_owned()], false), ["test.builtin"], "--disable-extension names a built-in extension too");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rows_added_above_do_not_move_the_list_under_the_reader() {
+    // Two rows come before each row the list had.
+    let shifted = |row: usize| Some(row + 2);
+    let top = |top: f32, focused: Option<usize>| super::anchored_scroll_top(top, 300., focused, shifted);
+    assert_eq!(top(0., None), 0.);
+    assert_eq!(top(100., None), 100. + 2. * 72.);
+    assert_eq!(top(0., Some(1)), 2. * 72.);
+    // A focused row out of sight does not hold a list at its top.
+    assert_eq!(top(0., Some(40)), 0.);
+    // The focused row wins over the top row, and a row that went leaves the list as it was.
+    let swapped = |row: usize| [Some(3), Some(0)].get(row).copied().flatten();
+    assert_eq!(super::anchored_scroll_top(10., 300., Some(1), swapped), 0.);
+    assert_eq!(super::anchored_scroll_top(200., 300., None, swapped), 200.);
+}

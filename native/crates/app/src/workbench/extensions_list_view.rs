@@ -24,7 +24,7 @@ mod tests;
 const THEME_ACTIONS_GROUP: &str = "_theme_";
 const INSTALL_ACTIONS_GROUP: &str = "0_install";
 const UPDATE_ACTIONS_GROUP: &str = "0_update";
-const ROW_HEIGHT: f32 = 72.;
+pub(super) const ROW_HEIGHT: f32 = 72.;
 
 /// An action button of a row or of the extension editor.
 pub(super) struct ButtonSpec {
