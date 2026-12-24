@@ -1,9 +1,9 @@
 diff --git a/src/vs/base/node/bunServerConnectionKey.ts b/src/vs/base/node/bunServerConnectionKey.ts
 new file mode 100644
-index 0000000..3fc3f5a
+index 0000000..878cf81
 --- /dev/null
 +++ b/src/vs/base/node/bunServerConnectionKey.ts
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,83 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16,14 +16,19 @@ index 0000000..3fc3f5a
 +import * as http from 'http';
 +import * as https from 'https';
 +
++const installed = Symbol('connectionKeyInstalled');
++// The port of the last `listen` that did not throw.
++const port = Symbol('connectionKeyPort');
++// The key the shim wrote, which the next `listening` may replace; a key from anywhere else stays.
++const written = Symbol('connectionKeyWritten');
++
 +type Server = {
 +	_connectionKey?: string;
++	[port]?: number;
++	[written]?: string;
 +	address(): unknown;
-+	prependOnceListener(event: string, listener: () => void): unknown;
 +};
 +type ServerClass = { prototype: object };
-+
-+const installed = Symbol('connectionKeyInstalled');
 +
 +/** The port Node puts in the key: the one `listen` was asked for (0 stays 0), 0 when none was given. */
 +export function requestedPort(args: unknown[]): number {
@@ -45,25 +50,35 @@ index 0000000..3fc3f5a
 +	return `${family === 'IPv6' || family === 6 ? 6 : 4}:${host}:${port}`;
 +}
 +
-+/** Wraps `listen` of the server classes so the server gets its key once it listens, unless it already has one. */
++/**
++ * Wraps `listen` and `emit` of the server classes: `listen` keeps the port it was asked for, and `emit` writes the key
++ * before `listening` reaches any listener, as Node sets it before it emits. A key the shim did not write stays.
++ */
 +export function installServerConnectionKey(serverClasses: ServerClass[] = [http.Server, https.Server]): void {
 +	for (const serverClass of serverClasses) {
 +		const proto = serverClass.prototype as Record<string | symbol, unknown>;
 +		const listen = proto.listen;
-+		if (proto[installed] || typeof listen !== 'function') {
++		const emit = proto.emit;
++		if (proto[installed] || typeof listen !== 'function' || typeof emit !== 'function') {
 +			continue;
 +		}
 +		proto[installed] = true;
 +		proto.listen = function (this: Server, ...args: unknown[]) {
-+			const port = requestedPort(args);
-+			// First, so the listen callback and every other `listening` listener see the key, as on Node. The listener
-+			// of a `listen` that failed (EADDRINUSE) stays behind this one and finds the key set.
-+			this.prependOnceListener('listening', () => {
-+				if (this._connectionKey === undefined) {
-+					this._connectionKey = connectionKey(this.address(), port);
-+				}
-+			});
-+			return listen.apply(this, args);
++			const previous = this[port];
++			this[port] = requestedPort(args);
++			try {
++				return listen.apply(this, args);
++			} catch (error) {
++				// A listen that throws (already listening, a port out of range) binds nothing: the pending one keeps its port.
++				this[port] = previous;
++				throw error;
++			}
++		};
++		proto.emit = function (this: Server, event: unknown, ...args: unknown[]) {
++			if (event === 'listening' && (this._connectionKey === undefined || this._connectionKey === this[written])) {
++				this._connectionKey = this[written] = connectionKey(this.address(), this[port] ?? 0);
++			}
++			return emit.call(this, event, ...args);
 +		};
 +	}
 +}
@@ -74,10 +89,10 @@ index 0000000..3fc3f5a
 +}
 diff --git a/src/vs/base/test/node/bunServerConnectionKey.test.ts b/src/vs/base/test/node/bunServerConnectionKey.test.ts
 new file mode 100644
-index 0000000..6ce4c29
+index 0000000..528aa77
 --- /dev/null
 +++ b/src/vs/base/test/node/bunServerConnectionKey.test.ts
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,106 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -137,6 +152,38 @@ index 0000000..6ce4c29
 +	await listening(server, '0', '127.0.0.1');
 +	expect(server._connectionKey).toBe('4:127.0.0.1:0');
 +	await Promise.all([closed(server), closed(first)]);
++});
++
++test('a listening listener added first after listen sees the key', async () => {
++	const server: Server = http.createServer();
++	let seen: string | undefined;
++	const started = listening(server, 0, '127.0.0.1');
++	server.prependOnceListener('listening', () => seen = server._connectionKey);
++	await started;
++	expect(seen).toBe('4:127.0.0.1:0');
++	await closed(server);
++});
++
++test('a listen that throws leaves the key of the listen before it', async () => {
++	const server: Server = http.createServer();
++	const started = listening(server, 0, '127.0.0.1');
++	expect(() => server.listen(70000, '127.0.0.1')).toThrow();
++	await started;
++	expect(server._connectionKey).toBe('4:127.0.0.1:0');
++	await closed(server);
++});
++
++test('a server closed and listening on another port gets the new key, as on Node', async () => {
++	const probe: Server = http.createServer();
++	await listening(probe, 0, '127.0.0.1');
++	const port = (probe.address() as { port: number }).port;
++	await closed(probe);
++	const server: Server = http.createServer();
++	await listening(server, 0, '127.0.0.1');
++	await closed(server);
++	await listening(server, port, '127.0.0.1');
++	expect(server._connectionKey).toBe(`4:127.0.0.1:${port}`);
++	await closed(server);
 +});
 +
 +test('a key that is already there when the server listens stays', async () => {
