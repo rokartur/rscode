@@ -773,6 +773,23 @@ fn open_document_keeps_unsaved_text_beside_a_binary_placeholder(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn open_document_keeps_an_edit_made_to_a_binary_placeholder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-edited", cx);
+    let file = dir.join("data.txt");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), "unsaved".into(), false)], None, EditReason::ApplyEdits);
+    });
+    std::fs::write(&file, "text by now").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx)).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone()), ["unsaved"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn open_document_of_a_deleted_binary_placeholder_says_it_does_not_read(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("binary-deleted", cx);
     let file = dir.join("data.bin");

@@ -175,15 +175,16 @@ impl Workbench {
         };
         let unreadable = |error: std::io::Error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display()));
         let requested = options["encoding"].as_str();
-        // Open Anyway gives one group a text model of its own, which may be dirty: then the file is resolved already.
-        let is_open = |placeholder: bool| self.editors.all_editors().any(|editor| editor.document().is(scheme, path) && matches!(editor.document().open_error, Some(OpenError::Binary(_))) == placeholder);
+        // Open Anyway gives one group a text model of its own, and a workspace edit can reach a placeholder's: neither is replaced.
+        let is_placeholder = |editor: &OpenEditor| matches!(editor.document().open_error, Some(OpenError::Binary(_))) && !editor.is_dirty();
+        let is_open = |placeholder: bool| self.editors.all_editors().any(|editor| editor.document().is(scheme, path) && is_placeholder(editor) == placeholder);
         if accept_text_only && is_open(true) && !is_open(false) {
             // `files_changed` leaves a placeholder alone: the file may be text by now.
             let bytes = self.read_bytes(scheme, path).map_err(unreadable)?;
             if encoding::detect(&bytes).seems_binary {
                 return Err(binary());
             }
-            let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap());
+            let document = TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap());
             if document.too_large_for_syncing {
                 return Err(too_large());
             }
