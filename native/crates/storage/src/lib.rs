@@ -223,11 +223,12 @@ impl Storage {
     /// handle that opened while the database was locked) replays unconditionally, while a failed read of a durable
     /// write (`Baseline::Unknown`) drops the change on replay and takes the committed row. A key that already has a
     /// queued change takes the newest request's baseline, so a durable change replayed after another handle committed
-    /// against it is not skipped, and keeps the older baseline only when that read failed.
+    /// against it is not skipped. When that read failed it keeps an older committed baseline, never `Unread`: a durable
+    /// change must not replay unconditionally.
     fn queue(&mut self, key: &str, value: Option<String>, baseline: Baseline) {
-        let baseline = match self.pending_writes.get(key) {
-            Some(queued) if matches!(baseline, Baseline::Unknown) => queued.baseline.clone(),
-            _ => baseline,
+        let baseline = match (baseline, self.pending_writes.get(key)) {
+            (Baseline::Unknown, Some(PendingWrite { baseline: Baseline::Committed(row), .. })) => Baseline::Committed(row.clone()),
+            (baseline, _) => baseline,
         };
         self.pending_writes.insert(key.to_owned(), PendingWrite { value, baseline });
     }
@@ -1307,6 +1308,26 @@ mod tests {
         assert_eq!(read_item(&path, "key").as_deref(), Some("10"), "the change queued without a baseline does not overwrite the newer row");
         assert_eq!(first.get("key"), Some("10"), "the cache takes the committed row the dropped change never replaced");
         assert_eq!(read_item(&path, "other").as_deref(), Some("x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A durable change refused behind a queued plain one does not take over its unconditional replay.
+    #[test]
+    fn a_refused_durable_write_behind_a_plain_one_is_dropped_when_the_row_moved() {
+        let dir = test_dir("refused-durable-behind-plain");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        let mut second = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        first.set("key", "1".into());
+        assert!(!first.set_durable("key", "2".into()));
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(second.set_durable("key", "10".into()));
+        assert!(first.set_durable("other", "x".into()), "the next durable write flushes the queue");
+        assert_eq!(read_item(&path, "key").as_deref(), Some("10"));
+        assert_eq!(first.get("key"), Some("10"));
         let _ = fs::remove_dir_all(&dir);
     }
 

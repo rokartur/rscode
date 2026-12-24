@@ -42,10 +42,6 @@ const KWIN_BLUR_MAX: i64 = 15;
 /// original back only while KWin still holds one of the recorded targets (or already holds the original), so a
 /// record that outlived its restore does not overwrite a strength chosen in Plasma afterwards.
 pub(super) const KWIN_BLUR_ORIGINAL_KEY: &str = "glass.kwinBlurOriginal";
-/// The profile storage key that holds the color theme the picker accepted (`Workbench::picked_theme`): accepting
-/// the theme a default contributes writes no setting (`update_value_derived` drops a value equal to the default), so
-/// the pick is kept in the profile's own storage to survive a restart and keep its KWin blur authority.
-pub(super) const PICKED_THEME_KEY: &str = "glass.pickedTheme";
 /// A KWin tool that has not exited by then is killed: every sync runs on the background executor, this bounds one call.
 #[cfg(target_os = "linux")]
 const KWIN_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -234,13 +230,6 @@ impl Workbench {
         self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
     }
 
-    /// The color theme the user explicitly picked for this window: a value their own settings or named layout name
-    /// (`user_picked_theme`), else the theme the picker accepted (`picked_theme`, which keeps a pick of the default
-    /// theme, written to no setting). A default an extension contributes on its own is no pick either way.
-    fn picked_theme(&self, settings: &Settings) -> Option<String> {
-        user_picked_theme(settings, self.host_colors).or_else(|| self.picked_theme.clone())
-    }
-
     /// Whether this window's own glass asks for the desktop's blur: a glass theme the user's own settings pick — not
     /// a default an extension contributes, not one a workspace picked (`glass_from_workspace`) — and the shell is
     /// translucent through the theme's own colors or the user's own customizations (`user_color_customizations`), so
@@ -248,7 +237,7 @@ impl Workbench {
     fn controls_kwin_blur(&self) -> bool {
         let settings = self.settings.lock().unwrap();
         self.theme.glass_with_customizations(&user_color_customizations(&settings))
-            && self.picked_theme(&settings).as_deref() == Some(self.theme.settings_id.as_str())
+            && user_picked_theme(&settings, self.host_colors).as_deref() == Some(self.theme.settings_id.as_str())
             && !glass_from_workspace(&settings, self.host_colors, &self.theme.settings_id)
     }
 
@@ -275,7 +264,7 @@ impl Workbench {
         let (strength, workspace_glass, picked, customizations) = {
             let settings = self.settings.lock().unwrap();
             let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
-            let picked = self.picked_theme(&settings);
+            let picked = user_picked_theme(&settings, self.host_colors);
             // While a preview is shown the window's glass is the user's settings theme, not the previewed one.
             let theme_id = match self.theme_preview { true => picked.as_deref(), false => None }.unwrap_or(self.theme.settings_id.as_str());
             let customizations = user_color_customizations(&settings);
@@ -519,7 +508,7 @@ impl Workbench {
                     picker.preview = None;
                 }
                 match theme_type {
-                    ThemeType::Color => self.accept_color_theme(&theme, cx),
+                    ThemeType::Color => self.set_color_theme(&theme, SettingTarget::Auto, cx),
                     ThemeType::FileIcon | ThemeType::ProductIcon => self.set_theme(theme_type, &theme, SettingTarget::Auto, cx),
                 }
                 self.hide_quick_input_by_id(id, window, cx);
@@ -630,31 +619,6 @@ impl Workbench {
         }
         if self.app_logo.bytes() != crate::app_icon::logo(look, self.host_colors.dark) {
             self.app_logo = logo_image(look, self.host_colors.dark);
-        }
-    }
-
-    /// The color theme picker's accept: the user's own choice, also when the theme is the default an extension
-    /// contributes and so writes no user setting (`update_value_derived` drops a value equal to the default). The
-    /// accepted theme decides KWin's blur request as an explicit setting would. A theme that fails to load leaves
-    /// the active theme as it was, so the pick stays the previous one too.
-    fn accept_color_theme(&mut self, settings_id: &str, cx: &mut Context<Self>) {
-        let previous = self.picked_theme.replace(settings_id.to_owned());
-        self.set_color_theme(settings_id, SettingTarget::Auto, cx);
-        if self.theme.settings_id != settings_id {
-            self.picked_theme = previous;
-        } else {
-            // The pick survives a restart: accepting a default an extension contributes writes no setting. The write
-            // runs on the background executor, chained behind the previous one so successive picks keep their order,
-            // off the GPUI thread and off the profile storage's SQLite I/O.
-            let storage = self.profile_storage.clone();
-            let value = settings_id.to_owned();
-            let previous = self.picked_theme_save.take();
-            self.picked_theme_save = Some(cx.background_executor().spawn(async move {
-                if let Some(previous) = previous {
-                    previous.await;
-                }
-                storage.lock().unwrap().set(PICKED_THEME_KEY, value);
-            }));
         }
     }
 
@@ -1116,29 +1080,22 @@ fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
     }
 }
 
-/// The theme the user's own settings pick: the value of the selector `color_theme_setting_id` names (the name the
-/// host scheme asks for) from the window's named layout, the user's settings or the application-layer settings
-/// applied to all profiles (`workbench.settings.applyToAllProfiles`), never the default an extension contributes
-/// and never a workspace's value. A default contribution can change how the editor looks, but only a theme the
-/// user picked takes over KWin's blur.
+/// The theme the user's own settings pick for the host scheme (`color_theme_setting_id`). Only such a theme takes over
+/// KWin's blur: a default an extension contributes and a workspace's value change how the window looks, no more.
 fn user_picked_theme(settings: &Settings, host: HostColorScheme) -> Option<String> {
-    let layer = settings.configuration.inspect(color_theme_setting_id(settings, host), &Default::default());
-    [layer.layout.value, layer.user_local.value, layer.application.value].into_iter().flatten().next().and_then(|value| value.as_str().map(str::to_owned))
+    user_value(settings, color_theme_setting_id(settings, host)).and_then(|value| value.as_str().map(str::to_owned))
 }
 
-/// The user's own `workbench.colorCustomizations` for the KWin checks: the application, user and named-layout layers,
-/// merged as the configuration merges object settings, never the extension `configurationDefaults` — a default an
-/// extension contributes changes how the window looks, not whether the window takes over KWin's blur (the shell
-/// color the settings resolve still paints glass; it just does not write the desktop's strength).
+/// The user's own `workbench.colorCustomizations` for the KWin checks, never an extension's `configurationDefaults`.
 fn user_color_customizations(settings: &Settings) -> Value {
-    let inspected = settings.configuration.inspect("workbench.colorCustomizations", &Default::default());
-    let mut merged = serde_json::Map::new();
-    for layer in [inspected.application.value, inspected.user_local.value, inspected.layout.value].into_iter().flatten() {
-        if let Value::Object(contents) = layer {
-            config::model::merge_contents(&mut merged, &contents);
-        }
-    }
-    Value::Object(merged)
+    user_value(settings, "workbench.colorCustomizations").unwrap_or_default()
+}
+
+/// A theme setting as the user wrote it. One layer at most has it: `load_user` leaves out what
+/// `workbench.settings.applyToAllProfiles` puts in the application layer, and a named layout takes no theme setting.
+fn user_value(settings: &Settings, key: &str) -> Option<Value> {
+    let inspected = settings.configuration.inspect(key, &Default::default());
+    inspected.user_local.value.or(inspected.application.value)
 }
 
 /// Whether the window's glass comes from a workspace: a workspace's value for the theme setting the host scheme

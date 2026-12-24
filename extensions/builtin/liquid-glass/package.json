@@ -19,11 +19,6 @@
 				"uiTheme": "vs-dark",
 				"path": "./themes/liquid-glass.json"
 			}
-		],
-		"configurationDefaults": {
-			"workbench.colorTheme": "Liquid Glass",
-			"workbench.preferredDarkColorTheme": "Liquid Glass",
-			"workbench.preferredLightColorTheme": "Liquid Glass"
-		}
+		]
 	}
 }

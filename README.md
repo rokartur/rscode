@@ -22,17 +22,6 @@
   Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
 </p>
 
-> [!NOTE]
-> **This fork is the Liquid Glass build of RSCode.** `main` here is [RSCode](https://github.com/rokartur/rscode) plus the glass window work: a translucent, blurred window, the built-in **Liquid Glass** theme as the default, transparency and KWin blur controls in the title bar, and editor windows that follow the glass. See [Liquid Glass build](#liquid-glass-build) for what it adds and how to build it. This fork publishes no binaries yet — the upstream download links below are the upstream project's releases.
-
-## Support this build
-
-This fork is free, and stays free. If it saves you time and you feel like giving back, a Bitcoin tip is welcome:
-
-**BTC (Trust Wallet):** _address coming soon_
-
-Thanks — and enjoy the glass.
-
 ## Benchmark
 
 [Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
@@ -61,21 +50,20 @@ GitHub recorded over 27,000 downloads of [RSCode 1.151.0.4 packages](https://git
 ## Coverage
 
 <!-- coverage:start -->
-![659 of 683 items done. 419 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![661 of 685 items done. 419 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-The [ledger](port/ledger.md) tracks 442 parts and 241 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
+The [ledger](port/ledger.md) tracks 442 parts and 243 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
 <details><summary>23 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
-- `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
-- `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
+- `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
+- `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#1297](https://github.com/rokartur/rscode/issues/1297), [#420](https://github.com/rokartur/rscode/issues/420)
+- `workbench/parts/titlebar` · 4 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
+- `workbench/contrib/terminal` · 3 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
-- `workbench/contrib/scm` · 2 gaps
-- `workbench/contrib/terminal` · 2 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601)
-- `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
 - `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
 - `extension/typescript-language-features` · 1 gap · [#422](https://github.com/rokartur/rscode/issues/422)
 - `mainthread/MainThreadTextEditors` · 1 gap · [#601](https://github.com/rokartur/rscode/issues/601)
@@ -85,7 +73,8 @@ Each part counts once, even when several issues describe its gaps.
 - `platform/files` · 1 gap · [#301](https://github.com/rokartur/rscode/issues/301)
 - `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
-- `workbench/contrib/markers` · 1 gap · [#451](https://github.com/rokartur/rscode/issues/451)
+- `workbench/contrib/markers` · 1 gap
+- `workbench/contrib/scm` · 1 gap
 - `workbench/contrib/testing` · 1 gap · [#466](https://github.com/rokartur/rscode/issues/466)
 - `workbench/parts/views` · 1 gap · [#452](https://github.com/rokartur/rscode/issues/452)
 - `workbench/services/contextmenu` · 1 gap · [#716](https://github.com/rokartur/rscode/issues/716)
@@ -111,7 +100,7 @@ Each part counts once, even when several issues describe its gaps.
 **Milestone tasks**
 
 - M24 Windows · 36 of 37 done
-- M23 Linux · 39 of 39 done
+- M23 Linux · 41 of 41 done
 - M21 uplift · 54 of 54 done
 - M29 uplift · 72 of 72 done
 - M33 uplift · 39 of 39 done
@@ -124,30 +113,30 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-![RSCode checks the language pack at 7233 of 7739 detected UI sites.](port/assets/translation.svg)
+![RSCode checks the language pack at 7309 of 7866 detected UI sites.](port/assets/translation.svg)
 
-A command in the palette and the same command in a menu count separately. Of 5623 distinct English messages, 5439 have at least one lookup. A pack entry can keep the English wording.
+A command in the palette and the same command in a menu count separately. Of 5669 distinct English messages, 5481 have at least one lookup. A pack entry can keep the English wording.
 
 <details><summary>Language packs and counting method</summary>
 
-The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 506 possible missing lookups and excludes 2158 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
+The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 557 possible missing lookups and excludes 2363 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
 
-- 中文(繁體) (`zh-tw`, v1.148.0) · 7141 of 7233 sites
-- 中文(简体) (`zh-cn`, v1.148.0) · 7141 of 7233 sites
-- 日本語 (`ja`, v1.148.0) · 7141 of 7233 sites
-- 한국어 (`ko`, v1.148.0) · 7141 of 7233 sites
-- Deutsch (`de`, v1.148.0) · 7141 of 7233 sites
-- français (`fr`, v1.148.0) · 7141 of 7233 sites
-- español (`es`, v1.148.0) · 7141 of 7233 sites
-- русский (`ru`, v1.148.0) · 7141 of 7233 sites
-- italiano (`it`, v1.148.0) · 7141 of 7233 sites
-- português (Brasil) (`pt-br`, v1.148.0) · 7141 of 7233 sites
-- Türkçe (`tr`, v1.148.0) · 7141 of 7233 sites
-- čeština (`cs`, v1.148.0) · 7141 of 7233 sites
-- polski (`pl`, v1.148.0) · 7141 of 7233 sites
-- Bahasa Indonesia (`id`, v1.0.0) · 7233 of 7233 sites
-- norsk bokmål (`nb`, v1.0.0) · 7233 of 7233 sites
-- Tiếng Việt (`vi`, v1.0.0) · 7233 of 7233 sites
+- 中文(繁體) (`zh-tw`, v1.148.0) · 7217 of 7309 sites
+- 中文(简体) (`zh-cn`, v1.148.0) · 7217 of 7309 sites
+- 日本語 (`ja`, v1.148.0) · 7217 of 7309 sites
+- 한국어 (`ko`, v1.148.0) · 7217 of 7309 sites
+- Deutsch (`de`, v1.148.0) · 7217 of 7309 sites
+- français (`fr`, v1.148.0) · 7217 of 7309 sites
+- español (`es`, v1.148.0) · 7217 of 7309 sites
+- русский (`ru`, v1.148.0) · 7217 of 7309 sites
+- italiano (`it`, v1.148.0) · 7217 of 7309 sites
+- português (Brasil) (`pt-br`, v1.148.0) · 7217 of 7309 sites
+- Türkçe (`tr`, v1.148.0) · 7217 of 7309 sites
+- čeština (`cs`, v1.148.0) · 7217 of 7309 sites
+- polski (`pl`, v1.148.0) · 7217 of 7309 sites
+- Bahasa Indonesia (`id`, v1.0.0) · 7281 of 7309 sites
+- norsk bokmål (`nb`, v1.0.0) · 7283 of 7309 sites
+- Tiếng Việt (`vi`, v1.0.0) · 7283 of 7309 sites
 
 </details>
 <!-- translation:end -->
@@ -256,29 +245,6 @@ The macOS app and Windows User Setup update automatically. User Setup also adds 
 The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
 
 </details>
-
-## Liquid Glass build
-
-This fork keeps upstream RSCode and adds a theme-driven glass mode:
-
-- A color theme whose `modernUI.shellBackground` has alpha makes the window translucent. On KDE Plasma (KWin, Wayland) the compositor blurs the desktop behind it (`ext-background-effect-v1`); where the compositor cannot blur, the theme's alpha still shows the desktop, without a blur.
-- **Liquid Glass** is the built-in default theme: `workbench.colorTheme`, `workbench.preferredDarkColorTheme` and `workbench.preferredLightColorTheme` point at it for a fresh profile; the two high-contrast preferred themes keep their defaults (`Default High Contrast`, `Default High Contrast Light`).
-- `window.glass.opacity` (integer, 5..100) scales how much of the theme's transparency the window keeps.
-- `window.glass.blur` (integer, 0..15, KDE Plasma only): `0` leaves KWin's Blur strength at the desktop's own setting, and `1..15` overrides it while a glass theme picked in user settings is active. Glass a workspace selects rather than the user — a workspace value for the theme setting the host scheme uses, `window.autoDetectColorScheme`, or a `modernUI.shellBackground` customization — draws translucent without changing KWin's strength and without the blur controls. Previewing a theme in the color theme picker does not change KWin's strength either: only a theme picked in the user's settings does; a preview starts no override of its own and withdraws the window's request at once when the setting stops asking for blur (e.g. `window.glass.blur` set back to `0` while the preview is shown). KWin's own strength is recorded before the first override and written back — or the key deleted when it was unset — when the override ends, and the blur controls appear only while KWin's blur effect answers. If the effect is switched off when the override ends, the record is kept and the app rechecks for the effect every 30 seconds (`KWIN_BLUR_RECHECK`) while it keeps running; the restore runs as soon as the effect answers again. The saved strength is restored when the override ends — `window.glass.blur` set back to `0`, a theme that is not glass picked, or the last glass window closing or the app quitting. The record stays behind when that restore did not finish — the retries were spent (`KWIN_BLUR_ATTEMPTS`), KWin's blur effect was switched off, or the quit wait ended before KWin confirmed — and the next launch restores the saved strength once the effect answers, glass theme or not, unless a strength changed in Plasma makes the record stale (then it is cleared without a write). Restarting with a glass theme and a positive `window.glass.blur` re-applies the override, and a glass setting or theme change reconciles it; a record whose saved strength Plasma changed and that holds none of the recorded override targets is stale, so the strength KWin holds then becomes the desktop's own. Two instances with different user-data directories keep separate records and are not coordinated; instances sharing a user-data directory rely on launch forwarding, and when forwarding or its listener binding fails two Windows can share the record (the second may restore the baseline under the first).
-- The sliders button after the menu bar (or the `glass.showMenu` command) opens the glass menu: the transparency and blur in force, their steps, and the glass settings.
-
-Build it the same way as upstream (Rust stable, Bun 1.4.5, Node.js 24, Zig 0.17, the VS Code 1.151.0 source in `./upstream`):
-
-```sh
-git clone https://github.com/zawarudo-coder/rscode rscode
-cd rscode
-git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
-cargo install cargo-gc --version 0.2.0 --locked
-bun port/tools/build/build-exthost
-(cd native && cargo gc build --release -p app)
-native/target/release/rscode
-```
 
 ## Build
 
