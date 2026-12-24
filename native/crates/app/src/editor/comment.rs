@@ -447,7 +447,7 @@ fn block_comment_from(lines: &[String], line: usize, comments_at: CommentsAt) ->
 }
 
 /// None when both tokens are the same, as Python's `"""`: a line does not tell whether it starts or ends a comment.
-fn distinct_block_tokens(comments: Comments) -> Option<(&str, &str)> {
+fn distinct_block_tokens(comments: Comments<'_>) -> Option<(&str, &str)> {
     comments.block.filter(|(start, end)| start != end)
 }
 
