@@ -1059,3 +1059,34 @@ fn the_sash_resizes_a_files_split_and_every_files_while_synced(cx: &mut TestAppC
     assert_eq!(split(cx).0 + gutter, half);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+/// (`_linesContent.setLeft`): inline, a file's deleted lines scroll sideways with its modified editor's lines.
+#[gpui::test]
+fn the_inline_deleted_lines_scroll_sideways_with_the_modified_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-deleted-scroll-left", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(300))).unwrap();
+    std::fs::write(dir.join("b.txt"), format!("one\nthree\n{}\n", "x".repeat(300))).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx.debug_bounds("multi-diff-deleted-line-0-2").expect("the deleted line 2 of the first file is drawn");
+
+    workbench.update(cx, |workbench, cx| {
+        let modified = workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id;
+        workbench.with_code_editor(modified, |workbench| {
+            let viewport = workbench.editors.viewport;
+            assert!(workbench.editors.active_mut().unwrap().set_scroll(0., 200., viewport), "the modified line is wider than the viewport");
+            workbench.editor_scrolled(cx);
+        });
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("multi-diff-deleted-line-0-2").expect("the deleted line 2 of the first file is drawn");
+    assert_eq!(after.left(), before.left() - px(200.), "the deleted line moves left by the scroll left");
+    std::fs::remove_dir_all(dir).unwrap();
+}

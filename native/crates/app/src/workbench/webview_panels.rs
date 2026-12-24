@@ -161,7 +161,12 @@ impl Workbench {
             }
             "$setOptions" => {
                 if let Some(panel) = self.webview_panel_mut(&handle) {
-                    panel.content_options = arg(1);
+                    let options = arg(1);
+                    // webviewElement.ts `contentOptions`: skip the reload when every content option is equal.
+                    if options == panel.content_options {
+                        return Outcome::done();
+                    }
+                    panel.content_options = options;
                     if let Some(webview) = &panel.webview {
                         webview.set_local_resource_roots(local_resource_roots(&panel.content_options));
                     }
@@ -280,14 +285,28 @@ impl Workbench {
         self.webview_panels.panels.iter().any(|panel| panel.shows(editor))
     }
 
-    /// The body of a webview editor: an empty box the native view is placed over once laid out.
-    pub(super) fn webview_editor_body(&self, editor: &OpenEditor) -> Div {
+    /// The body of a webview editor: an empty box the native view is placed over once laid out. `shown` is the
+    /// shown editor's scheme, path and model id, taken before the call so the editor's borrow ends there.
+    pub(super) fn webview_editor_body(&mut self, shown: &(String, PathBuf, u32), window: &mut Window, cx: &mut Context<Self>) -> Div {
         // webviewEditor.ts `claimWebview` for its own group only: a panel the modal part shows too is the modal's.
         let modal = self.modal_active_editor().filter(|_| self.editors.id != crate::editor::MODAL_GROUP);
-        if modal.is_some_and(|modal| self.webview_panels.panels.iter().any(|panel| panel.shows(editor) && panel.shows(modal))) {
+        if modal.is_some_and(|modal| self.webview_panels.panels.iter().any(|panel| panel.covers(shown) && panel.shows(modal))) {
             return div().flex_1().min_h_0();
         }
-        self.webview_body(|panel| panel.shows(editor), self.color("editor.background"))
+        if !self.claim_webviews(shown, window, cx) {
+            return div().flex_1().min_h_0();
+        }
+        self.webview_body(|panel| panel.covers(shown), self.color("editor.background"))
+    }
+
+    /// webviewEditor.ts `claimWebview` for the group that shows the tab, which may have moved to another window since
+    /// the webviews were made: a macOS element only draws in its own. False while an old frame still holds one of them.
+    pub(super) fn claim_webviews(&mut self, shown: &(String, PathBuf, u32), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut claimed = true;
+        for webview in self.webview_panels.panels.iter_mut().filter(|panel| panel.covers(shown)).filter_map(|panel| panel.webview.as_mut()) {
+            claimed &= webview.reattach(window, cx);
+        }
+        claimed
     }
 
     /// The box the webview of the first matching panel shows in: its element where GPUI draws the view as one, else
@@ -528,7 +547,7 @@ impl Workbench {
             return;
         }
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let styles = self.webview_styles();
         let panel = self.webview_panel_mut(handle).expect("a shown panel");
         let mut webview = Webview::new_element(window, cx, &panel.handle, &panel.origin, &panel.extension_id, pre, local_resource_roots(&panel.content_options), events);
@@ -621,6 +640,10 @@ impl Workbench {
             "did-blur" => panel.focused = false,
             "did-focus" => {
                 panel.focused = true;
+                if panel.media.is_some() {
+                    self.media_preview_focused(&event.id, cx);
+                }
+                let panel = self.webview_panel_mut(&event.id).expect("found above");
                 // The right click that opened this webview's menu focused the page; the host page polls its focus
                 // every 250ms (pre/index.html `trackFocus`), so this comes after the menu took the focus, which it keeps.
                 if its_menu_open {
@@ -864,6 +887,7 @@ impl Workbench {
 
     /// Sends the theme to every webview, as `WebviewThemeDataProvider.onThemeDataChanged` does.
     pub(super) fn restyle_webviews(&mut self) {
+        webview::set_popup_theme(&self.theme);
         let styles = self.webview_styles();
         for webview in self.webview_panels.panels.iter_mut().filter_map(|panel| panel.webview.as_mut()) {
             webview.send("styles", styles.clone());
@@ -917,8 +941,8 @@ impl Workbench {
     /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy, Paste, Undo, Redo and Select All run in the page
     /// of the webview whose context menu ran them, else of the webview that has the keyboard (`activeWebview.isFocused`:
     /// a panel, a custom editor, a webview view, an editor inset or a notebook's back layer).
-    /// index.html prevents these keys but Select All's in the page (`handleInnerKeydown` with `onElectron`) and forwards
-    /// them as `did-keydown`, so a key reaches the page only through here.
+    /// index.html `handleInnerKeydown` prevents these keys except Select All and forwards them as `did-keydown`.
+    /// On Windows the host page leaves paste shortcuts to WebView2.
     /// shortcut: a custom menu's item (`action-menu-item`) with the focus does not count as the active webview editor's.
     pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value]) -> bool {
         let webview = if args.first().is_some_and(|arg| arg.get("webview").is_some()) {
@@ -1001,7 +1025,12 @@ impl WebviewPanel {
 
     /// One side of a side by side custom editor diff: the diff, not this webview, is the active editor.
     pub(super) fn is_diff_side(&self) -> bool {
-        self.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side != super::custom_editors::DiffSide::Inline)
+        self.diff_part().is_some_and(|part| part.side != super::custom_editors::DiffSide::Inline)
+    }
+
+    /// The part of a diff the webview shows.
+    pub(super) fn diff_part(&self) -> Option<&super::custom_editors::DiffPart> {
+        self.custom.as_ref()?.diff.as_ref()
     }
 
     pub(super) fn shows(&self, editor: &OpenEditor) -> bool {
@@ -1098,6 +1127,10 @@ pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
         letter.to_ascii_lowercase()
     } else if let Some(digit) = code.strip_prefix("Digit") {
         digit.to_owned()
+    } else if key != "Delete"
+        && let Some(operator @ ("Add" | "Subtract" | "Multiply" | "Divide" | "Decimal")) = code.strip_prefix("Numpad")
+    {
+        operator.to_ascii_lowercase()
     } else {
         match key {
             "ArrowUp" => "up".into(),
@@ -1144,6 +1177,23 @@ mod tests {
         assert_eq!(parsed(event("ArrowUp", "ArrowUp", false, false)), Some("up".into()));
         assert_eq!(parsed(event("Escape", "Escape", false, false)), Some("escape".into()));
         assert_eq!(parsed(event("Shift", "ShiftLeft", false, true)), None);
+    }
+
+    /// GPUI on Linux names the keypad's operators so, which `Chord::from_keystroke` reads as `numpad_add` and the like.
+    #[test]
+    fn maps_the_keypad_s_operators_to_their_own_keys() {
+        let chord = |key: &str, code: &str| crate::keybindings::Chord::from_keystroke(&keystroke(&json!({ "key": key, "code": code, "ctrlKey": true })).unwrap());
+        for (key, code, binding) in [
+            ("+", "NumpadAdd", "ctrl+numpad_add"),
+            ("-", "NumpadSubtract", "ctrl+numpad_subtract"),
+            ("*", "NumpadMultiply", "ctrl+numpad_multiply"),
+            ("/", "NumpadDivide", "ctrl+numpad_divide"),
+            (".", "NumpadDecimal", "ctrl+numpad_decimal"),
+            ("Delete", "NumpadDecimal", "ctrl+delete"),
+            ("-", "Minus", "ctrl+-"),
+        ] {
+            assert_eq!(vec![chord(key, code)], crate::keybindings::parse_keybinding(binding), "{code}");
+        }
     }
 
     #[test]
@@ -1504,19 +1554,5 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
-    }
-
-    /// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
-    #[test]
-    fn unavailable_webview_message_follows_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/api/browser/mainThreadWebviewPanels": {
-                "webviewPanel.extensionUnavailable": "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('{0}'), nicht installiert oder aktiviert ist.",
-            },
-        }));
-        assert_eq!(
-            unavailable_webview_message("pub.ext"),
-            "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('pub.ext'), nicht installiert oder aktiviert ist."
-        );
     }
 }

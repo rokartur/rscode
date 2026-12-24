@@ -1,8 +1,8 @@
 //! links.ts, getLinks.ts and links.css: the providers' links of the active model, underlined; with the
-//! multi-cursor modifier's opposite (Cmd with `editor.multiCursorModifier` alt) a link under the pointer turns
+//! multi-cursor modifier's opposite (Cmd, Ctrl off macOS, with `editor.multiCursorModifier` alt) a link under the pointer turns
 //! `editorLink.activeForeground` with a pointer cursor and a click opens it (`ClickLinkGesture`).
 
-use gpui::{Context, HighlightStyle, Hsla, Modifiers, Task, UnderlineStyle, Window, px};
+use gpui::{AppContext, Context, HighlightStyle, Hsla, Modifiers, Task, UnderlineStyle, Window, px};
 use serde_json::{Value, json};
 use std::ops::Range;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use super::content_hover::{Anchor, Part, PartContent, Participant};
 use super::opener::{ContributedOpeners, OpenOptions, Target};
 use crate::commands::Outcome;
 use crate::editor::{ContentChanged, OpenEditor, Position, char_column, expand_tabs, utf16_column};
+use crate::keybindings::{OS, Os};
 use crate::language_features::Candidate;
 use crate::link_computer::compute_links;
 use crate::notifications::{Notification, Severity};
@@ -91,7 +92,7 @@ impl Workbench {
     fn schedule_links(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.links.compute = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(request) = workbench.update(cx, |workbench, _| workbench.request_links()) else { return };
+            let Ok(request) = workbench.update(cx, |workbench, cx| workbench.request_links(cx)) else { return };
             let Some((model_id, version_id, calls)) = request else { return };
             let mut lists = Vec::new();
             for (handle, call) in calls {
@@ -106,7 +107,7 @@ impl Workbench {
     }
 
     /// `computeLinksNow`: every provider of the model, newest first (`ordered(model).reverse()`).
-    fn request_links(&mut self) -> Option<(u32, u32, Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)>)> {
+    fn request_links(&self, cx: &Context<Self>) -> Option<(u32, u32, Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)>)> {
         let editor = self.editors.active()?;
         if !self.links_enabled(editor) {
             return None;
@@ -124,19 +125,18 @@ impl Workbench {
             .map(|registration| registration.handle)
             .filter(|handle| synchronized || matches!(*handle, WORKER_LINK_PROVIDER | OUTPUT_LINK_PROVIDER))
             .collect();
-        let lines = editor.document().lines.clone();
-        let folders = self.workspace_folders();
         let calls = handles
             .into_iter()
             .map(|handle| match handle {
-                WORKER_LINK_PROVIDER => {
+                WORKER_LINK_PROVIDER | OUTPUT_LINK_PROVIDER => {
                     let (sender, receiver) = futures::channel::oneshot::channel();
-                    let _ = sender.send(Ok(worker_links(&lines)));
-                    (handle, receiver)
-                }
-                OUTPUT_LINK_PROVIDER => {
-                    let (sender, receiver) = futures::channel::oneshot::channel();
-                    let _ = sender.send(Ok(crate::output::links::compute_links(&lines, &folders)));
+                    let lines = editor.document().lines.clone();
+                    let folders = self.workspace_folders();
+                    cx.background_spawn(async move {
+                        let links = if handle == WORKER_LINK_PROVIDER { worker_links(&lines) } else { crate::output::links::compute_links(&lines, &folders) };
+                        let _ = sender.send(Ok(links));
+                    })
+                    .detach();
                     (handle, receiver)
                 }
                 _ => (handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentLinks", vec![json!(handle), uri.clone()])),
@@ -214,12 +214,10 @@ impl Workbench {
         }
     }
 
-    /// `hasTriggerModifier`: Cmd when the multi-cursor modifier is Alt, else Alt, and no other modifier counts.
+    /// `hasTriggerModifier`: Cmd (Ctrl off macOS) when the multi-cursor modifier is Alt, else Alt, and no other
+    /// modifier counts.
     fn link_trigger_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.multi_cursor_modifier_is_cmd() {
-            true => modifiers.alt,
-            false => modifiers.platform,
-        }
+        self.link_modifiers(modifiers).0
     }
 
     /// `getLinkOccurrence`: the link whose range holds the position, edges included.
@@ -327,8 +325,12 @@ impl Workbench {
         }
         let text = &editor.document().lines[anchor.line];
         let column = utf16_column(text, anchor.start) + 1;
-        let use_meta_key = !self.multi_cursor_modifier_is_cmd();
-        let kb = if use_meta_key { crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.meta.mac"), "cmd + click") } else { crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.alt.mac"), "option + click") };
+        let kb = match (!self.multi_cursor_modifier_is_cmd(), OS == Os::Macintosh) {
+            (true, true) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.meta.mac"), "cmd + click"),
+            (true, false) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.meta"), "ctrl + click"),
+            (false, true) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.alt.mac"), "option + click"),
+            (false, false) => crate::nls::localize_key(Some("vs/editor/contrib/links/browser/links#links.navigate.kb.alt"), "alt + click"),
+        };
         let mut parts = Vec::new();
         for link in &self.links.list {
             let line = anchor.line + 1;
@@ -356,7 +358,7 @@ impl Workbench {
         let registrations: Vec<(u64, bool)> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| (registration.handle, registration.supports_resolve)).collect();
         let call = self.host.caller();
         let (sender, receiver) = futures::channel::oneshot::channel();
-        cx.spawn(async move |_, _| {
+        cx.background_spawn(async move {
             let mut links: Vec<Link> = Vec::new();
             let mut caches = Vec::new();
             for (handle, _) in &registrations {
@@ -512,7 +514,7 @@ fn url_text(url: &Value, skip_encoding: bool) -> Option<String> {
 }
 
 /// `MarkdownString.appendText` of one line: `escapeMarkdownSyntaxTokens`, blanks as `&nbsp;`, `>` escaped.
-fn escape_markdown(text: &str) -> String {
+pub(super) fn escape_markdown(text: &str) -> String {
     let mut escaped = String::new();
     let leading_blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
     for (index, character) in text.char_indices() {

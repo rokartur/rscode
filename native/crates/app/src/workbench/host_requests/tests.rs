@@ -5,7 +5,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
-use crate::editor::{Position, Selection};
+use crate::editor::{EditReason, Position, Selection};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -29,6 +29,31 @@ fn open(workbench: &gpui::Entity<Workbench>, args: Vec<Value>, cx: &mut VisualTe
 
 fn file_uri(path: &Path) -> Value {
     crate::editor::uri_value("file", path)
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-definition-unc", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let [first, target, hidden] = [r"\\Host\share\cc.d.ts", r"\\HOST\share\cc.d.ts", r"\\host\share\cc.d.ts"].map(|path| {
+            let mut document = workbench.read_document("file", &dir.join("far.js")).unwrap();
+            document.path = PathBuf::from(path);
+            document
+        });
+        let requested = hidden.uri();
+        workbench.editors.open(first, false);
+        workbench.activate_column(&json!(1), None);
+        workbench.editors.open(target, false);
+        let expected = workbench.editors.active().unwrap().model_id;
+        workbench.editors.open_model(hidden);
+        workbench.host.send_tabs(&workbench.editors);
+        workbench.activate_column(&json!(0), None);
+        workbench.try_show_text_document(&requested, &json!({ "position": 1 }), window, cx).unwrap();
+        assert_eq!(workbench.editors.active().unwrap().model_id, expected);
+        assert_eq!(workbench.editors.editors.len(), 1);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -265,6 +290,42 @@ fn a_contents_trimmed_text_is_drawn_after_an_edit(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// inlineDecorations.ts `_getOrCreateViewModelDecoration` widens an `isWholeLine` decoration from the model's current
+/// text, so Error Lens's message (#890) stays at the end of its line through edits, undo and another editor's edits.
+#[gpui::test]
+fn a_whole_line_decorations_content_stays_at_the_lines_end_after_edits(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-whole-line-edit", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    let options = json!({ "isWholeLine": true, "before": { "contentText": "b" }, "after": { "contentText": "a" } });
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("T"), options], cx).unwrap();
+    // An empty range inside "three".
+    request("$trySetDecorationsFast", vec![json!(id), json!("T"), json!([3, 3, 3, 3])], cx).unwrap();
+    workbench.update(cx, |workbench, _| {
+        let content = |editor: &crate::editor::OpenEditor| editor.injected_text.iter().map(|injection| injection.position).collect::<Vec<_>>();
+        let editor = workbench.editors.active_mut().unwrap();
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 5)]);
+        // On another line.
+        editor.move_to(Position::new(0, 0), false);
+        editor.type_text("x");
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 5)]);
+        // On its own line, which gets longer, and back.
+        editor.move_to(Position::new(2, 5), false);
+        editor.type_text("s!");
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 7)]);
+        editor.undo().unwrap();
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 5)]);
+        // Another editor of the model makes the line longer.
+        let mut other = crate::editor::OpenEditor::of_model(editor.model.clone(), false, editor.model_id + 1);
+        other.move_to(Position::new(2, 5), false);
+        other.type_text("ws");
+        editor.sync_with_model();
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 7)]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractCodeEditorService.ts `getCSSTextForModelDecorationContentClassName`: `width` makes the content an
 /// inline block, its border box with `box-sizing: border-box` once a border is set, and the margin takes room
 /// outside it.
@@ -295,6 +356,85 @@ fn a_decorations_content_box_takes_its_width_and_margin(cx: &mut TestAppContext)
         let mixed = workbench.css_value_color("color-mix(in srgb, #ff0000 35%, transparent)").unwrap();
         assert!((mixed.r - 1.).abs() < 1e-4 && (mixed.a - 0.35).abs() < 1e-4, "{mixed:?}");
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// inlineDecorations.ts `_getOrCreateViewModelDecoration`: `isWholeLine: true` expands the view range to column 0
+/// through the line's end, so `after` content on a zero-width `Range(line, 1, line, 1)` sits at the end of the line
+/// and stays there after edits, and `before` sits at column 0.
+#[gpui::test]
+fn whole_line_decoration_content_sits_at_line_edges_and_tracks_edits(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-whole-line-content", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("Blame"), json!({ "isWholeLine": true, "rangeBehavior": 1 })], cx).unwrap();
+    let decorations = json!([
+        { "range": { "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 1 }, "renderOptions": { "after": { "contentText": " blame" } } },
+        { "range": { "startLineNumber": 3, "startColumn": 3, "endLineNumber": 3, "endColumn": 3 }, "renderOptions": { "before": { "contentText": "tag " } } },
+    ]);
+    request("$trySetDecorations", vec![json!(id), json!("Blame"), decorations], cx).unwrap();
+    let injections = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench
+                .editors
+                .active()
+                .unwrap()
+                .injected_text
+                .iter()
+                .filter(|injection| injection.owner == InjectionOwner::DecorationContent)
+                .map(|injection| (injection.position, injection.content.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    // Line 1 is "two" (len 3): `after` sits at (1, 3); line 2 is "three": `before` sits at (2, 0).
+    assert_eq!(injections(cx), [(Position::new(1, 3), " blame".to_string()), (Position::new(2, 0), "tag ".to_string())]);
+
+    // Typing at the end of line 1 extends it to "two extra" (len 9): `after` stays at the new end of line.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(Position::new(1, 3), false);
+        editor.type_text(" extra");
+    });
+    assert_eq!(injections(cx), [(Position::new(1, 9), " blame".to_string()), (Position::new(2, 0), "tag ".to_string())]);
+
+    // Inserting a line above shifts both decorations down one line while keeping them at the line edges.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(Position::new(0, 0), false);
+        editor.type_text("\n");
+    });
+    assert_eq!(injections(cx), [(Position::new(2, 9), " blame".to_string()), (Position::new(3, 0), "tag ".to_string())]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textModel.ts `_validateRangeRelaxedNoAllocations`: `Number.MAX_VALUE` (`f64::MAX`) columns are preserved and
+/// clamped to the end of the line instead of being dropped.
+#[gpui::test]
+fn max_value_float_range_coordinates_clamp_to_line_end(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-max-value", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("Blame"), json!({})], cx).unwrap();
+    let decoration = json!({
+        "range": { "startLineNumber": 2, "startColumn": f64::MAX, "endLineNumber": 2, "endColumn": f64::MAX },
+        "renderOptions": { "after": { "contentText": " blame" } },
+    });
+    request("$trySetDecorations", vec![json!(id), json!("Blame"), json!([decoration])], cx).unwrap();
+    let (ranges, injections) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let ranges = editor.text_decorations.iter().map(|decoration| (decoration.start, decoration.end)).collect::<Vec<_>>();
+        let injections = editor
+            .injected_text
+            .iter()
+            .filter(|injection| injection.owner == InjectionOwner::DecorationContent)
+            .map(|injection| (injection.position, injection.content.clone()))
+            .collect::<Vec<_>>();
+        (ranges, injections)
+    });
+    assert_eq!(ranges, [(Position::new(1, 3), Position::new(1, 3))]);
+    assert_eq!(injections, [(Position::new(1, 3), " blame".to_string())]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -532,6 +672,150 @@ fn open_document_in_another_casing_finds_the_model_in_another_group(cx: &mut Tes
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     let opened = workbench.update(cx, |workbench, cx| workbench.try_open_document(&file_uri(&dir.join("FAR.js")), &json!({}), &Value::Null, true, cx));
     assert_eq!(opened.unwrap()["path"], file_uri(&dir.join("far.js"))["path"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textFileEditorModel.ts resolves a new model with `acceptTextOnly`: `openTextDocument` of a binary file fails, so an
+/// extension can fall back to `vscode.open` and its Image Preview (rscode#1678).
+#[gpui::test]
+fn open_document_rejects_a_binary_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-document", cx);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01";
+    std::fs::write(dir.join("image.png"), png).unwrap();
+    std::fs::write(dir.join("utf16.txt"), b"\xff\xfeh\0i\0").unwrap();
+    let ask = |uri: &Value, content: Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri.clone(), json!({}), content], window, cx))
+    };
+    let assert_binary = |result: Result<Value, Value>| assert!(result.unwrap_err().to_string().contains("File seems to be binary and cannot be opened as text"));
+
+    let image = file_uri(&dir.join("image.png"));
+    assert_binary(ask(&image, Value::Null, cx));
+    assert_binary(ask(&json!({ "scheme": "fake-fs", "path": "/image.png" }), json!(png.to_vec()), cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("image.png")).is_none()));
+    assert!(ask(&file_uri(&dir.join("utf16.txt")), Value::Null, cx).is_ok());
+
+    // The placeholder of a binary file has an empty model, which is not the file's text.
+    workbench.update(cx, |workbench, cx| {
+        let placeholder = workbench.read_file_editor_document("file", &dir.join("image.png"), false, false);
+        workbench.editors.open(placeholder, true);
+        workbench.editors_changed(cx);
+    });
+    assert_binary(ask(&image, Value::Null, cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `files_changed` leaves the placeholder of a binary file alone, so a file that became text is read again when an
+/// extension asks for it. Its tabs show the text without coming to the front.
+#[gpui::test]
+fn open_document_reads_a_binary_placeholder_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-became-text", cx);
+    let (file, other) = (dir.join("data.txt"), dir.join("other.txt"));
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    std::fs::write(&other, "other").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        for path in [&file, &other] {
+            let document = workbench.read_file_editor_document("file", path, false, false);
+            workbench.editors.open(document, false);
+        }
+        workbench.editors_changed(cx);
+    });
+    // A second group shows the placeholder too, behind the other file.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.activate(0);
+        drop(workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx));
+        let document = workbench.read_file_editor_document("file", &other, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    let ask = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx))
+    };
+    assert!(ask(cx).is_err());
+
+    std::fs::write(&file, "one\ntwo").unwrap();
+    assert_eq!(ask(cx).unwrap(), file_uri(&file));
+    workbench.read_with(cx, |workbench, _| {
+        let tabs: Vec<_> = workbench.editors.all_tabs().map(|tab| (tab.document().path.clone(), tab.document().lines.clone(), tab.document().open_error.is_some())).collect();
+        let group = [(file.clone(), vec!["one".to_string(), "two".to_string()], false), (other.clone(), vec!["other".to_string()], false)];
+        assert_eq!(tabs, [group.clone(), group].concat());
+        assert_eq!(workbench.editors.active().unwrap().document().path, other);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Open Anyway gives the active group a text model of its own beside the other group's placeholder. An extension that
+/// asks for the file must not replace the unsaved text.
+#[gpui::test]
+fn open_document_keeps_unsaved_text_beside_a_binary_placeholder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-open-anyway", cx);
+    let file = dir.join("data.txt");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+        drop(workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        workbench.reopen_file_editor("file", &file, false, true, cx);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), "unsaved ".into(), false)], None, EditReason::ApplyEdits);
+    });
+    std::fs::write(&file, "text by now").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx)).unwrap();
+    workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().unwrap();
+        assert!(active.is_dirty());
+        assert!(active.document().lines[0].starts_with("unsaved "));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn open_document_keeps_an_edit_made_to_a_binary_placeholder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-edited", cx);
+    let file = dir.join("data.txt");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), "unsaved".into(), false)], None, EditReason::ApplyEdits);
+    });
+    std::fs::write(&file, "text by now").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx)).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone()), ["unsaved"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn open_document_of_a_deleted_binary_placeholder_says_it_does_not_read(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-deleted", cx);
+    let file = dir.join("data.bin");
+    std::fs::write(&file, b"a\0\0\0b").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        let document = workbench.read_file_editor_document("file", &file, false, false);
+        workbench.editors.open(document, false);
+        workbench.editors_changed(cx);
+    });
+    std::fs::remove_file(&file).unwrap();
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&file), json!({}), Value::Null], window, cx));
+    assert!(answer.unwrap_err().to_string().contains("Unable to read file"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The diff editor opens its sides itself: a changed binary file still gets its diff instead of an error.
+#[gpui::test]
+fn a_diff_of_a_binary_file_still_opens(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("binary-diff", cx);
+    for name in ["old.bin", "new.bin"] {
+        std::fs::write(dir.join(name), b"a\0\0\0b").unwrap();
+    }
+    let sides = vec![file_uri(&dir.join("old.bin")), file_uri(&dir.join("new.bin"))];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", sides, window, cx)));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().is_some()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
