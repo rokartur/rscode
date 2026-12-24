@@ -57,6 +57,7 @@ enum Baseline {
 
 /// A change the database refused: the value the storage wants the row to hold and what the row held before the
 /// write was attempted (`Baseline`).
+#[derive(Clone)]
 struct PendingWrite {
     value: Option<String>,
     baseline: Baseline,
@@ -139,7 +140,7 @@ impl Storage {
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
-            self.flush_pending_writes();
+            self.flush_pending_writes(true);
         }
     }
 
@@ -164,7 +165,7 @@ impl Storage {
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
-            self.flush_pending_writes();
+            self.flush_pending_writes(true);
         }
     }
 
@@ -180,6 +181,28 @@ impl Storage {
     /// handle's cache but written by another handle is dropped too.
     pub fn delete_durable(&mut self, key: &str) -> bool {
         self.write_durable(key, None)
+    }
+
+    /// `delete_durable` only while the file still holds `expected`: a row another handle replaced since — a
+    /// successor's record — is left alone. Answers whether the file no longer holds `expected`; `false` only when
+    /// the delete could not run (a locked or unavailable database), so the caller retries.
+    pub fn delete_durable_while(&mut self, key: &str, expected: &str) -> bool {
+        if self.in_memory_fallback {
+            return false;
+        }
+        let Some(connection) = self.connection.as_ref() else { return false };
+        let result = connection.execute("DELETE FROM ItemTable WHERE key = ?1 AND value = ?2", params![key, expected]);
+        match self.check(result, "updateItems()") {
+            Some(_) => {
+                self.pending_writes.remove(key);
+                if self.items.get(key).map(String::as_str) == Some(expected) {
+                    self.items.remove(key);
+                }
+                self.flush_pending_writes(false);
+                true
+            }
+            None => false,
+        }
     }
 
     /// One database write for the durable setters, never skipped for a cache hit: updates the cache, queues a write
@@ -211,7 +234,7 @@ impl Storage {
             self.check::<()>(Err(error), "updateItems()");
         } else {
             self.pending_writes.remove(key);
-            self.flush_pending_writes();
+            self.flush_pending_writes(false);
         }
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
     }
@@ -306,12 +329,25 @@ impl Storage {
         self.check(result, "checkIntegrity()").unwrap_or_else(|| "error".into())
     }
 
-    fn flush_pending_writes(&mut self) {
+    /// Replays the queued changes a matching baseline still allows. `plain` says the write that made the database
+    /// reachable was a plain `set`/`delete`: a durable write is no flush point for a plain change queued after a
+    /// refusal — it carries no baseline and would overwrite a row another handle changed since — so only a plain
+    /// write or close replays one, as it did before the durable record existed.
+    fn flush_pending_writes(&mut self, plain: bool) {
         if self.pending_writes.is_empty() || self.in_memory_fallback {
             return;
         }
+        let pending: BTreeMap<String, PendingWrite> = self
+            .pending_writes
+            .iter()
+            .filter(|(_, queued)| plain || !matches!(queued.baseline, Baseline::Unread))
+            .map(|(key, queued)| (key.clone(), queued.clone()))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
         let Some(connection) = self.connection.as_mut() else { return };
-        let result = replay_writes(connection, &self.pending_writes);
+        let result = replay_writes(connection, &pending);
         if let Some(conflicts) = self.check(result, "updateItems()") {
             // A queued change skipped because another handle changed the row is not in the file: the cache takes
             // the committed value, so a read or an equal-value fast path cannot answer with the discarded change.
@@ -325,7 +361,9 @@ impl Storage {
                     }
                 }
             }
-            self.pending_writes.clear();
+            for key in pending.keys() {
+                self.pending_writes.remove(key);
+            }
         }
     }
 
@@ -1395,6 +1433,51 @@ mod tests {
         assert!(storage.pending_writes.is_empty(), "the explicit retry deletes the queued row");
         assert_eq!(read_item(&path, "foo"), None);
         assert_eq!(storage.get("foo"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A durable write is no flush point for a plain change queued after a refusal: the plain change replays on the
+    /// next plain write or close, as before the durable record existed, never when the glass record is stored.
+    #[test]
+    fn a_durable_write_does_not_flush_a_queued_plain_write() {
+        let dir = test_dir("durable-plain-flush");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        let mut second = Storage::open(&path);
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        first.set("extension.state", "enabled-list".into());
+        assert_eq!(first.pending_writes.len(), 1, "the lock refuses the plain write and queues it");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(second.set_durable("extension.state", "newer-list".into()), "another handle commits a newer value");
+        assert!(first.set_durable("glass.kwinBlurOriginal", "8:4".into()), "the durable write lands");
+        assert_eq!(read_item(&path, "extension.state").as_deref(), Some("newer-list"), "the queued plain write is not replayed over the newer value");
+        assert_eq!(first.pending_writes.len(), 1, "the plain write stays queued");
+        first.set("trigger", "x".into());
+        assert_eq!(read_item(&path, "extension.state").as_deref(), Some("enabled-list"), "a plain write still replays it, as before");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `delete_durable_while` drops the row this handle read and leaves a successor's substitute record alone.
+    #[test]
+    fn delete_durable_while_leaves_a_successor_record_alone() {
+        let dir = test_dir("durable-delete-while");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        assert!(first.set_durable("glass.kwinBlurOriginal", "8:4".into()));
+        assert!(first.delete_durable_while("glass.kwinBlurOriginal", "8:4"), "the row this handle read is gone");
+        assert_eq!(first.get_durable("glass.kwinBlurOriginal"), Ok(None));
+        assert!(first.set_durable("glass.kwinBlurOriginal", "8:4".into()));
+        let mut second = Storage::open(&path);
+        assert!(second.set_durable("glass.kwinBlurOriginal", "10:5".into()), "a successor replaces the record");
+        assert!(first.delete_durable_while("glass.kwinBlurOriginal", "8:4"), "the record the first worker read is gone");
+        assert_eq!(first.get_durable("glass.kwinBlurOriginal"), Ok(Some("10:5".to_string())), "the successor's record stays");
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(!first.delete_durable_while("glass.kwinBlurOriginal", "10:5"), "a lock refuses the delete");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
         let _ = fs::remove_dir_all(&dir);
     }
 }
