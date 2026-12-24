@@ -13,12 +13,14 @@ bundled-sqlite = ["rusqlite/bundled"]
 
 [dependencies]
 getrandom = "0.4"
-# SQLite as macOS ships it, like upstream's @vscode/sqlite3 behind base/parts/storage.
 rusqlite = { version = "0.44", features = ["backup"] }
 tempfile = "3"
 serde.workspace = true
 serde_json.workspace = true
 
-# Windows ships no SQLite library to link; upstream's @vscode/sqlite3 builds its own copy there too.
-[target.'cfg(target_os = "windows")'.dependencies]
+# Windows ships no SQLite library to link; macOS release builds run on macos-26 (Xcode 26 SDK) while targeting
+# LSMinimumSystemVersion 13.0, and system libsqlite3 on macOS 13-15 (<= 3.43.2) lacks sqlite3_set_clientdata (3.44+),
+# leaving a null weak symbol that rusqlite 0.44 jumps to in Connection::busy_timeout. Upstream's @vscode/sqlite3 bundles
+# its own SQLite on both platforms too.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 rusqlite = { version = "0.44", features = ["bundled"] }

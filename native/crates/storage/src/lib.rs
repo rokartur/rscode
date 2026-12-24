@@ -903,4 +903,22 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"This is now a broken DB");
         assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
     }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn links_bundled_sqlite_with_clientdata_support() {
+        // macOS 13-15 ships system libsqlite3 <= 3.43.2, which lacks sqlite3_set_clientdata (added in 3.44.0).
+        // When built against the macOS 26 SDK without `rusqlite/bundled`, `_sqlite3_set_clientdata` becomes a null
+        // weak symbol and `Connection::busy_timeout` segfaults at pc=0x0 on macOS 13-15 (#1696).
+        let version: String = Connection::open_in_memory()
+            .unwrap()
+            .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+            .unwrap();
+        let mut parts = version.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        assert!(
+            (major, minor) >= (3, 44),
+            "expected bundled SQLite >= 3.44.0, got {version}"
+        );
+    }
 }
