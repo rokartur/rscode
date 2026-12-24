@@ -90,6 +90,20 @@ fn sort_items_by_fuzzy_score_sorts_like_compare_items_by_fuzzy_score() {
     }
 }
 
+/// rscode#1712: labels that differ only in case compare equal, so the folder must decide for
+/// every pair; otherwise x/README.md = y/readme.md = z/README.md while x/README.md < z/README.md,
+/// which is no total order and `sort_by` may panic. Every input order sorts the same way.
+#[test]
+fn sort_items_by_fuzzy_score_orders_case_only_label_differences_by_folder() {
+    let paths = ["/x/README.md", "/y/readme.md", "/z/README.md"];
+    let resources: Vec<Resource> = paths.iter().map(|path| resource(path)).collect();
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut actual: Vec<Resource> = order.iter().map(|index| resources[*index].clone()).collect();
+        sort_items_by_fuzzy_score(&mut actual, item, &prepare_query(""), true, &mut FuzzyScorerCache::default());
+        assert_eq!(actual.into_iter().map(|resource| resource.path).collect::<Vec<_>>(), paths, "{order:?}");
+    }
+}
+
 fn item(resource: &Resource) -> ScorerItem<'_> {
     ScorerItem { label: &resource.label, description: Some(&resource.description), path: Some(&resource.path) }
 }

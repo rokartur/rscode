@@ -483,13 +483,24 @@ fn fallback_compare(item_a: &ScorerItem, item_b: &ScorerItem, query: &PreparedQu
         }
     }
 
+    // Upstream's `fallbackCompare` stops at the first pair of labels or folders that differ as
+    // text, even when `compareAnything` answers "equal" for a case-only difference. That is no
+    // total order (x/README.md = y/readme.md = z/README.md, but x/README.md < z/README.md), and
+    // Rust's `sort_by` may panic on one; JavaScript's sort takes any comparison. So an "equal"
+    // answer goes on to the folder, then the path (rscode#1712, port/notes.md).
     let look_for = &query.piece.normalized;
     if item_a.label != item_b.label {
-        return filters::compare_anything(item_a.label, item_b.label, look_for);
+        let compared = filters::compare_anything(item_a.label, item_b.label, look_for);
+        if compared != Ordering::Equal {
+            return compared;
+        }
     }
     if let (Some(description_a), Some(description_b)) = (item_a.description.filter(|d| !d.is_empty()), item_b.description.filter(|d| !d.is_empty())) {
         if description_a != description_b {
-            return filters::compare_anything(description_a, description_b, look_for);
+            let compared = filters::compare_anything(description_a, description_b, look_for);
+            if compared != Ordering::Equal {
+                return compared;
+            }
         }
     }
     if let (Some(path_a), Some(path_b)) = (path_a, path_b) {
