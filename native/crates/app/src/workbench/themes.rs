@@ -199,7 +199,7 @@ impl Workbench {
         }
     }
 
-    /// The title bar's glass button menu: the transparency and the blur in force, their steps, and the Settings page.
+    /// The title bar's glass button menu: the opacity and the blur in force, their steps, and the Settings page.
     /// The blur rows show only on a window whose own glass asks for the blur (a glass theme the user picked, not one
     /// a workspace picked) while KWin's blur effect answers (`window.glass.blur` is a KWin setting): on any other
     /// window the step would only save a choice for a later glass window to activate. The strength shown is the one
@@ -214,7 +214,7 @@ impl Workbench {
             (controls_blur && desktop.adjustable(), desktop.strength())
         };
         let mut actions = vec![
-            row("glass.opacity", format!("{}: {opacity}%", label("Transparency")), false),
+            row("glass.opacity", format!("{}: {opacity}%", label("Opacity")), false),
             row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", label("Less Transparent")), opacity < 100),
             row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", label("More Transparent")), opacity > 5),
         ];
