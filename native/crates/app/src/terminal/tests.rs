@@ -402,7 +402,7 @@ fn a_windows_terminal_names_the_program_its_shell_runs() {
 fn the_environment_drops_vscode_variables_and_adds_terminal_keys() {
     let base = [("PATH", "/bin"), ("VSCODE_PID", "1"), ("VSCODE_SHELL_LOGIN", "1"), ("ELECTRON_RUN_AS_NODE", "1"), ("VSCODE_NODE_OPTIONS", "--x"), ("HOME", "/h")];
     let base = base.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let overrides = [HashMap::from([("HOME".to_owned(), None), ("FOO".to_owned(), Some("bar".to_owned()))])];
+    let overrides = [vec![("HOME".to_owned(), None), ("FOO".to_owned(), Some("bar".to_owned()))]];
     let env = create_environment(base, &overrides, "1.147.0", "en", "auto");
     let mut keys: Vec<_> = env.iter().map(|(key, value)| format!("{key}={value}")).collect();
     keys.sort();
@@ -422,8 +422,8 @@ fn the_environment_drops_vscode_variables_and_adds_terminal_keys() {
 fn environment_overrides_on_windows_match_keys_ignoring_case() {
     let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned()), ("FOO".to_owned(), "1".to_owned())]);
     let overrides = [
-        HashMap::from([("PATH".to_owned(), Some("C:\\tools;C:\\Windows".to_owned())), ("foo".to_owned(), None)]),
-        HashMap::from([("Path".to_owned(), None)]),
+        vec![("PATH".to_owned(), Some("C:\\tools;C:\\Windows".to_owned())), ("foo".to_owned(), None)],
+        vec![("Path".to_owned(), None)],
     ];
     merge_overrides(&mut env, &overrides[..1], true);
     assert_eq!(env, HashMap::from([("Path".to_owned(), "C:\\tools;C:\\Windows".to_owned())]));
@@ -436,6 +436,13 @@ fn environment_overrides_on_windows_match_keys_ignoring_case() {
     assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\tools;C:\\Windows"));
     assert_eq!(env.get("FOO").map(String::as_str), Some("1"));
     assert!(!env.contains_key("foo"));
+
+    // One layer naming a variable in two casings: the last configured entry wins, in either order.
+    let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned())]);
+    merge_overrides(&mut env, &[vec![("PATH".to_owned(), None), ("Path".to_owned(), Some("C:\\tools".to_owned()))]], true);
+    assert_eq!(env, HashMap::from([("Path".to_owned(), "C:\\tools".to_owned())]));
+    merge_overrides(&mut env, &[vec![("Path".to_owned(), Some("C:\\tools".to_owned())), ("PATH".to_owned(), None)]], true);
+    assert!(env.is_empty());
 }
 
 #[test]

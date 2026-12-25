@@ -1026,7 +1026,7 @@ fn paste_data(text: &str, bracketed: bool) -> String {
 
 /// terminalEnvironment.ts `createTerminalEnvironment` for a local terminal: the window's environment, the
 /// `terminal.integrated.env.osx` and profile overrides (a null value unsets), then `addTerminalEnvironmentKeys`.
-pub fn create_environment(base: impl Iterator<Item = (String, String)>, overrides: &[HashMap<String, Option<String>>], version: &str, locale: &str, detect_locale: &str) -> HashMap<String, String> {
+pub fn create_environment(base: impl Iterator<Item = (String, String)>, overrides: &[Vec<(String, Option<String>)>], version: &str, locale: &str, detect_locale: &str) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = base.collect();
     for (from, to) in [("VSCODE_NODE_OPTIONS", "NODE_OPTIONS"), ("VSCODE_NODE_REPL_EXTERNAL_MODULE", "NODE_REPL_EXTERNAL_MODULE")] {
         if let Some(value) = env.remove(from) {
@@ -1053,8 +1053,9 @@ pub fn create_environment(base: impl Iterator<Item = (String, String)>, override
 
 /// terminalEnvironment.ts `mergeEnvironments`: the `terminal.integrated.env.*` layers over the inherited
 /// environment, with a null value unsetting the key. On Windows a key matches the inherited name ignoring
-/// case and keeps its casing (`PATH` updates `Path`); elsewhere names match exactly.
-fn merge_overrides(env: &mut HashMap<String, String>, overrides: &[HashMap<String, Option<String>>], windows: bool) {
+/// case and keeps its casing (`PATH` updates `Path`); elsewhere names match exactly. Layers keep their
+/// configured order, so when one layer names a variable in two casings the last entry wins, as upstream.
+fn merge_overrides(env: &mut HashMap<String, String>, overrides: &[Vec<(String, Option<String>)>], windows: bool) {
     for layer in overrides {
         for (key, value) in layer {
             // Each layer is a `mergeEnvironments` call, so it matches the keys the layers before it added too.

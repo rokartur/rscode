@@ -1144,13 +1144,13 @@ impl Workbench {
     }
 
     /// `createTerminalEnvironment` with `terminal.integrated.env.osx`, then the launch's own variables.
-    pub(super) fn terminal_environment(&self, launch_env: &HashMap<String, Option<String>>) -> HashMap<String, String> {
-        let configured_env: HashMap<String, Option<String>> = match self.setting(&profiles::setting("env")) {
+    pub(super) fn terminal_environment(&self, launch_env: &[(String, Option<String>)]) -> HashMap<String, String> {
+        let configured_env: Vec<(String, Option<String>)> = match self.setting(&profiles::setting("env")) {
             Value::Object(map) => map.into_iter().map(|(key, value)| (key, value.as_str().map(str::to_owned))).collect(),
-            _ => HashMap::new(),
+            _ => Vec::new(),
         };
         let detect_locale = self.setting("terminal.integrated.detectLocale");
-        create_environment(std::env::vars(), &[configured_env, launch_env.clone()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
+        create_environment(std::env::vars(), &[configured_env, launch_env.to_vec()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.

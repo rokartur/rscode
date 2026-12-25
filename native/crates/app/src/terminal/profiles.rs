@@ -12,7 +12,7 @@ pub struct Profile {
     pub name: String,
     pub path: PathBuf,
     pub args: Vec<String>,
-    pub env: HashMap<String, Option<String>>,
+    pub env: Vec<(String, Option<String>)>,
     pub icon: Option<String>,
     pub color: Option<String>,
     pub override_name: bool,
@@ -136,7 +136,7 @@ pub fn detect_windows(configured: &Value, env: &HashMap<String, String>, wsl_dis
             "terminal-linux"
         };
         let args = vec!["-d".into(), distro.clone()];
-        profiles.push(Profile { name, path: PathBuf::from(&wsl), args, env: HashMap::new(), icon: Some(icon.into()), color: None, override_name: false, auto_detected: false, is_from_path: false });
+        profiles.push(Profile { name, path: PathBuf::from(&wsl), args, env: Vec::new(), icon: Some(icon.into()), color: None, override_name: false, auto_detected: false, is_from_path: false });
     }
     profiles
 }
@@ -366,7 +366,7 @@ pub fn default_profile(profiles: &[Profile], default_name: Option<&str>, system_
         name: "Generated".into(),
         path: PathBuf::from(system_shell),
         args: if login { vec!["--login".into()] } else { Vec::new() },
-        env: HashMap::new(),
+        env: Vec::new(),
         icon: None,
         color: None,
         override_name: false,
