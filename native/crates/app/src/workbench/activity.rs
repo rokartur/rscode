@@ -65,6 +65,8 @@ pub(super) enum CompositeProgress {
 /// The progress bar of a container (`withPaneCompositeProgress`) or of a view (`withViewProgress`), by its id.
 struct ScopedProgress {
     scope: String,
+    /// The count of the bars started before it: the latest one shows.
+    order: u64,
     state: CompositeProgress,
     /// `ProgressBar.show(delay)`: hidden until `options.delay` passes.
     visible: bool,
@@ -74,8 +76,8 @@ struct ScopedProgress {
 pub(super) struct Activities {
     progress: HashMap<u64, ProgressActivity>,
     bars: HashMap<u64, ScopedProgress>,
-    /// The progresses the workbench started itself, counted for their handles.
-    own: u64,
+    /// The bars started, by an extension or by the workbench itself.
+    started: u64,
 }
 
 /// compositeBarActions.ts `getVisibleBadges` and `updateActivity`: progress wins over icons, icons over numbers (the
@@ -266,7 +268,8 @@ impl Workbench {
             Some(total) => CompositeProgress::Discrete { total, worked: 0. },
             None => CompositeProgress::Infinite { after_discrete: false },
         };
-        self.activities.bars.insert(handle, ScopedProgress { scope, state, visible: delay.is_none() });
+        self.activities.started += 1;
+        self.activities.bars.insert(handle, ScopedProgress { scope, order: self.activities.started, state, visible: delay.is_none() });
         if let Some(delay) = delay {
             cx.spawn(async move |workbench, cx| {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
@@ -297,8 +300,7 @@ impl Workbench {
     /// `withProgress({ location })` of the workbench's own work, and its handle for `end_activity_progress`: above the
     /// extension host's handles, which count from 0.
     pub(super) fn start_own_progress(&mut self, location: &Value, cx: &mut Context<Self>) -> u64 {
-        self.activities.own += 1;
-        let handle = (1 << 63) | self.activities.own;
+        let handle = (1 << 63) | self.activities.started;
         self.start_activity_progress(handle, location, None, None, cx);
         cx.notify();
         handle
@@ -320,7 +322,7 @@ impl Workbench {
     /// The 2px `progressBar.background` bar of the latest shown progress at `scope`, a container or view id: worked
     /// of total (progressbar.ts `worked`), else the infinite bit. The caller places it.
     pub(super) fn scoped_progress_bar(&self, scope: &str) -> Option<Div> {
-        let (_, progress) = self.activities.bars.iter().filter(|(_, bar)| bar.visible && bar.scope == scope).max_by_key(|(handle, _)| **handle)?;
+        let progress = self.activities.bars.values().filter(|bar| bar.visible && bar.scope == scope).max_by_key(|bar| bar.order)?;
         Some(self.progress_bar(progress.state, "scoped-progress").debug_selector(|| "scoped-progress-bar".into()))
     }
 
