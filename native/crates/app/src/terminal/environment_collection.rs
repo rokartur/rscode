@@ -115,13 +115,31 @@ impl EnvironmentCollections {
     /// `MergedEnvironmentVariableCollection.applyToProcessEnvironment` for a terminal in the workspace folder
     /// with this index.
     pub fn apply(&self, env: &mut HashMap<String, String>, workspace_folder: Option<u64>) {
+        self.apply_for(env, workspace_folder, cfg!(windows));
+    }
+
+    /// `apply` with `windows` passed in so a test on any platform can cover the Windows name matching.
+    fn apply_for(&self, env: &mut HashMap<String, String>, workspace_folder: Option<u64>, windows: bool) {
+        // `lowerToActualVariableNames`: on Windows a variable name is the same variable as an inherited key
+        // that differs only in case, and updates it under the inherited casing. A `PATH` mutator must update
+        // the inherited `Path`, not add a second `PATH` entry that hides the inherited value from the shell.
+        let lower_to_actual: HashMap<String, String> = if windows {
+            env.keys().map(|key| (key.to_lowercase(), key.clone())).collect()
+        } else {
+            HashMap::new()
+        };
         for (variable, mutators) in self.variable_map(workspace_folder) {
+            let actual_variable = if windows {
+                lower_to_actual.get(&variable.to_lowercase()).cloned().unwrap_or_else(|| variable.clone())
+            } else {
+                variable.clone()
+            };
             for mutator in mutators {
                 let value = mutator["value"].as_str().unwrap_or_default();
                 let kind = mutator["type"].as_u64();
                 // Default: true
                 if mutator["options"]["applyAtProcessCreation"].as_bool() != Some(false) {
-                    let current = env.get(&variable).cloned().unwrap_or_default();
+                    let current = env.get(&actual_variable).cloned().unwrap_or_default();
                     let next = match kind {
                         Some(APPEND) => Some(current + value),
                         Some(PREPEND) => Some(format!("{value}{current}")),
@@ -129,7 +147,7 @@ impl EnvironmentCollections {
                         _ => None,
                     };
                     if let Some(next) = next {
-                        env.insert(variable.clone(), next);
+                        env.insert(actual_variable.clone(), next);
                     }
                 }
                 // Default: false
@@ -251,6 +269,23 @@ mod tests {
         assert_eq!(env["B"], "b1~b2~");
         assert_eq!(env["C"], "~c2~c1");
         assert_eq!(env["D"], "d");
+    }
+
+    /// environmentVariableCollection.test.ts: on Windows a mutator for `PATH` updates the inherited `Path`
+    /// under its own casing instead of adding a second `PATH` key; elsewhere names are case-sensitive.
+    #[test]
+    fn windows_mutators_keep_the_inherited_variables_casing() {
+        let mut collections = EnvironmentCollections::default();
+        collections.set("golang.go", true, Some(&json!([mutator("PATH", "C:\\go\\bin;", PREPEND)])), &Value::Null);
+
+        let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env, HashMap::from([("Path".to_owned(), "C:\\go\\bin;C:\\Windows".to_owned())]));
+
+        let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned())]);
+        collections.apply_for(&mut env, None, false);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\go\\bin;"));
+        assert_eq!(env.get("Path").map(String::as_str), Some("C:\\Windows"));
     }
 
     #[test]

@@ -416,6 +416,28 @@ fn the_environment_drops_vscode_variables_and_adds_terminal_keys() {
     assert_eq!(kept["LANG"], "pl_PL.UTF-8");
 }
 
+/// terminalEnvironment.ts `mergeEnvironments`: on Windows an override for `PATH` updates the inherited
+/// `Path` under its own casing (and a null unsets it); elsewhere names are case-sensitive.
+#[test]
+fn environment_overrides_on_windows_match_keys_ignoring_case() {
+    let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned()), ("FOO".to_owned(), "1".to_owned())]);
+    let overrides = [
+        HashMap::from([("PATH".to_owned(), Some("C:\\tools;C:\\Windows".to_owned())), ("foo".to_owned(), None)]),
+        HashMap::from([("Path".to_owned(), None)]),
+    ];
+    merge_overrides(&mut env, &overrides[..1], true);
+    assert_eq!(env, HashMap::from([("Path".to_owned(), "C:\\tools;C:\\Windows".to_owned())]));
+    merge_overrides(&mut env, &overrides[1..], true);
+    assert!(env.is_empty());
+
+    let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned()), ("FOO".to_owned(), "1".to_owned())]);
+    merge_overrides(&mut env, &overrides[..1], false);
+    assert_eq!(env.get("Path").map(String::as_str), Some("C:\\Windows"));
+    assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\tools;C:\\Windows"));
+    assert_eq!(env.get("FOO").map(String::as_str), Some("1"));
+    assert!(!env.contains_key("foo"));
+}
+
 #[test]
 fn paste_uses_carriage_returns_and_bracketed_paste_markers() {
     assert_eq!(paste_data("a\r\nb\nc", false), "a\rb\rc");

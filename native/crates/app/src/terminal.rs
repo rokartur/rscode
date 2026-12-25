@@ -1034,14 +1034,7 @@ pub fn create_environment(base: impl Iterator<Item = (String, String)>, override
         }
     }
     env.retain(|key, _| key == "VSCODE_IPC_HOOK_CLI" || !sanitized_away(key));
-    for layer in overrides {
-        for (key, value) in layer {
-            match value {
-                Some(value) => env.insert(key.clone(), value.clone()),
-                None => env.remove(key),
-            };
-        }
-    }
+    merge_overrides(&mut env, overrides, cfg!(windows));
     env.insert("TERM_PROGRAM".into(), "vscode".into());
     env.insert("TERM_PROGRAM_VERSION".into(), version.into());
     let set_lang = match detect_locale {
@@ -1056,6 +1049,27 @@ pub fn create_environment(base: impl Iterator<Item = (String, String)>, override
     // node-pty sets TERM to the terminal name terminalProcess.ts passes.
     env.insert("TERM".into(), "xterm-256color".into());
     env
+}
+
+/// terminalEnvironment.ts `mergeEnvironments`: the `terminal.integrated.env.*` layers over the inherited
+/// environment, with a null value unsetting the key. On Windows a key matches the inherited name ignoring
+/// case and keeps its casing (`PATH` updates `Path`); elsewhere names match exactly.
+fn merge_overrides(env: &mut HashMap<String, String>, overrides: &[HashMap<String, Option<String>>], windows: bool) {
+    for layer in overrides {
+        for (key, value) in layer {
+            // Each layer is a `mergeEnvironments` call, so it matches the keys the layers before it added too.
+            let actual_key = if windows {
+                let lower = key.to_lowercase();
+                env.keys().find(|env_key| env_key.to_lowercase() == lower).cloned().unwrap_or_else(|| key.clone())
+            } else {
+                key.clone()
+            };
+            match value {
+                Some(value) => env.insert(actual_key, value.clone()),
+                None => env.remove(&actual_key),
+            };
+        }
+    }
 }
 
 /// processes.ts `sanitizeProcessEnvironment`: the variables Electron, VS Code, Snap and GDK set for themselves.
