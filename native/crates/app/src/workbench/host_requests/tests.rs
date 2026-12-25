@@ -124,6 +124,33 @@ fn workbench_open_with_the_modal_group_opens_the_modal_editor(cx: &mut TestAppCo
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// abstractCodeEditorService.ts `getCSSTextForModelDecorationInlineClassName` writes `textDecoration` as it is, so a
+/// `display: none` after a `;` hides the range: i18n extensions show the `before` text in place of the key.
+#[gpui::test]
+fn a_decoration_type_with_display_none_hides_its_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decorations-hidden", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx)).unwrap();
+    let width = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().line_layout(1).width());
+    let options = json!({ "textDecoration": "none; display: none;", "before": { "contentText": "zwei!" } });
+    request("$registerTextEditorDecorationType", vec![json!("me.i18n"), json!("hides"), options], cx);
+    assert_eq!(width(cx), 3.);
+    // The second line, "two": "wo" hidden.
+    request("$trySetDecorationsFast", vec![json!(id), json!("hides"), json!([2, 2, 2, 4])], cx);
+    assert_eq!(width(cx), 6.);
+    // The hidden range follows an edit before it.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.set_selections(vec![Selection::caret(Position::new(1, 0))]);
+        editor.type_text("--");
+    });
+    assert_eq!(width(cx), 8.);
+    request("$removeTextEditorDecorationType", vec![json!("hides")], cx);
+    assert_eq!(width(cx), 5.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("decorations", cx);

@@ -1235,6 +1235,7 @@ impl OpenEditor {
         }
         self.injected_text.sort_by_key(|injection| injection.position);
         super::decoration_types::place_decoration_content(&self.text_decorations, lines, &mut self.injected_text);
+        self.hidden_text = super::decoration_types::hidden_text(&self.text_decorations, lines);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         self.shaped_lines.borrow_mut().clear();
         drop(model);

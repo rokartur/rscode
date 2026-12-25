@@ -2634,7 +2634,7 @@ impl Workbench {
                 }
                 content = content.children(self.unicode_highlight_boxes(editor, index, unicode.as_ref(), char_width));
                 content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
-                content = content.children(self.marker_line_decorations(editor, index, char_width, |column| layout.x(column) * char_width));
+                content = content.children(self.marker_line_decorations(editor, index, char_width, &layout));
                 content = content.children(find_matches);
                 content = content.children(self.linked_editing_empty_boxes(editor, index, |column| layout.x(column) * char_width));
                 content = content.children(self.comment_range_highlights(editor, index, char_width, window));
@@ -2655,7 +2655,8 @@ impl Workbench {
                     .map(|(start, end, _)| start..end)
                     .collect();
                 let rendered_len = line_overflow(text, self.stop_rendering_line_after).map_or(text.chars().count(), |(limit, _, _)| limit);
-                let marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
+                let mut marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
+                marks.retain(|mark| !layout.is_hidden(*mark));
                 if !marks.is_empty() {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));

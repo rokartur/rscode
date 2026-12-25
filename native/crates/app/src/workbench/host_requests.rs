@@ -79,7 +79,9 @@ impl Workbench {
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
-        let (stickiness, is_whole_line) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line)).unwrap_or_default();
+        // shortcut: `display: none` of a type's `light` or `dark` object follows a theme kind switch at the next set.
+        let dark = !self.theme.kind.is_light();
+        let (stickiness, is_whole_line, hides_text) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line, decoration_type.style(dark).hides_text)).unwrap_or_default();
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
@@ -96,10 +98,12 @@ impl Workbench {
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
             decoration.stickiness = stickiness;
             decoration.is_whole_line = is_whole_line;
+            decoration.hides_text = hides_text;
         }
         drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);
         editor.text_decorations.extend(decorations);
+        editor.refresh_hidden_text();
         let injections = self.decoration_content_text(self.editors.active().expect("found above"));
         self.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
         // The editor draws its decorations: the parts that show it draw again, not the whole Workbench.
