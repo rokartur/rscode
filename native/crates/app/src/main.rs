@@ -1441,7 +1441,9 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.blood") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
+    for port_extension in ["rscode.apache", "rscode.blood", "rscode.dotenv-intellisense", "rokartur.intl-peek"] {
+        assert!(ids.iter().any(|id| id == port_extension), "{port_extension} in {ids:?}");
+    }
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
