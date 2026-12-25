@@ -178,8 +178,9 @@ fn an_extension_under_development_is_never_disabled_by_trust() {
 fn a_builtin_extension_inside_the_workspace_is_not_disabled_as_inside_workspace() {
     let workspace = Workspace::folder(PathBuf::from("/Folder"));
     let extension = |description: Value| exthost::scan::ScannedExtension { id: "vscode.theme-defaults".into(), location: PathBuf::from("/Folder/upstream/extensions/theme-defaults"), description: description.into() };
-    assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true })), Some(&workspace), &Value::Null));
-    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": false } } })), Some(&workspace), &Value::Null));
+    assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": true })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": false } } })), Some(&workspace), &Value::Null));
     assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": false })), Some(&workspace), &Value::Null));
 }
 
