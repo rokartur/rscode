@@ -716,6 +716,7 @@ const SIZES: [(&str, &str); 49] = [
 /// Extension messages travel as extHostWebviewMessaging.ts serializes them: JSON text with
 /// `$$vscode_array_buffer_reference$$` objects, the ArrayBuffers beside it as base64. `edit_context.js` adds the
 /// EditContext WebKit lacks to the extension frames, and Chromium's `isComposing` on an IME commit's keydown.
+/// `highlight_style.js` keeps CSS custom highlights from slowing WebKit's paints down.
 const BRIDGE_SCRIPT: &str = concat!(
     r#"(() => {
   const native = window.webkit.messageHandlers.vscodeWebviewHost;
@@ -783,7 +784,8 @@ const BRIDGE_SCRIPT: &str = concat!(
   };
 })();
 "#,
-    include_str!("webview/edit_context.js")
+    include_str!("webview/edit_context.js"),
+    include_str!("webview/highlight_style.js")
 );
 
 /// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
