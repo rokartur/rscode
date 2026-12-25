@@ -4,7 +4,9 @@
 //! The list rows are drawn in extensions_list_view.rs, the extension editor in extension_editor.rs.
 
 use crate::nls::localize_key;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -258,6 +260,8 @@ pub struct Pane {
     request: usize,
     /// The pages being asked of the stores.
     load: Option<StoresLoad>,
+    /// The height of the stores' error rows in the last frame.
+    pub(super) errors_height: Rc<Cell<f32>>,
 }
 
 impl Pane {
@@ -990,6 +994,7 @@ impl Workbench {
                 no_stores: false,
                 request: 0,
                 load: None,
+                errors_height: Rc::default(),
             })
             .collect();
         for index in 0..self.extensions_viewlet.panes.len() {
@@ -1171,12 +1176,8 @@ impl Workbench {
         let base = pane.gallery.as_ref().map_or(0, Vec::len);
         pane.loading = true;
         pane.load = Some(StoresLoad { id, started: cx.background_executor().now(), first, order, base, pages: Vec::new() });
-        let several = pages.len() > 1;
         for (store, page) in pages {
             self.query_store(index, store, page, cx);
-        }
-        if !several {
-            return;
         }
         cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(STORES_GRACE).await;

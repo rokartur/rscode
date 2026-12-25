@@ -585,24 +585,92 @@ fn retry_asks_a_store_while_another_is_out(cx: &mut gpui::TestAppContext) {
     let url = gallery();
     search(&workbench, cx, "");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
-    let mut retried_out = false;
-    let mut ticking = true;
-    while ticking {
-        ticking = cx.executor().tick();
+    let failed = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].stores[0].error.is_some();
+    // Either store may be the first to settle: the search starts again until the failure is.
+    let failed_first = (0..100).any(|_| {
+        workbench.update(cx, |workbench, cx| workbench.show_extensions_views(true, cx));
+        while !workbench.read_with(cx, |workbench, _| failed(workbench)) && cx.executor().tick() {}
+        workbench.read_with(cx, |workbench, _| failed(workbench) && workbench.extensions_viewlet.panes[0].loading)
+    });
+    assert!(failed_first);
+    workbench.update(cx, |workbench, cx| {
+        let mut stores = workbench.stores.all().to_vec();
+        stores[0].url = url;
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        workbench.retry_store(0, "open-vsx", cx);
+        assert!(!failed(workbench) && workbench.extensions_viewlet.panes[0].loading);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(&workbench, cx).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["redhat.toml", "beta.toml"]);
+}
+
+/// A Retry that joins the load of a single store lists its rows after the grace period, though that store is still out.
+#[gpui::test(iterations = 10)]
+fn a_retry_lists_its_rows_while_the_load_it_joined_is_out(cx: &mut gpui::TestAppContext) {
+    let closed = exthost::stores::test_support::closed_url;
+    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
+    let (_fixture, workbench, cx) = workbench_on_stores("retry-joins", both(closed(), closed()), cx);
+    search(&workbench, cx, "toml");
+    let failing = workbench.read_with(cx, |workbench, _| workbench.stores.clone());
+    let answering = {
+        let mut stores = failing.all().to_vec();
+        (stores[0].url, stores[1].url) = (gallery(), other);
+        Stores::new(stores, &crate::VERSION)
+    };
+    // The other store may settle before the timer runs: the load starts again until it does not.
+    let listed = (0..100).any(|_| {
         workbench.update(cx, |workbench, cx| {
-            if !workbench.extensions_viewlet.panes[0].stores.iter().any(|paging| paging.store == "open-vsx" && paging.error.is_some()) {
-                return;
-            }
-            let mut stores = workbench.stores.all().to_vec();
-            stores[0].url = url.clone();
-            workbench.stores = Stores::new(stores, &crate::VERSION);
-            retried_out = workbench.extensions_viewlet.panes[0].loading;
-            workbench.retry_store(0, "open-vsx", cx);
-            ticking = true;
+            workbench.stores = failing.clone();
+            workbench.show_extensions_views(true, cx);
         });
-    }
-    let expected = if retried_out { ["redhat.toml", "beta.toml"] } else { ["beta.toml", "redhat.toml"] };
-    assert_eq!(rows(&workbench, cx).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), expected);
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.stores = answering.clone();
+            workbench.retry_store(0, "open-vsx", cx);
+            workbench.retry_store(0, "mirror", cx);
+        });
+        let answered = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].stores.iter().filter(|paging| paging.pages_loaded > 0).count();
+        while workbench.read_with(cx, |workbench, _| answered(workbench)) == 0 && cx.executor().tick() {}
+        assert_eq!(rows(&workbench, cx).len(), 0);
+        wait(cx);
+        listings(&workbench, cx).iter().any(|(ids, loading)| *loading && ids.len() == 1)
+    });
+    assert!(listed);
+}
+
+/// A store's error row above the list, come or gone, does not move the rows of a scrolled list.
+#[gpui::test]
+fn an_error_row_does_not_move_a_scrolled_list(cx: &mut gpui::TestAppContext) {
+    let entries = (0..30).map(|index| format!("p{index}.toml")).map(|id| (id.clone(), gallery_entry(&id, &[], &[]))).collect();
+    let (_fixture, workbench, cx) = workbench_on_stores("error-row", both(serve_gallery(entries), gallery()), cx);
+    search(&workbench, cx, "toml");
+    workbench.update(cx, |workbench, _| workbench.extensions_viewlet.focused = None);
+    let set = |error: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.extensions_viewlet.panes[0].stores[1].error = error.then(|| "offline".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    // The list's top edge, and where its first row is drawn.
+    let handle = workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.panes[0].scroll.0.borrow().base_handle.clone());
+    let place = || (f32::from(handle.bounds().origin.y), f32::from(handle.bounds().origin.y + handle.offset().y));
+    set(false, cx);
+    let (edge, top) = place();
+    set(true, cx);
+    assert!(place().0 > edge && place().1 > top, "a list at its top stays there");
+    set(false, cx);
+    assert_eq!(place(), (edge, top));
+
+    handle.set_offset(gpui::point(gpui::px(0.), gpui::px(-200.)));
+    set(false, cx);
+    assert_eq!(place(), (edge, top - 200.));
+    set(true, cx);
+    assert!(place().0 > edge);
+    assert_eq!(place().1, top - 200.);
+    set(false, cx);
+    assert_eq!(place(), (edge, top - 200.));
 }
 
 /// The Install of a manage menu asks the store of the row it was opened on, though another store lists the id first.
