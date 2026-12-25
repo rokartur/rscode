@@ -113,11 +113,24 @@ impl Workbench {
         let edge = &self.edge_scrollbars.tracks[&target];
         let (offset, bar) = (f32::from(y - edge.track.top()), edge.bar);
         match target {
-            EdgeTarget::Editor(group) | EdgeTarget::DiffOverview(group) => {
+            EdgeTarget::Editor(group) => {
                 if group != self.editors.id {
                     self.focus_group(group, window, cx);
                 }
-                self.press_scrollbar(Axis::Vertical, offset, f32::from(y), cx);
+                if let Some(model_id) = self.editors.active().map(|editor| editor.model_id) {
+                    self.press_scrollbar(model_id, Axis::Vertical, offset, f32::from(y), cx);
+                }
+            }
+            EdgeTarget::DiffOverview(group) => {
+                if group != self.editors.id {
+                    self.focus_group(group, window, cx);
+                }
+                let model_id = self.editors.active_diff().and_then(|input| {
+                    input.modified_editor.as_ref().map(|editor| editor.model_id).or_else(|| self.editors.model(&input.modified.scheme, &input.modified.path).map(|editor| editor.model_id))
+                });
+                if let Some(model_id) = model_id {
+                    self.press_scrollbar(model_id, Axis::Vertical, offset, f32::from(y), cx);
+                }
             }
             EdgeTarget::List(list) => {
                 let scroll_by_page = self.setting("workbench.list.scrollByPage") == json!(true);

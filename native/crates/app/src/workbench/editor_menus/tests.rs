@@ -745,7 +745,10 @@ fn the_scrollbar_menu_writes_the_minimap_settings(cx: &mut TestAppContext) {
             menu.levels[0].actions.iter().filter_map(|action| if let MenuAction::Command { title, checked: true, .. } = action { Some(title.clone()) } else { None }).collect::<Vec<_>>()
         })
     };
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_scrollbar_context_menu(pointer, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.editors.id;
+        workbench.show_scrollbar_context_menu(group, pointer, window, cx);
+    });
     assert_eq!(menu_titles(&workbench, cx), ["Minimap", "---", "Render Characters", "Vertical size >", "Slider >", "Side >"]);
     assert_eq!(checked(cx), ["Minimap", "Render Characters"]);
     let submenus = workbench.read_with(cx, |workbench, _| {
@@ -763,7 +766,10 @@ fn the_scrollbar_menu_writes_the_minimap_settings(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("editor.minimap.size")), json!("fill"));
 
     workbench.update(cx, |workbench, _| workbench.update_setting("editor.minimap.enabled", json!(false)));
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_scrollbar_context_menu(pointer, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.editors.id;
+        workbench.show_scrollbar_context_menu(group, pointer, window, cx);
+    });
     assert_eq!(menu_titles(&workbench, cx), ["Minimap", "---", "(Render Characters)", "(Vertical size)", "(Slider)", "(Side)"]);
     assert_eq!(checked(cx), ["Render Characters"], "disabled, still checked as upstream");
     cx.simulate_keystrokes("escape");
@@ -802,6 +808,312 @@ fn the_scrollbars_stay_shown_over_the_minimap_and_the_track(cx: &mut TestAppCont
     assert!(bounds.contains(&palette.center().map(f32::from)), "the palette covers the editor: {palette:?}");
     cx.simulate_mouse_move(palette.center(), None, gpui::Modifiers::none());
     assert!(!shown(cx), "the palette over the editor hides them");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A diff side without the focus is an inactive code editor: its capture mouse-move guard stops before the bubble
+/// scrollbar hover listener, but entering it still reveals the scrollbars and keeps them while the pointer stays there.
+#[gpui::test]
+fn the_scrollbars_stay_shown_over_the_other_diff_side_after_a_click(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("scrollbars-diff-sides", &["a.txt"], cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(dir.join("original.txt"), &text).unwrap();
+    std::fs::write(dir.join("modified.txt"), text.replace("line 150\n", "line 150 changed\n")).unwrap();
+    let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![uri("original.txt"), uri("modified.txt")], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (original, modified) = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().expect("the diff opened");
+        (diff.original_editor.as_ref().unwrap().model_id, diff.modified_editor.as_ref().unwrap().model_id)
+    });
+    let original_bounds = cx.debug_bounds(format!("text-area-{original}").leak()).expect("the original side draws");
+    let modified_bounds = cx.debug_bounds(format!("text-area-{modified}").leak()).expect("the modified side draws");
+    let original_point = original_bounds.center();
+    let modified_point = modified_bounds.center();
+    let outside = point(original_bounds.left() - px(20.), original_point.y);
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.scrollbars.shown, workbench.scrollbars.mouse_over));
+
+    cx.simulate_mouse_move(original_point, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(original_point, MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(original_point, MouseButton::Left, gpui::Modifiers::none());
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().unwrap().original_focused), "the click focuses the original side");
+    cx.simulate_mouse_move(modified_point, None, gpui::Modifiers::none());
+    assert_eq!(state(cx), (true, true), "entering the unfocused modified side reveals and claims the scrollbars");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(state(cx), (true, true), "the pointer is still over the modified side");
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    assert_eq!(state(cx), (false, false), "leaving both sides hides them");
+
+    cx.simulate_mouse_move(modified_point, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(modified_point, MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(modified_point, MouseButton::Left, gpui::Modifiers::none());
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().unwrap().original_focused), "the click focuses the modified side");
+    cx.simulate_mouse_move(original_point, None, gpui::Modifiers::none());
+    assert_eq!(state(cx), (true, true), "the same holds entering the unfocused original side");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A group's scrollbar drags its own editor even while another group has the focus: the track's blocking hitbox keeps
+/// the group body's press guard from running, so the press focuses the hovered group first.
+#[gpui::test]
+fn a_drag_on_another_groups_scrollbar_scrolls_that_groups_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("scrollbar-groups", &["a.txt"], cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    workbench.update(cx, |workbench, _| {
+        let edit = (Position::new(0, 0), Position::new(1, 11), text.clone(), false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    std::fs::write(dir.join("b.txt"), text.replace("line ", "other ")).unwrap();
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    run("workbench.action.splitEditorRight", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.txt"), true, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (left, right) = workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        (groups[0], groups[1])
+    });
+    run("workbench.action.focusFirstEditorGroup", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), left, "the left group starts focused");
+    let drag = |group: u32, cx: &mut VisualTestContext| {
+        let (model, viewport, bar) = workbench.read_with(cx, |workbench, _| {
+            let (editor, viewport) = workbench.editors.group_active(group).expect("the split group has an editor");
+            (editor.model_id, viewport, editor.vertical_scrollbar(viewport))
+        });
+        let bounds = cx.debug_bounds(format!("text-area-{model}").leak()).expect("the group's editor draws");
+        let x = bounds.right() - px(viewport.vertical_scrollbar_width / 2.);
+        let y = bounds.top() + px(bar.slider_position + bar.slider_size / 2.);
+        cx.simulate_mouse_move(point(x, y), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(point(x, y), MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let end = point(x, y + px(80.));
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let scroll_top = |group: u32, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(group).unwrap().0.scroll.top);
+
+    drag(right, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right, "the press focuses the right group");
+    assert_eq!(scroll_top(left, cx), 0., "the left group does not scroll");
+    assert!(scroll_top(right, cx) > 0., "the right group scrolls");
+
+    let right_top = scroll_top(right, cx);
+    drag(left, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), left, "the press focuses the left group");
+    assert_eq!(scroll_top(right, cx), right_top, "the right group does not scroll");
+    assert!(scroll_top(left, cx) > 0., "the left group scrolls");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Two split groups with a long file each, the left group focused.
+fn split_long_editors<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext, u32, u32) {
+    let (dir, workbench, cx) = workbench_with(name, &["a.txt"], cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    workbench.update(cx, |workbench, _| {
+        let edit = (Position::new(0, 0), Position::new(1, 11), text.clone(), false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    std::fs::write(dir.join("b.txt"), text.replace("line ", "other ")).unwrap();
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    run("workbench.action.splitEditorRight", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.txt"), true, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (left, right) = workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        (groups[0], groups[1])
+    });
+    run("workbench.action.focusFirstEditorGroup", cx);
+    (dir, workbench, cx, left, right)
+}
+
+/// Dragging a minimap slider or opening its context menu targets the group it belongs to, not the focused group.
+#[gpui::test]
+fn a_minimap_and_context_menu_target_their_own_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, left, right) = split_long_editors("minimap-groups", cx);
+    let model_id = |group: u32, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(group).unwrap().0.model_id);
+    let slider = |group: u32, cx: &mut VisualTestContext| {
+        let id = model_id(group, cx);
+        cx.debug_bounds(format!("minimap-slider-{id}").leak()).expect("the minimap slider draws")
+    };
+    let scroll_top = |group: u32, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(group).unwrap().0.scroll.top);
+    let drag = |group: u32, cx: &mut VisualTestContext| {
+        let bounds = slider(group, cx);
+        let start = bounds.center();
+        cx.simulate_mouse_move(start, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let end = point(start.x, start.y + px(80.));
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    drag(right, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right, "the minimap press focuses the right group");
+    assert_eq!(scroll_top(left, cx), 0., "the left group does not scroll");
+    assert!(scroll_top(right, cx) > 0., "the right group scrolls");
+
+    let right_top = scroll_top(right, cx);
+    drag(left, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), left, "the minimap press focuses the left group");
+    assert_eq!(scroll_top(right, cx), right_top, "the right group does not scroll");
+    assert!(scroll_top(left, cx) > 0., "the left group scrolls");
+
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    let right_minimap = {
+        let id = model_id(right, cx);
+        cx.debug_bounds(format!("minimap-{id}").leak()).expect("the right minimap draws")
+    };
+    cx.simulate_mouse_down(right_minimap.center(), MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(right_minimap.center(), MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right, "right-clicking the minimap focuses its group");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()), "the minimap menu opens");
+    cx.simulate_keystrokes("escape");
+
+    run("workbench.action.focusFirstEditorGroup", cx);
+    let (bounds, viewport) = workbench.read_with(cx, |workbench, _| {
+        let (_, viewport) = workbench.editors.group_active(right).unwrap();
+        (workbench.editors.group_active(right).unwrap().0.model_id, viewport)
+    });
+    let right_bounds = cx.debug_bounds(format!("text-area-{bounds}").leak()).expect("the right editor draws");
+    let pointer = point(right_bounds.right() - px(viewport.vertical_scrollbar_width / 2.), right_bounds.top() + px(100.));
+    cx.simulate_mouse_down(pointer, MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(pointer, MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right, "right-clicking the scrollbar focuses its group");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()), "the scrollbar menu opens");
+    cx.simulate_keystrokes("escape");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A quick drag without a frame between press and release scrolls the starting group, and a drag stays pinned to it
+/// even if the active group changes mid-drag.
+#[gpui::test]
+fn a_quick_scrollbar_drag_stays_on_its_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, left, right) = split_long_editors("quick-scrollbar-drag", cx);
+    let slider = |group: u32, cx: &mut VisualTestContext| {
+        let (model, viewport, bar) = workbench.read_with(cx, |workbench, _| {
+            let (editor, viewport) = workbench.editors.group_active(group).unwrap();
+            (editor.model_id, viewport, editor.vertical_scrollbar(viewport))
+        });
+        let bounds = cx.debug_bounds(format!("text-area-{model}").leak()).expect("the editor draws");
+        let x = bounds.right() - px(viewport.vertical_scrollbar_width / 2.);
+        point(x, bounds.top() + px(bar.slider_position + bar.slider_size / 2.))
+    };
+    let scroll_top = |group: u32, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(group).unwrap().0.scroll.top);
+
+    let start = slider(right, cx);
+    cx.simulate_mouse_move(start, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let end = point(start.x, start.y + px(40.));
+    cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right, "the press focused the right group");
+    assert_eq!(scroll_top(left, cx), 0., "the left group does not scroll");
+    let after_quick = scroll_top(right, cx);
+    assert!(after_quick > 0., "the quick drag scrolls the right group before a repaint");
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(end.x, end.y + px(200.)), None, gpui::Modifiers::none());
+    assert_eq!(scroll_top(right, cx), after_quick, "the release cleared the drag");
+
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    run("workbench.action.focusFirstEditorGroup", cx);
+    let start = slider(right, cx);
+    cx.simulate_mouse_move(start, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+    run("workbench.action.focusFirstEditorGroup", cx);
+    let before = scroll_top(right, cx);
+    let end = point(start.x, start.y + px(40.));
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), left, "the active group stayed left");
+    assert_eq!(scroll_top(left, cx), 0., "the left group does not scroll");
+    assert!(scroll_top(right, cx) > before, "the drag stayed on the right group");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A press that lands on a scrollbar revealed by the same mouse move, before the reveal frame paints, starts the drag.
+#[gpui::test]
+fn a_quick_press_on_a_revealed_scrollbar_starts_a_drag(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("quick-revealed-scrollbar", &["a.txt"], cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    workbench.update(cx, |workbench, _| {
+        let edit = (Position::new(0, 0), Position::new(1, 11), text, false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.text_area_bounds.get());
+    let outside = point(px(bounds.left() - 20.), px(bounds.top() + 100.));
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown), "the scrollbars start hidden");
+    let track = point(px(bounds.right() - crate::editor::VERTICAL_SCROLLBAR_WIDTH / 2.), px(bounds.bottom() - 40.));
+    cx.simulate_mouse_move(track, None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown), "the move reveals them");
+    cx.simulate_mouse_down(track, MouseButton::Left, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "the press scrolls before the reveal frame paints");
+    cx.simulate_mouse_up(track, MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A right-click on a horizontal scrollbar revealed by the same mouse move, before the reveal frame paints, opens its
+/// context menu.
+#[gpui::test]
+fn a_quick_right_click_on_a_revealed_horizontal_scrollbar_opens_its_menu(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("quick-horizontal-scrollbar-menu", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let edit = (Position::new(0, 0), Position::new(1, 11), "x".repeat(1000), false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (bounds, bar, height) = workbench.read_with(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        let editor = workbench.editors.active().unwrap();
+        (workbench.text_area_bounds.get(), editor.horizontal_scrollbar(viewport), viewport.horizontal_scrollbar_height)
+    });
+    assert!(bar.needed, "the long line overflows the editor");
+    let outside = point(px(bounds.left() - 20.), px(bounds.top() + 100.));
+    cx.simulate_mouse_move(outside, None, gpui::Modifiers::none());
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown), "the scrollbars start hidden");
+    let track = point(px(bounds.left() + 100.), px(bounds.bottom() - height / 2.));
+    cx.simulate_mouse_move(track, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(track, MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(track, MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let titles = menu_titles(&workbench, cx);
+    assert!(titles.iter().any(|title| title == "Minimap") && titles.iter().any(|title| title == "Render Characters"), "the horizontal scrollbar menu opens: {titles:?}");
+    cx.simulate_keystrokes("escape");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1068,6 +1068,7 @@ impl Workbench {
     /// right, over the modified editor's scroll height, and the viewport as a slider (`.diffViewport`).
     fn diff_overview(&self, input: &DiffInput, modified: &OpenEditor, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let viewport = self.editors.viewport;
+        let modified_id = modified.model_id;
         let scrollbar = modified.vertical_scrollbar(viewport);
         let scroll_height = modified.scroll_height(viewport).max(1.);
         let mut zones = Vec::new();
@@ -1119,7 +1120,7 @@ impl Workbench {
                                 if group != workbench.editors.id {
                                     workbench.focus_group(group, window, cx);
                                 }
-                                workbench.press_scrollbar(gpui::Axis::Vertical, f32::from(event.position.y - bounds.top()), f32::from(event.position.y), cx);
+                                workbench.press_scrollbar(modified_id, gpui::Axis::Vertical, f32::from(event.position.y - bounds.top()), f32::from(event.position.y), cx);
                             });
                         });
                         let height = f32::from(bounds.size.height);

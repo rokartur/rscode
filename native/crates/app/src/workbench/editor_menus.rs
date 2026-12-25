@@ -255,8 +255,13 @@ impl Workbench {
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each
     /// writing its setting; all but Minimap are disabled while the minimap is off. Focus comes back to the editor.
-    pub(super) fn show_scrollbar_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.minimap_settings(self.editors.active().expect("the scrollbar shows only with an editor open"));
+    pub(super) fn show_scrollbar_context_menu(&mut self, group: u32, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.group_has_active_code_editor(group) {
+            return;
+        }
+        self.focus_group_for_press(group, window, cx);
+        let Some(editor) = self.editors.active() else { return };
+        let settings = self.minimap_settings(editor);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in both sides.
         let enabled = settings.enabled && self.editors.active_diff().is_none();
         let render_characters = settings.layout.render_characters;
