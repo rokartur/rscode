@@ -215,14 +215,16 @@ pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool, virt
     views
 }
 
+/// Whether a part of `row` shows in a list `height` tall scrolled to `top`.
+pub(super) fn row_shows(row: usize, top: f32, height: f32) -> bool {
+    let start = row as f32 * ROW_HEIGHT;
+    start + ROW_HEIGHT > top && start < top + height
+}
+
 /// The scroll top that keeps a row in place once rows moved to `new_row`: the focused row while it shows, else the top
 /// row of a scrolled list. A list at its top without one stays there.
 fn anchored_scroll_top(top: f32, height: f32, focused: Option<usize>, new_row: impl Fn(usize) -> Option<usize>) -> f32 {
-    let shows = |row: &usize| {
-        let start = *row as f32 * ROW_HEIGHT;
-        start + ROW_HEIGHT > top && start < top + height
-    };
-    let anchor = focused.filter(shows).or((top > 0.).then_some((top / ROW_HEIGHT) as usize));
+    let anchor = focused.filter(|row| row_shows(*row, top, height)).or((top > 0.).then_some((top / ROW_HEIGHT) as usize));
     match anchor.and_then(|row| Some((row, new_row(row)?))) {
         Some((row, new)) => (top + (new as f32 - row as f32) * ROW_HEIGHT).max(0.),
         None => top,
@@ -1267,6 +1269,10 @@ impl Workbench {
         let offset = handle.offset();
         let top = anchored_scroll_top(-f32::from(offset.y), f32::from(handle.bounds().size.height), focused, new_row);
         handle.set_offset(gpui::point(offset.x, gpui::px(-top)));
+        // The scroll of a keyboard move waits for the next frame with the row's earlier index.
+        let mut scroll = pane.scroll.0.borrow_mut();
+        scroll.deferred_scroll_to_item = scroll.deferred_scroll_to_item.take().and_then(|item| Some(gpui::DeferredScrollToItem { item_index: new_row(item.item_index)?, ..item }));
+        drop(scroll);
         for place in [&mut viewlet.focused, &mut viewlet.selected] {
             if let Some((_, row)) = place.filter(|(pane, _)| *pane == index) {
                 *place = new_row(row).map(|row| (index, row));

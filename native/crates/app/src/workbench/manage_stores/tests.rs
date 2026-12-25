@@ -671,6 +671,48 @@ fn an_error_row_does_not_move_a_scrolled_list(cx: &mut gpui::TestAppContext) {
     assert_eq!(place().1, top - 200.);
     set(false, cx);
     assert_eq!(place(), (edge, top - 200.));
+
+    // At the top, a focused row holds the list only while it shows.
+    handle.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+    for (row, holds) in [(1, true), (29, false)] {
+        workbench.update(cx, |workbench, _| workbench.extensions_viewlet.focused = Some((0, row)));
+        set(false, cx);
+        assert_eq!(place(), (edge, top));
+        set(true, cx);
+        assert!(place().0 > edge);
+        assert_eq!(place().1, if holds { top } else { place().0 }, "focused row {row}");
+        set(false, cx);
+        assert_eq!(place(), (edge, top));
+    }
+}
+
+/// A keyboard move's scroll, still to be applied when late rows come first, goes to the row that has the focus.
+#[gpui::test(iterations = 10)]
+fn late_rows_keep_the_scroll_of_a_keyboard_move(cx: &mut gpui::TestAppContext) {
+    let entries = |prefix: &str| (0..30).map(|index| format!("{prefix}{index}.toml")).map(|id| (id.clone(), gallery_entry(&id, &[], &[]))).collect();
+    let (_fixture, workbench, cx) = workbench_on_stores("queued", both(serve_gallery(entries("a")), serve_gallery(entries("b"))), cx);
+    search(&workbench, cx, "");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
+    wait(cx);
+    let mut moved = false;
+    while cx.executor().tick() {
+        workbench.update(cx, |workbench, _| {
+            let viewlet = &mut workbench.extensions_viewlet;
+            if viewlet.panes[0].loading && viewlet.panes[0].extensions.len() == 30 {
+                moved = true;
+                viewlet.focused = Some((0, 29));
+                viewlet.panes[0].scroll.scroll_to_item(29, gpui::ScrollStrategy::Top);
+            }
+        });
+    }
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        let viewlet = &workbench.extensions_viewlet;
+        let handle = viewlet.panes[0].scroll.0.borrow().base_handle.clone();
+        let (_, row) = viewlet.focused.expect("the focused row");
+        assert!(moved && viewlet.panes[0].extensions.len() == 60);
+        assert!(super::super::extensions_view::row_shows(row, -f32::from(handle.offset().y), f32::from(handle.bounds().size.height)), "row {row} at {:?}", handle.offset());
+    });
 }
 
 /// The Install of a manage menu asks the store of the row it was opened on, though another store lists the id first.
