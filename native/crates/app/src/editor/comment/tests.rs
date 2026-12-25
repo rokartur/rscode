@@ -324,18 +324,20 @@ mod line_comment {
 mod block_comment_lines {
     use super::*;
 
-    const SLASHES: Comments<'static> = Comments { line: Some("//"), line_no_indent: false, block: Some(("/*", "*/")) };
-
-    fn toggle_with(comments: Comments<'static>, lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
-        run(lines, given, expected, expected_selection, |text, selection| {
-            let comments_at = |_: usize, _: usize| comments;
-            let found = block_comments(text, selection.end().line, &comments_at);
-            block_comment_lines_command(text, selection, &found, &comments_at)
-        });
+    /// One cursor at `given` toggles in the language `id` with the block comment tokens `tokens`.
+    fn toggle_in(id: &str, tokens: serde_json::Value, lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
+        let mut languages = Languages::new(&[]);
+        languages.configure(id, &serde_json::json!({ "comments": { "blockComment": tokens } }));
+        let mut model = editor(&lines.join("\n"), "\n");
+        model.document_mut().language_id = id.into();
+        model.set_selections(vec![selection(given)]);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines, expected);
+        assert_eq!(model.selections, [selection(expected_selection)]);
     }
 
     fn toggle(lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
-        toggle_with(SLASHES, lines, given, expected, expected_selection);
+        toggle_in("c", serde_json::json!(["/*", "*/"]), lines, given, expected, expected_selection);
     }
 
     #[test]
@@ -386,8 +388,8 @@ mod block_comment_lines {
     #[test]
     fn leaves_blank_lines_and_languages_without_two_distinct_tokens_alone() {
         toggle(&["a", "  "], (2, 2, 2, 2), &["a", "  "], (2, 2, 2, 2));
-        toggle_with(Comments::default(), &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
-        toggle_with(Comments { block: Some(("\"\"\"", "\"\"\"")), ..Comments::default() }, &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
+        toggle_in("plain", serde_json::Value::Null, &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
+        toggle_in("python", serde_json::json!(["\"\"\"", "\"\"\""]), &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
     }
 
     #[test]
@@ -427,6 +429,69 @@ mod block_comment_lines {
         tokenize(&model);
         model.block_comment_lines(&languages);
         assert_eq!(model.document().lines.join("\n"), source);
+    }
+
+    #[test]
+    fn a_selection_around_a_comment_removes_it_where_comments_do_not_nest() {
+        let (lines, plain) = (["x", "/*", "a", "*/", "y"], ["x", "a", "y"]);
+        toggle(&lines, (1, 1, 5, 2), &plain, (1, 1, 3, 2));
+        toggle_in("rust", serde_json::json!(["/*", "*/"]), &lines, (1, 1, 5, 2), &["/*", "x", "/*", "a", "*/", "y", "*/"], (2, 1, 6, 2));
+        toggle(&["x(); /* a */"], (1, 1, 1, 1), &["x(); /* a */"], (1, 1, 1, 1));
+    }
+
+    #[test]
+    fn a_nested_comment_ends_at_the_outer_token() {
+        let rust = serde_json::json!(["/*", "*/"]);
+        toggle_in("rust", rust.clone(), &["/* a /* b */ c */"], (1, 14, 1, 14), &["a /* b */ c"], (1, 11, 1, 11));
+        toggle_in("rust", rust, &["/*", "x /* b */", "c", "*/"], (3, 1, 3, 1), &["x /* b */", "c"], (2, 1, 2, 1));
+        toggle(&["/* a /* b */", "c"], (2, 1, 2, 1), &["/* a /* b */", "/*", "c", "*/"], (3, 1, 3, 1));
+    }
+
+    #[test]
+    fn unclosed_comments_are_read_once() {
+        let mut lines = vec!["/*"; 50_000];
+        lines.push("b");
+        let mut expected = lines.clone();
+        expected.splice(50_000.., ["/*", "b", "*/"]);
+        let start = std::time::Instant::now();
+        toggle(&lines, (50_001, 1, 50_001, 1), &expected, (50_002, 1, 50_002, 1));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_token_in_a_multiline_string_starts_no_comment() {
+        let languages = typescript();
+        let mut model = editor("const text = `\n/* literal\n`;\nrun();\nconst close = \"*/\";", "\n");
+        model.document_mut().tokens = crate::syntax::Tokenization::new(languages.grammars.grammar("typescript"));
+        {
+            let document = model.document();
+            document.tokens.tokenize_viewport(&document.lines, 0, document.lines.len() - 1);
+        }
+        model.set_selections(vec![selection((4, 1, 4, 1))]);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines, ["const text = `", "/* literal", "`;", "/*", "run();", "*/", "const close = \"*/\";"]);
+    }
+
+    #[test]
+    fn the_scan_tokenizes_no_lines_above_the_cursor() {
+        let languages = typescript();
+        let mut model = editor(&"let a = 1;\n".repeat(500), "\n");
+        model.document_mut().tokens = crate::syntax::Tokenization::new(languages.grammars.grammar("typescript"));
+        model.set_selections(vec![selection((400, 1, 400, 1))]);
+        model.block_comment_lines(&languages);
+        let document = model.document();
+        assert_eq!(document.lines[399..402], ["/*", "let a = 1;", "*/"]);
+        assert_eq!(document.tokens.first_untrusted_line(&document.lines), Some(0));
+    }
+
+    #[test]
+    fn a_cursor_with_nothing_to_do_goes_when_another_one_edits() {
+        let languages = typescript();
+        let mut model = editor("/*\na\n*/\n", "\n");
+        model.set_selections(vec![selection((4, 1, 4, 1)), selection((2, 1, 2, 1))]);
+        model.block_comment_lines(&languages);
+        assert_eq!(model.document().lines, ["a", ""]);
+        assert_eq!(model.selections, [selection((1, 1, 1, 1))]);
     }
 }
 
