@@ -444,6 +444,10 @@ mod block_comment_lines {
         let rust = serde_json::json!(["/*", "*/"]);
         toggle_in("rust", rust.clone(), &["/* a /* b */ c */"], (1, 14, 1, 14), &["a /* b */ c"], (1, 11, 1, 11));
         toggle_in("rust", rust, &["/*", "x /* b */", "c", "*/"], (3, 1, 3, 1), &["x /* b */", "c"], (2, 1, 2, 1));
+        toggle_in("rust", serde_json::json!(["/*", "*/"]), &["/* a /*/ b */ c */"], (1, 15, 1, 15), &["a /*/ b */ c"], (1, 12, 1, 12));
+        for line in ["let s = \"*/\";", "let s = \"/*\";"] {
+            toggle_in("rust", serde_json::json!(["/*", "*/"]), &[line], (1, 1, 1, 1), &[line], (1, 1, 1, 1));
+        }
         toggle(&["/* a /* b */", "c"], (2, 1, 2, 1), &["/* a /* b */", "/*", "c", "*/"], (3, 1, 3, 1));
     }
 

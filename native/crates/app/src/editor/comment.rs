@@ -457,7 +457,7 @@ fn block_comments<'a>(lines: &[String], last_line: usize, tokens_at: &dyn Fn(usi
             line += 1;
             continue;
         };
-        let Some((end_line, end)) = block_comment_end(lines, line, indent + tokens.start.len(), tokens) else {
+        let Ok((end_line, end)) = block_comment_end(lines, line, indent + tokens.start.len(), tokens) else {
             unclosed.push(tokens.end);
             line += 1;
             continue;
@@ -473,42 +473,49 @@ fn block_comments<'a>(lines: &[String], last_line: usize, tokens_at: &dyn Fn(usi
     comments
 }
 
-/// The line and byte after the end token of the comment whose text starts at (`line`, `from`).
-fn block_comment_end(lines: &[String], line: usize, mut from: usize, tokens: BlockTokens) -> Option<(usize, usize)> {
-    let opened_in = |text: &str| if tokens.nests { text.matches(tokens.start).count() } else { 0 };
+/// The line and byte after the end token of the comment whose text starts at (`line`, `from`), else how many comments
+/// are open at the end of `lines`.
+fn block_comment_end(lines: &[String], line: usize, mut from: usize, tokens: BlockTokens) -> Result<(usize, usize), usize> {
     let mut depth = 1;
     for (index, text) in lines.iter().enumerate().skip(line) {
-        while let Some(found) = text[from..].find(tokens.end) {
-            depth += opened_in(&text[from..from + found]);
+        loop {
+            let end = text[from..].find(tokens.end);
+            // In `/*/` the start token comes first and takes the `*`.
+            let nested = text[from..].find(tokens.start).filter(|&start| tokens.nests && end.is_none_or(|end| start < end));
+            if let Some(start) = nested {
+                depth += 1;
+                from += start + tokens.start.len();
+                continue;
+            }
+            let Some(end) = end else { break };
             depth -= 1;
-            from += found + tokens.end.len();
+            from += end + tokens.end.len();
             if depth == 0 {
-                return Some((index, from));
+                return Ok((index, from));
             }
         }
-        depth += opened_in(&text[from..]);
         from = 0;
     }
-    None
+    Err(depth)
 }
 
 fn indentation(line: &str) -> &str {
     &line[..line.len() - line.trim_start().len()]
 }
 
-/// None when there is nothing to do: blank lines, no tokens, or an end token in the lines that would close the new
-/// comment early.
+/// None when there is nothing to do: blank lines, no tokens, or tokens in the lines that would end the new comment
+/// early or, where comments nest, leave it open.
 fn block_comment_lines_command(lines: &[String], selection: Selection, comments: &[BlockComment], tokens: Option<BlockTokens>) -> Option<Command> {
     let selected = selected_lines(selection);
     let (first, last) = (*selected.start(), *selected.end());
     let selected = &lines[selected];
-    let closes_early = tokens.is_some_and(|tokens| !tokens.nests && selected.iter().any(|line| line.contains(tokens.end)));
+    let unbalanced = tokens.is_some_and(|tokens| block_comment_end(selected, 0, 0, tokens) != Err(1));
     let touched = &comments[comments.partition_point(|comment| comment.end.line < first)..comments.partition_point(|comment| comment.start.line <= last)];
-    if let Some(comment) = touched.iter().find(|comment| closes_early || comment.start.line <= first || comment.end.line >= last) {
+    if let Some(comment) = touched.iter().find(|comment| unbalanced || comment.start.line <= first || comment.end.line >= last) {
         let cursor_state = Box::new(|tracked: Option<Selection>, _: &[(Position, Position)]| tracked.expect("tracked"));
         return Some(Command { edits: remove_block_comment_lines_edits(lines, comment), tracked: Some(selection), cursor_state });
     }
-    let tokens = tokens.filter(|_| !closes_early)?;
+    let tokens = tokens.filter(|_| !unbalanced)?;
     let indent = indentation(selected.iter().find(|line| !line.trim().is_empty())?);
     let (before, after) = (Position::new(first, 0), Position::new(last, line_len(lines, last)));
     let edits = vec![Replace::new(before, before, format!("{indent}{}\n", tokens.start)), Replace::new(after, after, format!("\n{indent}{}", tokens.end))];
