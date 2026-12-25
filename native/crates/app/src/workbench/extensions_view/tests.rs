@@ -1,6 +1,7 @@
 //! The views each search shows (extensionsViewlet.ts context keys and `when` clauses) and the gallery dates.
 
 use super::*;
+use crate::workbench::manage_stores::tests::{both, gallery, installs, red_hat_in, search, wait, workbench_on_stores};
 
 fn titles(value: &str, has_installed: bool) -> Vec<std::borrow::Cow<'static, str>> {
     visible_views(value, has_installed, true, false).into_iter().map(|view| view.title).collect()
@@ -241,4 +242,77 @@ fn rows_added_above_do_not_move_the_list_under_the_reader() {
     let swapped = |row: usize| [Some(3), Some(0)].get(row).copied().flatten();
     assert_eq!(super::anchored_scroll_top(10., 300., Some(1), swapped), 0.);
     assert_eq!(super::anchored_scroll_top(200., 300., None, swapped), 200.);
+}
+
+/// The answer of the store at `index` to the first view's load: a row for each of `ids`.
+fn answer(workbench: &mut Workbench, index: usize, ids: &[String], cx: &mut Context<Workbench>) {
+    let (store, state) = &workbench.extensions_viewlet.panes[0].load.as_ref().expect("a load").pages[index];
+    let PageState::Asked(request) = *state else { panic!("{store} answered already") };
+    let rows: Vec<_> = ids.iter().map(|id| GalleryExtension { id: id.clone(), store: store.clone(), is_signed: true, ..GalleryExtension::default() }).collect();
+    let page = StorePage { snapshot: None, store: store.clone(), result: Ok((rows, ids.len())) };
+    workbench.store_answered(request, 1, Some(page), cx);
+}
+
+/// Searches again and lists `ids` from the second store while the first one is out: the tasks that ask the stores do
+/// not run before the executor does.
+fn list_second_store(workbench: &gpui::Entity<Workbench>, ids: &[String], cx: &mut gpui::VisualTestContext) {
+    workbench.update(cx, |workbench, cx| workbench.show_extensions_views(true, cx));
+    wait(cx);
+    workbench.update(cx, |workbench, cx| answer(workbench, 1, ids, cx));
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert!(pane.loading && pane.extensions.len() == ids.len() && pane.extensions.iter().all(|extension| extension.store() == Some("mirror")));
+    });
+}
+
+/// The scroll of a keyboard move goes to the row that has the focus, though late rows come above it before the frame.
+#[gpui::test]
+fn late_rows_keep_the_scroll_of_a_keyboard_move(cx: &mut gpui::TestAppContext) {
+    let ids = |prefix: &str| (0..30).map(|index| format!("{prefix}.toml{index}")).collect::<Vec<_>>();
+    let (_fixture, workbench, cx) = workbench_on_stores("queued", both(gallery(), gallery()), cx);
+    search(&workbench, cx, "toml");
+    list_second_store(&workbench, &ids("mirror"), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.extensions_viewlet.list_focus.clone().focus(window, cx);
+        for command in ["list.focusFirst", "list.focusLast"] {
+            drop(workbench.execute_command(command, Vec::new(), window, cx));
+        }
+        assert_eq!(workbench.extensions_viewlet.focused, Some((0, 29)));
+        answer(workbench, 0, &ids("first"), cx);
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        let viewlet = &workbench.extensions_viewlet;
+        let (_, row) = viewlet.focused.expect("the focused row");
+        assert_eq!((viewlet.panes[0].extensions.len(), viewlet.panes[0].extensions[row].identifier().id.as_str()), (60, "mirror.toml29"));
+        assert!(row > 29, "late rows come above");
+        let handle = viewlet.panes[0].scroll.0.borrow().base_handle.clone();
+        assert!(row_shows(row, -f32::from(handle.offset().y), f32::from(handle.bounds().size.height)), "row {row} at {:?}", handle.offset());
+    });
+}
+
+/// While a store is out, an install by id alone asks the stores in their order, not the one whose rows show; the
+/// Install of a row's menu still asks the row's store.
+#[gpui::test]
+fn rows_listed_early_do_not_choose_the_store_of_an_install_by_id(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("early-install", both(gallery(), gallery()), cx);
+    let trusted = [red_hat_in(&workbench, cx, "open-vsx"), red_hat_in(&workbench, cx, "mirror")];
+    workbench.update(cx, |workbench, _| workbench.trust_publishers(&trusted));
+    search(&workbench, cx, "toml");
+    let id = "redhat.toml".to_owned();
+    list_second_store(&workbench, std::slice::from_ref(&id), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let row = workbench.extensions_viewlet.panes[0].extensions[0].clone();
+        workbench.show_manage_extension_menu(row, false, gpui::point(gpui::px(0.), gpui::px(0.)), window, cx);
+        let actions = &workbench.context_menu.as_ref().expect("the manage menu").levels[0].actions;
+        let install = actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, .. } if id == "extensions.install"));
+        workbench.run_context_menu_item(0, install.expect("an Install item"), false, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [(id.clone(), "mirror".to_owned())]);
+
+    list_second_store(&workbench, std::slice::from_ref(&id), cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("extensions.install", vec![json!(id)], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [(id, "open-vsx".to_owned())]);
 }

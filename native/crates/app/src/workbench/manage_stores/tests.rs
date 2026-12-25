@@ -51,9 +51,9 @@ fn turning_a_store_on_or_off_writes_only_the_difference_from_the_product() {
     assert_eq!(entries, [json!({ "id": "open-vsx", "url": "https://mirror.example" }), json!({ "id": "mine", "type": "vscode", "url": "https://mine.example" })]);
 }
 
-struct Fixture {
+pub(in crate::workbench) struct Fixture {
     dir: std::path::PathBuf,
-    messages: std::sync::mpsc::Receiver<crate::host_sync::HostMessage>,
+    pub(in crate::workbench) messages: std::sync::mpsc::Receiver<crate::host_sync::HostMessage>,
 }
 
 impl Drop for Fixture {
@@ -64,7 +64,7 @@ impl Drop for Fixture {
 
 /// A workbench whose user `extensions.stores` are `stores` (none for null), with custom dialogs and the side bar
 /// showing; the host is a channel.
-fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gpui::TestAppContext) -> (Fixture, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
+pub(in crate::workbench) fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gpui::TestAppContext) -> (Fixture, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
     let dir = std::env::temp_dir().join(format!("code-gpui-stores-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let user = dir.join("data/User");
@@ -87,7 +87,7 @@ fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gp
     (Fixture { dir, messages }, workbench, cx)
 }
 
-fn search(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, value: &str) {
+pub(in crate::workbench) fn search(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, value: &str) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!(value)], window, cx)));
     cx.run_until_parked();
 }
@@ -103,12 +103,12 @@ fn stores_setting(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTest
     inspected.user_local.value.unwrap_or_default()
 }
 
-fn gallery() -> String {
+pub(in crate::workbench) fn gallery() -> String {
     serve_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))])
 }
 
 /// The product's Open VSX moved to `open_vsx`, and the user's Mirror at `mirror`.
-fn both(open_vsx: String, mirror: String) -> serde_json::Value {
+pub(in crate::workbench) fn both(open_vsx: String, mirror: String) -> serde_json::Value {
     json!([{ "id": "open-vsx", "url": open_vsx }, { "id": "mirror", "name": "Mirror", "type": "vscode", "url": mirror }, { "id": "zed-community", "enabled": false }])
 }
 
@@ -399,7 +399,7 @@ fn adding_a_store_that_signs_nothing_warns_first(cx: &mut gpui::TestAppContext) 
 }
 
 /// The extensions of the gallery installs sent to the host, with the store each came from.
-fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<(String, String)> {
+pub(in crate::workbench) fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<(String, String)> {
     messages.try_iter().filter_map(|message| match message.extensions {
         Some((exthost::extension_management::Job::InstallGallery(_, extension), _)) => Some((extension.id, extension.store)),
         _ => None,
@@ -407,7 +407,7 @@ fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>)
 }
 
 /// The trust key of Red Hat in the store `id`, a store the user named.
-fn red_hat_in(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, id: &str) -> (String, String) {
+pub(in crate::workbench) fn red_hat_in(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, id: &str) -> (String, String) {
     let authority = workbench.read_with(cx, |workbench, _| workbench.stores.get(id).and_then(exthost::stores::Store::publisher_authority)).expect("a store the user named");
     (format!("{authority}/redhat"), "Red Hat".into())
 }
@@ -507,7 +507,7 @@ fn a_view_applies_only_the_answer_to_its_last_query(cx: &mut gpui::TestAppContex
 }
 
 /// Moves the clock without running what is due, so that a store's answer can come after a wait no test has to sit out.
-fn wait(cx: &gpui::VisualTestContext) {
+pub(in crate::workbench) fn wait(cx: &gpui::VisualTestContext) {
     cx.executor().dispatcher().as_test().unwrap().scheduler().clock().advance(std::time::Duration::from_secs(5));
 }
 
@@ -684,35 +684,6 @@ fn an_error_row_does_not_move_a_scrolled_list(cx: &mut gpui::TestAppContext) {
         set(false, cx);
         assert_eq!(place(), (edge, top));
     }
-}
-
-/// A keyboard move's scroll, still to be applied when late rows come first, goes to the row that has the focus.
-#[gpui::test(iterations = 10)]
-fn late_rows_keep_the_scroll_of_a_keyboard_move(cx: &mut gpui::TestAppContext) {
-    let entries = |prefix: &str| (0..30).map(|index| format!("{prefix}{index}.toml")).map(|id| (id.clone(), gallery_entry(&id, &[], &[]))).collect();
-    let (_fixture, workbench, cx) = workbench_on_stores("queued", both(serve_gallery(entries("a")), serve_gallery(entries("b"))), cx);
-    search(&workbench, cx, "");
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
-    wait(cx);
-    let mut moved = false;
-    while cx.executor().tick() {
-        workbench.update(cx, |workbench, _| {
-            let viewlet = &mut workbench.extensions_viewlet;
-            if viewlet.panes[0].loading && viewlet.panes[0].extensions.len() == 30 {
-                moved = true;
-                viewlet.focused = Some((0, 29));
-                viewlet.panes[0].scroll.scroll_to_item(29, gpui::ScrollStrategy::Top);
-            }
-        });
-    }
-    cx.update(|window, cx| drop(window.draw(cx)));
-    workbench.read_with(cx, |workbench, _| {
-        let viewlet = &workbench.extensions_viewlet;
-        let handle = viewlet.panes[0].scroll.0.borrow().base_handle.clone();
-        let (_, row) = viewlet.focused.expect("the focused row");
-        assert!(moved && viewlet.panes[0].extensions.len() == 60);
-        assert!(super::super::extensions_view::row_shows(row, -f32::from(handle.offset().y), f32::from(handle.bounds().size.height)), "row {row} at {:?}", handle.offset());
-    });
 }
 
 /// The Install of a manage menu asks the store of the row it was opened on, though another store lists the id first.

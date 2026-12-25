@@ -457,4 +457,4 @@ fn set_enabled(entries: &mut Vec<Value>, product: &[Value], id: &str, enabled: b
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
