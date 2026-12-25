@@ -283,7 +283,7 @@ fn the_pattern_word_at_a_byte_offset_matches_the_char_indexed_lookup() {
             let found = pattern_word_at_byte(&letters, &line, column, byte);
             assert_eq!(found.clone().map(|(word, _)| word), indexed_pattern_word_at(&letters, &line, column), "column {column} of {chars}");
             if let Some((word, bytes)) = found {
-                assert_eq!(line[bytes].chars().count(), word.len(), "column {column} of {chars}");
+                assert_eq!(line[bytes], line.chars().skip(word.start).take(word.len()).collect::<String>(), "column {column} of {chars}");
             }
         }
     }
