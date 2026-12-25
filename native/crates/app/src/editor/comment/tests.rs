@@ -452,6 +452,12 @@ mod block_comment_lines {
     }
 
     #[test]
+    fn an_empty_token_comments_nothing() {
+        toggle_in("rust", serde_json::json!(["", "*/"]), &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
+        toggle_in("rust", serde_json::json!(["/*", ""]), &["a"], (1, 1, 1, 1), &["a"], (1, 1, 1, 1));
+    }
+
+    #[test]
     fn unclosed_comments_are_read_once() {
         let mut lines = vec!["/*"; 50_000];
         lines.push("b");

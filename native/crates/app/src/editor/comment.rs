@@ -428,8 +428,9 @@ struct BlockTokens<'a> {
 
 impl<'a> BlockTokens<'a> {
     /// None when both tokens are the same, as Python's `"""`: a line does not tell whether it starts or ends a comment.
+    /// None too for an empty token, which an extension can configure: the scan would never get past it.
     fn of(languages: &'a Languages, language: &str) -> Option<Self> {
-        let (start, end) = languages.block_comment(language).filter(|(start, end)| start != end)?;
+        let (start, end) = languages.block_comment(language).filter(|(start, end)| start != end && !start.is_empty() && !end.is_empty())?;
         Some(BlockTokens { start, end, nests: NESTING_LANGUAGES.contains(&language) })
     }
 }
@@ -478,20 +479,20 @@ fn block_comments<'a>(lines: &[String], last_line: usize, tokens_at: &dyn Fn(usi
 fn block_comment_end(lines: &[String], line: usize, mut from: usize, tokens: BlockTokens) -> Result<(usize, usize), usize> {
     let mut depth = 1;
     for (index, text) in lines.iter().enumerate().skip(line) {
-        loop {
-            let end = text[from..].find(tokens.end);
-            // In `/*/` the start token comes first and takes the `*`.
-            let nested = text[from..].find(tokens.start).filter(|&start| tokens.nests && end.is_none_or(|end| start < end));
-            if let Some(start) = nested {
+        // One pass in order: in `/*/` the start token takes the `*`.
+        while let Some(next) = text[from..].chars().next() {
+            let rest = &text[from..];
+            if rest.starts_with(tokens.end) {
+                depth -= 1;
+                from += tokens.end.len();
+                if depth == 0 {
+                    return Ok((index, from));
+                }
+            } else if tokens.nests && rest.starts_with(tokens.start) {
                 depth += 1;
-                from += start + tokens.start.len();
-                continue;
-            }
-            let Some(end) = end else { break };
-            depth -= 1;
-            from += end + tokens.end.len();
-            if depth == 0 {
-                return Ok((index, from));
+                from += tokens.start.len();
+            } else {
+                from += next.len_utf8();
             }
         }
         from = 0;
