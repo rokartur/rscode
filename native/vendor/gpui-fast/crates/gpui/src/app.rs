@@ -80,9 +80,13 @@ mod test_context;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 mod visual_test_context;
 
-/// The duration for which native applications wait for futures returned from
+/// The default duration for which native applications wait for futures returned from
 /// [Context::on_app_quit] before fully quitting.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Overrides the default native quit budget for this app's shutdown observers.
+pub struct ShutdownTimeout(pub Duration);
+impl Global for ShutdownTimeout {}
 
 /// Temporary(?) wrapper around [`RefCell<App>`] to help us debug any double borrows.
 /// Strongly consider removing after stabilization.
@@ -1394,11 +1398,11 @@ impl App {
     /// Quit the application gracefully.
     ///
     /// Native applications give handlers registered with [`Context::on_app_quit`]
-    /// [`SHUTDOWN_TIMEOUT`] to complete. WebAssembly runs them asynchronously as best-effort cleanup
+    /// [`SHUTDOWN_TIMEOUT`] to complete unless [`ShutdownTimeout`] is set. WebAssembly runs them asynchronously as best-effort cleanup
     /// because its event-loop thread cannot block.
     pub fn shutdown(&mut self) {
         // Requested first so the final hang poll overlaps with the quit
-        // handlers. It's awaited alongside them, within `SHUTDOWN_TIMEOUT`.
+        // handlers. It's awaited alongside them, within the quit budget.
         #[cfg(all(feature = "profiler", not(target_family = "wasm")))]
         let hang_monitor_flush = self
             .hang_monitor
@@ -1432,7 +1436,7 @@ impl App {
         #[cfg(not(target_family = "wasm"))]
         if self
             .foreground_executor
-            .block_with_timeout(SHUTDOWN_TIMEOUT, futures)
+            .block_with_timeout(self.try_global::<ShutdownTimeout>().map_or(SHUTDOWN_TIMEOUT, |budget| budget.0), futures)
             .is_err()
         {
             log::error!("timed out waiting on app_will_quit");
@@ -2715,7 +2719,7 @@ impl App {
     /// and passes each poll's incidents, including empty polls, to `on_poll`
     /// on that thread. When the app quits, a final poll with
     /// [`HangMonitorPollReason::Flush`] runs during shutdown, concurrently
-    /// with quit handlers and within [`SHUTDOWN_TIMEOUT`], so `on_poll` can
+    /// with quit handlers and within the quit budget, so `on_poll` can
     /// deliver batched results.
     ///
     /// # Errors

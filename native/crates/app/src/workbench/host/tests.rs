@@ -272,7 +272,14 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
         cx.update(|cx| open_request_window(crate::WindowRequest { workspace: Some(config::workspace::Workspace::open(dir.join(folder))), ..Default::default() }, cx));
     }
     let top = dir.join("PROJECT/top.txt").to_string_lossy().into_owned();
-    cx.update(|cx| super::start_open_window(vec![String::new(), top], "/".into(), false, false, cx));
+    let (send, launches) = futures::channel::mpsc::unbounded();
+    let listener = cx.update(|cx| crate::launch::handle_launches(launches, cx));
+    let (reply, mut dispatched) = futures::channel::oneshot::channel();
+    send.unbounded_send(crate::launch::Launch::Open { args: vec![String::new(), top], cwd: "/".into(), launched_from_cli: false, reply }).unwrap();
+    assert_eq!(dispatched.try_recv().unwrap(), None, "queueing is not acceptance");
+    cx.run_until_parked();
+    assert_eq!(dispatched.try_recv().unwrap(), Some(()));
+    drop(listener);
     cx.update(|cx| crate::workbench::url_handler::open_system_urls(vec![Uri::file(&dir.join("project/sub/deep.txt").to_string_lossy()).to_string(false)], cx));
     cx.run_until_parked();
     let opened: Vec<(Option<PathBuf>, Option<String>)> = cx.update(|cx| {

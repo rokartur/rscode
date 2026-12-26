@@ -164,7 +164,9 @@ pub(crate) fn guess_compositor() -> &'static str {
     }
 }
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -186,6 +188,52 @@ use extension_host_start::{HostLaunch, HostProcess, HostStart};
 use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
+
+fn release_instance_socket(socket: &Cell<Option<PathBuf>>) {
+    if let Some(path) = socket.take() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// extensionHostStarter.ts `onWillShutdown`: AppKit can terminate without returning from run.
+fn retire_on_quit<F: Future<Output = ()> + Send + 'static>(
+    cx: &App, socket: Rc<Cell<Option<PathBuf>>>, mut listener: Option<gpui::Task<()>>, reap: Option<impl Fn() -> F + 'static>,
+) {
+    cx.on_app_quit(move |cx| {
+        release_instance_socket(&socket);
+        drop(listener.take()); // Pending launches cannot be acknowledged once the consumer stops.
+        let reap = reap.as_ref().map(|reap| {
+            cx.set_global(gpui::ShutdownTimeout(exthost::EXIT_BOUND + Duration::from_secs(1)));
+            (cx.background_executor().clone(), reap())
+        });
+        async move { if let Some((pool, reap)) = reap { pool.spawn(reap).await; } }
+    }).detach();
+}
+
+#[test]
+fn appkit_shutdown_joins_the_host_reaper() {
+    let cx = gpui::TestAppContext::single();
+    cx.executor().allow_parking();
+    let path = std::env::temp_dir().join(format!("rscode-quit-socket-{}", std::process::id()));
+    std::fs::File::create_new(&path).unwrap();
+    let socket = Rc::new(Cell::new(Some(path.clone())));
+    cx.update(|cx| {
+        let pool = cx.background_executor().clone();
+        let path = path.clone();
+        retire_on_quit(cx, socket.clone(), None, Some(move || {
+            let delay = pool.timer(gpui::SHUTDOWN_TIMEOUT * 2);
+            let path = path.clone();
+            async move {
+                assert!(!path.exists(), "release the socket before reaping");
+                delay.await;
+                std::fs::File::create_new(path).unwrap();
+            }
+        }));
+    });
+    cx.quit();
+    release_instance_socket(&socket);
+    std::fs::remove_file(path).expect("quit awaited the reaper without removing the replacement socket");
+}
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
@@ -246,12 +294,18 @@ fn main() -> anyhow::Result<()> {
         diagnostics::print_status(&socket);
         return Ok(());
     }
-    if launch::send_to_running_instance(&socket, &args, &working_dir) {
+    let peer = launch::send_to_running_instance(&socket, &args, &working_dir);
+    if peer == Some(true) {
         return Ok(());
     }
     let launches = launch::listen(&socket);
-    #[cfg(unix)]
-    let listening = launches.is_some();
+    if peer == Some(false) && launches.is_none() {
+        // A replacement may already own the retiring instance's socket. Never start a second primary here.
+        anyhow::ensure!(launch::send_to_running_instance(&socket, &args, &working_dir) == Some(true), "launch was not acknowledged by the replacement instance");
+        return Ok(());
+    }
+    let owned_socket = Rc::new(Cell::new((cfg!(unix) && launches.is_some()).then_some(socket)));
+    let quit_socket = owned_socket.clone();
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
@@ -384,9 +438,8 @@ fn main() -> anyhow::Result<()> {
             let _ = handle.update(cx, |workbench, window, cx| workbench.show_resolve_shell_env_error(message, window, cx));
         }
         workbench::menubar::install(cx);
-        if let Some(launches) = launches {
-            launch::handle_launches(launches, cx);
-        }
+        let listener = launches.map(|launches| launch::handle_launches(launches, cx));
+        retire_on_quit(cx, quit_socket, listener, cfg!(target_os = "macos").then_some(|| async { exthost::wait_for_exits() }));
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
         if exact_restore.is_some_and(|exact| exact.hide_application) {
             cx.hide();
@@ -397,10 +450,7 @@ fn main() -> anyhow::Result<()> {
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
     // `deactivate` and exit before the process does. A launch meanwhile starts an instance of its own (main.ts unlinks
     // the instance lockfile on shutdown too).
-    #[cfg(unix)]
-    if listening {
-        let _ = std::fs::remove_file(&socket);
-    }
+    release_instance_socket(&owned_socket);
     exthost::wait_for_exits();
     Ok(())
 }

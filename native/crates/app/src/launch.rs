@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 /// (`isLaunchedFromCli` of its `userEnv`), or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
 pub enum Launch {
-    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool },
+    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool, reply: futures::channel::oneshot::Sender<()> },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
 }
 
@@ -73,14 +73,14 @@ fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
-/// A second instance: true once the running one took the arguments. False when no instance listens (a stale socket is
-/// removed then, as main.ts does on `ECONNREFUSED`).
-pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> bool {
-    let Ok(mut stream) = Stream::connect(socket) else {
-        #[cfg(unix)]
+/// None when no peer is reachable; otherwise whether it acknowledged dispatch.
+pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> Option<bool> {
+    let stream = Stream::connect(socket);
+    #[cfg(unix)]
+    if stream.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) {
         let _ = std::fs::remove_file(socket);
-        return false;
-    };
+    }
+    let mut stream = stream.ok()?;
     // main.ts `windowsAllowSetForegroundWindow`: the running instance may bring its window to the front.
     #[cfg(windows)]
     if let Ok(pid) = stream.server_process_id() {
@@ -90,10 +90,10 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> b
     let launched_from_cli = std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1");
     let message = json!({ "args": args, "cwd": cwd, "launchedFromCli": launched_from_cli });
     if writeln!(stream, "{message}").is_err() {
-        return false;
+        return Some(false);
     }
     let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer).is_ok_and(|read| read > 0)
+    Some(BufReader::new(stream).read_line(&mut answer).is_ok() && answer == "ok\n")
 }
 
 /// `diagnosticsMainService.getMainDiagnostics` of the instance listening on `socket`; None when none listens.
@@ -105,7 +105,7 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
     serde_json::from_str(&answer).ok()
 }
 
-/// The first instance: each second instance's launch, answered once it is read.
+/// Acknowledge dispatch by the main-thread consumer, not enqueueing or eventual window creation.
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
     if handle_too_long(socket) {
         eprintln!("[launch] the main socket path is longer than a unix socket allows, try a shorter --user-data-dir: {}", socket.display());
@@ -141,10 +141,17 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
                 let args = message["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
                 let cwd = PathBuf::from(message["cwd"].as_str().unwrap_or_default());
                 let launched_from_cli = message["launchedFromCli"] == true;
-                if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli }).is_err() {
+                let (reply, handled) = futures::channel::oneshot::channel();
+                if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli, reply }).is_err() {
+                    drop(listener);
                     return;
                 }
-                let _ = (&stream).write_all(b"ok\n");
+                if futures::executor::block_on(handled).is_ok() {
+                    let _ = (&stream).write_all(b"ok\n");
+                } else if sender.is_closed() {
+                    drop(listener); // Release the pipe name before EOF lets the caller claim it.
+                    return;
+                }
             }
         })
         .expect("spawn the launch thread");
@@ -152,16 +159,18 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
 }
 
 /// Opens each launch until the app quits.
-pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
+pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) -> gpui::Task<()> {
     cx.spawn(async move |cx| {
         while let Some(launch) = launches.next().await {
-            let _ = cx.update(|cx| match launch {
-                Launch::Open { args, cwd, launched_from_cli } => crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx),
-                Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
-            });
+            match launch {
+                Launch::Open { args, cwd, launched_from_cli, reply } => {
+                    cx.update(|cx| crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx));
+                    let _ = reply.send(());
+                }
+                Launch::Status(reply) => drop(reply.send(cx.update(main_diagnostics))),
+            }
         }
     })
-    .detach();
 }
 
 /// `getMainDiagnostics`: the open windows with their titles and folders, and the extension hosts by name.
@@ -231,18 +240,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rscode-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
-        assert!(!send_to_running_instance(&socket, &[], &dir), "nothing listens yet");
+        assert_eq!(send_to_running_instance(&socket, &[], &dir), None, "nothing listens yet");
         #[cfg(unix)]
         {
             std::fs::write(&socket, "").unwrap();
-            assert!(!send_to_running_instance(&socket, &[], &dir));
+            assert_eq!(send_to_running_instance(&socket, &[], &dir), None);
             assert!(!socket.exists(), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
-        let args = vec!["rscode".to_owned(), "folder".to_owned()];
-        assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
-        assert_eq!((sent, cwd), (args, PathBuf::from("/tmp")));
         let request = std::thread::spawn({
             let socket = socket.clone();
             move || request_main_diagnostics(&socket)
@@ -250,6 +255,24 @@ mod tests {
         let Some(Launch::Status(reply)) = futures::executor::block_on(launches.next()) else { panic!("a status request") };
         reply.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
+        let args = vec!["rscode".to_owned(), "folder".to_owned()];
+        std::thread::scope(|scope| {
+            for handled in [true, false] {
+                let client = scope.spawn(|| send_to_running_instance(&socket, &args, Path::new("/tmp")));
+                let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+                assert_eq!((&sent, cwd), (&args, PathBuf::from("/tmp")));
+                if handled {
+                    reply.send(()).unwrap();
+                } else {
+                    #[cfg(unix)]
+                    std::fs::remove_file(&socket).unwrap();
+                    launches.close();
+                    drop(reply);
+                }
+                assert_eq!(client.join().unwrap(), Some(handled), "a discarded launch is not acknowledged");
+            }
+        });
+        drop(Listener::bind(&socket).expect("the caller can take over the retired listener"));
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
