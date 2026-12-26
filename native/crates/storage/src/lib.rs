@@ -4,6 +4,10 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(test))]
+#[macro_use(eprintln)]
+extern crate stdio;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;

@@ -51,6 +51,7 @@ treesitter = { path = "../treesitter" }
 zed_extensions = { path = "../zed_extensions" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 url = "2"
+stdio = { path = "../stdio" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
