@@ -60,6 +60,9 @@ fn the_hosts_rename_moves_the_editors_and_its_delete_closes_the_clean_ones(cx: &
     assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "beta".into(), false)]);
 
     type_text(&workbench, "1", cx);
+    // fileService.ts `doMoveCopy`: a rename of a file to its own name succeeds and changes nothing.
+    did_run(2, json!({ "source": uri(&b), "target": uri(&b) }), cx);
+    assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "1beta".into(), true)], "a rename onto itself leaves the dirty editor");
     std::fs::remove_file(&b).unwrap();
     did_run(1, json!({ "target": uri(&b) }), cx);
     assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "1beta".into(), true)], "a dirty editor stays");

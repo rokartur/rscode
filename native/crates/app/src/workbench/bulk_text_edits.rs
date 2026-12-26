@@ -310,6 +310,12 @@ impl Workbench {
     }
 
     fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {
+        // A move of a resource onto itself succeeds and changes nothing (fileService.ts `doMoveCopy`), and its working
+        // copies are left alone (workingCopyFileService.ts, "if source and target are not equal"): the model is not
+        // its own target, which `move_onto_open_model` would revert and close.
+        if source_scheme == target_scheme && source == target {
+            return false;
+        }
         let sources = self.model_paths_under(source_scheme, source);
         for old in &sources {
             let rest = old.strip_prefix(source).expect("model_paths_under");
