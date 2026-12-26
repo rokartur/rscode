@@ -39,6 +39,8 @@ Host changes, all gated on `process.versions.bun` so Node behaves as upstream:
 
 9. The desktop entry `bootstrap-exthost.ts` removes Bun's `self` before loading the extension host (rscode#1513). Node does not expose `self` in a desktop process. Import Cost used that distinction to detect a web worker and loaded its browser process shim in the Bun desktop host. The Node path and separate workers are unchanged.
 
+10. `extensions-git-ipc.patch` (rscode#1653, upstream `extensions/git/src/ipc/ipcServer.ts`): Bun 1.4.5 cannot listen on Windows named pipes with `node:http` ([oven-sh/bun#15350](https://github.com/oven-sh/bun/issues/15350)), so Git publishes an unusable IPC handle and amend fails after the pre-commit hook. The packaged Git extension feeds its existing HTTP server the sockets accepted by `node:net` on Bun/Windows, waits for the listener before publishing the handle, and closes the listener and HTTP connections on dispose. The IPC endpoint, protocol and clients are unchanged; Node and Unix keep the native HTTP listener. Checked with a real Git amend and synthetic askpass on Windows (the original Bun build fails with ENOENT, the patched one succeeds), and `bun test port/tools/package/git-ipc.test.ts`.
+
 ## Copilot Chat
 
 `GitHub.copilot-chat` (built in at 1.147.0) does not finish activating within 60 s on either runtime with the stub main thread; it waits on auth/language-model main-thread calls. It is a Microsoft service client.
