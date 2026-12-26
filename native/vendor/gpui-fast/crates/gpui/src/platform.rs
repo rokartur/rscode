@@ -2202,6 +2202,8 @@ pub struct PlatformInputHandler {
     cx: AsyncWindowContext,
     handler: Box<dyn InputHandler>,
     focus_id: Option<crate::FocusId>,
+    target: Option<u128>,
+    accepts_platform_paste: bool,
 }
 
 #[expect(missing_docs)]
@@ -2214,10 +2216,14 @@ pub struct PlatformInputHandler {
 )]
 impl PlatformInputHandler {
     pub fn new(cx: AsyncWindowContext, handler: Box<dyn InputHandler>) -> Self {
+        let target = handler.input_target();
+        let accepts_platform_paste = handler.accepts_platform_paste();
         Self {
             cx,
             handler,
             focus_id: None,
+            target,
+            accepts_platform_paste,
         }
     }
 
@@ -2232,6 +2238,18 @@ impl PlatformInputHandler {
     /// use it to detect a field change without restarting the keyboard session.
     pub fn focus_id(&self) -> Option<crate::FocusId> {
         self.focus_id
+    }
+
+    /// See [`InputHandler::input_target`]. Read when the handler is made, so a
+    /// backend can compare it without the app.
+    pub fn input_target(&self) -> Option<u128> {
+        self.target
+    }
+
+    /// See [`InputHandler::accepts_platform_paste`]. Read when the handler is
+    /// made, so a backend can ask before it reads the clipboard.
+    pub fn accepts_platform_paste(&self) -> bool {
+        self.accepts_platform_paste
     }
 
     pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
@@ -2719,6 +2737,23 @@ pub trait InputHandler: 'static {
         _cx: &mut App,
     ) -> bool {
         keystroke.key != "enter"
+    }
+
+    /// Tells apart recipients that share one focus handle, such as the panes of
+    /// a terminal view. A backend that keeps a native composition open across
+    /// frames, or that defers an edit such as a paste, compares it together with
+    /// the focus id, so text meant for one recipient does not reach the next.
+    /// `None` when the focus handle alone names the recipient.
+    fn input_target(&self) -> Option<u128> {
+        None
+    }
+
+    /// Whether a paste the platform starts (Windows `WM_PASTE`) reaches
+    /// [`InputHandler::paste`]. `false` for a recipient whose paste is an
+    /// action of its own, such as a terminal: the backend then reads no
+    /// clipboard and leaves the message to the system.
+    fn accepts_platform_paste(&self) -> bool {
+        true
     }
 
     /// Get this handler's preferences for platform text assistance.

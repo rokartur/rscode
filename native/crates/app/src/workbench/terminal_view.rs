@@ -2,7 +2,6 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
 mod tabs_sash;
@@ -85,7 +84,7 @@ enum SelectionDrag {
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     ime_blur: Option<(ime::Owner, [gpui::Subscription; 2])>,
     pub(super) instances: Vec<TerminalInstance>,
     /// terminalService.ts `createDetachedTerminal`: read-only terminals without a process, in no group or list.
@@ -263,7 +262,7 @@ impl TerminalView {
         }
         TerminalView {
             focus: cx.focus_handle().tab_stop(true),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             ime_blur: None,
             instances: Vec::new(),
             detached: Vec::new(),
@@ -377,7 +376,7 @@ impl TerminalView {
 
     // Panel tabs and splits share a focus handle. A hidden pane may not paint again until it is active.
     fn reset_ime(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(instance) = self.active_instance_mut() {
             instance.reset_ime();
         }
@@ -1677,14 +1676,14 @@ impl Workbench {
 
     /// The focused terminal holds an input method's composition (`isKeyInComposition`).
     pub(super) fn terminal_composing(&self, window: &Window) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let view = &self.terminal_view;
             view.focus.is_focused(window) && view.active_instance_id().and_then(|id| view.instance(id)).is_some_and(|instance| {
                 instance.preedit.is_some() && view.ime_in_window(instance.id, instance.ime_generation, window)
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = window;
             false
@@ -2115,13 +2114,21 @@ impl Workbench {
     }
 
     /// terminal.clipboard.contribution.ts `paste`: the clipboard's text, else the path of the first resource copied to
-    /// it when that is a file, else the empty string, which `_paste` still focuses the terminal for.
+    /// it when that is a file, else the empty string, which `_paste` still focuses the terminal for. The text is
+    /// `readText`'s, the clipboard's text alone. A difference (port/notes.md): with no text, the first file another
+    /// program copied (the shell's file list, GPUI's `ExternalPaths`), from the same read as the text and before any
+    /// second read, so a later clipboard cannot replace it; `code/file-list` (which the shell never writes) only
+    /// without one. Upstream's `readResources` reads only `code/file-list`; GPUI's `ClipboardItem::text` would run all
+    /// of the shell's paths together.
     fn paste_clipboard_into_terminal(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let mut text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-        if text.is_empty()
-            && let Some(path) = crate::clipboard::first_file_resource(cx)
-        {
-            text = path.to_string_lossy().into_owned();
+        let item = cx.read_from_clipboard();
+        let entries = item.as_ref().map_or(&[][..], |item| item.entries());
+        let mut text: String = entries.iter().filter_map(|entry| if let gpui::ClipboardEntry::String(string) = entry { Some(string.text.as_str()) } else { None }).collect();
+        if text.is_empty() {
+            let shell_file = entries.iter().find_map(|entry| if let gpui::ClipboardEntry::ExternalPaths(paths) = entry { paths.paths().first().cloned() } else { None });
+            if let Some(path) = shell_file.or_else(|| crate::clipboard::first_file_resource(cx)) {
+                text = path.to_string_lossy().into_owned();
+            }
         }
         self.paste_into_terminal(id, text, window, cx)
     }
@@ -2386,10 +2393,13 @@ impl Workbench {
         instance.configure(config);
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
+        // An inactive window keeps its focus while an input of another window composes.
+        if focused && !detached && window.is_window_active() {
+            self.clear_unfocused_input_marks(window);
+        }
         let instance = self.terminal_view.instance(id).expect("resized above");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let focused = focused && self.terminal_view.ime_in_window(id, instance.ime_generation, window);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
             window.handle_input(&self.terminal_view.focus, handler, cx);

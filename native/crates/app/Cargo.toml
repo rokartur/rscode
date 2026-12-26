@@ -137,5 +137,9 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
 rusqlite = { version = "0.44", features = ["backup"] }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# The input method calls of the native terminal checks (workbench/terminal_view/ime/native_tests.rs).
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_Ime"] }
+
 [features]
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]

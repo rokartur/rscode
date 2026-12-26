@@ -226,9 +226,23 @@ impl Workbench {
 
     /// An edit or caret move of an input, which its snippet session follows.
     pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> crate::commands::Outcome {
-        let Some(snippet) = self.input_view_mut(id).snippet.take() else { return self.apply_input_edit(id, window, cx, edit) };
+        self.edit_input_box_then_select(id, None, window, cx, edit)
+    }
+
+    /// `edit_input_box`, then `selection` (chars) is selected. The running snippet tracks the edit with the caret
+    /// where the edit left it, after the inserted text, before the selection moves it.
+    pub(super) fn edit_input_box_then_select(&mut self, id: InputId, selection: Option<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> crate::commands::Outcome {
+        let snippet = self.input_view_mut(id).snippet.take();
         let mut followed = None;
-        let outcome = self.apply_input_edit(id, window, cx, |input| followed = snippet.follow(input, edit));
+        let outcome = self.apply_input_edit(id, window, cx, |input| {
+            match snippet {
+                Some(snippet) => followed = snippet.follow(input, edit),
+                None => edit(input),
+            }
+            if let Some(selection) = selection {
+                input.select(selection.start, selection.end);
+            }
+        });
         self.input_view_mut(id).snippet = followed;
         outcome
     }
