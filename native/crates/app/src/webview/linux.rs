@@ -75,6 +75,9 @@ fn init_gtk() -> bool {
     if gtk::init().is_err() {
         return false;
     }
+    if clipboard::bridged() {
+        keep_selections_without_primary();
+    }
     follow_popups_to_anchors();
     POPUP_STYLE.with(|style| {
         let (css, provider) = &mut *style.borrow_mut();
@@ -219,6 +222,24 @@ fn anchor_popup(popup: &gtk::Window) {
     // here, or every later move anywhere in the window would reach the view as a drag, and the next release elsewhere
     // as this button's.
     view.state.borrow_mut().pressed = false;
+}
+
+/// Keeps a page's selection when the compositor refuses it the PRIMARY selection. WebKitGTK puts every selection a page
+/// makes on PRIMARY and collapses it once GTK reports PRIMARY lost. On GDK's Wayland connection, which never has the
+/// keyboard, Mutter and Muffin cancel each such claim, so a drag over text selected nothing (rscode#1332). Chromium keeps
+/// a page's selection whoever owns PRIMARY, so GTK is never told of the loss.
+fn keep_selections_without_primary() {
+    unsafe extern "C" fn handle(event: *mut gdk::ffi::GdkEvent, _: glib::ffi::gpointer) {
+        // SAFETY: GDK hands its handler a live event of its own; `selection` is the union member of a selection event.
+        unsafe {
+            if (*event).any.type_ == gdk::ffi::GDK_SELECTION_CLEAR && (*event).selection.selection == gdk::SELECTION_PRIMARY.to_glib_none().0 {
+                return;
+            }
+            gtk::ffi::gtk_main_do_event(event);
+        }
+    }
+    // SAFETY: GTK is initialized on this thread; the handler takes no data, and GDK calls it on this thread only.
+    unsafe { gdk::ffi::gdk_event_handler_set(Some(handle), std::ptr::null_mut(), None) };
 }
 
 /// The GDK backends to try, in order, for GPUI's `compositor` and `$XDG_CURRENT_DESKTOP`; `None` for GDK's own choice.
@@ -2023,6 +2044,43 @@ mod tests {
         let status = std::process::Command::new(std::env::current_exe().unwrap()).args([path.as_str(), "--exact", "--test-threads=1", "--nocapture"]).env("RSCODE_GTK_TEST", "1").status().unwrap();
         assert!(status.success(), "{path} under GTK: {status}");
         false
+    }
+
+    /// rscode#1332: GTK hears nothing of a lost PRIMARY, for which WebKit collapses the page's selection, and still
+    /// hears of a lost CLIPBOARD.
+    #[test]
+    fn a_lost_primary_selection_leaves_the_pages_selection() {
+        use gtk::glib::translate::ToGlibPtr;
+        use gtk::{gdk, glib};
+
+        if !in_gtk_child("a_lost_primary_selection_leaves_the_pages_selection") {
+            return;
+        }
+        super::keep_selections_without_primary();
+        // GTK drops the contents of a clipboard it takes for lost, as it runs WebKit's clear callback.
+        let kept_after_loss = |selection: gdk::Atom| {
+            let contents = std::rc::Rc::new(());
+            let held = std::rc::Rc::downgrade(&contents);
+            let targets = [gtk::TargetEntry::new("UTF8_STRING", gtk::TargetFlags::empty(), 0)];
+            assert!(gtk::Clipboard::get(&selection).set_with_data(&targets, move |_, _, _| {
+                let _ = &contents;
+            }));
+            // SAFETY: a new selection event, filled through its union member; it owns the window reference, and GDK
+            // copies what it queues.
+            unsafe {
+                let owner = gdk::ffi::gdk_selection_owner_get(selection.to_glib_none().0);
+                assert!(!owner.is_null());
+                let event = gdk::ffi::gdk_event_new(gdk::ffi::GDK_SELECTION_CLEAR);
+                (*event).selection.window = glib::gobject_ffi::g_object_ref(owner.cast()).cast();
+                (*event).selection.selection = selection.to_glib_none().0;
+                gdk::ffi::gdk_event_put(event);
+                gdk::ffi::gdk_event_free(event);
+            }
+            while glib::MainContext::default().iteration(false) {}
+            held.upgrade().is_some()
+        };
+        assert!(kept_after_loss(gdk::SELECTION_PRIMARY));
+        assert!(!kept_after_loss(gdk::SELECTION_CLIPBOARD));
     }
 
     /// A view on an anchor at `position` in an X window of its own, with GPUI's XCB connection played by `connection`.
