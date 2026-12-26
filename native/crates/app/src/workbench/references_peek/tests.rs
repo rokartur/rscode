@@ -166,3 +166,21 @@ fn a_multiline_reference_preview_stops_at_end_and_stays_on_one_line(cx: &mut Tes
     let preview = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&location)).unwrap();
     assert_eq!(preview, (String::new(), "impl Default for App { fn default() -> Self { App { open: true } } }".to_string(), " // end".to_string()));
 }
+
+/// rscode#1871: boundary whitespace (including a selected trailing newline) collapses to one space, and a reversed
+/// range produces an empty match without panicking.
+#[gpui::test]
+fn a_multiline_reference_preview_preserves_boundary_space_and_handles_reversed_range(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx, "peek-boundary", "impl Foo {}\nimpl Bar {}\n");
+    let at = |start_line: usize, end_line: usize| {
+        Location::from_dto(&json!({
+            "uri": exthost::scan::file_uri(&dir.join("a.txt")),
+            "range": { "startLineNumber": start_line, "startColumn": 1, "endLineNumber": end_line, "endColumn": 1 },
+        }))
+        .unwrap()
+    };
+    let trailing_newline = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&at(1, 2))).unwrap();
+    assert_eq!(trailing_newline, (String::new(), "impl Foo {} ".to_string(), "impl Bar {}".to_string()));
+    let reversed = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&at(2, 1))).unwrap();
+    assert_eq!(reversed.1, "");
+}

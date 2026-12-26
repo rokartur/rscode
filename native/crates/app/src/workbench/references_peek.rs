@@ -648,15 +648,21 @@ impl Workbench {
         let inside = match range.start.0.cmp(&range.end.0) {
             std::cmp::Ordering::Equal => chars[start..end.max(start)].iter().collect(),
             std::cmp::Ordering::Less => {
-                // Upstream `FilePreview.preview` stops at `endColumn`; CSS `nowrap` collapses runs of whitespace and newlines to one space.
-                let first: String = line.chars().skip(start).collect();
-                let last: String = end_line.chars().take(end).collect();
-                std::iter::once(first.as_str())
-                    .chain(document.lines[range.start.0..range.end.0 - 1].iter().map(String::as_str))
-                    .chain(std::iter::once(last.as_str()))
-                    .flat_map(str::split_whitespace)
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                // Upstream `FilePreview.preview` stops at `endColumn`; CSS `nowrap` collapses runs of whitespace and
+                // newlines to one space while keeping a single space at match boundaries.
+                let mut normalized = String::new();
+                let mut pending_space = false;
+                push_collapsed(&mut normalized, &mut pending_space, line.chars().skip(start));
+                for middle in &document.lines[range.start.0..range.end.0 - 1] {
+                    pending_space = true;
+                    push_collapsed(&mut normalized, &mut pending_space, middle.chars());
+                }
+                pending_space = true;
+                push_collapsed(&mut normalized, &mut pending_space, end_line.chars().take(end));
+                if pending_space {
+                    normalized.push(' ');
+                }
+                normalized
             }
             std::cmp::Ordering::Greater => String::new(),
         };
@@ -670,6 +676,21 @@ enum Selected {
     Open,
     Side,
     Goto,
+}
+
+/// Appends `chars` to `out`, collapsing whitespace runs to a single space without trimming boundary whitespace.
+fn push_collapsed(out: &mut String, pending_space: &mut bool, chars: impl Iterator<Item = char>) {
+    for ch in chars {
+        if ch.is_whitespace() {
+            *pending_space = true;
+        } else {
+            if *pending_space {
+                out.push(' ');
+                *pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
 }
 
 /// `tree.reveal`: the row scrolled into the tree's view.
