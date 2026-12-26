@@ -1011,7 +1011,7 @@ fn watch_created_folder(watches: &Mutex<HashMap<u64, Watch>>, fs_events: &Mutex<
     }
     let (covering, mut backend) = {
         let watches = watches.lock().unwrap();
-        if watches.values().any(|watch| watch.registered && watch.root == path) {
+        if watches.values().any(|watch| watch.registered && watch.recursive && watch.root == path) {
             return Vec::new();
         }
         let covering = watches.iter().filter(|(_, watch)| watch.registered && one_folder_at_a_time(watch.recursive, &watch.excludes) && watch.covers_folder(path).is_some());
