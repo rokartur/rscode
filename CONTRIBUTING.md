@@ -15,6 +15,12 @@ On macOS, check two more prerequisites before building.
 - Install the full [Xcode](https://developer.apple.com/xcode/) app (26 or later) and open it once to finish setup. The build uses Xcode's Icon Composer to render Dock icons. If `xcode-select -p` points to `/Library/Developer/CommandLineTools`, select Xcode with `sudo xcode-select --switch /Applications/Xcode.app`.
 - GPUI uses the [Metal Toolchain](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) to compile shaders. If `xcrun metal --version` reports a missing toolchain, run `xcodebuild -downloadComponent metalToolchain` and check again.
 
+On Windows, run the steps below in Git Bash and check three more prerequisites before building.
+
+- Install [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the C++ build tools, a Windows 11 SDK and the MSVC Spectre-mitigated libraries (`Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre`), which the C++ workload leaves out. Without them, `pnpm install` in `upstream/` stops at `@vscode/deviceid` with `MSB8040: Spectre-mitigated libraries are required for this project`.
+- Set LF line endings and long paths before cloning RSCode and `upstream/`, as `.github/workflows/windows.yml` does: `git config --global core.autocrlf false`, `git config --global core.eol lf` and `git config --global core.longpaths true`. A CRLF checkout breaks `port/patches/*.patch` and the script hash of the webview host page, so no webview loads, and `node_modules` paths pass `MAX_PATH`. The settings do not rewrite a checkout made before them: clone it again.
+- With 8 GB of RAM, the release profile (fat LTO in one codegen unit) can leave `rustc` swapping for hours on the `app` crate. For a local build, use `(cd native && CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=false CARGO_BUILD_JOBS=3 cargo gc build --release -p app)` in place of the build line below. The binary is larger; release packages keep the profile of `native/Cargo.toml`.
+
 ```sh
 git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
 (cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
@@ -23,7 +29,7 @@ bun port/tools/build/build-exthost
 native/target/release/rscode
 ```
 
-`port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app; their headers list the options. Run `port/tools/build/build-exthost` again after a change to `port/patches/` or `port/product.json`.
+`port/tools/macos/package-app` (macOS), `port/tools/linux/package-linux` and `bun port/tools/windows/package-windows` (Windows, with [7-Zip](https://www.7-zip.org)'s `7z` on `PATH` for the archive) make the release app; their headers list the options. Run `port/tools/build/build-exthost` again after a change to `port/patches/` or `port/product.json`.
 
 ### Recover from a Ghostty package hash mismatch on macOS
 
