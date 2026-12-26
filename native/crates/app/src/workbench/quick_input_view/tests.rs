@@ -94,6 +94,56 @@ fn the_quick_input_stays_open_while_the_window_is_inactive(cx: &mut TestAppConte
     cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
     assert!(!shown(cx), "a real focus out hides it");
+
+    // quickInputService.ts `ignoreFocusOut`.
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_setting("workbench.quickOpen.closeOnFocusLost", serde_json::json!(false));
+    });
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    assert!(shown(cx));
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert!(shown(cx), "closeOnFocusLost off keeps it open");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// quickInputController.ts `previousFocusElement`: with `closeOnFocusLost` off another control can have the focus in
+/// between. A press on the open quick input makes that one the control the focus goes back to.
+#[gpui::test]
+fn a_quick_input_focused_again_returns_the_focus_to_the_last_control(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-quick-refocus-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "text").unwrap();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.update_setting("workbench.quickOpen.closeOnFocusLost", serde_json::json!(false));
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.blur(cx);
+    });
+    cx.run_until_parked();
+    // Nothing has the focus when it opens; the editor gets it while it stays open.
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.visible.is_some()));
+    let widget = cx.debug_bounds("quick-input-widget").expect("the quick input is drawn");
+    cx.simulate_click(widget.origin + gpui::point(gpui::px(80.), gpui::px(18.)), gpui::Modifiers::none());
+    let focus = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| (workbench.quick_inputs.focus.contains_focused(window, cx), workbench.editor_focus.is_focused(window)));
+    assert_eq!(focus(cx), (true, false), "a press on the input focuses it");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(focus(cx), (false, true), "Escape gives the focus back to the editor");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
