@@ -635,13 +635,7 @@ impl WindowsWindow {
         if params.kind == WindowKind::PopUp {
             hide_dwm_border(hwnd, windows_build_number);
         }
-        // Both show the window in the state it was created in, while
-        // `SW_SHOWNOACTIVATE` would restore a maximized window.
-        let show = if params.show && !params.focus {
-            SW_SHOWNA
-        } else {
-            SW_SHOW
-        };
+        let show = initial_show_command(params.window_bounds, params.show && !params.focus);
         this.state.pending_show.set(Some(show));
 
         if params.show {
@@ -1796,6 +1790,20 @@ fn calculate_client_rect(
 }
 
 /// The client bounds a new window restores to, in device pixels.
+/// The first `ShowWindow` command of a new window, which shows it in the state it was created in.
+///
+/// A process started with `STARTF_USESHOWWINDOW` (from a shortcut, the Start menu or Explorer) has
+/// its first `SW_SHOW` replaced by the launcher's command, usually `SW_SHOWNORMAL`, which restores a
+/// window created with `WS_MAXIMIZE`: `SW_SHOWMAXIMIZED` is kept. `SW_SHOWNA` shows the window without
+/// activating it, while `SW_SHOWNOACTIVATE` would restore a maximized window.
+fn initial_show_command(bounds: WindowBounds, no_activate: bool) -> SHOW_WINDOW_CMD {
+    match bounds {
+        _ if no_activate => SW_SHOWNA,
+        WindowBounds::Maximized(_) => SW_SHOWMAXIMIZED,
+        WindowBounds::Windowed(_) | WindowBounds::Fullscreen(_) => SW_SHOW,
+    }
+}
+
 fn restore_bounds(display: WindowsDisplay, requested: Bounds<Pixels>) -> Bounds<DevicePixels> {
     // the bounds may be not inside the display
     let bounds = if display.check_given_bounds(requested) {
@@ -1937,11 +1945,25 @@ fn is_cloaked(hwnd: HWND) -> bool {
 mod tests {
     use super::{
         ClickState, WindowBorderOffset, calculate_client_rect, calculate_window_rect,
-        drop_files_global,
+        drop_files_global, initial_show_command,
     };
-    use gpui::{Bounds, DevicePixels, FileDragPaths, MouseButton, point, px, size};
+    use gpui::{Bounds, DevicePixels, FileDragPaths, MouseButton, WindowBounds, point, px, size};
     use std::{cell::Cell, path::PathBuf, time::Duration};
-    use windows::Win32::UI::Shell::HDROP;
+    use windows::Win32::UI::{
+        Shell::HDROP,
+        WindowsAndMessaging::{SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA},
+    };
+
+    /// A restored maximized window opens maximized when the app is launched from a shortcut:
+    /// Windows would turn a first `SW_SHOW` into the shortcut's `SW_SHOWNORMAL`.
+    #[test]
+    fn test_a_maximized_window_is_first_shown_maximized() {
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(800.), px(600.)));
+        assert_eq!(initial_show_command(WindowBounds::Maximized(bounds), false), SW_SHOWMAXIMIZED);
+        assert_eq!(initial_show_command(WindowBounds::Windowed(bounds), false), SW_SHOW);
+        assert_eq!(initial_show_command(WindowBounds::Fullscreen(bounds), false), SW_SHOW);
+        assert_eq!(initial_show_command(WindowBounds::Maximized(bounds), true), SW_SHOWNA);
+    }
 
     fn border(width: i32, height: i32, left: i32, top: i32) -> WindowBorderOffset {
         WindowBorderOffset {
