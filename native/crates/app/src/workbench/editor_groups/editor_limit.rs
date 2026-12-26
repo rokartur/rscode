@@ -54,7 +54,6 @@ impl Workbench {
         }
         closable.sort_unstable();
         closable.truncate(count - limit);
-        // shortcut: send_tabs sends the final model on group changes, not each intermediate close event.
         // Close the chosen editors in descending index order within each group, preserving focus.
         closable.sort_unstable_by_key(|&(_, group, index)| (group, Reverse(index)));
         for tabs in closable.chunk_by(|a, b| a.1 == b.1) {
