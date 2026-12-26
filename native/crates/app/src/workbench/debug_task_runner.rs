@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::Workbench;
 use super::debug_service::on_workbench;
 use super::problems_view::MARKERS_VIEW_ID;
-use super::task_service::{DebugTaskWait, find_folder_task};
+use super::task_service::{DebugTaskWait, RequestedExecution, find_folder_task};
 use crate::commands::Outcome;
 use crate::markers::{ERROR, ReadOptions};
 use crate::notifications::{Action, Notification, Progress, Run, Severity};
@@ -38,27 +38,27 @@ pub(crate) enum DebugTasks {
 }
 
 /// The tasks of `tasks` from the configuration of `folder`: whether the session may start.
-pub(super) async fn run_debug_tasks(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, tasks: DebugTasks, folder: Option<&Path>, config: &Value) -> Result<bool, String> {
+pub(super) async fn run_debug_tasks(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, tasks: DebugTasks, folder: Option<&Path>, config: &Value, requested: Option<RequestedExecution>) -> Result<bool, String> {
     match tasks {
         DebugTasks::None => Ok(true),
-        DebugTasks::PreLaunch => run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"]).await,
+        DebugTasks::PreLaunch => run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"], requested).await,
         DebugTasks::Restart => {
-            run_task(this, cx, folder, &config["preRestartTask"]).await?;
-            run_task(this, cx, folder, &config["postDebugTask"]).await?;
-            if !run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"]).await? {
+            run_task(this, cx, folder, &config["preRestartTask"], None).await?;
+            run_task(this, cx, folder, &config["postDebugTask"], None).await?;
+            if !run_task_and_check_errors(this, cx, folder, &config["preLaunchTask"], None).await? {
                 return Ok(false);
             }
-            run_task_and_check_errors(this, cx, folder, &config["postRestartTask"]).await
+            run_task_and_check_errors(this, cx, folder, &config["postRestartTask"], None).await
         }
     }
 }
 
 /// `runTaskAndCheckErrors`: whether the session may start (`TaskRunResult.Success`).
-pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value) -> Result<bool, String> {
+pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value, requested: Option<RequestedExecution>) -> Result<bool, String> {
     if no_task(task_id) {
         return Ok(true);
     }
-    let summary = match run_task(this, cx, folder, task_id).await {
+    let summary = match run_task(this, cx, folder, task_id, requested).await {
         Ok(summary) => summary,
         Err(message) => return task_error_choice(this, cx, message).await,
     };
@@ -138,7 +138,7 @@ async fn task_error_choice(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCon
 
 /// `runTask`: the summary of the task's run, `None` with no task or when it did not need to run; an error for a
 /// task that cannot be found or a background task that never reports its start.
-pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value) -> Result<Option<TaskSummary>, String> {
+pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<&Path>, task_id: &Value, requested: Option<RequestedExecution>) -> Result<Option<TaskSummary>, String> {
     if no_task(task_id) {
         return Ok(None);
     }
@@ -154,7 +154,11 @@ pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowC
         let (cancel, cancelled) = oneshot::channel();
         workbench.debug.task_cancels.retain(|cancel| !cancel.is_canceled());
         workbench.debug.task_cancels.push(cancel);
-        (workbench.run_task_for_debug(task.clone(), window, cx), cancelled)
+        let wait = match requested {
+            Some(run) => workbench.run_tracked_debug_task(task.clone(), Some(run), window, cx),
+            None => workbench.run_task_for_debug(task.clone(), window, cx),
+        };
+        (wait, cancelled)
     })?;
     let mut done = async move {
         match wait {

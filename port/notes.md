@@ -952,6 +952,12 @@ Scope as in the M19 Work row of port/ledger.md.
 
 ## Milestone 16: debug and testing
 
+- Compound debugging (`workbench/debug_service.rs::stop_session`). VS Code's `debugSession.ts` signals `DebugCompoundRoot` after the adapter replies. RSCode marks the launch stopped and dispatches sibling stops immediately so a silent adapter cannot block them. Pending starts and restarts check the same flag before registering an adapter, including members that are still resolving when the stop arrives.
+
+- Compound teardown (rscode#1819). `stop_debug_sessions_in_folders` keeps Stop and Remove scoped to the confirmed folders. Unlike `debugService.ts` on automatic restart, `restart_flow` asks an adapter that supports `terminateDebuggee` to release its own launched target before replacement in a stopAll group. The replacement may be cancelled after disconnect. Attached targets and children managed by their parent keep the normal handoff.
+
+- Unlike `debugService.ts`, `sessions_in_folders` excludes a managed child whose stop would reach a parent outside the selection. If a compound stops before registration, `finish_session` runs the configured post-debug task only when that attempt started its own prerequisite. A refused or superseded restart cannot disconnect a replacement adapter.
+
 - `debug.addConfiguration` (debugCommands.ts, debugEditorContribution.ts): the Run menu and picker insert only into folder `launch.json` models. An explicit workspace or user settings URI is unsupported and must not fall back to a folder. Malformed or non-object documents and non-array or duplicate `configurations` properties open without edits. A missing property is added after an undo stop.
 
 - Debug adapters run in the extension host (`ExtHostDebugService`), as on desktop: inline, executable and server adapters all reach `workbench/debug_service.rs` as `$acceptDAMessage`; the workbench speaks DAP through `$sendDAMessage`. Model and storage: `debug.rs` (breakpoints, function, data and exception breakpoints, watch expressions, `debug.*` storage keys as debugStorage.ts); session state: `debug/session.rs`; launch.json and debuggers: `debug/configuration.rs`; UI: `workbench/debug_view.rs` (Run and Debug view), `debug_console.rs`, `debug_toolbar.rs`, `breakpoint_widget.rs` (glyph margin, stack frame lines, condition/hit count/log message widget), `debug_commands.rs`.

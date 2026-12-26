@@ -178,6 +178,9 @@ pub enum ReplElement {
 /// A pending DAP request: what answers it.
 pub type Pending = oneshot::Sender<Result<Value, Value>>;
 
+/// debugCompoundRoot.ts: one stop flag shared by a launch, including pending starts and restarts.
+pub type CompoundRoot = std::rc::Rc<std::cell::Cell<bool>>;
+
 /// debugSession.ts `DebugSession` with its raw session's request state.
 pub struct Session {
     pub id: String,
@@ -190,6 +193,7 @@ pub struct Session {
     pub parent: Option<String>,
     /// `IDebugSessionOptions` the session started with (`repl`, `compact`, `lifecycleManagedByParent`, `suppress*`).
     pub options: Value,
+    pub compound_root: Option<CompoundRoot>,
     pub capabilities: Value,
     /// `initialized`: the adapter answered `initialize`.
     pub initialized: bool,
@@ -219,6 +223,7 @@ impl Session {
             unresolved_configuration,
             folder_uri,
             options,
+            compound_root: None,
             capabilities: json!({}),
             initialized: false,
             configuration_done: false,
