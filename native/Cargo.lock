@@ -282,6 +282,7 @@ dependencies = [
  "gpui_platform",
  "gpui_sum_tree",
  "gtk",
+ "iana-time-zone",
  "icu_collator",
  "icu_datetime",
  "icu_locale_core",

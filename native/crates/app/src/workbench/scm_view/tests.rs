@@ -789,6 +789,10 @@ fn a_snippet_in_the_scm_input_runs_a_session(cx: &mut TestAppContext) {
     assert_eq!(input(cx).0, format!("input|input|{directory}|{path}"));
 
     clear(cx);
+    insert(vec![json!({ "snippet": "$TM_DIRECTORY_BASE|$RELATIVE_FILEPATH|$CURSOR_NUMBER|${WORKSPACE_NAME:no folder}" })], cx);
+    assert_eq!(input(cx).0, format!("scm0|{path}|1|no folder"));
+
+    clear(cx);
     insert(vec![], cx);
     let labels = workbench.read_with(cx, |workbench, _| {
         let picker = workbench.quick_inputs.current().expect("the snippet picker");

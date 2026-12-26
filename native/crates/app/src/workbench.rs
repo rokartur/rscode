@@ -263,6 +263,7 @@ mod language_status;
 mod format;
 mod snippet_completions;
 mod snippet_controller;
+mod snippet_variables;
 mod suggest_controller;
 mod suggest_widget;
 use status_entries::{EDITOR_STATUS_PRIORITY, PROBLEMS_PRIORITY};
