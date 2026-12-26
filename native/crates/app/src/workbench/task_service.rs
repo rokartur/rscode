@@ -583,7 +583,7 @@ impl Workbench {
 
     /// `_computeTasksForSingleConfig`: the tasks of one tasks.json value; `uuid_scope` keeps each file's task ids apart.
     fn parse_configured_tasks(&mut self, config: &Value, folder: &Path, uuid_scope: PathBuf) -> Vec<Task> {
-        let folder_uri = json!({ "$mid": 1, "scheme": "file", "path": folder });
+        let folder_uri = exthost::scan::file_uri(folder);
         let uuids = &mut self.tasks.uuids;
         let (parsed, errors) = parse_tasks_json(config, folder, &folder_uri, &self.tasks.definitions, &mut |label| uuids.entry((uuid_scope.clone(), label.to_owned())).or_insert_with(exthost::main_thread_storage::generate_uuid).clone());
         for error in errors {
@@ -1386,6 +1386,7 @@ mod tests {
             let tasks = futures::executor::block_on(fetched).unwrap();
             assert_eq!(asked.len(), resolved, "the provider is asked for the configurations without a provided task");
             assert_eq!((asked[0][0].clone(), asked[0][1]["definition"]["type"].clone()), (json!(1), json!("cppbuild")));
+            assert!(asked.iter().any(|args| args[1]["source"]["scope"]["path"] == exthost::scan::file_uri(&dir.join("c"))["path"]));
             assert_eq!(tasks.len(), 2, "each folder's configuration is a task");
             for folder in ["b", "c"] {
                 let task = tasks.iter().find(|task| task.label == format!("{folder}: build")).expect("the resolved task is listed");
