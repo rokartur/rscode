@@ -307,6 +307,12 @@ impl Resources {
         }
     }
 
+    /// Reports a host page channel the native view knows of before the page does.
+    #[cfg(target_os = "windows")]
+    fn report(&self, channel: &str) {
+        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: channel.into(), data: Value::Null, read: None });
+    }
+
     /// Serves a file from `pre/` for the `vscode-webview://` host page.
     fn read_host_file(&self, path: &str) -> Response {
         let name = path.trim_start_matches('/');
