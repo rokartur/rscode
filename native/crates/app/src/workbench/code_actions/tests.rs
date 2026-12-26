@@ -122,6 +122,26 @@ fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestC
     contexts
 }
 
+#[gpui::test]
+fn execute_code_action_provider_returns_a_resolved_command_without_an_edit(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = open("a", cx);
+    let outcome = workbench.update_in(cx, |w, window, cx| {
+        drop(w.language_features.unregister(7));
+        w.language_features.register(REGISTER, vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+        let uri = w.editors.active().unwrap().document().uri();
+        let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+        w.execute_command("_executeCodeActionProvider", vec![uri, range, json!("source.organizeImports"), json!(1)], window, cx)
+    });
+    let Outcome::Pending(mut result) = outcome else { panic!("expected a provider request") };
+    answer(&host, json!([{ "title": "Organize imports", "kind": "source.organizeImports", "cacheId": [1, 0] }]), cx);
+    let resolve = host.try_iter().find(|m| m.method == "$resolveCodeAction").unwrap();
+    assert!(resolve.cancellable);
+    let command = json!({ "id": "ext.organize", "arguments": [1] });
+    resolve.reply.unwrap().send(Ok(json!({ "command": command, "edit": null }))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(result.try_recv().unwrap().unwrap().unwrap()[0]["command"], command);
+}
+
 fn edit_action(title: &str, text: &str) -> Value {
     let path = test_dir().join("a.ts");
     let resource = json!({ "scheme": "file", "path": path.to_string_lossy() });

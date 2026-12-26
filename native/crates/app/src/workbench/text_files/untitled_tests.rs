@@ -257,6 +257,7 @@ fn close_save_as_checks_target_and_waits_for_the_standard_participants(cx: &mut 
     ] }))).unwrap();
     s.cx.run_until_parked();
     let resolve = s.host.try_iter().find(|m| m.method == "$resolveCodeAction").expect("resolve second action");
+    assert!(resolve.cancellable, "resolveCodeAction providers receive a cancellation token");
     resolve.reply.unwrap().send(Ok(json!({ "command": { "id": "test.unrelatedCommand" } }))).unwrap();
     s.cx.run_until_parked();
     assert!(!s.host.try_iter().any(|m| m.method == "$executeContributedCommand"));
