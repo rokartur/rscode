@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::test_support::{closed_url, gallery_entry, serve_gallery, serve_logged_gallery, serve_zed, vscode_store, zed_package, zed_row};
 use super::*;
+use crate::allowed_extensions::AllowedExtensions;
 use crate::extension_management::UserExtensions;
 
 const VERSION: &str = "1.147.0";
@@ -307,6 +308,32 @@ fn updates_ask_only_the_store_an_extension_came_from() {
     assert!(!second_requests.lock().unwrap().iter().any(|body| body.contains("a.toml") || body.contains("a.css")));
 }
 
+/// extensionGalleryService.ts `isValidVersion`, for the stores of a window: an update and an install leave out what
+/// `extensions.allowed` refuses, and a dependency it refuses fails the install.
+#[test]
+fn the_allowed_list_bounds_updates_installs_and_dependencies() {
+    let mut served = entries(&["a.html", "b.css"]);
+    served.push(("a.pack".to_owned(), gallery_entry("a.pack", &["b.css"], &[])));
+    let url = serve_gallery(served);
+    let list = AllowedExtensions::new(Some(&json!({ "a": true })), &[]);
+    let stores = Stores::new(vec![vscode_store("first", &url)], VERSION).with_allowed(list.clone());
+    let installed = [installed("a.html", Some("first")), installed("b.css", Some("first"))];
+    let queries = installed.iter().map(update_query).collect::<Vec<_>>();
+    let updated = |stores: &Stores| stores.updates(&queries).unwrap().into_iter().map(|extension| extension.id).collect::<Vec<_>>();
+    assert_eq!(updated(&stores), ["a.html"]);
+    assert_eq!(updated(&stores.only("first")), ["a.html"], "the stores of `@store:` keep the list");
+
+    assert_eq!(stores.installable_extension("a.html", None, false, None).unwrap().id, "a.html");
+    let refused = stores.installable_extension("b.css", None, false, None).unwrap_err();
+    assert!(refused.to_string().starts_with("This extension cannot be installed because it is not in the [allowed list]("), "{refused:#}");
+    let dependency = stores.dependencies_and_packs(Some("first"), "a.pack", &["b.css".into()], &[], &[], false).unwrap_err();
+    assert!(dependency.to_string().starts_with("This extension cannot be installed because"), "{dependency:#}");
+
+    list.set(Some(&json!({ "*": true })));
+    assert_eq!(updated(&stores), ["a.html", "b.css"]);
+    assert_eq!(stores.dependencies_and_packs(Some("first"), "a.pack", &["b.css".into()], &[], &[], false).unwrap().len(), 1);
+}
+
 /// A store answers only for the ids it was asked: its row for another store's extension is no update.
 #[test]
 fn a_store_cannot_update_an_extension_of_another_store() {
@@ -515,6 +542,31 @@ fn a_zed_package_installs_and_uninstalls() {
     assert_eq!(reinstalled.description[STORE_KEY], "other");
     assert!(!reinstalled.location.join("marker").exists());
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A Zed store answers its newest version: with versions named in `extensions.allowed`, the install takes the newest
+/// of those the store has, and an update to a version the list does not name is no update.
+#[test]
+fn a_zed_store_installs_the_version_the_allowed_list_names() {
+    let (url, _) = serve_zed(vec![zed_row("toml", "1.0.0", &["grammars"], None), zed_row("toml", "1.1.0", &["grammars"], None), zed_row("toml", "1.2.0", &["grammars"], None)], Vec::new());
+    let list = AllowedExtensions::new(Some(&json!({ "zed.toml": ["1.0.0", "1.1.0", "9.9.9"] })), &[]);
+    let stores = Stores::new(vec![zed_store(&url)], VERSION).with_allowed(list.clone());
+    assert_eq!(stores.installable_extension("zed.toml", None, false, None).unwrap().version, "1.1.0");
+    assert!(stores.installable_extension("zed.toml", Some("1.2.0"), false, None).is_err());
+    let offered: Vec<String> = stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().into_iter().map(|version| version.version).collect();
+    assert_eq!(offered, ["1.1.0", "1.0.0"], "Install Specific Version offers what the list allows");
+    assert!(stores.updates(&[update_query(&installed("zed.toml", Some("zed-local")))]).unwrap().is_empty());
+    // A version listed for one platform does not allow a Zed package, which has none: it is neither offered nor installed.
+    list.set(Some(&json!({ "zed.toml": ["1.1.0@linux-x64"] })));
+    assert!(stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().is_empty());
+    assert!(stores.installable_extension("zed.toml", Some("1.1.0"), false, None).is_err());
+    list.set(Some(&json!({ "zed.toml": ["9.9.9"] })));
+    let refused = stores.installable_extension("zed.toml", None, false, None).unwrap_err();
+    assert!(refused.to_string().starts_with("This extension cannot be installed because the version 1.2.0 of this extension is not in the [allowed list]("), "{refused:#}");
+    list.set(Some(&json!({ "zed": false, "*": true })));
+    assert!(stores.installable_extension("zed.toml", None, false, None).unwrap_err().to_string().contains("the extensions from this publisher are not in the"));
+    list.set(None);
+    assert_eq!(stores.installable_extension("zed.toml", None, false, None).unwrap().version, "1.2.0");
 }
 
 #[test]

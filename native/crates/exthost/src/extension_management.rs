@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use config::registry::Registry;
 
+use crate::allowed_extensions::{AllowedExtensions, Candidate};
 use crate::extension_validator::{is_engine_valid, semver_version, validate_extension_manifest};
 use crate::stores::{GalleryExtension, STORE_KEY, StoreKind, extension_key, is_folder_name};
 use crate::main_thread_configuration::changed_args;
@@ -34,12 +35,15 @@ pub struct UserExtensions {
     pub product_version: String,
     /// `User/globalStorage`, whose `zed.<id>` folder is a Zed extension's work directory.
     pub global_storage: Option<PathBuf>,
+    /// `extensions.allowed`, which every install is checked against; everything is allowed until a window or the CLI
+    /// sets its list.
+    pub allowed: AllowedExtensions,
 }
 
 impl UserExtensions {
     /// The default profile's extensions in `folder`, with no other profiles.
     pub fn new(folder: PathBuf, product_version: &str) -> UserExtensions {
-        UserExtensions { extensions_file: folder.join("extensions.json"), folder, global_storage: None, profiles_home: None, product_version: product_version.into() }
+        UserExtensions { extensions_file: folder.join("extensions.json"), folder, global_storage: None, profiles_home: None, product_version: product_version.into(), allowed: AllowedExtensions::default() }
     }
 
     pub fn clone_for_profile(&self) -> UserExtensions {
@@ -49,6 +53,7 @@ impl UserExtensions {
             global_storage: self.global_storage.clone(),
             profiles_home: self.profiles_home.clone(),
             product_version: self.product_version.clone(),
+            allowed: self.allowed.clone(),
         }
     }
 
@@ -147,6 +152,19 @@ impl UserExtensions {
             && (!gallery.id.eq_ignore_ascii_case(&id) || gallery.version != version)
         {
             bail!("Cannot install '{}' extension because of manifest mismatch with Marketplace", gallery.id);
+        }
+        // Every install ends here (a VSIX, a store's package, another editor's folder, from a window or the CLI), so
+        // this is where `extensions.allowed` cannot be passed by. extensionManagementService.ts `install(vsix)` asks
+        // about the id and version; a store's package is asked about as `isValidVersion` asks, with its pre-release
+        // flag and platform.
+        let asked = match gallery {
+            Some(gallery) => self.allowed.gallery(gallery),
+            // A VSIX is installed without a target platform, so `AllowedExtensions::local` asks about it as
+            // `TargetPlatform.UNDEFINED` from the next scan on: the same question here, so what installs stays enabled.
+            None => self.allowed.is_allowed(&Candidate { id: &id, version: Some(version), target_platform: Some(crate::stores::UNDEFINED), ..Candidate::default() }),
+        };
+        if let Err(reason) = asked {
+            bail!(crate::stores::vscode::InstallError::NotAllowed(reason));
         }
         if manifest["engines"].get("rscode").is_some() {
             validate_extension_manifest(&self.product_version, None, manifest, false).map_err(anyhow::Error::msg)?;

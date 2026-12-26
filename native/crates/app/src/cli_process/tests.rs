@@ -26,7 +26,8 @@ impl Fixture {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         let (parsed, _) = crate::argv::parse_and_validate(&args).unwrap();
         let mut out = Vec::new();
-        super::run(&parsed, &self.root, &self.root, system, &mut out)?;
+        // Without the machine's policies: a managed `AllowedExtensions` would decide these tests.
+        super::run_with_policies(&parsed, &self.root, &self.root, system, &mut out, |_| Default::default())?;
         Ok(String::from_utf8(out).unwrap())
     }
 }
@@ -125,4 +126,45 @@ fn zed_extensions_install_update_and_uninstall_from_the_command_line() {
 
     fixture.run(&["--uninstall-extension", "zed.toml"], &[]).unwrap();
     assert_eq!(fixture.run(&["--list-extensions"], &[]).unwrap(), "");
+}
+
+/// cliProcessMain.ts reads `extensions.allowed` through its policy service: the `AllowedExtensions` policy wins over
+/// the default profile's setting, and without either every extension is allowed.
+#[test]
+fn the_command_line_reads_the_allowed_list_of_the_policy_then_the_settings() {
+    let settings = serde_json::json!({ "extensions.allowed": { "mine": true } });
+    let no_policy = config::model::ConfigurationModel::default();
+    assert_eq!(super::allowed_extensions(&settings, &no_policy), Some(serde_json::json!({ "mine": true })));
+    assert_eq!(super::allowed_extensions(&serde_json::json!({}), &no_policy), None);
+    assert_eq!(super::allowed_extensions(&serde_json::json!({ "extensions": { "allowed": { "nested": true } } }), &no_policy), Some(serde_json::json!({ "nested": true })));
+    let mut policy = config::model::ConfigurationModel::default();
+    policy.set_value("extensions.allowed", serde_json::json!({ "company": true }));
+    assert_eq!(super::allowed_extensions(&settings, &policy), Some(serde_json::json!({ "company": true })));
+    // The managed `AllowedExtensions` value is an object as a string, as the platform's policy store holds it.
+    let registry = config::registry::Registry::core();
+    let values: config::policy::PolicyValues = [("AllowedExtensions".to_owned(), serde_json::json!("{ \"managed\": true, \"*\": false }"))].into_iter().collect();
+    let managed = config::policy::policy_model(&registry, &values);
+    assert_eq!(super::allowed_extensions(&settings, &managed), Some(serde_json::json!({ "managed": true, "*": false })));
+}
+
+/// extensionManagementService.ts `install(vsix)`: `--install-extension <vsix>` refuses what the default profile's
+/// `extensions.allowed` leaves out, and installs it once the list names its publisher.
+#[test]
+fn install_extension_refuses_a_vsix_the_allowed_list_leaves_out() {
+    let fixture = Fixture::new("allowed");
+    let manifest = serde_json::json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.0.0" } }).to_string();
+    let archive = exthost::zip::write_stored(&[("extension.vsixmanifest", b"<xml/>"), ("extension/package.json", manifest.as_bytes())]);
+    std::fs::write(fixture.root.join("sample.vsix"), archive).unwrap();
+    std::fs::create_dir_all(fixture.root.join("User")).unwrap();
+    let settings = fixture.root.join("User/settings.json");
+
+    std::fs::write(&settings, serde_json::json!({ "extensions.allowed": { "other": true } }).to_string()).unwrap();
+    let refused = fixture.run(&["--install-extension", "sample.vsix"], &[]).unwrap_err();
+    assert!(refused.to_string().starts_with("Failed Installing Extensions:"), "{refused:#}");
+    assert_eq!(fixture.run(&["--list-extensions"], &[]).unwrap(), "");
+
+    std::fs::write(&settings, serde_json::json!({ "extensions.allowed": { "port": true } }).to_string()).unwrap();
+    let installed = fixture.run(&["--install-extension", "sample.vsix"], &[]).unwrap();
+    assert!(installed.contains("Extension 'sample.vsix' was successfully installed."), "{installed}");
+    assert_eq!(fixture.run(&["--list-extensions"], &[]).unwrap(), "port.sample\n");
 }

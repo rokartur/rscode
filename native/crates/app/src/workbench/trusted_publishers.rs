@@ -119,7 +119,7 @@ impl Workbench {
     pub(super) fn check_trusted_publishers(&mut self, extensions: &[GalleryExtension], others: Vec<Publisher>, cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<bool>>> {
         let user_trusted = self.user_trusted_publishers();
         let product_trusted = crate::product::get("trustedExtensionPublishers");
-        let untrusted: Vec<&GalleryExtension> = extensions.iter().filter(|extension| !extension.private && !is_publisher_trusted(extension, product_trusted, &user_trusted)).collect();
+        let untrusted: Vec<&GalleryExtension> = extensions.iter().filter(|extension| !extension.private && !trusted_by_list(&self.extensions_viewlet.allowed, extension) && !is_publisher_trusted(extension, product_trusted, &user_trusted)).collect();
         if untrusted.is_empty() {
             return Ok(None);
         }
@@ -198,7 +198,7 @@ pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExt
     }
     let mut publishers: Vec<Publisher> = Vec::new();
     for extension in found {
-        if extension.private || is_publisher_trusted(&extension, crate::product::get("trustedExtensionPublishers"), trusted) {
+        if extension.private || trusted_by_list(stores.allowed(), &extension) || is_publisher_trusted(&extension, crate::product::get("trustedExtensionPublishers"), trusted) {
             continue;
         }
         match publishers.iter_mut().find(|publisher| publisher.display_name == extension.publisher_display_name) {
@@ -209,7 +209,14 @@ pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExt
     publishers
 }
 
-/// `isPublisherTrusted` without allowed extensions, by the publisher's trust key: product.json
+/// `isPublisherTrusted`, "Check if the extension is allowed by publisher or extension id": with a list in
+/// `extensions.allowed`, an extension it allows needs no trust dialog. Only for a product store: the list names ids and
+/// publishers, and a store the user added is not believed about either (`GalleryExtension::publisher_trust_key`).
+pub(super) fn trusted_by_list(allowed: &exthost::allowed_extensions::AllowedExtensions, extension: &GalleryExtension) -> bool {
+    extension.publisher_authority.is_none() && allowed.restricts() && allowed.gallery(extension).is_ok()
+}
+
+/// The rest of `isPublisherTrusted`, by the publisher's trust key: product.json
 /// `trustedExtensionPublishers` names the key, or the display name of a publisher without an authority, lower-case;
 /// or the user trusted the key.
 fn is_publisher_trusted(extension: &GalleryExtension, product_trusted: &Value, user_trusted: &[String]) -> bool {
@@ -432,6 +439,20 @@ mod tests {
         assert_eq!(details[1], "$(verified-filled)&nbsp;[Alpha](https://open-vsx.org/namespace/alpha) has verified ownership of [$(link-external) example\\.com](https://example.com).");
         assert_eq!(details[2], "$(unverified)&nbsp;[Beta](https://open-vsx.org/namespace/beta) and [Gamma Inc\\.](https://open-vsx.org/namespace/gamma) are [**not** verified](https://aka.ms/vscode-verify-publisher).");
         assert!(details[3].ends_with("Proceed only if you trust the publishers."));
+    }
+
+    #[test]
+    fn an_extension_the_allowed_list_names_needs_no_trust_dialog() {
+        use exthost::allowed_extensions::AllowedExtensions;
+        let list = |value: Value| AllowedExtensions::new(Some(&value), &[]);
+        let alpha = extension("alpha", "Alpha", None);
+        assert!(trusted_by_list(&list(json!({ "alpha": true })), &alpha));
+        assert!(trusted_by_list(&list(json!({ "alpha.name": true })), &GalleryExtension { id: "alpha.name".into(), ..alpha.clone() }));
+        assert!(!trusted_by_list(&list(json!({ "beta": true })), &alpha));
+        assert!(!trusted_by_list(&AllowedExtensions::default(), &alpha), "without a list nothing is trusted by it");
+        assert!(!trusted_by_list(&list(json!({ "*": true })), &alpha), "a list that allows everything is no list");
+        let added = GalleryExtension { publisher_authority: Some("gallery.example".into()), ..alpha.clone() };
+        assert!(!trusted_by_list(&list(json!({ "alpha": true })), &added), "a store the user added is not believed about its publisher's name");
     }
 
     #[test]
