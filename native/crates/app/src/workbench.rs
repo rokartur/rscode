@@ -763,6 +763,7 @@ impl Render for Workbench {
         self.refresh_document_highlights(window, cx);
         self.refresh_outline_pane(cx);
         self.mark_debug_views_created();
+        self.sync_toasts(window, cx);
         self.update_webview_panels(window, cx);
         self.update_notebook_views(window, cx);
         self.update_diff_editor(cx);

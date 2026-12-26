@@ -345,12 +345,12 @@ impl Workbench {
             .children(element.map(|element| div().key_context("Webview").absolute().top_0().left_0().size_full().child(element)))
     }
 
-    /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
+    /// Native views draw over GPUI's layer: a quick input, menu, dialog or notification on top of a webview would be hidden.
     /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe. Where GPUI draws the
     /// views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), so the webview stays: hiding
     /// it there blanked its area, white in a light theme, for as long as a context menu showed.
     pub(super) fn webview_covered(&self) -> bool {
-        let overlay = self.quick_inputs.current().is_some() || self.context_menu.is_some() || !self.dialogs.is_empty();
+        let overlay = self.quick_inputs.current().is_some() || self.context_menu.is_some() || !self.dialogs.is_empty() || self.notifications.overlay_visible();
         self.keybindings_editor.open || (overlay && !webview::DRAWN_BY_GPUI)
     }
 
@@ -1554,5 +1554,35 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+    }
+
+    #[gpui::test]
+    fn webview_is_covered_while_notification_toast_or_center_is_open(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx)
+        });
+        let expected = !webview::DRAWN_BY_GPUI;
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.webview_covered()));
+
+        // Trigger a notification toast (queued in `new_toasts`, then synced on render).
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.show_extension_message(&[json!(1), json!("Hello"), json!({}), json!([])], window, cx)));
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.webview_covered()), expected);
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.webview_covered()), expected);
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notifications.hideToasts", vec![], window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.webview_covered()));
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notifications.showList", vec![], window, cx)));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.webview_covered()), expected);
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notifications.hideList", vec![], window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.webview_covered()));
     }
 }

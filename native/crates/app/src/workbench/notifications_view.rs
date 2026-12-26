@@ -117,6 +117,11 @@ impl NotificationsUi {
         !self.toasts.is_empty()
     }
 
+    /// Whether a notification toast (including one queued for this frame) or the notifications center is visible.
+    pub(super) fn overlay_visible(&self) -> bool {
+        self.center_visible || !self.toasts.is_empty() || !self.new_toasts.is_empty()
+    }
+
     pub fn toast_shown(&self, key: u64) -> bool {
         self.toasts.iter().take(MAX_TOASTS).any(|toast| toast.key == key)
     }
@@ -461,7 +466,7 @@ impl Workbench {
 
     /// Turns new notifications into toasts and removes the toasts whose timeout ended (`purgeNotification`):
     /// never a sticky one, the focused one or the one under the pointer.
-    fn sync_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let active = window.is_window_active();
         let ui = &mut self.notifications;
