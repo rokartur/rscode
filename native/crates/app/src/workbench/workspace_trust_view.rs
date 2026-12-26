@@ -312,6 +312,7 @@ impl Workbench {
         self.workspace_trust.resource_requests.push(ResourceTrustRequest { id, keys: untrusted_set, uris, waiters: vec![tx] });
         let dialog = resource_trust_dialog(&untrusted, options);
         let answer = self.show_custom_dialog(dialog, cx);
+        self.dialogs.last_mut().expect("just pushed").resource_trust_request_id = Some(id);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(DialogResult { button, .. }) = answer.await else {
                 let _ = workbench.update(cx, |workbench, _| workbench.cancel_resource_trust_request(id));
@@ -355,10 +356,19 @@ impl Workbench {
         }
     }
 
-    pub(super) fn cancel_all_resource_trust_requests(&mut self) {
+    pub(super) fn cancel_all_resource_trust_requests(&mut self, cx: &mut Context<Self>) {
+        let mut canceled = HashSet::new();
         for request in self.workspace_trust.resource_requests.drain(..) {
+            canceled.insert(request.id);
             for waiter in request.waiters {
                 let _ = waiter.send(None);
+            }
+        }
+        if !canceled.is_empty() {
+            let before = self.dialogs.len();
+            self.dialogs.retain(|shown| !shown.resource_trust_request_id.is_some_and(|id| canceled.contains(&id)));
+            if self.dialogs.len() != before {
+                cx.notify();
             }
         }
     }
