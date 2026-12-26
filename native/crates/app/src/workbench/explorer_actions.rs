@@ -1339,6 +1339,12 @@ impl Workbench {
             .id("explorer-empty-area")
             .flex_1()
             .when(whole_list_targeted, |area| area.bg(self.color("list.dropBackground")))
+            // explorerView.ts `onMouseDblClick`: a new file, unless a click there scrolls by page.
+            .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() == 2 && workbench.setting("workbench.list.scrollByPage") != json!(true) {
+                    workbench.execute_command("explorer.newFile", Vec::new(), window, cx);
+                }
+            }))
             .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<DraggedItems>, window, cx| {
                 if event.bounds.contains(&event.event.position) {
                     let items = event.drag(cx).clone();
