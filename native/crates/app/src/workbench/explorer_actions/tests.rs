@@ -83,6 +83,70 @@ fn new_file_takes_a_validated_name_and_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[gpui::test]
+fn clicking_the_empty_space_clears_the_selection_for_new_items_in_the_root(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-empty-space-new-file", cx);
+    select(&workbench, &dir.join("a.txt"), cx);
+    let empty = point(px(120.), px(300.));
+    cx.simulate_click(empty, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().focused.clone()), None);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().selected.is_empty()));
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)));
+
+    run(&workbench, "explorer.newFile", cx);
+    cx.simulate_input("root.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(names(&dir), ["a.txt", "root.txt", "sub"]);
+    assert!(dir.join("root.txt").is_file());
+
+    select(&workbench, &dir.join("sub"), cx);
+    cx.simulate_click(empty, Modifiers::none());
+    cx.run_until_parked();
+    run(&workbench, "explorer.newFolder", cx);
+    cx.simulate_input("root-folder");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(names(&dir), ["a.txt", "root-folder", "root.txt", "sub"]);
+    assert!(dir.join("root-folder").is_dir());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn clicking_the_empty_space_in_a_multi_root_workspace_creates_in_the_first_root(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-explorer-empty-space-multi-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "alpha", "beta/sub"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "alpha" }, { "path": "beta" }] }"#).unwrap();
+    let workspace = Workspace::open(file.clone());
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        window.focus(&workbench.explorer.focus.clone(), cx);
+        workbench
+    });
+    cx.run_until_parked();
+    let second_root = dir.join("beta");
+    select(&workbench, &second_root.join("sub"), cx);
+    cx.simulate_click(point(px(120.), px(400.)), Modifiers::none());
+    cx.run_until_parked();
+    run(&workbench, "explorer.newFile", cx);
+    cx.simulate_input("root-file.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(dir.join("alpha/root-file.txt").is_file());
+    assert!(!second_root.join("root-file.txt").exists());
+    assert!(!second_root.join("sub/root-file.txt").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// explorerService.test.ts (1.150.0 #352019): a rename started while a new item is named cancels it, so no nameless
 /// placeholder, whose path is its parent folder's, stays behind; a second New File while naming one goes next to it.
 #[gpui::test]
