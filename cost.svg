@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 596" role="img" aria-labelledby="title description">
 <title id="title">Estimated cost by model · Nov 23 – Dec 26, 2026</title>
-<desc id="description">168,701 model calls across 2,488 sessions cost about $12,191. Claude Opus 5.5 accounts for 83% of it. Cache reads cost $4,394 versus $88,849 at full input prices.</desc>
-<metadata>{"until":{"Agent":1798302929801,"Claude Code":1798008914954,"Codex":1797928760647,"Antigravity":1797888197933},"sessions":2488,"cachePaid":4394.086684699977,"cacheFull":88848.7336940003,"models":{"Claude Opus 5.5":{"calls":136470,"input":1282270,"cacheRead":17193266152,"cacheWrite":1037283737,"output":69183299,"cost":10133.810686000006},"GPT-6.3 Astra":{"calls":12089,"input":14562383,"cacheRead":1394078995,"cacheWrite":0,"output":2098842,"cost":758.0840859999989},"Claude Mythos 5.2":{"calls":2159,"input":4600,"cacheRead":192400000,"cacheWrite":14400000,"output":2400000,"cost":310},"Gemini 4 Neon":{"calls":2140,"input":14953440,"cacheRead":358836221,"cacheWrite":0,"output":2153477,"cost":130.99609910000007},"GPT-6.2 Astra":{"calls":2023,"input":2677743,"cacheRead":195773015,"cacheWrite":0,"output":286120,"cost":111.18},"Claude Fable 5.2":{"calls":227,"input":500,"cacheRead":49700000,"cacheWrite":2400000,"output":200000,"cost":42},"Gemini 4 Hydrogen":{"calls":1059,"input":6663909,"cacheRead":31723244,"cacheWrite":0,"output":1739072,"cost":25.42},"Claude Haiku 5.5":{"calls":5859,"input":95910729,"cacheRead":48754289,"cacheWrite":14982563,"output":10410844,"cost":28.223012199999996},"GPT-6 Luna":{"calls":1632,"input":5479250,"cacheRead":130065206,"cacheWrite":0,"output":713789,"cost":2.05},"Gemini 4 Carbon":{"calls":5,"input":42486,"cacheRead":116858,"cacheWrite":0,"output":32889,"cost":0.85},"GPT-6.2 Sol":{"calls":4,"input":26154,"cacheRead":70577,"cacheWrite":0,"output":834,"cost":0.07},"Claude Opus 5.6":{"calls":5034,"input":23627,"cacheRead":1066784748,"cacheWrite":39543683,"output":5940778,"cost":648.2933156000029}}}</metadata>
+<desc id="description">168,706 model calls across 2,488 sessions cost about $12,191. Claude Opus 5.5 accounts for 83% of it. Cache reads cost $4,394 versus $88,853 at full input prices.</desc>
+<metadata>{"until":{"Agent":1798303177954,"Claude Code":1798008914954,"Codex":1797928760647,"Antigravity":1797888197933},"sessions":2488,"cachePaid":4394.306049899976,"cacheFull":88853.1209980003,"models":{"Claude Opus 5.5":{"calls":136470,"input":1282270,"cacheRead":17193266152,"cacheWrite":1037283737,"output":69183299,"cost":10133.810686000006},"GPT-6.3 Astra":{"calls":12089,"input":14562383,"cacheRead":1394078995,"cacheWrite":0,"output":2098842,"cost":758.0840859999989},"Claude Mythos 5.2":{"calls":2159,"input":4600,"cacheRead":192400000,"cacheWrite":14400000,"output":2400000,"cost":310},"Gemini 4 Neon":{"calls":2140,"input":14953440,"cacheRead":358836221,"cacheWrite":0,"output":2153477,"cost":130.99609910000007},"GPT-6.2 Astra":{"calls":2023,"input":2677743,"cacheRead":195773015,"cacheWrite":0,"output":286120,"cost":111.18},"Claude Fable 5.2":{"calls":227,"input":500,"cacheRead":49700000,"cacheWrite":2400000,"output":200000,"cost":42},"Gemini 4 Hydrogen":{"calls":1059,"input":6663909,"cacheRead":31723244,"cacheWrite":0,"output":1739072,"cost":25.42},"Claude Haiku 5.5":{"calls":5859,"input":95910729,"cacheRead":48754289,"cacheWrite":14982563,"output":10410844,"cost":28.223012199999996},"GPT-6 Luna":{"calls":1632,"input":5479250,"cacheRead":130065206,"cacheWrite":0,"output":713789,"cost":2.05},"Gemini 4 Carbon":{"calls":5,"input":42486,"cacheRead":116858,"cacheWrite":0,"output":32889,"cost":0.85},"GPT-6.2 Sol":{"calls":4,"input":26154,"cacheRead":70577,"cacheWrite":0,"output":834,"cost":0.07},"Claude Opus 5.6":{"calls":5039,"input":23637,"cacheRead":1067881574,"cacheWrite":39558168,"output":5946135,"cost":648.7357408000028}}}</metadata>
 <style>
 :root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--panel:#f6f8fa;--track:#d1d9e0;--blue:#0969da;--green:#1a7f37}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#a0a9b3;--panel:#161b22;--track:#3d444d;--blue:#58a6ff;--green:#3fb950}}
@@ -14,7 +14,7 @@ text{font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-varia
 <rect width="880" height="596" rx="10" fill="var(--bg)"/>
 <rect width="880" height="60" rx="10" fill="var(--panel)"/>
 <text x="16" y="37" class="heading left">≈ $12,191</text>
-<text x="864" y="36">2,488 sessions · 168,701 calls · 22.0 billion tokens · Nov 23 – Dec 26, 2026</text>
+<text x="864" y="36">2,488 sessions · 168,706 calls · 22.0 billion tokens · Nov 23 – Dec 26, 2026</text>
 <text x="16" y="88" class="label left">Model</text>
 <text x="256" y="88" class="label">Calls</text>
 <text x="344" y="88" class="label">Input</text>
@@ -33,10 +33,10 @@ text{font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-varia
 <rect x="660" y="139" width="7.93" height="8" rx="3" fill="var(--blue)"/>
 <text x="864" y="149" class="cost">$758.08</text>
 <text class="left" x="16" y="179">Claude Opus 5.6</text>
-<text x="256" y="179">5,034</text><text x="344" y="179">23.63K</text><text x="450" y="179">1.07B</text><text x="554" y="179">39.54M</text><text x="640" y="179">5.94M</text>
+<text x="256" y="179">5,039</text><text x="344" y="179">23.64K</text><text x="450" y="179">1.07B</text><text x="554" y="179">39.56M</text><text x="640" y="179">5.95M</text>
 <rect x="660" y="169" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="169" width="6.78" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="179" class="cost">$648.29</text>
+<rect x="660" y="169" width="6.79" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="179" class="cost">$648.74</text>
 <text class="left" x="16" y="209">Claude Mythos 5.2</text>
 <text x="256" y="209">2,159</text><text x="344" y="209">4.6K</text><text x="450" y="209">192.4M</text><text x="554" y="209">14.4M</text><text x="640" y="209">2.4M</text>
 <rect x="660" y="199" width="106" height="8" rx="3" fill="var(--panel)"/>
@@ -86,7 +86,7 @@ text{font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-varia
 <text x="16" y="503" class="heading left">Reading 20.7 billion cached tokens</text>
 <text x="16" y="538" class="left">Full input price</text>
 <rect x="166" y="526" width="600" height="13" rx="4" fill="var(--track)"/>
-<text x="864" y="538" class="cost">$88,849</text>
+<text x="864" y="538" class="cost">$88,853</text>
 <text x="16" y="571" class="left">Cache price</text>
 <rect x="166" y="559" width="29.67" height="13" rx="4" fill="var(--green)"/>
 <text x="864" y="571" class="cost" style="fill:var(--green)">$4,394</text>
