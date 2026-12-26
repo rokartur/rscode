@@ -202,7 +202,7 @@ fn the_mouse_find_scroll_and_minimap_options_take_the_language_block(cx: &mut Te
         "editor.minimap.enabled": false, "editor.minimap.side": "left", "editor.minimap.autohide": "scroll", "editor.minimap.renderCharacters": false, "editor.minimap.scale": 2,
         "editor.multiCursorModifier": "ctrlCmd", "editor.scrollOnMiddleClick": true, "editor.stickyScroll.maxLineCount": 2,
         "editor.find.loop": false, "editor.find.findOnType": false, "editor.find.addExtraSpaceOnTop": false, "editor.selectedTextMatchMode": "caseSensitive",
-        "editor.mouseWheelZoom": true, "editor.columnSelection": true, "editor.doubleClickSelectsBlock": false, "editor.smoothScrolling": true,
+        "editor.mouseWheelZoom": true, "editor.cursorSurroundingLines": 3, "editor.cursorSurroundingLinesStyle": "all", "editor.columnSelection": true, "editor.doubleClickSelectsBlock": false, "editor.smoothScrolling": true,
         "editor.contextmenu": false, "editor.definitionLinkOpensInPeek": true, "editor.mouseMiddleClickAction": "openLink"
     } }"#;
     let (workbench, cx, dir) = open_plaintext(cx, "sites", settings);
@@ -224,6 +224,7 @@ fn the_mouse_find_scroll_and_minimap_options_take_the_language_block(cx: &mut Te
             ("find.addExtraSpaceOnTop", !workbench.active_editor_option(&FIND_ADD_EXTRA_SPACE_ON_TOP)),
             ("selectedTextMatchMode", workbench.active_editor_option(&SELECTED_TEXT_MATCH_MODE) == "caseSensitive"),
             ("mouseWheelZoom", workbench.active_editor_option(&MOUSE_WHEEL_ZOOM)),
+            ("cursorSurroundingLines", workbench.editors.viewport.surrounding_lines == (3, true)),
             ("columnSelection", workbench.active_editor_option(&COLUMN_SELECTION)),
             ("doubleClickSelectsBlock", !workbench.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK)),
             ("smoothScrolling", workbench.active_editor_option(&SMOOTH_SCROLLING)),
