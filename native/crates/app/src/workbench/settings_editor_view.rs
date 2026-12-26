@@ -1534,6 +1534,8 @@ impl Workbench {
                 Block::Quote(blocks) => self.setting_markdown(&id, blocks, window, cx).into_any_element(),
                 // The browser's `hr`: a 1px inset border on each side.
                 Block::Rule => div().border_1().border_color(gpui::rgb(0x808080)).into_any_element(),
+                // The browser's table: columns as wide as their widest cell, cells 2px apart.
+                Block::Table(rows) => super::markdown_view::table_grid(rows, |row, column, cell| div().child(self.setting_markdown_text(&format!("{id}-{row}-{column}"), &cell.inline, cell.header, window, cx))).into_any_element(),
             });
         }
         column

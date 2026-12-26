@@ -457,7 +457,7 @@ fn a_markdown_hover_wraps_at_the_max_width_and_is_placed_by_its_measured_size(cx
     assert_eq!(hover.origin.map(f32::from), placed.origin, "placed by the measured size");
     assert_eq!(placed.side, HoverPosition::Above);
     let links = workbench.read_with(cx, |workbench, _| super::hover_link_hrefs(workbench.hovers.shown.as_ref().unwrap()));
-    assert_eq!(links, ["command:extension.js-debug.createDiagnostics"]);
+    assert_eq!(links, ["command:extension.js-debug.createDiagnostics".into()]);
 }
 
 /// scm.css `.history-item-hover`: a commit hover's paragraphs are 4px apart, not the 8px of other hovers, with 4px over
@@ -1159,6 +1159,84 @@ impl gpui::Render for HoverMarkdown {
     }
 }
 
+/// A cell's `align` places each line of its text, not only the box around them.
+#[gpui::test]
+fn each_line_of_a_table_cell_takes_its_alignment(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-table-align", cx);
+    let markdown = serde_json::json!([{ "value": "<table><tr><td align=\"right\"><s>a<br>longer</s></td></tr></table>", "supportHtml": true }]);
+    let (_, cx) = cx.add_window_view(|_, _| HoverMarkdown(workbench.clone(), markdown));
+    cx.run_until_parked();
+    // The strikethroughs show where each line is painted: "a", then "longer".
+    let right: Vec<_> = cx.update(|window, _| window.painted_underlines().iter().map(|line| (line.bounds.origin.x.0, line.bounds.size.width.0)).collect());
+    assert_eq!(right.len(), 2, "{right:?}");
+    assert!((right[0].0 + right[0].1 - right[1].0 - right[1].1).abs() <= 1., "{right:?}");
+    assert!(right[0].0 > right[1].0, "{right:?}");
+}
+
+struct LongTable(Vec<Vec<crate::markdown::TableCell>>);
+
+impl gpui::Render for LongTable {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, Styled};
+        let last = self.0.iter().map(Vec::len).sum::<usize>() - 1;
+        let mut cell = 0;
+        crate::workbench::markdown_view::table_grid(&self.0, move |_, _, _| {
+            let from_last = last - cell;
+            cell += 1;
+            gpui::div().size(px(1.)).debug_selector(move || if from_last < 2 { format!("cell-{from_last}") } else { String::new() })
+        })
+    }
+}
+
+/// More rows than a grid has lines stay below one another.
+#[gpui::test]
+fn the_rows_of_a_very_long_table_do_not_overlap(cx: &mut TestAppContext) {
+    let rows = (0..10_010).map(|_| vec![crate::markdown::TableCell::default()]).collect();
+    let (_, cx) = cx.add_window_view(|_, _| LongTable(rows));
+    cx.run_until_parked();
+    let [last, before] = ["cell-0", "cell-1"].map(|row| cx.debug_bounds(row).unwrap());
+    assert!(last.top() >= before.bottom() && before.top() > px(40_000.), "{before:?} {last:?}");
+}
+
+/// Nor do more columns than a grid has lines, and none is left out.
+#[gpui::test]
+fn the_columns_of_a_very_wide_table_do_not_overlap(cx: &mut TestAppContext) {
+    let row = (0..10_010).map(|_| crate::markdown::TableCell::default()).collect();
+    let (_, cx) = cx.add_window_view(|_, _| LongTable(vec![row]));
+    cx.run_until_parked();
+    let [last, before] = ["cell-0", "cell-1"].map(|cell| cx.debug_bounds(cell).unwrap());
+    assert!(last.left() >= before.right() && before.left() > px(40_000.) && last.top() == before.top(), "{before:?} {last:?}");
+}
+
+/// An icon in a table cell keeps its link, in a pipe table, in an HTML one and in markdown between `<td>` and `</td>`.
+#[test]
+fn a_links_icon_in_a_table_cell_keeps_the_link() {
+    for value in [
+        "| a |\n|---|\n| $(account) x [$(copy)](https://x.dev) |",
+        "<table><tr><td>$(account) x <a href=\"https://x.dev\">$(copy)</a> </td></tr></table>",
+        "<table><tr><td>\n\n$(account) x\n\n[$(copy)](https://x.dev)\n\n</td></tr></table>",
+    ] {
+        let mut blocks = super::markdown_blocks(&serde_json::json!({ "value": value, "supportThemeIcons": true, "supportHtml": true }));
+        let cell = blocks.iter().find_map(|block| if let crate::markdown::Block::Table(rows) = block { rows.last()?.last() } else { None }).expect("a cell");
+        let [(icon, _)] = cell.inline.icon_links.as_slice() else { panic!("{value}: {cell:?}") };
+        assert_eq!(cell.inline.icons[*icon].1, "copy", "{value}");
+        let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect();
+        assert_eq!(links, ["https://x.dev".into()], "{value}");
+    }
+}
+
+/// A selection copies the cells in the order they are drawn in, so a row's cells come before the next row's.
+#[test]
+fn the_cells_of_a_very_wide_table_are_drawn_row_by_row() {
+    let rows: Vec<Vec<_>> = (0..2).map(|_| (0..10_010).map(|_| crate::markdown::TableCell::default()).collect()).collect();
+    let mut drawn = Vec::new();
+    crate::workbench::markdown_view::table_grid(&rows, |row, column, _| {
+        drawn.push((row, column));
+        gpui::div()
+    });
+    assert!(drawn.len() == 20_020 && drawn.is_sorted());
+}
+
 /// scmHistory.ts' reference labels (`toHistoryItemHoverContent`, Dark Modern): each a rounded box in its colors with
 /// its icon at scm.css' size, the boxes 4px apart on one line (`.history-item-hover-references > p`).
 #[gpui::test]
@@ -1181,7 +1259,7 @@ fn history_item_reference_labels_are_rounded_boxes_in_one_row(cx: &mut TestAppCo
     assert_eq!(inline.text, "\u{a0}\u{a0}main\u{a0}\u{a0}\u{a0}\u{a0}origin/main\u{a0}\u{a0}\u{a0}\u{a0}v0.21.0\u{a0}\u{a0}");
     assert_eq!(inline.icons, [(2, "target".to_owned()), (14, "cloud".to_owned()), (33, "tag".to_owned())]);
     let colors: Vec<_> = workbench.update(cx, |workbench, _| {
-        let resolve = |color: &Option<String>| color.as_deref().and_then(|color| workbench.css_value_color(color));
+        let resolve = |color: &Option<std::sync::Arc<str>>| color.as_deref().and_then(|color| workbench.css_value_color(color));
         let mut boxes: Vec<_> = inline.spans.iter().map(|span| (span.html_box, resolve(&span.html.color), resolve(&span.html.background_color), span.html.border_radius)).collect();
         boxes.dedup();
         let color = |key: &str| Some(workbench.color(key));

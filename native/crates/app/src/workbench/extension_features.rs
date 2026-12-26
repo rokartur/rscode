@@ -696,6 +696,22 @@ fn blocks_widths(blocks: &[crate::markdown::Block], ui_font: &gpui::Font, window
             Block::List { items, .. } => items.iter().map(|item| blocks_widths(item, ui_font, window)).fold(ColumnWidths::default(), ColumnWidths::widest),
             Block::Quote(blocks) => blocks_widths(blocks, ui_font, window),
             Block::Rule => ColumnWidths::default(),
+            // `table_grid`'s max-content columns, each as wide as its widest cell and its padding, with the gaps between
+            // them; the cells do not wrap, so the table is as wide at its narrowest.
+            Block::Table(rows) => {
+                let mut columns: Vec<f32> = Vec::new();
+                for row in rows {
+                    for (column, cell) in row.iter().enumerate() {
+                        let width = inline_widths(&cell.inline, ui_font, window).max + 2.;
+                        match columns.get_mut(column) {
+                            Some(widest) => *widest = widest.max(width),
+                            None => columns.push(width),
+                        }
+                    }
+                }
+                let width = columns.iter().sum::<f32>() + 2. * columns.len().saturating_sub(1) as f32;
+                ColumnWidths { min: width, max: width }
+            }
         };
         widths = widths.widest(block_widths);
     }
