@@ -48,6 +48,13 @@ DisableWelcomePage=no
 CloseApplications=force
 DefaultDirName={autopf}\{#NameLong}
 PrivilegesRequired={#InstallTarget == "system" ? "admin" : "lowest"}
+; Inno Setup 6.7+ turns on RedirectionGuard for Setup. The per-user setup never elevates, so the
+; RSCode.exe it starts from [Run] inherits the mitigation, and so do the bun hosts and the terminal.
+; RedirectionGuard then refuses junctions created by non-elevated users, such as pnpm's node_modules
+; links (ERROR_UNTRUSTED_MOUNT_POINT, 448), breaking node and npm in the integrated terminal.
+#if InstallTarget == "user"
+RedirectionGuard=no
+#endif
 LicenseFile={#RepoDir}\LICENSE.txt
 
 [Languages]
