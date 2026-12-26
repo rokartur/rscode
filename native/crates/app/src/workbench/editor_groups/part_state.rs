@@ -2,7 +2,7 @@
 //! the workspace memento `memento/workbench.parts.editor` under `editorpart.state`, in upstream's shape
 //! (`ISerializedGrid` of `ISerializedEditorGroupModel` leaves, file editors as `workbench.editors.files.fileEditorInput`).
 //! Upstream saves on shutdown; the port saves on each editor change, as the editor history does.
-// Not ported yet: editors other than file, untitled text, webview panel, notebook, interactive and REPL editors
+// Not ported yet: editors other than file, untitled text, webview panel, custom document, notebook, interactive and REPL editors
 // (upstream serializes every editor with a serializer), locked groups.
 
 use std::path::PathBuf;
@@ -27,12 +27,14 @@ const FILE_EDITOR_INPUT: &str = "workbench.editors.files.fileEditorInput";
 const UNTITLED_EDITOR_INPUT: &str = "workbench.editors.untitledEditorInput";
 /// editorWalkThrough.ts `EditorWalkThroughInputSerializer.ID`.
 const PLAYGROUND_INPUT: &str = "workbench.editors.walkThroughInput";
+/// customEditorInput.ts `CustomEditorInput.typeId`.
+const CUSTOM_EDITOR_INPUT: &str = "workbench.editors.webviewEditor";
 
 impl Workbench {
     /// The main part's state, and the editor windows' (editorParts.ts `saveState`: none without editor windows).
     pub(in crate::workbench) fn save_editor_part_state(&mut self) {
         let state = self.in_part(MAIN_PART, |workbench| workbench.part_state(MAIN_PART));
-        let parts = self.auxiliary_parts_state();
+        let parts = self.auxiliary_parts_state().or_else(|| self.auxiliary_windows.unrestored.clone());
         let editors_mru = self.in_part(MAIN_PART, |workbench| workbench.serialized_editors_mru(MAIN_PART));
         let mut storage = self.workspace_storage.lock().unwrap();
         let mut memento: Value = storage.get(MEMENTO_KEY).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_else(|| json!({}));
@@ -134,7 +136,10 @@ impl Workbench {
                 let resource = json!({ "$mid": 1, "scheme": "untitled", "path": document.path.to_string_lossy() });
                 Some(json!({ "id": UNTITLED_EDITOR_INPUT, "value": json!({ "resourceJSON": resource, "modeId": document.language_id }).to_string() }))
             }
-            _ => self.serialized_webview_editor(editor).map(|webview| json!({ "id": WEBVIEW_INPUT, "value": webview.to_string() })),
+            _ => match self.serialized_custom_editor(editor) {
+                Some(custom) => Some(json!({ "id": CUSTOM_EDITOR_INPUT, "value": custom.to_string() })),
+                None => self.serialized_webview_editor(editor).map(|webview| json!({ "id": WEBVIEW_INPUT, "value": webview.to_string() })),
+            },
         }
     }
 
@@ -144,6 +149,7 @@ impl Workbench {
         if self.setting("workbench.editor.restoreEditors") == false {
             return;
         }
+        self.auxiliary_windows.unrestored = self.stored_editor_parts_state();
         let stored = self.workspace_storage.lock().unwrap().get(MEMENTO_KEY).and_then(|stored| serde_json::from_str::<Value>(stored).ok());
         let Some(state) = stored.map(|memento| memento[STATE_KEY].clone()).filter(|state| !state["serializedGrid"].is_null()) else { return };
         if self.editors.has_several_groups() || !self.editors.editors.is_empty() {
@@ -237,6 +243,10 @@ impl Workbench {
                 (Some(UNTITLED_EDITOR_INPUT), Some(path)) => crate::editor::TextDocument::untitled(&path, "", value["modeId"].as_str(), &self.languages, &self.settings.lock().unwrap()),
                 (Some(PLAYGROUND_INPUT), _) => self.new_playground_document(),
                 (Some(TERMINAL_EDITOR_INPUT), _) => match self.revive_terminal_editor(&value) {
+                    Some(document) => document,
+                    None => continue,
+                },
+                (Some(CUSTOM_EDITOR_INPUT), _) => match self.restore_custom_editor(&value) {
                     Some(document) => document,
                     None => continue,
                 },

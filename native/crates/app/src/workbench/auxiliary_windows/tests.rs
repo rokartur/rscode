@@ -140,7 +140,7 @@ fn editor_windows_come_back_with_their_editors(cx: &mut TestAppContext) {
     let (_dir, restored, cx) = workbench_with("restored", &["a.txt"], &mut cx.cx);
     restored.update(cx, |workbench, cx| {
         workbench.workspace_storage = storage;
-        workbench.restore_auxiliary_windows(cx);
+        workbench.restore_auxiliary_windows(true, cx);
     });
     cx.run_until_parked();
     assert_eq!(parts(&restored, cx)[1], vec![vec!["b.txt".to_string()], vec!["b.txt".to_string()]]);

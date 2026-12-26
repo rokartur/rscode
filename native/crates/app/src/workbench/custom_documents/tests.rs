@@ -951,3 +951,94 @@ fn open_uri_waits_for_a_custom_text_editor_in_the_modal_group(cx: &mut TestAppCo
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// customEditorInputFactory.ts `CustomEditorInputSerializer`: a custom document's editor comes back after a restart,
+/// in its group, and resolves once its provider registers; a clean one too, as LaTeX Workshop's PDF viewer (rscode#1186).
+#[gpui::test]
+fn a_custom_document_editor_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let storage = {
+        let (workbench, receiver, cx) = open(cx, &dir);
+        register_provider(&workbench, cx);
+        open_document(&workbench, &receiver, &dir, cx);
+        workbench.update(cx, |workbench, _| {
+            workbench.webview_panels.panels[0].content_options = json!({ "enableScripts": true, "localResourceRoots": [resource(&dir)] });
+            workbench.save_editor_part_state();
+            workbench.workspace_storage.clone()
+        })
+    };
+    let (workbench, receiver, cx) = open(cx, &dir);
+    workbench.update(cx, |workbench, _| {
+        workbench.workspace_storage = storage;
+        workbench.restore_editor_part_state();
+        assert_eq!(workbench.editors.active().unwrap().document().scheme, WEBVIEW_PANEL_SCHEME);
+        let panel = &workbench.webview_panels.panels[0];
+        assert_eq!((panel.view_type.as_str(), panel.title.as_str()), (VIEW_TYPE, "a.bin"));
+        assert_eq!(panel.custom.as_ref().map(|custom| (custom.resource.clone(), custom.resolved)), Some((resource(&dir), false)));
+        // Saved again before the provider sets them, the content options are still there.
+        let saved = workbench.serialized_custom_editor(workbench.editors.active().unwrap()).unwrap();
+        assert_eq!((&saved["options"]["enableScripts"], &saved["options"]["localResourceRoots"]), (&json!(true), &json!([resource(&dir)])));
+        // backup_tracker.rs: a dirty document's backup gives this editor its backup id rather than opening another.
+        workbench.restore_custom_document(&json!({ "viewType": VIEW_TYPE, "backupId": "b1", "editorResource": resource(&dir) }));
+        assert_eq!(workbench.webview_panels.panels.len(), 1);
+        assert_eq!(workbench.webview_panels.panels[0].custom.as_ref().unwrap().backup_id.as_deref(), Some("b1"));
+    });
+    cx.run_until_parked();
+    while receiver.try_recv().is_ok() {}
+    register_provider(&workbench, cx);
+    let create = next(&receiver, "$createCustomDocument");
+    assert_eq!((create.args[0].clone(), create.args[2].clone()), (resource(&dir), json!("b1")));
+    answer(create, json!({ "editable": true }), cx);
+    let resolve = next(&receiver, "$resolveCustomEditor");
+    assert_eq!(resolve.args[0], resource(&dir));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// editorParts.ts `restoreParts` runs after the backups are restored, and a restored backup saves the editor part state:
+/// the editor windows' part of it stays until they are back.
+#[gpui::test]
+fn a_custom_editor_in_an_editor_window_comes_back_after_a_restored_backup(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let storage = {
+        let (workbench, receiver, cx) = open(cx, &dir);
+        register_provider(&workbench, cx);
+        open_document(&workbench, &receiver, &dir, cx);
+        run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+        workbench.update(cx, |workbench, _| {
+            workbench.save_editor_part_state();
+            workbench.workspace_storage.clone()
+        })
+    };
+    let stored = storage.lock().unwrap().get("memento/workbench.parts.editor").unwrap().to_owned();
+    let other = Uri::file(&dir.join("folder/b.bin").to_string_lossy()).to_json();
+    // `reopen` false: the window opens files instead of its last editors, and the backups still open.
+    // `opens` false: the editor window cannot open, and its editor shows in the main part.
+    for (reopen, opens, part) in [(true, true, 1), (true, false, 0), (false, true, 0)] {
+        let mut cx = cx.clone();
+        let (workbench, _receiver, cx) = open(&mut cx, &dir);
+        workbench.update(cx, |workbench, cx| {
+            workbench.workspace_storage.lock().unwrap().set("memento/workbench.parts.editor", stored.clone());
+            workbench.restore_editor_part_state();
+            // `restore_backups`: a.bin was dirty in the editor window, b.bin has no editor; it ends with a save.
+            workbench.restore_custom_document(&json!({ "viewType": VIEW_TYPE, "backupId": "b1", "editorResource": resource(&dir) }));
+            workbench.restore_custom_document(&json!({ "viewType": VIEW_TYPE, "backupId": "b2", "editorResource": other }));
+            assert!(workbench.webview_panels.panels.is_empty(), "the editor windows are not back yet");
+            workbench.save_editor_part_state();
+            workbench.restore_auxiliary_windows(reopen, cx);
+        });
+        if !opens {
+            // What `open_auxiliary_window` does when the platform gives no window.
+            workbench.update(cx, |workbench, cx| workbench.close_part_window(1, true, cx));
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let documents: Vec<_> = workbench.webview_panels.panels.iter().map(|panel| {
+                let custom = panel.custom.as_ref().unwrap();
+                let (group, _) = workbench.webview_editor_group(&panel.handle).unwrap();
+                (custom.resource.clone(), custom.backup_id.clone().unwrap(), workbench.part_of_group(group).unwrap())
+            }).collect();
+            assert_eq!(documents, [(resource(&dir), "b1".to_owned(), part), (other.clone(), "b2".to_owned(), 0)], "one editor each");
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -42,6 +42,11 @@ pub(super) struct AuxiliaryWindows {
     drag_over: Option<AnyWindowHandle>,
     /// The workbench's own window, as it last drew.
     pub(super) main_window: Option<AnyWindowHandle>,
+    /// The last session's `editorparts.state` until `restore_auxiliary_windows`: the editor part state saved before then
+    /// (a restored backup changes the editors) keeps it.
+    pub(super) unrestored: Option<Value>,
+    /// The custom documents' backups found meanwhile (`restore_custom_document`): their editors may be in those windows.
+    pub(super) unrestored_documents: Vec<Value>,
 }
 
 struct AuxiliaryWindowState {
@@ -350,7 +355,12 @@ impl Workbench {
             });
             let handle = match opened {
                 Ok(handle) => handle,
-                Err(error) => return eprintln!("[auxiliaryWindow] {error:#}"),
+                Err(error) => {
+                    eprintln!("[auxiliaryWindow] {error:#}");
+                    // Nothing shows the part: its editors come back to the main window.
+                    let _ = workbench.update(cx, |workbench, cx| workbench.close_part_window(part, true, cx));
+                    return;
+                }
             };
             let opened = workbench.update(cx, |workbench, _| match workbench.auxiliary_windows.windows.iter_mut().find(|window| window.part == part) {
                 Some(state) => state.handle = Some(handle),
@@ -366,19 +376,24 @@ impl Workbench {
     /// auxiliaryEditorPart.ts `close` (`doClose(true)`), when the window closes: its editors that would ask before
     /// closing (dirty ones) move to the main part's active group, the others close, and the part goes.
     pub(super) fn close_auxiliary_window(&mut self, part: u32, cx: &mut Context<Self>) {
+        self.close_part_window(part, false, cx);
+    }
+
+    /// Closes the part: its dirty editors, or `all` of them, move to the main part.
+    pub(super) fn close_part_window(&mut self, part: u32, all: bool, cx: &mut Context<Self>) {
         self.cancel_keybinding_repeat();
         if !self.auxiliary_windows.windows.iter().any(|window| window.part == part) {
             return;
         }
         let target = self.part_active_group(MAIN_PART).expect("the main part has a group");
         for group in self.part_groups(part) {
-            let dirty: Vec<_> = self.with_group(group, |workbench| {
-                let dirty: Vec<usize> = (0..workbench.editors.editors.len()).filter(|index| workbench.editor_shows_dirty(&workbench.editors.editors[*index])).collect();
-                dirty.into_iter().rev().map(|index| workbench.editors.take_editor(index)).collect()
+            let moved: Vec<_> = self.with_group(group, |workbench| {
+                let moved: Vec<usize> = (0..workbench.editors.editors.len()).filter(|index| all || workbench.editor_shows_dirty(&workbench.editors.editors[*index])).collect();
+                moved.into_iter().rev().map(|index| workbench.editors.take_editor(index)).collect()
             });
-            if !dirty.is_empty() {
+            if !moved.is_empty() {
                 self.with_group(target, |workbench| {
-                    for editor in dirty.into_iter().rev() {
+                    for editor in moved.into_iter().rev() {
                         workbench.insert_moved_editor(editor);
                     }
                 });
@@ -644,12 +659,39 @@ impl Workbench {
         self.auxiliary_windows.active = part;
     }
 
-    /// At startup, once the main part restored its editors: the editor windows of the last session open again.
-    pub fn restore_auxiliary_windows(&mut self, cx: &mut Context<Self>) {
-        if let Some(state) = self.stored_editor_parts_state() {
+    /// At startup, once the main part restored its editors: the editor windows of the last session open again, unless
+    /// the window opens files instead (`reopen` false).
+    pub fn restore_auxiliary_windows(&mut self, reopen: bool, cx: &mut Context<Self>) {
+        self.auxiliary_windows.unrestored = None;
+        if let Some(state) = self.stored_editor_parts_state().filter(|_| reopen) {
             self.restore_auxiliary_parts(&state, cx);
+            self.restore_deferred_documents();
+            self.editors_changed(cx);
+        } else if !self.auxiliary_windows.unrestored_documents.is_empty() {
+            self.restore_deferred_documents();
             self.editors_changed(cx);
         }
+        self.resolve_custom_editors(cx);
+    }
+
+    /// Each backed up custom document: the editor an editor window restored takes its backup, another opens in the
+    /// background of the main part.
+    fn restore_deferred_documents(&mut self) {
+        let documents = std::mem::take(&mut self.auxiliary_windows.unrestored_documents);
+        if documents.is_empty() {
+            return;
+        }
+        let group = self.editors.id;
+        self.activate_group(self.part_active_group(MAIN_PART).expect("the main part has a group"));
+        let (main, active) = (self.editors.id, self.editors.active().map(|editor| editor.model_id));
+        for meta in &documents {
+            self.restore_custom_document(meta);
+        }
+        self.activate_group(main);
+        if let Some(index) = active.and_then(|id| self.editors.editors.iter().position(|editor| editor.model_id == id)) {
+            self.editors.activate(index);
+        }
+        self.activate_group(group);
     }
 
     /// While a tab drags out of this window: the window under the pointer gets the moves and the release (see the

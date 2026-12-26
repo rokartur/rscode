@@ -1000,9 +1000,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         window.focus(&workbench.editor_focus, cx);
     }
     // editorParts.ts `restoreParts`: the editor windows come back when the main part restored its state.
-    if restores_parts {
-        workbench.restore_auxiliary_windows(cx);
-    }
+    workbench.restore_auxiliary_windows(restores_parts, cx);
     workbench.revive_terminals(window, cx);
     workbench.run_startup_page(args.iter().any(|arg| arg == "--skip-welcome"), window, cx);
     workbench.show_release_notes_after_update(args.iter().any(|arg| arg == "--skip-release-notes"), window, cx);
