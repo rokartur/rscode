@@ -56,6 +56,68 @@ fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadEditors.ts `$tryShowTextDocument`: `activation: options.preserveFocus ? EditorActivation.RESTORE :
+/// undefined`, so the other column shows the document and the group that was active stays active (rscode#1824).
+/// `_workbench.open` sets no activation: editorGroupFinder.ts `findGroup` makes the column it names active.
+#[gpui::test]
+fn the_host_shows_a_document_in_another_column_without_making_it_active(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-preserve-focus", cx);
+    std::fs::write(dir.join("near.js"), "near\nline").unwrap();
+    let (far, near) = (file_uri(&dir.join("far.js")), file_uri(&dir.join("near.js")));
+    let show = |uri: &Value, options: Value, cx: &mut VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTextEditors", method: "$tryShowTextDocument".into(), args: vec![uri.clone(), options] };
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+        let crate::commands::Outcome::Ready(result) = outcome else { panic!("the show waits") };
+        result.unwrap()
+    };
+    let name = |editor: &crate::editor::OpenEditor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned();
+
+    show(&far, json!({ "position": 0, "pinned": true }), cx);
+    let first = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    let selection = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 3 });
+    let shown = show(&near, json!({ "position": 1, "preserveFocus": true, "selection": selection }), cx);
+    let second = workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, first, "the group that was active stays active");
+        assert_eq!(name(workbench.editors.active().unwrap()), "far.js");
+        let second = workbench.groups_in_grid_order()[1];
+        let (editor, _) = workbench.editors.group_active(second).unwrap();
+        assert_eq!(name(editor), "near.js", "the other column shows the document");
+        assert_eq!(json!(crate::host_sync::snapshot_id(editor)), shown, "the answer is the shown editor");
+        assert_eq!(editor.selections[0].head, Position::new(1, 2), "the selection goes to the shown editor");
+        assert!(!workbench.navigation_editor_changed(), "the navigation history hears nothing of an editor that is not active");
+        second
+    });
+
+    // snippetController2.ts listens to its own editor: a selection outside the placeholders ends its session.
+    let session = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(second).unwrap().0.snippet_session.is_some());
+    workbench.update(cx, |workbench, cx| {
+        let snippets = [(Position::new(0, 0), Position::new(0, 0), "${1:one} ${2:two}", false)];
+        let insert = crate::workbench::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "snippet" };
+        workbench.with_group(second, |workbench| workbench.insert_snippets(insert, cx));
+    });
+    assert!(session(cx), "the shown editor has a snippet session");
+    let outside = json!({ "startLineNumber": 2, "startColumn": 2, "endLineNumber": 2, "endColumn": 2 });
+    show(&near, json!({ "position": 1, "preserveFocus": true, "selection": outside }), cx);
+    assert!(!session(cx), "a selection outside the placeholders ends the shown editor's snippet session");
+
+    // The options of a choice are the active editor's suggest widget: a background selection inside one asks for none.
+    workbench.update(cx, |workbench, cx| {
+        let snippets = [(Position::new(0, 0), Position::new(0, 0), "${1|one,two|} ", false)];
+        let insert = crate::workbench::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "snippet" };
+        workbench.with_group(second, |workbench| workbench.insert_snippets(insert, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.snippet_choice_shown = None);
+    let inside = json!({ "startLineNumber": 1, "startColumn": 2, "endLineNumber": 1, "endColumn": 2 });
+    show(&near, json!({ "position": 1, "preserveFocus": true, "selection": inside }), cx);
+    assert!(session(cx), "a selection inside a placeholder keeps the session");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.snippet_choice_shown.is_none()), "the choice of an editor that is not active shows no options");
+
+    open(&workbench, vec![near, json!([1, { "preserveFocus": true }])], cx).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), second, "a command's open makes its column active");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn workbench_open_shows_files_and_untitled_files_and_rejects_other_strings(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("workbench-open", cx);
