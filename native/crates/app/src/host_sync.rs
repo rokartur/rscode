@@ -169,6 +169,11 @@ impl HostSync {
         &self.editors
     }
 
+    /// The URI string of the document the host has text editor `id` showing.
+    pub fn editor_document(&self, id: &str) -> Option<&str> {
+        self.editor_documents.get(id).map(String::as_str)
+    }
+
     /// Sends what changed in `group` since the last call: activation for new languages, the tab model, the
     /// document and editor delta, then the options that changed. `options` are a text editor's
     /// `ITextEditorConfiguration` as the workbench draws it (`options`); `readonly` is `isDocumentReadonly`, asked of added documents only.
