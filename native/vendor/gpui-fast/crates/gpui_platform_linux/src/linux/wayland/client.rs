@@ -1474,6 +1474,10 @@ impl WaylandConnection {
         self.own_clipboard(Some(item), Vec::new());
     }
 
+    pub(crate) fn mirror_clipboard(&self, item: gpui::ClipboardItem) -> Option<String> {
+        Some(self.0.borrow_mut().clipboard.mirror(item))
+    }
+
     pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
         let contents = match beside_text {
             true => self.0.borrow().clipboard.contents().cloned(),

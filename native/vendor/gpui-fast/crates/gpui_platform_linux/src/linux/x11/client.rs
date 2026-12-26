@@ -1898,6 +1898,11 @@ impl X11Client {
         state.clipboard_item.replace(item);
     }
 
+    /// The X11 clipboard serves selection requests on a thread of its own, and GTK on X11 needs no mirror.
+    pub(crate) fn mirror_clipboard(&self, _item: gpui::ClipboardItem) -> Option<String> {
+        None
+    }
+
     pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
         let mut state = self.0.borrow_mut();
         let text = match beside_text {
