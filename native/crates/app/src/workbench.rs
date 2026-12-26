@@ -1360,6 +1360,7 @@ impl Workbench {
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
             workbench.save_named_layout_on_shutdown();
+            workbench.flush_part_layout();
             let restore = workbench.release_kwin_blur_on_quit(&quit_kwin_window, cx);
             async move {
                 // GPUI polls this within its shutdown timeout: the desktop's own blur is back before the process
@@ -1381,6 +1382,7 @@ impl Workbench {
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
             workbench.save_named_layout_on_shutdown();
+            workbench.flush_part_layout();
         })
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
@@ -1395,6 +1397,8 @@ impl Workbench {
     /// Switches to the profile's and the application's storage and reads the command history, the quick input
     /// position, the notification filters and the hidden toolbar items from them.
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
+        // The sizes the resize keys left waiting belong to the profile they ran in.
+        self.flush_part_layout();
         self.profile_storage = profile;
         self.application_storage = application;
         self.kwin_blur_ready = true;

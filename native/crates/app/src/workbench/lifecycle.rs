@@ -135,6 +135,7 @@ impl Workbench {
     /// storageService's `onWillSaveState`, on shutdown and before a storage switch: a webview's state changes without
     /// an editor change.
     pub(super) fn will_save_state(&mut self) {
+        self.flush_part_layout();
         self.save_editor_part_state();
         self.save_suggest_memory();
         self.save_code_lens_cache();

@@ -5,6 +5,7 @@ pub(super) mod grid;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
+mod pane_sash;
 mod tabs_sash;
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
-use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClipboardItem, Context, Div, ExternalPaths, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px, relative};
 use config::configuration::Overrides;
 use config::service::Target;
 use config::workspace::WorkspaceFolder;
@@ -113,6 +114,7 @@ pub struct TerminalView {
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
     tabs_sash: tabs_sash::TabsSash,
+    pane_sash: pane_sash::PaneSash,
     /// The local left-button gesture, including an owner that disappeared while dragging.
     selecting: SelectionDrag,
     selection_serial: u64,
@@ -183,6 +185,8 @@ pub(super) struct HostTerminals {
 pub(super) struct Group {
     pub(super) instances: Vec<u32>,
     pub(super) active: usize,
+    /// The panes' flex weights (pane_sash.rs); empty while they are equal, and cleared when the panes change.
+    pub(super) weights: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -281,6 +285,7 @@ impl TerminalView {
             scrollbar_drag: None,
             tab_hovered: None,
             tabs_sash: Default::default(),
+            pane_sash: Default::default(),
             selecting: SelectionDrag::Idle,
             selection_serial: 0,
             scroll_remainder: 0.,
@@ -371,7 +376,7 @@ impl TerminalView {
     /// `showBackgroundTerminal`: a terminal hidden from the user joins the view as its own group.
     pub(super) fn show_background(&mut self, id: u32) {
         if self.instance(id).is_some() && !self.groups.iter().any(|group| group.instances.contains(&id)) {
-            self.groups.push(Group { instances: vec![id], active: 0 });
+            self.groups.push(Group { instances: vec![id], active: 0, weights: Vec::new() });
         }
     }
 
@@ -422,6 +427,7 @@ impl TerminalView {
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.instances.remove(index);
+                group.weights.clear();
                 group.active = group.active.min(group.instances.len().saturating_sub(1));
             }
         }
@@ -446,7 +452,7 @@ impl TerminalView {
         if self.active_editor.is_none() {
             self.reset_ime();
         }
-        self.groups.push(Group { instances: vec![id], active: 0 });
+        self.groups.push(Group { instances: vec![id], active: 0, weights: Vec::new() });
         self.active_group = self.groups.len() - 1;
     }
 
@@ -731,6 +737,17 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        for (command, direction) in [
+            ("workbench.action.terminal.resizePaneLeft", pane_sash::Direction::Left),
+            ("workbench.action.terminal.resizePaneRight", pane_sash::Direction::Right),
+            ("workbench.action.terminal.resizePaneUp", pane_sash::Direction::Up),
+            ("workbench.action.terminal.resizePaneDown", pane_sash::Direction::Down),
+        ] {
+            self.commands.register(command, move |workbench, _, _, cx| {
+                workbench.resize_terminal_pane(direction, cx);
+                Outcome::done()
+            });
+        }
         for (command, step) in [("workbench.action.terminal.focusNextPane", 1), ("workbench.action.terminal.focusPreviousPane", -1)] {
             self.commands.register(command, move |workbench, _, window, cx| {
                 let view = &mut workbench.terminal_view;
@@ -973,6 +990,7 @@ impl Workbench {
                     let group = &mut view.groups[index];
                     let parent = group.instances.iter().position(|&instance| Some(instance) == split_from).expect("the group holds the parent");
                     group.instances.insert(parent + 1, id);
+                    group.weights.clear();
                     group.active = parent + 1;
                     view.active_group = index;
                 }
@@ -2223,9 +2241,12 @@ impl Workbench {
         let border = self.color("terminal.border");
         let mut panes = div().relative().flex_1().min_w_0().h_full().flex();
         if let Some(group) = view.groups.get(view.active_group) {
-            for (index, &id) in group.instances.iter().enumerate() {
-                panes = panes.child(self.terminal_pane(id, index > 0, border, cx));
+            let part = window.current_view();
+            let weights = pane_sash::weights(group, view.pane_sash.width.get());
+            for ((index, &id), weight) in group.instances.iter().enumerate().zip(weights) {
+                panes = panes.child(self.terminal_pane_weighted(id, index > 0, border, weight, cx));
             }
+            panes = panes.child(pane_sash::pane_sash_tracker(cx.entity(), view.pane_sash.width.clone(), part)).children(self.terminal_pane_sashes(group, part, cx));
         }
         if view.active_editor.is_none() {
             panes = panes.children(self.terminal_find_widget(window, cx)).children(self.terminal_suggest_widget(window, cx));
@@ -2250,6 +2271,11 @@ impl Workbench {
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
+        self.terminal_pane_weighted(id, border_left, border, 1., cx)
+    }
+
+    /// A pane of a split group, sharing the width with its neighbors by `weight` (pane_sash.rs).
+    fn terminal_pane_weighted(&self, id: u32, border_left: bool, border: gpui::Rgba, weight: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         // terminalInstance.ts `TerminalInstanceDragAndDropController` takes drops in the panel's terminals only: a terminal
         // editor's go to editorDropTarget.ts's overlay, and the Test Results output is a `DetachedTerminal`, which has none.
@@ -2269,7 +2295,9 @@ impl Workbench {
         div()
             .id(("terminal-pane", id as usize))
             .group(drop_group)
-            .flex_1()
+            .flex_grow(weight)
+            .flex_shrink(1.)
+            .flex_basis(relative(0.))
             .min_w_0()
             .h_full()
             .relative()
