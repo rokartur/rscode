@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 566" role="img" aria-labelledby="title description">
-<title id="title">Estimated cost by model · Nov 23 – Dec 20, 2026</title>
-<desc id="description">159,058 model calls across 2,349 sessions cost about $11,252. Claude Opus 5.5 accounts for 90% of it. Cache reads cost $3,973 versus $80,427 at full input prices.</desc>
-<metadata>{"until":{"Agent":1797772867617,"Claude Code":1797772867617,"Codex":1797772867617,"Antigravity":1797764737802},"sessions":2349,"cachePaid":3973,"cacheFull":80427,"models":{"Claude Opus 5.5":{"calls":136346,"input":1281988,"cacheRead":17180065052,"cacheWrite":1035907628,"output":69101061,"cost":10118.54},"GPT-6.3 Astra":{"calls":7934,"input":10295964,"cacheRead":902069560,"cacheWrite":0,"output":1434868,"cost":500.59000000000003},"Claude Mythos 5.2":{"calls":2159,"input":4600,"cacheRead":192400000,"cacheWrite":14400000,"output":2400000,"cost":310},"Gemini 4 Neon":{"calls":1873,"input":13533294,"cacheRead":303597947,"cacheWrite":0,"output":1976149,"cost":115.79},"GPT-6.2 Astra":{"calls":2023,"input":2677743,"cacheRead":195773015,"cacheWrite":0,"output":286120,"cost":111.18},"Claude Fable 5.2":{"calls":227,"input":500,"cacheRead":49700000,"cacheWrite":2400000,"output":200000,"cost":42},"Gemini 4 Hydrogen":{"calls":1059,"input":6663909,"cacheRead":31723244,"cacheWrite":0,"output":1739072,"cost":25.42},"Claude Haiku 5.5":{"calls":5796,"input":89000006,"cacheRead":48754289,"cacheWrite":14982563,"output":10117293,"cost":25.02},"GPT-6 Luna":{"calls":1632,"input":5479250,"cacheRead":130065206,"cacheWrite":0,"output":713789,"cost":2.05},"Gemini 4 Carbon":{"calls":5,"input":42486,"cacheRead":116858,"cacheWrite":0,"output":32889,"cost":0.85},"GPT-6.2 Sol":{"calls":4,"input":26154,"cacheRead":70577,"cacheWrite":0,"output":834,"cost":0.07}}}</metadata>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 596" role="img" aria-labelledby="title description">
+<title id="title">Estimated cost by model · Nov 23 – Dec 26, 2026</title>
+<desc id="description">168,701 model calls across 2,488 sessions cost about $12,191. Claude Opus 5.5 accounts for 83% of it. Cache reads cost $4,394 versus $88,849 at full input prices.</desc>
+<metadata>{"until":{"Agent":1798302929801,"Claude Code":1798008914954,"Codex":1797928760647,"Antigravity":1797888197933},"sessions":2488,"cachePaid":4394.086684699977,"cacheFull":88848.7336940003,"models":{"Claude Opus 5.5":{"calls":136470,"input":1282270,"cacheRead":17193266152,"cacheWrite":1037283737,"output":69183299,"cost":10133.810686000006},"GPT-6.3 Astra":{"calls":12089,"input":14562383,"cacheRead":1394078995,"cacheWrite":0,"output":2098842,"cost":758.0840859999989},"Claude Mythos 5.2":{"calls":2159,"input":4600,"cacheRead":192400000,"cacheWrite":14400000,"output":2400000,"cost":310},"Gemini 4 Neon":{"calls":2140,"input":14953440,"cacheRead":358836221,"cacheWrite":0,"output":2153477,"cost":130.99609910000007},"GPT-6.2 Astra":{"calls":2023,"input":2677743,"cacheRead":195773015,"cacheWrite":0,"output":286120,"cost":111.18},"Claude Fable 5.2":{"calls":227,"input":500,"cacheRead":49700000,"cacheWrite":2400000,"output":200000,"cost":42},"Gemini 4 Hydrogen":{"calls":1059,"input":6663909,"cacheRead":31723244,"cacheWrite":0,"output":1739072,"cost":25.42},"Claude Haiku 5.5":{"calls":5859,"input":95910729,"cacheRead":48754289,"cacheWrite":14982563,"output":10410844,"cost":28.223012199999996},"GPT-6 Luna":{"calls":1632,"input":5479250,"cacheRead":130065206,"cacheWrite":0,"output":713789,"cost":2.05},"Gemini 4 Carbon":{"calls":5,"input":42486,"cacheRead":116858,"cacheWrite":0,"output":32889,"cost":0.85},"GPT-6.2 Sol":{"calls":4,"input":26154,"cacheRead":70577,"cacheWrite":0,"output":834,"cost":0.07},"Claude Opus 5.6":{"calls":5034,"input":23627,"cacheRead":1066784748,"cacheWrite":39543683,"output":5940778,"cost":648.2933156000029}}}</metadata>
 <style>
 :root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--panel:#f6f8fa;--track:#d1d9e0;--blue:#0969da;--green:#1a7f37}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#a0a9b3;--panel:#161b22;--track:#3d444d;--blue:#58a6ff;--green:#3fb950}}
@@ -11,10 +11,10 @@ text{font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-varia
 .heading{font-size:18px;font-weight:600}
 .cost{font-weight:600}
 </style>
-<rect width="880" height="566" rx="10" fill="var(--bg)"/>
+<rect width="880" height="596" rx="10" fill="var(--bg)"/>
 <rect width="880" height="60" rx="10" fill="var(--panel)"/>
-<text x="16" y="37" class="heading left">≈ $11,252</text>
-<text x="864" y="36">2,349 sessions · 159,058 calls · 20.3 billion tokens · Nov 23 – Dec 20, 2026</text>
+<text x="16" y="37" class="heading left">≈ $12,191</text>
+<text x="864" y="36">2,488 sessions · 168,701 calls · 22.0 billion tokens · Nov 23 – Dec 26, 2026</text>
 <text x="16" y="88" class="label left">Model</text>
 <text x="256" y="88" class="label">Calls</text>
 <text x="344" y="88" class="label">Input</text>
@@ -23,66 +23,71 @@ text{font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-varia
 <text x="640" y="88" class="label">Output</text>
 <text x="864" y="88" class="label">Cost (USD)</text>
 <text class="left" x="16" y="119">Claude Opus 5.5</text>
-<text x="256" y="119">136,346</text><text x="344" y="119">1.28M</text><text x="450" y="119">17.18B</text><text x="554" y="119">1.04B</text><text x="640" y="119">69.1M</text>
+<text x="256" y="119">136,470</text><text x="344" y="119">1.28M</text><text x="450" y="119">17.19B</text><text x="554" y="119">1.04B</text><text x="640" y="119">69.18M</text>
 <rect x="660" y="109" width="106" height="8" rx="3" fill="var(--panel)"/>
 <rect x="660" y="109" width="106.00" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="119" class="cost">$10,118.54</text>
+<text x="864" y="119" class="cost">$10,133.81</text>
 <text class="left" x="16" y="149">GPT-6.3 Astra</text>
-<text x="256" y="149">7,934</text><text x="344" y="149">10.3M</text><text x="450" y="149">902.07M</text><text x="554" y="149">0</text><text x="640" y="149">1.43M</text>
+<text x="256" y="149">12,089</text><text x="344" y="149">14.56M</text><text x="450" y="149">1.39B</text><text x="554" y="149">0</text><text x="640" y="149">2.1M</text>
 <rect x="660" y="139" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="139" width="5.24" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="149" class="cost">$500.59</text>
-<text class="left" x="16" y="179">Claude Mythos 5.2</text>
-<text x="256" y="179">2,159</text><text x="344" y="179">4.6K</text><text x="450" y="179">192.4M</text><text x="554" y="179">14.4M</text><text x="640" y="179">2.4M</text>
+<rect x="660" y="139" width="7.93" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="149" class="cost">$758.08</text>
+<text class="left" x="16" y="179">Claude Opus 5.6</text>
+<text x="256" y="179">5,034</text><text x="344" y="179">23.63K</text><text x="450" y="179">1.07B</text><text x="554" y="179">39.54M</text><text x="640" y="179">5.94M</text>
 <rect x="660" y="169" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="169" width="3.25" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="179" class="cost">$310.00</text>
-<text class="left" x="16" y="209">Gemini 4 Neon</text>
-<text x="256" y="209">1,873</text><text x="344" y="209">13.53M</text><text x="450" y="209">303.6M</text><text x="554" y="209">0</text><text x="640" y="209">1.98M</text>
+<rect x="660" y="169" width="6.78" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="179" class="cost">$648.29</text>
+<text class="left" x="16" y="209">Claude Mythos 5.2</text>
+<text x="256" y="209">2,159</text><text x="344" y="209">4.6K</text><text x="450" y="209">192.4M</text><text x="554" y="209">14.4M</text><text x="640" y="209">2.4M</text>
 <rect x="660" y="199" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="199" width="1.21" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="209" class="cost">$115.79</text>
-<text class="left" x="16" y="239">GPT-6.2 Astra</text>
-<text x="256" y="239">2,023</text><text x="344" y="239">2.68M</text><text x="450" y="239">195.77M</text><text x="554" y="239">0</text><text x="640" y="239">286.12K</text>
+<rect x="660" y="199" width="3.24" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="209" class="cost">$310.00</text>
+<text class="left" x="16" y="239">Gemini 4 Neon</text>
+<text x="256" y="239">2,140</text><text x="344" y="239">14.95M</text><text x="450" y="239">358.84M</text><text x="554" y="239">0</text><text x="640" y="239">2.15M</text>
 <rect x="660" y="229" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="229" width="1.16" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="239" class="cost">$111.18</text>
-<text class="left" x="16" y="269">Claude Fable 5.2</text>
-<text x="256" y="269">227</text><text x="344" y="269">500</text><text x="450" y="269">49.7M</text><text x="554" y="269">2.4M</text><text x="640" y="269">200K</text>
+<rect x="660" y="229" width="1.37" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="239" class="cost">$131.00</text>
+<text class="left" x="16" y="269">GPT-6.2 Astra</text>
+<text x="256" y="269">2,023</text><text x="344" y="269">2.68M</text><text x="450" y="269">195.77M</text><text x="554" y="269">0</text><text x="640" y="269">286.12K</text>
 <rect x="660" y="259" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="259" width="0.44" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="269" class="cost">$42.00</text>
-<text class="left" x="16" y="299">Gemini 4 Hydrogen</text>
-<text x="256" y="299">1,059</text><text x="344" y="299">6.66M</text><text x="450" y="299">31.72M</text><text x="554" y="299">0</text><text x="640" y="299">1.74M</text>
+<rect x="660" y="259" width="1.16" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="269" class="cost">$111.18</text>
+<text class="left" x="16" y="299">Claude Fable 5.2</text>
+<text x="256" y="299">227</text><text x="344" y="299">500</text><text x="450" y="299">49.7M</text><text x="554" y="299">2.4M</text><text x="640" y="299">200K</text>
 <rect x="660" y="289" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="289" width="0.27" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="299" class="cost">$25.42</text>
+<rect x="660" y="289" width="0.44" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="299" class="cost">$42.00</text>
 <text class="left" x="16" y="329">Claude Haiku 5.5</text>
-<text x="256" y="329">5,796</text><text x="344" y="329">89M</text><text x="450" y="329">48.75M</text><text x="554" y="329">14.98M</text><text x="640" y="329">10.12M</text>
+<text x="256" y="329">5,859</text><text x="344" y="329">95.91M</text><text x="450" y="329">48.75M</text><text x="554" y="329">14.98M</text><text x="640" y="329">10.41M</text>
 <rect x="660" y="319" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="319" width="0.26" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="329" class="cost">$25.02</text>
-<text class="left" x="16" y="359">GPT-6 Luna</text>
-<text x="256" y="359">1,632</text><text x="344" y="359">5.48M</text><text x="450" y="359">130.07M</text><text x="554" y="359">0</text><text x="640" y="359">713.79K</text>
+<rect x="660" y="319" width="0.30" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="329" class="cost">$28.22</text>
+<text class="left" x="16" y="359">Gemini 4 Hydrogen</text>
+<text x="256" y="359">1,059</text><text x="344" y="359">6.66M</text><text x="450" y="359">31.72M</text><text x="554" y="359">0</text><text x="640" y="359">1.74M</text>
 <rect x="660" y="349" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="349" width="0.02" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="359" class="cost">$2.05</text>
-<text class="left" x="16" y="389">Gemini 4 Carbon</text>
-<text x="256" y="389">5</text><text x="344" y="389">42.49K</text><text x="450" y="389">116.86K</text><text x="554" y="389">0</text><text x="640" y="389">32.89K</text>
+<rect x="660" y="349" width="0.27" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="359" class="cost">$25.42</text>
+<text class="left" x="16" y="389">GPT-6 Luna</text>
+<text x="256" y="389">1,632</text><text x="344" y="389">5.48M</text><text x="450" y="389">130.07M</text><text x="554" y="389">0</text><text x="640" y="389">713.79K</text>
 <rect x="660" y="379" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="379" width="0.01" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="389" class="cost">$0.85</text>
-<text class="left" x="16" y="419">GPT-6.2 Sol</text>
-<text x="256" y="419">4</text><text x="344" y="419">26.15K</text><text x="450" y="419">70.58K</text><text x="554" y="419">0</text><text x="640" y="419">834</text>
+<rect x="660" y="379" width="0.02" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="389" class="cost">$2.05</text>
+<text class="left" x="16" y="419">Gemini 4 Carbon</text>
+<text x="256" y="419">5</text><text x="344" y="419">42.49K</text><text x="450" y="419">116.86K</text><text x="554" y="419">0</text><text x="640" y="419">32.89K</text>
 <rect x="660" y="409" width="106" height="8" rx="3" fill="var(--panel)"/>
-<rect x="660" y="409" width="0.00" height="8" rx="3" fill="var(--blue)"/>
-<text x="864" y="419" class="cost">$0.07</text>
-<rect y="442" width="880" height="124" rx="10" fill="var(--panel)"/>
-<text x="16" y="473" class="heading left">Reading 19.0 billion cached tokens</text>
-<text x="16" y="508" class="left">Full input price</text>
-<rect x="166" y="496" width="600" height="13" rx="4" fill="var(--track)"/>
-<text x="864" y="508" class="cost">$80,427</text>
-<text x="16" y="541" class="left">Cache price</text>
-<rect x="166" y="529" width="29.64" height="13" rx="4" fill="var(--green)"/>
-<text x="864" y="541" class="cost" style="fill:var(--green)">$3,973</text>
+<rect x="660" y="409" width="0.01" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="419" class="cost">$0.85</text>
+<text class="left" x="16" y="449">GPT-6.2 Sol</text>
+<text x="256" y="449">4</text><text x="344" y="449">26.15K</text><text x="450" y="449">70.58K</text><text x="554" y="449">0</text><text x="640" y="449">834</text>
+<rect x="660" y="439" width="106" height="8" rx="3" fill="var(--panel)"/>
+<rect x="660" y="439" width="0.00" height="8" rx="3" fill="var(--blue)"/>
+<text x="864" y="449" class="cost">$0.07</text>
+<rect y="472" width="880" height="124" rx="10" fill="var(--panel)"/>
+<text x="16" y="503" class="heading left">Reading 20.7 billion cached tokens</text>
+<text x="16" y="538" class="left">Full input price</text>
+<rect x="166" y="526" width="600" height="13" rx="4" fill="var(--track)"/>
+<text x="864" y="538" class="cost">$88,849</text>
+<text x="16" y="571" class="left">Cache price</text>
+<rect x="166" y="559" width="29.67" height="13" rx="4" fill="var(--green)"/>
+<text x="864" y="571" class="cost" style="fill:var(--green)">$4,394</text>
 </svg>
