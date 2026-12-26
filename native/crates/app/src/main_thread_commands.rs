@@ -276,7 +276,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadDocumentDiff", "$computeDocumentDiff") => (Blocking, |workbench, request, _, _| {
             Outcome::Ready(Ok(workbench.compute_document_diff(&arg(&request, 0), &arg(&request, 1), arg(&request, 2) == true, arg(&request, 3).as_u64().unwrap_or(0), arg(&request, 4) == true)))
         }),
-        ("MainThreadTextEditors", "$tryShowTextDocument") => (Blocking, |workbench, request, window, cx| Outcome::Ready(workbench.try_show_text_document(&arg(&request, 0), &arg(&request, 1), window, cx))),
+        ("MainThreadTextEditors", "$tryShowTextDocument") => (Blocking, |workbench, request, window, cx| Outcome::Ready(workbench.host_show_text_document(&arg(&request, 0), &arg(&request, 1), window, cx))),
         ("MainThreadTextEditors", "$registerTextEditorDecorationType") => (Blocking, |workbench, request, _, cx| {
             let order = workbench.editors.decoration_types.values().map(|decoration_type| decoration_type.order + 1).max().unwrap_or(0);
             let decoration_type = crate::editor::decoration_types::DecorationType::new(&arg(&request, 2), order);

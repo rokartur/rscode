@@ -34,6 +34,9 @@ mod tests;
 
 type HostResult = Result<Value, Value>;
 
+/// editor.ts `EditorActivation.RESTORE`: the editor shows in its group, which does not become the active one.
+const ACTIVATION_RESTORE: i64 = 2;
+
 impl Workbench {
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.editors.decoration_types.remove(key);
@@ -492,6 +495,17 @@ impl Workbench {
         Ok(json!(true))
     }
 
+    /// mainThreadEditors.ts `$tryShowTextDocument`: `activation: options.preserveFocus ? EditorActivation.RESTORE :
+    /// undefined`, "not make group active when preserveFocus: true". Any other open with `preserveFocus` makes the
+    /// group it names active (editorGroupFinder.ts `findGroup`).
+    pub(crate) fn host_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        let mut options = options.clone();
+        if options["preserveFocus"] == json!(true) {
+            options["activation"] = json!(ACTIVATION_RESTORE);
+        }
+        self.try_show_text_document(uri, &options, window, cx)
+    }
+
     /// `$tryShowTextDocument`: opens the model in the group, preview unless pinned, and returns the editor's id.
     pub(crate) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
         // A notebook cell's document shows in its notebook's editor.
@@ -501,6 +515,7 @@ impl Workbench {
             return shown;
         }
         let (scheme, ref path) = uri_parts(uri)?;
+        let active = (self.editor_group_id(), self.editor_groups.part);
         if !self.enter_requested_modal_group(&options["position"], window, cx) {
             self.activate_column(&options["position"], Some((scheme, path)));
             let revealed = self.reveal_group(options, |editor| editor.document().matches_tab_resource(scheme, path));
@@ -558,20 +573,34 @@ impl Workbench {
         if options["preserveFocus"] != json!(true) {
             window.focus(&self.editor_focus, cx);
         }
+        // editorGroupView.ts `doShowEditor`: `EditorActivation.RESTORE` shows the editor in its group and leaves the
+        // active group as it is.
+        let shown = self.editors.id;
+        let stay = options["activation"] == json!(ACTIVATION_RESTORE) && shown != active.0;
         // historyService.ts hears the selection before the active editor changes, so a jump records its origin. The
         // cursor of another file moves from its start (textFileEditor.ts `setInput`), also when it was there before.
-        if moved || !at_start && self.navigation_editor_changed() {
+        // It hears the active editor only: an editor shown in a group that stays inactive records nothing.
+        if !stay && (moved || !at_start && self.navigation_editor_changed()) {
             self.record_opened_selection(crate::navigation::Reason::of_source(source));
         }
+        let id = snapshot_id(self.editors.active().expect("just shown"));
+        if stay {
+            self.activate_group(active.0);
+            self.editor_groups.switch_part(active.1);
+        }
         self.editors_changed(cx);
-        if moved {
-            // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
-            self.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
+        if moved || scrolled {
+            self.with_group(shown, |workbench| {
+                if moved {
+                    // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
+                    workbench.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
+                }
+                if scrolled {
+                    workbench.editor_scrolled(cx);
+                }
+            });
         }
-        if scrolled {
-            self.editor_scrolled(cx);
-        }
-        Ok(json!(snapshot_id(self.editors.active().expect("just shown"))))
+        Ok(json!(id))
     }
 
     /// editorCommands.ts `_workbench.open`: a resource in the editor group, a web link in the browser.

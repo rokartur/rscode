@@ -56,6 +56,42 @@ fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadEditors.ts `$tryShowTextDocument`: `activation: options.preserveFocus ? EditorActivation.RESTORE :
+/// undefined`, so the other column shows the document and the group that was active stays active (rscode#1824).
+/// `_workbench.open` sets no activation: editorGroupFinder.ts `findGroup` makes the column it names active.
+#[gpui::test]
+fn the_host_shows_a_document_in_another_column_without_making_it_active(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-preserve-focus", cx);
+    std::fs::write(dir.join("near.js"), "near\nline").unwrap();
+    let (far, near) = (file_uri(&dir.join("far.js")), file_uri(&dir.join("near.js")));
+    let show = |uri: &Value, options: Value, cx: &mut VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTextEditors", method: "$tryShowTextDocument".into(), args: vec![uri.clone(), options] };
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+        let crate::commands::Outcome::Ready(result) = outcome else { panic!("the show waits") };
+        result.unwrap()
+    };
+    let name = |editor: &crate::editor::OpenEditor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned();
+
+    show(&far, json!({ "position": 0, "pinned": true }), cx);
+    let first = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    let selection = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 3 });
+    let shown = show(&near, json!({ "position": 1, "preserveFocus": true, "selection": selection }), cx);
+    let second = workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, first, "the group that was active stays active");
+        assert_eq!(name(workbench.editors.active().unwrap()), "far.js");
+        let second = workbench.groups_in_grid_order()[1];
+        let (editor, _) = workbench.editors.group_active(second).unwrap();
+        assert_eq!(name(editor), "near.js", "the other column shows the document");
+        assert_eq!(json!(crate::host_sync::snapshot_id(editor)), shown, "the answer is the shown editor");
+        assert_eq!(editor.selections[0].head, Position::new(1, 2), "the selection goes to the shown editor");
+        second
+    });
+
+    open(&workbench, vec![near, json!([1, { "preserveFocus": true }])], cx).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), second, "a command's open makes its column active");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn workbench_open_shows_files_and_untitled_files_and_rejects_other_strings(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("workbench-open", cx);
