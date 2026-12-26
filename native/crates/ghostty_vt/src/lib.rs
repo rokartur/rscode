@@ -559,6 +559,11 @@ impl Term {
         matches_viewport.then_some(held)
     }
 
+    /// The viewport row the screen shows in place of the live one, while DEC 2026 synchronized output holds it.
+    pub fn held_row(&self, row: usize) -> Option<&Row> {
+        self.held_frame_for_viewport()?.rows.get(row)
+    }
+
     /// Applies changed options: the scrollback limit, the word separators and the default cursor.
     pub fn set_options(&mut self, config: Config) {
         if config != self.config {
@@ -810,6 +815,24 @@ impl Term {
         Row(cells)
     }
 
+    /// The target of the OSC 8 link on `point`'s cell (xterm.js `OscLinkService.getLinkData`).
+    pub fn hyperlink(&self, point: Point) -> Option<String> {
+        let grid_ref = self.grid_ref(point);
+        if !grid_ref.cell().unwrap().has_hyperlink().unwrap() {
+            return None;
+        }
+        let mut buffer = vec![0; 256];
+        let written = match grid_ref.hyperlink_uri(&mut buffer) {
+            Err(libghostty_vt::Error::OutOfSpace { required }) => {
+                buffer.resize(required, 0);
+                grid_ref.hyperlink_uri(&mut buffer).unwrap()
+            }
+            written => written.unwrap(),
+        };
+        buffer.truncate(written);
+        (!buffer.is_empty()).then(|| String::from_utf8_lossy(&buffer).into_owned())
+    }
+
     /// The viewport's rows, top to bottom, from the render state: one call reads a row's raw cells, where `row`
     /// resolves a grid reference per cell. While DEC 2026 synchronized output holds updates at the same scroll
     /// position, returns the frame latched when the hold started.
@@ -851,6 +874,7 @@ struct CellFields {
     wide: CellWide,
     /// The cell's style id, `None` for the default style.
     style: Option<libghostty_vt::style::Id>,
+    hyperlink: bool,
 }
 
 fn capture_frame(terminal: &Terminal<'_>, render: &mut Render) -> Option<HeldFrame> {
@@ -923,8 +947,8 @@ fn read_viewport_rows(snapshot: &libghostty_vt::render::Snapshot<'static, '_>, r
 }
 
 fn try_cell_fields(raw: screen::Cell) -> Option<CellFields> {
-    let (codepoint, tag, wide, styled, style) = raw.get_multi((cell::Codepoint, cell::ContentTag, cell::Wide, cell::HasStyling, cell::StyleId)).ok()?;
-    Some(CellFields { codepoint, tag, wide, style: styled.then_some(style) })
+    let (codepoint, tag, wide, styled, style, hyperlink) = raw.get_multi((cell::Codepoint, cell::ContentTag, cell::Wide, cell::HasStyling, cell::StyleId, cell::HasHyperlink)).ok()?;
+    Some(CellFields { codepoint, tag, wide, style: styled.then_some(style), hyperlink })
 }
 
 fn cell_fields(raw: screen::Cell) -> CellFields {
@@ -959,6 +983,10 @@ fn grid_ref_graphemes(grid_ref: &GridRef<'_>) -> Vec<char> {
 fn try_make_cell(raw: screen::Cell, fields: &CellFields, style: &Style, graphemes: Vec<char>) -> Option<Cell> {
     let mut cell = Cell { c: if fields.codepoint == '\0' { ' ' } else { fields.codepoint }, ..Cell::default() };
     apply_style(&mut cell, style);
+    if fields.hyperlink {
+        // xterm.js AttributeData.ts `underlineStyle`: a link's dashes replace the cell's own underline.
+        cell.flags = (cell.flags & !Flags::ALL_UNDERLINES) | Flags::DASHED_UNDERLINE;
+    }
     match fields.tag {
         CellContentTag::CodepointGrapheme => cell.zerowidth = graphemes.into_iter().skip(1).collect(),
         CellContentTag::BgColorPalette => cell.bg = Color::Indexed(raw.bg_color_palette().ok()?.0),

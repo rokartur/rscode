@@ -149,9 +149,13 @@ pub struct TerminalView {
     pub(super) quick_fixes: super::terminal_quick_fix::TerminalQuickFixes,
     /// The link under the pointer and whether the link modifier is down.
     pub(super) hovered_link: Option<super::terminal_links::HoveredLink>,
+    /// The display offset the hovered link's cells were read at.
+    pub(super) hovered_link_offset: i32,
     /// The link whose hover shows: a click on the hover's link activates it (terminalLinkManager.ts `_showHover`).
     pub(super) link_in_hover: Option<super::terminal_links::TerminalLink>,
     pub(super) link_modifier: bool,
+    /// The OSC 8 file link that waits for the disk; the next activated link cancels it.
+    pub(super) opening_link: Option<gpui::Task<()>>,
     pub(super) extension_links: super::terminal_links::ExtensionLinks,
     /// The instances whose initial hint a key or a click dismissed for good.
     pub(super) initial_hint_dismissed: std::collections::HashSet<u32>,
@@ -303,8 +307,10 @@ impl TerminalView {
             sync_output_timers: HashMap::new(),
             quick_fixes: Default::default(),
             hovered_link: None,
+            hovered_link_offset: 0,
             link_in_hover: None,
             link_modifier: false,
+            opening_link: None,
             extension_links: Default::default(),
             initial_hint_dismissed: Default::default(),
             more_actions_bounds: Default::default(),
@@ -1274,6 +1280,7 @@ impl Workbench {
         } else {
             self.terminal_view.sync_output_timers.remove(&id);
         }
+        self.drop_stale_osc_link(id, cx);
         // xterm.js draws its own canvas: plain output changes the terminal alone. A task's output feeds its problem
         // matchers (Problems, the status bar), a command's start or end its decorations and the host, a
         // notification sequence a toast.
@@ -1289,6 +1296,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.terminal_view.sync_output_timers.remove(&id);
                 if workbench.terminal_view.instance_mut(id).is_some_and(|instance| instance.term.release_render_hold()) {
+                    workbench.drop_stale_osc_link(id, cx);
                     workbench.notify_terminal_parts(id, cx);
                 }
             });
@@ -2408,6 +2416,11 @@ impl Workbench {
         });
         if resized {
             self.terminal_view.sync_output_timers.remove(&id);
+            // A notify inside the draw schedules no frame, so the hover goes after it.
+            if self.terminal_view.hovered_link.as_ref().is_some_and(|link| link.id == id) {
+                let workbench = cx.weak_entity();
+                cx.defer(move |cx| _ = workbench.update(cx, |workbench, cx| workbench.clear_terminal_link_hover(cx)));
+            }
             if !detached {
                 self.terminal_resized(id);
                 self.show_resize_overlay(id, cx);
@@ -2777,6 +2790,7 @@ impl Workbench {
         if smooth {
             self.terminal_view.cancel_smooth_scroll(id);
         }
+        self.drop_stale_osc_link(id, cx);
         cx.notify();
     }
 
@@ -2799,6 +2813,7 @@ impl Workbench {
             }
             // A frame continues the same animation, unlike an immediate scroll command.
             instance.term.scroll_display(Scroll::Delta((applied - next) as i32));
+            self.drop_stale_osc_link(id, cx);
             self.notify_terminal_parts(id, cx);
             if !done && let Some(running) = self.terminal_view.smooth_scrolling.get_mut(&id) {
                 running.applied = next;
