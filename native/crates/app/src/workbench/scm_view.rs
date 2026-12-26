@@ -1407,6 +1407,7 @@ impl Workbench {
         });
         div()
             .id(gpui::SharedString::from(format!("scm-input-{handle}")))
+            .relative()
             .pl(px(scm_control_inset(level, frame.tree_indent)))
             .pr(px(8.))
             .pt(px(4.))
@@ -1419,6 +1420,7 @@ impl Workbench {
                 }))
             })
             .child(field)
+            .when(editing, |row| row.children(self.input_snippet_choice_widget(InputId::ScmInput, scm_control_inset(level, frame.tree_indent) + 6., content_height + 6., false, window, cx)))
             .children(validation)
     }
 

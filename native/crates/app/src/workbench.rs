@@ -1323,6 +1323,7 @@ impl Workbench {
         workbench.register_debug_commands();
         workbench.register_debug_console_commands();
         workbench.register_repl_suggest_commands();
+        workbench.register_input_snippet_choice_commands();
         workbench.register_breakpoint_widget_commands();
         workbench.register_testing_commands();
         workbench.register_testing_peek_commands();

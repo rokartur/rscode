@@ -106,6 +106,9 @@ impl Workbench {
     /// After an edit of the input: quick suggestions after a word char or a trigger character that was typed, or
     /// that an open widget follows; any other caret hides the widget.
     pub(in crate::workbench) fn update_repl_suggest(&mut self, typed: Option<char>, cx: &mut Context<Self>) {
+        if self.input_snippet(super::super::input_box_view::InputId::DebugConsole).and_then(super::super::input_snippet::InputSnippet::active_choice).is_some() {
+            return self.hide_repl_suggest();
+        }
         let input = &self.debug_console.input;
         let caret = input.selection.1;
         let before = input.value.chars().nth(caret.wrapping_sub(1));

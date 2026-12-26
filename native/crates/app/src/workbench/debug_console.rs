@@ -525,7 +525,7 @@ impl Workbench {
             .child(self.icon("chevron-right", 20., 16., prompt_color))
             .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
             // The chevron is 20px wide.
-            .children(self.repl_suggest_widget(20., input_height, window, cx));
+            .children(self.input_snippet_choice_widget(InputId::DebugConsole, 20., input_height, true, window, cx).or_else(|| self.repl_suggest_widget(20., input_height, window, cx).map(IntoElement::into_any_element)));
         let console = div()
             .flex_1()
             .min_h_0()

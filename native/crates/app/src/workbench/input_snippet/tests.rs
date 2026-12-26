@@ -111,3 +111,79 @@ fn undoing_an_edit_of_a_repeated_placeholder_keeps_the_snippet_session() {
     assert!(snippet.is_some(), "redoing the repeated placeholder edit must keep the session");
     assert_eq!(input.value, "a and a, end");
 }
+
+#[test]
+fn choice_placeholder_shows_options_navigates_and_accepts() {
+    let mut input = InputBox::default();
+    let mut snippet = insert(None, &mut input, "${1|fix,feat,docs|}: ${2:summary}$0").expect("a session");
+    assert_eq!(input.value, "fix: summary");
+    assert_eq!(snippet.active_choice().map(|choice| (choice.options.as_slice(), choice.selected)), Some((&["fix".to_owned(), "feat".to_owned(), "docs".to_owned()][..], 0)));
+
+    snippet.select_choice(1, true);
+    assert_eq!(snippet.active_choice().unwrap().selected, 1);
+    snippet.select_choice(-2, true);
+    assert_eq!(snippet.active_choice().unwrap().selected, 2);
+    snippet.select_choice(2, true);
+    assert_eq!(snippet.active_choice().unwrap().selected, 1);
+
+    snippet.hide_choice();
+    assert!(snippet.active_choice().is_none());
+    snippet.show_choice(&input.value);
+    assert_eq!(snippet.active_choice().unwrap().selected, 0);
+
+    let (range, option) = snippet.choice_replacement(&input, Some(1)).expect("a choice replacement");
+    assert_eq!((range.clone(), option.as_str()), (0..3, "feat"));
+    let snippet = snippet.follow(&mut input, |input| input.insert(Some(range), &option)).expect("still active");
+    let snippet = snippet.step(&mut input, true, INDENTATION).expect("moved to summary");
+    assert_eq!(input.value, "feat: summary");
+    assert_eq!(input.selected_text(), "summary");
+    assert!(snippet.active_choice().is_none());
+}
+
+#[test]
+fn triggered_choice_matches_current_placeholder_text() {
+    let mut input = InputBox::default();
+    let snippet = insert(None, &mut input, "${1|fix,feat,docs|}$0").expect("a session");
+    let mut snippet = snippet.follow(&mut input, |input| input.insert(Some(0..3), "do")).expect("still active");
+    snippet.hide_choice();
+    snippet.show_choice(&input.value);
+
+    let choice = snippet.active_choice().expect("choice reopened");
+    assert_eq!(choice.options, ["fix", "feat", "docs"]);
+    assert_eq!(choice.selected, 2);
+
+    let (range, option) = snippet.choice_replacement(&input, None).expect("matched replacement");
+    assert_eq!((range.clone(), option.as_str()), (0..2, "docs"));
+    let _ = snippet.follow(&mut input, |input| input.insert(Some(range), &option));
+    assert_eq!(input.value, "docs");
+}
+
+#[gpui::test]
+fn typing_in_debug_console_choice_suppresses_repl_suggest(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut session = crate::debug::session::Session::new("a".into(), 7, json!({ "type": "node", "name": "A", "request": "launch" }), json!({}), None, json!({}));
+        session.capabilities = json!({ "supportsCompletionsRequest": true });
+        session.initialized = true;
+        workbench.debug.sessions = vec![session];
+        workbench.debug.focus.session = Some("a".into());
+        workbench.open_debug_console(true, window, cx);
+        window.focus(&workbench.debug_console.input_focus, cx);
+        let snippet = crate::editor::expand_snippet("${1|fix,feat,docs|}$0", "", true, INDENTATION, |_| None);
+        workbench.insert_expanded_snippet(InputId::DebugConsole, &snippet, window, cx);
+        _ = workbench.edit_input_box(InputId::DebugConsole, window, cx, |input| input.insert(None, "d"));
+        _ = workbench.edit_input_box(InputId::DebugConsole, window, cx, |input| input.insert(None, "o"));
+    });
+    cx.run_until_parked();
+    let completion_requests = receiver.try_iter().filter(|message| message.method == "$sendDAMessage" && message.args[1]["command"] == "completions").count();
+    assert_eq!(completion_requests, 0, "active snippet choice must suppress REPL completion requests");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.input_snippet(InputId::DebugConsole).and_then(InputSnippet::active_choice).is_some());
+        assert!(workbench.debug_console.suggest.is_none());
+        assert!(workbench.debug_console.suggest_request.is_none());
+    });
+}
