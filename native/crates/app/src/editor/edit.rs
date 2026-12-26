@@ -256,14 +256,20 @@ impl OpenEditor {
     /// after the injections at its new column (`normalizePosition`), then at their cursor stop: going right stops
     /// after an inlay hint and goes past it with the next char, going left from there skips the stop before it.
     pub fn move_horizontally(&mut self, right: bool, select: bool) {
+        self.move_horizontally_by(right, select, |_, _| 1);
+    }
+
+    /// `move_horizontally` over as many UTF-16 columns as `columns` gives for each cursor's index.
+    pub(super) fn move_horizontally_by(&mut self, right: bool, select: bool, columns: impl Fn(&Self, usize) -> usize) {
         let mut heads = Vec::new();
         for (index, &selection) in self.selections.iter().enumerate() {
             let lines = &self.document().lines;
             let edge_past = |edge: Position| if edge == selection.head { self.head_past_injections(index) } else { 0 };
+            let from = self.shifted_head(index, right, columns(self, index));
             let (head, past) = match (select || selection.is_empty(), right) {
-                (true, false) if selection.head == Position::default() => (selection.head, 0),
-                (true, false) => (cursor::left(lines, selection.head), usize::MAX),
-                (true, true) => (cursor::right(lines, selection.head), usize::MAX),
+                (true, false) if from == Position::default() => (from, 0),
+                (true, false) => (cursor::left(lines, from), usize::MAX),
+                (true, true) => (cursor::right(lines, from), usize::MAX),
                 (false, false) => (selection.start(), edge_past(selection.start())),
                 (false, true) => (selection.end(), edge_past(selection.end())),
             };

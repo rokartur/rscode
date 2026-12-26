@@ -419,6 +419,43 @@ fn cursor_moves_go_by_view_lines() {
     assert_eq!(editor.selection().head, Position::new(0, 0));
 }
 
+/// coreCommands.ts `CursorMove`: only `wrappedLine` counts view lines, and a move over several characters stays on its own.
+#[test]
+fn cursor_move_knows_view_lines_from_model_lines() {
+    let mut group = editor("aaaa bbbb cccc\nxy", 6);
+    let viewport = group.viewport;
+    let editor = group.active_mut().unwrap();
+    // "aaaa |bbbb |cccc".
+    for (from, args, expected, view_line) in [
+        (2, serde_json::json!({ "to": "down" }), (1, 2), 3),
+        (2, serde_json::json!({ "to": "down", "by": "wrappedLine" }), (0, 7), 1),
+        (7, serde_json::json!({ "to": "wrappedLineStart" }), (0, 5), 1),
+        (7, serde_json::json!({ "to": "wrappedLineColumnCenter" }), (0, 8), 1),
+        (7, serde_json::json!({ "to": "wrappedLineEnd" }), (0, 10), 1),
+        (12, serde_json::json!({ "to": "wrappedLineEnd" }), (0, 14), 2),
+        (2, serde_json::json!({ "to": "right", "value": 100 }), (0, 5), 1),
+        (7, serde_json::json!({ "to": "left", "value": 100 }), (0, 5), 1),
+        (2, serde_json::json!({ "to": "nextBlankLine", "by": "wrappedLine" }), (1, 0), 3),
+    ] {
+        editor.set_selections(vec![Selection::caret(Position::new(0, from))]);
+        editor.cursor_move(crate::editor::core_commands::CursorMove::parse(&args).unwrap(), viewport);
+        assert_eq!((editor.selection().head, editor.head_view_line(0)), (Position::new(expected.0, expected.1), view_line), "{args} from {from}");
+    }
+}
+
+#[test]
+fn a_blank_line_search_reads_a_wrapped_line_once() {
+    let mut group = editor(&format!("{}\n", "aaaa ".repeat(50)), 6);
+    let viewport = group.viewport;
+    let editor = group.active_mut().unwrap();
+    let args = crate::editor::core_commands::CursorMove::parse(&serde_json::json!({ "to": "nextBlankLine", "by": "wrappedLine" })).unwrap();
+    crate::editor::core_commands::LINE_SCANS.set(0);
+    editor.cursor_move(args, viewport);
+    assert_eq!(editor.selection().head, Position::new(1, 0));
+    // The wrapped line for its 50 view lines, then the blank one.
+    assert_eq!(crate::editor::core_commands::LINE_SCANS.get(), 2);
+}
+
 #[test]
 fn page_moves_count_view_lines() {
     let mut group = editor("aaaa bbbb cccc\nxy", 6);

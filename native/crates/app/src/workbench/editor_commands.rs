@@ -16,6 +16,7 @@ use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::auto_closing::{self, AutoClose};
 use crate::editor::auto_indent::{AutoIndent, Strategy};
+use crate::editor::core_commands::{CursorMove, EditorScroll};
 use crate::editor::word_operations::{self, AutoClosing, WordClassifier, WordDelete};
 use crate::editor::{BLOCK_COMMENT_LINES, CaseTransform, ContentChanged, LineCommentKind, OpenEditor, Pasted, Position, Selection, VerticalReveal, clipboard, commands, smart_select};
 
@@ -107,6 +108,31 @@ impl Workbench {
         for (id, end, select) in line_edges {
             self.commands.register(id, move |workbench, _, _, cx| workbench.run_on_active_editor(|editor| { editor.move_to_model_line_edge(end, select); None }, cx));
         }
+        self.commands.register_with_constraints("cursorMove", &[cursor_move_arguments], |workbench, args, _, cx| {
+            let Some(cursor_move) = args.first().and_then(CursorMove::parse) else { return Outcome::done() };
+            let viewport = workbench.editors.viewport;
+            let Some(editor) = workbench.editors.active_mut() else { return Outcome::done() };
+            let selections_before = editor.selections.clone();
+            editor.cursor_move(cursor_move, viewport);
+            let moved = editor.selections != selections_before;
+            workbench.marked_text = None;
+            // `TextEditorSelectionSource.PROGRAMMATIC` keeps the move out of the navigation history.
+            let source = if cursor_move.no_history { "api" } else { "keyboard" };
+            workbench.editor_cursor_changed(Cursor { moved, source, reveal: Reveal::All }, cx);
+            Outcome::done()
+        });
+        self.commands.register_with_constraints("editorScroll", &[editor_scroll_arguments], |workbench, args, _, cx| {
+            let Some(scroll) = args.first().and_then(EditorScroll::parse) else { return Outcome::done() };
+            let Some(editor) = workbench.editors.active() else { return Outcome::done() };
+            let selections_before = editor.selections.clone();
+            if workbench.scroll_smoothly(cx, |editor, viewport| editor.scroll_editor(scroll, viewport)) {
+                workbench.editor_scrolled(cx);
+            }
+            if workbench.editors.active().is_some_and(|editor| editor.selections != selections_before) {
+                workbench.editor_cursor_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::Nothing }, cx);
+            }
+            Outcome::done()
+        });
         // coreCommands.ts `ScrollLineUp`/`ScrollLineDown` (Ctrl+Up/Down) and `ScrollPageUp`/`ScrollPageDown`
         // (Alt+PageUp/PageDown): `EditorScroll` by wrapped lines or pages, the cursors where they are (`revealCursor`
         // false), smoothly with `editor.smoothScrolling`.
@@ -211,6 +237,33 @@ impl Workbench {
                 workbench.parameter_hints_typed(&text, cx);
                 workbench.format_on_type(&text, cx);
                 outcome
+            });
+        }
+        for id in ["paste", "default:paste"] {
+            self.commands.register(id, |workbench, args, window, cx| {
+                if !workbench.editor_focus.is_focused(window) || workbench.edit_blocked(true, cx) {
+                    return Outcome::done();
+                }
+                let args = args.first().unwrap_or(&Value::Null);
+                let multicursor_text: Option<Vec<String>> = serde_json::from_value(args["multicursorText"].clone()).ok();
+                let pasted = Pasted {
+                    text: args["text"].as_str().unwrap_or_default(),
+                    paste_on_new_line: args["pasteOnNewLine"] == true,
+                    multicursor_text: multicursor_text.as_deref(),
+                    is_block: args["isBlock"] == true,
+                };
+                workbench.paste_into_editor(pasted, cx)
+            });
+        }
+        // `Handler.Cut` only deletes: the clipboard stays as it is.
+        for id in ["cut", "default:cut"] {
+            self.commands.register(id, |workbench, _, window, cx| {
+                if !workbench.editor_focus.is_focused(window) || workbench.edit_blocked(true, cx) {
+                    return Outcome::done();
+                }
+                let Some(editor) = workbench.editors.active() else { return Outcome::done() };
+                let empty_selection_clipboard = workbench.editor_bool_setting(editor, "editor.emptySelectionClipboard");
+                workbench.run_on_active_editor(|editor| editor.cut(empty_selection_clipboard), cx)
             });
         }
         for &id in commands::IDS {
@@ -493,7 +546,7 @@ impl Workbench {
         });
     }
 
-    /// `Handler.Paste` with the clipboard's payload: `codeEditorWidget.ts` `_paste`.
+    /// `Handler.Paste` with the clipboard's payload.
     pub(super) fn default_paste(&mut self, text: &str, metadata: &Value, cx: &mut Context<Self>) -> Outcome {
         let multicursor_text: Option<Vec<String>> = serde_json::from_value(metadata["multicursorText"].clone()).ok();
         let Some(editor) = self.editors.active() else { return Outcome::done() };
@@ -504,6 +557,12 @@ impl Workbench {
             multicursor_text: multicursor_text.as_deref(),
             is_block: metadata["isBlock"] == json!(true),
         };
+        self.paste_into_editor(pasted, cx)
+    }
+
+    /// `codeEditorWidget.ts` `_paste` with the paste settings of the editor's language.
+    fn paste_into_editor(&mut self, pasted: Pasted, cx: &mut Context<Self>) -> Outcome {
+        let Some(editor) = self.editors.active() else { return Outcome::done() };
         let (resource, language) = (editor.document().path.clone(), editor.document().language_id.clone());
         let overrides = Overrides { resource: Some(&resource), override_identifier: Some(&language) };
         let settings = self.settings.lock().unwrap();
@@ -821,6 +880,20 @@ fn folding_arguments(args: &Value) -> bool {
     let Some(args) = args.as_object() else { return false };
     let wrong = |key: &str, right: fn(&Value) -> bool| args.get(key).is_some_and(|value| !right(value));
     !wrong("levels", Value::is_number) && !wrong("direction", Value::is_string) && !wrong("selectionLines", |lines| lines.as_array().is_some_and(|lines| lines.iter().all(Value::is_number)))
+}
+
+/// cursorMoveCommands.ts `isCursorMoveArgs`.
+fn cursor_move_arguments(args: &Value) -> bool {
+    let Some(args) = args.as_object() else { return false };
+    let wrong = |key: &str, right: fn(&Value) -> bool| args.get(key).is_some_and(|value| !right(value));
+    args.get("to").is_some_and(Value::is_string) && !wrong("select", Value::is_boolean) && !wrong("by", Value::is_string) && !wrong("value", Value::is_number) && !wrong("noHistory", Value::is_boolean)
+}
+
+/// coreCommands.ts `isEditorScrollArgs`.
+fn editor_scroll_arguments(args: &Value) -> bool {
+    let Some(args) = args.as_object() else { return false };
+    let wrong = |key: &str, right: fn(&Value) -> bool| args.get(key).is_some_and(|value| !right(value));
+    args.get("to").is_some_and(Value::is_string) && !wrong("by", Value::is_string) && !wrong("value", Value::is_number) && !wrong("revealCursor", Value::is_boolean)
 }
 
 /// coreCommands.ts `isRevealLineArgs`: an object with a number or string `lineNumber`, and an optional string `at`.

@@ -528,6 +528,15 @@ impl Workbench {
             workbench.create_new_terminal(window, cx);
             Outcome::done()
         });
+        self.commands.register("workbench.action.terminal.newWithCwd", |workbench, args, window, cx| {
+            let cwd = args.first().map(|args| &args["cwd"]).filter(|cwd| cwd.as_str().is_some_and(|cwd| !cwd.is_empty()));
+            let cwd = cwd.map(|cwd| workbench.resolve_terminal_cwd(cwd));
+            if let Some(Err(error)) = cwd.as_deref().map(files::unc::check_unc_access) {
+                return Outcome::error(error.to_string());
+            }
+            workbench.create_terminal_at_default_location(cwd, window, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.terminal.split", |workbench, args, window, cx| {
             // terminalService.ts `getInstanceHost`: TerminalLocation.Panel uses the group service.
             if args.first().is_some_and(|options| options["location"] == 1) {
@@ -1106,6 +1115,16 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// `getCwd` of a launch's own `cwd`: its variables resolved against the last active local folder
+    /// (`getWorkspaceForTerminal`), or as it is when they fail to.
+    pub(super) fn resolve_terminal_cwd(&self, cwd: &Value) -> PathBuf {
+        let folders: Vec<_> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(PathBuf::from).collect();
+        let active = self.last_active_workspace_root().map(PathBuf::from).filter(|root| folders.contains(root));
+        let root = active.or_else(|| folders.first().cloned());
+        let resolved = self.resolve_variables(cwd, root).ok();
+        PathBuf::from(resolved.as_ref().and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).or(cwd.as_str()).unwrap_or_default())
     }
 
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the

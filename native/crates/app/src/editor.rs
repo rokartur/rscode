@@ -31,6 +31,7 @@ pub mod commands;
 pub mod cursor_undo;
 pub mod decoration_types;
 mod comment;
+pub mod core_commands;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;

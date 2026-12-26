@@ -1673,3 +1673,17 @@ fn restore_editors_off_leaves_the_stored_editors_closed(cx: &mut TestAppContext)
     assert_eq!(editors(&workbench, cx), 1, "the stored editor is back with the setting on");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// editorActions.ts `FocusActiveGroupAction` (rscode#1826).
+#[gpui::test]
+fn focus_active_editor_group_returns_to_the_active_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("focus-active", &["a.txt"], cx);
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    let active = groups(&workbench, cx).1;
+    workbench.update_in(cx, |_, window, cx| window.blur(cx));
+    assert!(!workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+    run(&workbench, "workbench.action.focusActiveEditorGroup", cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+    assert_eq!(groups(&workbench, cx).1, active);
+    std::fs::remove_dir_all(dir).unwrap();
+}

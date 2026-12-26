@@ -257,3 +257,50 @@ fn select_all_keeps_the_viewport_where_it_was(cx: &mut TestAppContext) {
     assert_eq!(scroll_top, middle, "select all does not scroll to the head at the end of the file");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// rscode#1826: `cursorMove` and `editorScroll` from an extension or a keybinding, with the checks of their arguments.
+#[gpui::test]
+fn cursor_move_and_editor_scroll_run_with_their_arguments(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, _, line_height) = long_file("cursor-move", cx);
+    let run = |command: &str, args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![args], window, cx));
+        cx.run_until_parked();
+        matches!(outcome, Outcome::Ready(Ok(_)))
+    };
+    assert!(run("cursorMove", json!({ "to": "down", "by": "line", "value": 200 }), cx));
+    let (_, head, top) = cursor_and_scroll(&workbench, cx);
+    assert_eq!(head, (200, 0));
+    assert!(top > 0., "the cursor is revealed");
+    assert!(run("editorScroll", json!({ "to": "up", "value": 2 }), cx));
+    assert_eq!(cursor_and_scroll(&workbench, cx), ((200, 0), (200, 0), top - 2. * line_height));
+    assert!(run("editorScroll", json!({ "to": "up", "by": "editor", "revealCursor": true }), cx));
+    let (_, head, top) = cursor_and_scroll(&workbench, cx);
+    assert!(head.0 < 200 && top == 0., "{head:?} {top}");
+    let before = cursor_and_scroll(&workbench, cx);
+    for (command, args) in [("cursorMove", json!({ "to": 1 })), ("cursorMove", json!({ "to": "down", "value": "2" })), ("editorScroll", json!({ "by": "page" })), ("editorScroll", json!({ "to": "down", "revealCursor": 1 }))] {
+        assert!(!run(command, args.clone(), cx), "{command} {args}");
+    }
+    assert_eq!(cursor_and_scroll(&workbench, cx), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// rscode#1826, codeEditorWidget.ts `trigger`: `paste` takes its text from the arguments and `cut` only deletes.
+#[gpui::test]
+fn paste_and_cut_leave_the_clipboard_alone(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "paste-cut", "one\ntwo");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into()));
+    let run = |command: &str, args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![args], window, cx)));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone())
+    };
+    for prefix in ["", "default:"] {
+        assert_eq!(run(&format!("{prefix}paste"), json!({ "text": "x" }), cx), ["xone", "two"]);
+        assert_eq!(run(&format!("{prefix}paste"), json!({ "text": "new\n", "pasteOnNewLine": true }), cx), ["new", "xone", "two"]);
+        assert_eq!(run(&format!("{prefix}cut"), json!(null), cx), ["new", "two"]);
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("kept"));
+        run("undo", json!(null), cx);
+        run("undo", json!(null), cx);
+        assert_eq!(run("undo", json!(null), cx), ["one", "two"]);
+    }
+}
