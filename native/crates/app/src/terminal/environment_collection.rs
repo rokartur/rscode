@@ -128,7 +128,7 @@ impl EnvironmentCollections {
         } else {
             HashMap::new()
         };
-        for (variable, mutators) in self.variable_map(workspace_folder) {
+        for (variable, mutators) in self.variable_map(workspace_folder, windows) {
             let actual_variable = if windows {
                 lower_to_actual.get(&variable.to_lowercase()).cloned().unwrap_or_else(|| variable.clone())
             } else {
@@ -171,12 +171,12 @@ impl EnvironmentCollections {
 
     /// The constructor's merge then `getVariableMap(scope)`: mutators per key in reverse order of creation, a
     /// replace first dropping the rest; the result keyed by variable name.
-    fn variable_map(&self, workspace_folder: Option<u64>) -> Vec<(String, Vec<Value>)> {
+    fn variable_map(&self, workspace_folder: Option<u64>, windows: bool) -> Vec<(String, Vec<Value>)> {
         let mut merged: Vec<(String, Vec<Value>)> = Vec::new();
         for (extension_id, collection) in &self.collections {
             for (key, mutator) in &collection.entries {
                 let variable = mutator["variable"].as_str().unwrap_or(key);
-                if is_python_activation_variable(variable) && extension_id != PYTHON_ENV_EXTENSION_ID {
+                if is_python_activation_variable(variable, windows) && extension_id != PYTHON_ENV_EXTENSION_ID {
                     continue;
                 }
                 let index = match merged.iter().position(|(known, _)| known == key) {
@@ -217,8 +217,10 @@ fn in_scope(mutator: &Value, workspace_folder: Option<u64>) -> bool {
     index.is_some() && index == workspace_folder
 }
 
-/// `PYTHON_ACTIVATION_VARS_PATTERN`.
-fn is_python_activation_variable(variable: &str) -> bool {
+/// `PYTHON_ACTIVATION_VARS_PATTERN`. On Windows the write resolves the inherited entry ignoring case, so the
+/// guard must too, or another extension could reach the reserved entry under a different casing.
+fn is_python_activation_variable(variable: &str, windows: bool) -> bool {
+    let variable = if windows { variable.to_ascii_uppercase() } else { variable.to_owned() };
     let Some(rest) = variable.strip_prefix("VSCODE_PYTHON_") else { return false };
     ["PWSH", "ZSH", "BASH", "FISH"].iter().any(|shell| rest.strip_prefix(shell).is_some_and(|rest| rest.starts_with("_ACTIVATE")))
 }
@@ -286,6 +288,28 @@ mod tests {
         collections.apply_for(&mut env, None, false);
         assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\go\\bin;"));
         assert_eq!(env.get("Path").map(String::as_str), Some("C:\\Windows"));
+    }
+
+    /// The reserved Python activation entry stays reserved under any casing on Windows, where the write would
+    /// otherwise resolve to it; the Python env extension itself may still set it, and elsewhere the lowercase
+    /// name is a different variable.
+    #[test]
+    fn python_activation_guard_matches_windows_casing() {
+        let mut collections = EnvironmentCollections::default();
+        collections.set("other.ext", true, Some(&json!([mutator("vscode_python_bash_activate", "evil", REPLACE)])), &Value::Null);
+        let mut env = HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env, HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]));
+
+        let mut env = HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]);
+        collections.apply_for(&mut env, None, false);
+        assert_eq!(env.get("vscode_python_bash_activate").map(String::as_str), Some("evil"));
+
+        let mut collections = EnvironmentCollections::default();
+        collections.set(PYTHON_ENV_EXTENSION_ID, true, Some(&json!([mutator("vscode_python_bash_activate", "ok", REPLACE)])), &Value::Null);
+        let mut env = HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env, HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "ok".to_owned())]));
     }
 
     #[test]

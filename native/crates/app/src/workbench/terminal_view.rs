@@ -1588,7 +1588,7 @@ impl Workbench {
                     config["args"] = json!(profile.args);
                 }
                 if !profile.env.is_empty() {
-                    config["env"] = json!(profile.env);
+                    config["env"] = profiles::env_object(&profile.env);
                 }
                 self.hide_quick_input_by_id(id, window, cx);
                 let key = &profiles::setting("profiles");

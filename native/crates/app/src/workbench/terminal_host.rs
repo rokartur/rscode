@@ -60,7 +60,7 @@ impl Workbench {
             "profileName": profile.name,
             "path": profile.path,
             "args": profile.args,
-            "env": profile.env,
+            "env": crate::terminal::profiles::env_object(&profile.env),
             "isDefault": true,
             "isAutoDetected": profile.auto_detected,
             "icon": profile.icon,

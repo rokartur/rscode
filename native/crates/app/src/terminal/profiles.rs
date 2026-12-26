@@ -22,6 +22,12 @@ pub struct Profile {
     pub is_from_path: bool,
 }
 
+/// A profile's env as the settings and DTO object shape (`{ "FOO": "bar" }`): internally it is ordered pairs so
+/// override order survives, but written out as pairs it would reload as no env at all (`validate` reads an object).
+pub fn env_object(env: &[(String, Option<String>)]) -> Value {
+    Value::Object(env.iter().map(|(key, value)| (key.clone(), value.clone().map_or(Value::Null, Value::String))).collect())
+}
+
 /// `detectAvailableUnixProfiles`: the shells of /etc/shells (named by basename, `name (2)` for the second
 /// with that name), then `terminal.integrated.profiles.osx` over them; each kept only if its path exists.
 pub fn detect(configured: &Value, shells_file: &str, env_path: Option<&str>) -> Vec<Profile> {
@@ -500,6 +506,14 @@ mod tests {
         assert_eq!(wsl, [("Ubuntu-24.04 (WSL)", vec!["-d".to_owned(), "Ubuntu-24.04".to_owned()], Some("terminal-ubuntu"), false), ("Debian (WSL)", vec!["-d".to_owned(), "Debian".to_owned()], Some("terminal-debian"), false)]);
         assert_eq!(default_profile(&profiles, Some("Debian (WSL)"), "powershell.exe").args, ["-d", "Debian"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A copied profile's env is written back as an object, the shape `validate` reads; as ordered pairs it
+    /// would reload as no env.
+    #[test]
+    fn profile_env_serializes_as_an_object() {
+        let env = vec![("FOO".to_owned(), Some("bar".to_owned())), ("BAZ".to_owned(), None)];
+        assert_eq!(env_object(&env), json!({ "FOO": "bar", "BAZ": null }));
     }
 
     /// `getWslProfiles`: `wsl.exe -l -q` writes UTF-16LE lines; blank ones and Docker Desktop's distros are left out.
