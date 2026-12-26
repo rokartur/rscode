@@ -858,3 +858,17 @@ fn open_document_rejects_an_existing_model_over_the_sync_limit(cx: &mut TestAppC
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A file changed between the read for a provider command and the model it opens.
+#[gpui::test]
+fn a_model_opened_from_an_outdated_read_takes_the_file_s_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("outdated-read", cx);
+    let path = dir.join("far.js");
+    let read = crate::workbench::text_files::read_with_stat(&path);
+    std::fs::write(&path, "changed text").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        workbench.open_read_model("file", &path, read, cx).unwrap();
+        assert_eq!(workbench.editors.model("file", &path).unwrap().document().lines, ["changed text"]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

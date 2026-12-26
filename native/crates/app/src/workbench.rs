@@ -642,6 +642,8 @@ pub struct Workbench {
     menubar_focus: menubar::MenubarFocus,
     /// `BoundModelReferenceCollection`'s timeout: the next host reference to expire, and the task that releases it.
     host_model_release: Option<(std::time::Instant, Task<()>)>,
+    /// The scheme and path of each model a running `register_model_command` command holds.
+    command_models: Vec<(String, PathBuf)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     pub(crate) profile_storage: Arc<Mutex<Storage>>,
     /// Whether `restore_profile_state` has installed the real profile and application storage: before that the
@@ -1099,6 +1101,7 @@ impl Workbench {
             menubar_update: None,
             menubar_focus: Default::default(),
             host_model_release: None,
+            command_models: Vec::new(),
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
             kwin_blur_ready: false,
             view_customizations_cache: Default::default(),

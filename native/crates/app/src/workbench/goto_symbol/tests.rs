@@ -442,6 +442,10 @@ fn execute_provider_commands_load_a_file_that_is_not_open(cx: &mut TestAppContex
         };
         let mut result = run(&path, cx);
         if let Some(provide) = provide {
+            workbench.update(cx, |workbench, cx| {
+                workbench.release_host_models(cx);
+                assert_eq!(workbench.editors.model("file", &path).expect("held for the command").document().lines, ["bar", ""]);
+            });
             answer(&receiver, provide, json!([link(&dir, 1, 1, 4)]), cx);
         }
         let result = result.try_recv().unwrap().expect("an answer");
@@ -450,10 +454,24 @@ fn execute_provider_commands_load_a_file_that_is_not_open(cx: &mut TestAppContex
             assert_eq!(result.unwrap().as_array().unwrap().len(), 1, "{id}");
         }
         workbench.read_with(cx, |workbench, _| {
-            assert_eq!(workbench.editors.model("file", &path).unwrap().document().lines, ["bar", ""]);
+            assert!(workbench.editors.model("file", &path).is_none(), "{id} releases the model");
             assert_eq!(workbench.editors.editors.len(), 1, "{id} opens no tab");
         });
         let missing = run(&dir.join("missing.txt"), cx).try_recv().unwrap().unwrap().unwrap_err();
         assert!(missing["message"].as_str().unwrap().contains("Unable to read file"), "{id}: {missing}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[gpui::test]
+fn execute_provider_commands_load_the_text_of_an_extension_s_scheme(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "unopened-scheme", "foo\n");
+    let uri = json!({ "scheme": "memo", "path": "/b.txt" });
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDefinitionProvider", vec![uri, json!({ "lineNumber": 1, "column": 1 })], window, cx));
+    answer(&receiver, "resolveTextContent", json!("bar\n"), cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.model("memo", Path::new("/b.txt")).unwrap().document().lines, ["bar", ""]));
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 4)]), cx);
+    let Outcome::Pending(mut result) = outcome else { panic!("the extension host gives the text") };
+    assert_eq!(result.try_recv().unwrap().unwrap().unwrap().as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }

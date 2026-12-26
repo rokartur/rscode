@@ -124,6 +124,7 @@ impl Workbench {
             matches!(scheme.as_str(), crate::notebook::CELL_SCHEME | super::interactive::INPUT_SCHEME | super::comments::INPUT_SCHEME)
                 || (playground_open && scheme == super::walkthrough_part::SNIPPET_SCHEME)
                 || scm_inputs.iter().any(|(scheme, path)| model.document().is(scheme, path))
+                || self.command_models.iter().any(|(scheme, path)| model.document().is(scheme, path))
         });
         if self.editors.models.len() != count {
             self.editors_changed(cx);
@@ -253,7 +254,11 @@ impl Workbench {
         if document.too_large_for_syncing {
             return Err(too_large());
         }
-        self.open_host_model(document, cx);
+        let index = self.editors.open_model(document);
+        let model = &mut self.editors.models[index];
+        model.text_model_mut().add_host_reference(Instant::now());
+        model.text_model_mut().associated_file = scheme == "untitled";
+        self.editors_changed(cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
         if scheme == "untitled" {
             self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);
@@ -261,19 +266,8 @@ impl Workbench {
         Ok(uri.clone())
     }
 
-    /// Opens a model without an editor and sends it to the host, which references it.
-    fn open_host_model(&mut self, document: TextDocument, cx: &mut Context<Self>) {
-        let associated_file = document.scheme == "untitled";
-        let index = self.editors.open_model(document);
-        let mut model = self.editors.models[index].text_model_mut();
-        model.add_host_reference(Instant::now());
-        model.associated_file = associated_file;
-        drop(model);
-        self.editors_changed(cx);
-    }
-
     /// editorExtensions.ts `registerModelAndPositionCommand`: `handler` runs with a model of its first argument, which
-    /// `createModelReference` loads when none is open. A file is read off the main thread.
+    /// `createModelReference` loads when none is open and holds until the result. A file is read off the main thread.
     pub(super) fn register_model_command(&mut self, id: impl Into<String>, handler: impl Fn(&mut Self, Vec<Value>, &mut Context<Self>) -> Outcome + 'static) {
         let handler = Rc::new(handler);
         self.commands.register(id, move |workbench, args, window, cx| {
@@ -284,15 +278,27 @@ impl Workbench {
             let scheme = scheme.to_owned();
             let (sender, receiver) = futures::channel::oneshot::channel();
             let handler = handler.clone();
+            let held = (scheme.clone(), path.clone());
             let run = move |workbench: &mut Self, opened: HostResult, cx: &mut Context<Self>| {
+                workbench.command_models.push(held.clone());
                 let outcome = match opened {
                     Ok(_) => handler(workbench, args, cx),
                     Err(error) => Outcome::Ready(Err(error)),
                 };
-                match outcome {
-                    Outcome::Ready(result) => drop(sender.send(result)),
-                    Outcome::Pending(result) => cx.background_spawn(async move { drop(result.await.map(|result| sender.send(result))) }).detach(),
-                }
+                cx.spawn(async move |workbench, cx| {
+                    let result = match outcome {
+                        Outcome::Ready(result) => Ok(result),
+                        Outcome::Pending(result) => result.await,
+                    };
+                    drop(result.map(|result| sender.send(result)));
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        if let Some(index) = workbench.command_models.iter().position(|model| *model == held) {
+                            workbench.command_models.swap_remove(index);
+                        }
+                        workbench.release_host_models(cx);
+                    });
+                })
+                .detach();
             };
             if !on_disk(&scheme) {
                 workbench.with_host_text(resource.clone(), window, cx, move |workbench, _, cx| {
@@ -330,7 +336,10 @@ impl Workbench {
         if document.too_large_for_syncing {
             return Err(error("Files above 50MB cannot be synchronized with extensions.".into()));
         }
-        self.open_host_model(document, cx);
+        self.editors.open_model(document);
+        // The file may have changed since the read, when there was no model to reload.
+        self.reload_model(scheme, path, cx);
+        self.editors_changed(cx);
         Ok(Value::Null)
     }
 

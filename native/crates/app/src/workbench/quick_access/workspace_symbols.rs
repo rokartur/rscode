@@ -43,7 +43,8 @@ pub struct WorkspaceSymbol {
     kind: u64,
     container: Option<String>,
     uri: String,
-    range: Range,
+    /// None when only resolving the symbol gives it.
+    range: Option<Range>,
 }
 
 impl WorkspaceSymbol {
@@ -56,7 +57,7 @@ impl WorkspaceSymbol {
             kind: dto["kind"].as_u64().unwrap_or(0),
             container: dto["containerName"].as_str().filter(|name| !name.is_empty()).map(String::from),
             uri: uri_key(&location["uri"])?,
-            range: Range::from_dto(&location["range"])?,
+            range: Range::from_dto(&location["range"]),
             dto: dto.clone(),
         })
     }
@@ -167,8 +168,7 @@ impl Workbench {
                     }
                     return;
                 }
-                let start = &location["range"];
-                let selection = json!({ "startLineNumber": start["startLineNumber"], "startColumn": start["startColumn"], "endLineNumber": start["startLineNumber"], "endColumn": start["startColumn"] });
+                let selection = location["range"].as_object().map(|start| json!({ "startLineNumber": start["startLineNumber"], "startColumn": start["startColumn"], "endLineNumber": start["startLineNumber"], "endColumn": start["startColumn"] }));
                 let pinned = in_background || workbench.setting("workbench.editor.enablePreviewFromQuickOpen") != true || workbench.setting("workbench.editor.enablePreview") == false;
                 let options = json!({ "selection": selection, "pinned": pinned, "preserveFocus": in_background });
                 let resource = location["uri"].clone();
@@ -188,15 +188,20 @@ fn symbol_query(query: &PreparedQuery) -> PreparedQuery {
 }
 
 /// `getWorkspaceSymbols`' `compareItems` and `groupBy`: of the symbols with the same name, kind, resource,
-/// intersecting range and container, the first one (a resolving provider's first).
+/// intersecting range and container, the first one (a resolving provider's first). A symbol without a range goes before
+/// one with a range instead of equaling it, which keeps the order total.
 fn deduplicate(mut symbols: Vec<WorkspaceSymbol>) -> Vec<WorkspaceSymbol> {
     let compare = |a: &WorkspaceSymbol, b: &WorkspaceSymbol| {
-        let intersect = !(a.range.end <= b.range.start || b.range.end <= a.range.start);
+        let by_range = match (&a.range, &b.range) {
+            (Some(a), Some(b)) if !(a.end <= b.start || b.end <= a.start) => std::cmp::Ordering::Equal,
+            (None, None) => b.supports_resolve.cmp(&a.supports_resolve),
+            (a, b) => a.cmp(b),
+        };
         a.name
             .cmp(&b.name)
             .then(a.kind.cmp(&b.kind))
             .then(a.uri.cmp(&b.uri))
-            .then(if intersect { std::cmp::Ordering::Equal } else { a.range.cmp(&b.range) })
+            .then(by_range)
             .then(a.container.as_deref().unwrap_or_default().cmp(b.container.as_deref().unwrap_or_default()))
     };
     symbols.sort_by(compare);

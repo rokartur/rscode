@@ -39,7 +39,18 @@ fn workspace_symbol_picks_score_the_name_and_the_container() {
 #[test]
 fn duplicate_workspace_symbols_are_dropped() {
     let symbols = deduplicate(vec![symbol("a", 5, None, 1), symbol("b", 5, None, 1), symbol("a", 5, None, 1), symbol("a", 5, None, 9)]);
-    assert_eq!(symbols.iter().map(|symbol| (symbol.name.as_str(), symbol.range.start.0)).collect::<Vec<_>>(), [("a", 1), ("a", 9), ("b", 1)]);
+    assert_eq!(symbols.iter().map(|symbol| (symbol.name.as_str(), symbol.range.as_ref().unwrap().start.0)).collect::<Vec<_>>(), [("a", 1), ("a", 9), ("b", 1)]);
+}
+
+/// search.ts `compareItems`: a location may leave its range to `resolveWorkspaceSymbol`.
+#[test]
+fn workspace_symbols_without_a_range_are_kept() {
+    let symbol = |supports_resolve: bool| {
+        let dto = json!({ "name": "a", "kind": 5, "location": { "uri": { "scheme": "file", "path": "/work/src/main.ts" } } });
+        WorkspaceSymbol::from_dto(1, supports_resolve, &dto).unwrap()
+    };
+    let symbols = deduplicate(vec![symbol(false), symbol(true), symbol(true)]);
+    assert_eq!(symbols.iter().map(|symbol| symbol.supports_resolve).collect::<Vec<_>>(), [true, false]);
 }
 
 /// Cmd+T asks the providers for the filter after the typing delay, lists their symbols and opens the accepted one at
