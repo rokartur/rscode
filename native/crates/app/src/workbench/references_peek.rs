@@ -615,6 +615,7 @@ impl Workbench {
             .right_0()
             .top(px(top))
             .h(px(ROW_HEIGHT))
+            .overflow_hidden()
             .cursor_pointer()
             .flex()
             .items_center()
@@ -644,9 +645,20 @@ impl Workbench {
             from -= 1;
         }
         let before: String = chars[from..start].iter().collect::<String>().trim_start().to_string();
-        let inside = match range.start.0 == range.end.0 {
-            true => chars[start..end.max(start)].iter().collect(),
-            false => document.lines[range.start.0 - 1..range.end.0].join("\n").chars().skip(start).collect::<String>(),
+        let inside = match range.start.0.cmp(&range.end.0) {
+            std::cmp::Ordering::Equal => chars[start..end.max(start)].iter().collect(),
+            std::cmp::Ordering::Less => {
+                // Upstream `FilePreview.preview` stops at `endColumn`; CSS `nowrap` collapses runs of whitespace and newlines to one space.
+                let first: String = line.chars().skip(start).collect();
+                let last: String = end_line.chars().take(end).collect();
+                std::iter::once(first.as_str())
+                    .chain(document.lines[range.start.0..range.end.0 - 1].iter().map(String::as_str))
+                    .chain(std::iter::once(last.as_str()))
+                    .flat_map(str::split_whitespace)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+            std::cmp::Ordering::Greater => String::new(),
         };
         let after: String = end_line.chars().skip(end).collect::<String>().trim_end().to_string();
         Some((before, inside, after))

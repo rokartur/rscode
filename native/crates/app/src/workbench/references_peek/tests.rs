@@ -151,3 +151,18 @@ fn closing_a_peek_from_another_group_removes_its_zone(cx: &mut TestAppContext) {
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().find(|editor| editor.model_id == peek_editor).unwrap().view_zones.len());
     assert_eq!(zones, 0);
 }
+
+/// rscode#1871: a multi-line implementation range stops at `endColumn` and collapses whitespace and newlines to one
+/// space, so each row renders on a single line without overlapping neighboring rows.
+#[gpui::test]
+fn a_multiline_reference_preview_stops_at_end_and_stays_on_one_line(cx: &mut TestAppContext) {
+    let text = "impl Default for App {\n    fn default() -> Self {\n        App { open: true }\n    }\n} // end\n";
+    let (workbench, cx, _receiver, dir) = open(cx, "peek-multiline", text);
+    let location = Location::from_dto(&json!({
+        "uri": exthost::scan::file_uri(&dir.join("a.txt")),
+        "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 5, "endColumn": 2 },
+    }))
+    .unwrap();
+    let preview = workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&location)).unwrap();
+    assert_eq!(preview, (String::new(), "impl Default for App { fn default() -> Self { App { open: true } } }".to_string(), " // end".to_string()));
+}
