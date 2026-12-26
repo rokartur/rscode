@@ -423,11 +423,12 @@ impl Workbench {
         let (reply, receiver) = oneshot::channel();
         drop(self.with_task_trust(window, cx, move |workbench, _, cx| {
             let fetched = workbench.fetch_tasks(task_type, cx);
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = reply.send(fetched.await.unwrap_or_default());
-                })
-                .detach();
+            // On the main thread, so requests get their tasks in the order they came: a background thread could let a
+            // later `$executeTask` start first, and the `$terminateTask` of the earlier one would end it.
+            cx.spawn(async move |_, _| {
+                let _ = reply.send(fetched.await.unwrap_or_default());
+            })
+            .detach();
             Outcome::done()
         }));
         receiver
