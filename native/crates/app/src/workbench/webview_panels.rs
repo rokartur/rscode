@@ -362,6 +362,9 @@ impl Workbench {
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
         let covered = self.webview_covered();
+        // shortcut: a hover (a status bar entry's tooltip under a webview view, say) hides the native webviews it covers,
+        // where Electron draws it over their iframes. Where GPUI draws the views it draws the hover over them.
+        let hover = self.drawn_hover_bounds().filter(|_| !webview::DRAWN_BY_GPUI);
         // The modal part covers the grid's webviews.
         let modal = self.modal_group_open().then(|| self.editors.group_tabs(crate::editor::MODAL_GROUP)).and_then(|(editors, active)| active.map(|index| &editors[index]));
         let modal = modal.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id));
@@ -380,7 +383,8 @@ impl Workbench {
                 revived.push(panel.handle.clone());
             }
             // GPUI draws what it paints later over an element's view (macOS): only a native view placed over GPUI hides.
-            panel.covered = !panel.has_element() && (covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
+            let under_hover = hover.is_some_and(|hover| hover.intersects(&panel.bounds.get()));
+            panel.covered = !panel.has_element() && (covered || under_hover || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
             match (&panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -1293,6 +1297,47 @@ mod tests {
         assert_eq!(covered(cx), !webview::DRAWN_BY_GPUI);
 
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+        assert!(!covered(cx));
+    }
+
+    /// A status bar entry's tooltip that opens over a webview view showed behind its native view: the webview hides
+    /// while the hover covers it, and stays for a hover elsewhere. Where GPUI draws the views, the hover draws over them.
+    #[gpui::test]
+    fn a_hover_over_a_webview_covers_it(cx: &mut gpui::TestAppContext) {
+        use super::super::hover::{HoverContent, HoverOptions};
+        use gpui::{Bounds, point, px, size};
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
+        let covered = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.update_webview_panels(window, cx);
+                workbench.webview_panels.panels[0].covered
+            })
+        };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx)));
+        // The side bar takes the window's left, beside the editor's webview.
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.toggleSidebarVisibility", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        assert!(!covered(cx));
+        let placed = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].bounds.get());
+        assert!(placed.origin.x > px(200.), "the webview leaves room on its left: {placed:?}");
+
+        // The hover of an entry at `entry`, drawn above it.
+        let hover_at = |entry: Bounds<gpui::Pixels>, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| workbench.show_managed_hover(format!("status-entry-hover-{:?}", entry.origin.x), HoverContent::Text("5h 0% · wk 14%".into()), HoverOptions::status_bar(), entry, window, cx));
+            cx.run_until_parked();
+            covered(cx)
+        };
+        // An entry under the webview: its tooltip opens over it.
+        assert_eq!(hover_at(Bounds::new(point(placed.center().x, placed.bottom()), size(px(80.), px(22.))), cx), !webview::DRAWN_BY_GPUI);
+        // An entry left of the webview: the webview stays.
+        assert!(!hover_at(Bounds::new(point(px(0.), placed.bottom()), size(px(20.), px(22.))), cx));
+
+        workbench.update(cx, |workbench, cx| workbench.dismiss_hover(cx));
+        workbench.update(cx, |workbench, _| assert!(!workbench.hovers.is_shown()));
         assert!(!covered(cx));
     }
 
