@@ -146,6 +146,8 @@ pub(super) const OVERTYPE_CURSOR_STYLE: EditorOption<&str> = EditorOption { key:
 /// rename.ts, not an editor option: the schema's default.
 pub(super) const RENAME_ENABLE_PREVIEW: EditorOption<bool> = EditorOption { key: "editor.rename.enablePreview", validate: |value| boolean(value, true) };
 pub(super) const RENDER_CONTROL_CHARACTERS: EditorOption<bool> = EditorOption { key: "editor.renderControlCharacters", validate: |value| boolean(value, true) };
+pub(super) const RENDER_LINE_HIGHLIGHT: EditorOption<&str> = EditorOption { key: "editor.renderLineHighlight", validate: |value| string_set(value, "line", &["none", "gutter", "line", "all"]) };
+pub(super) const RENDER_LINE_HIGHLIGHT_ONLY_WHEN_FOCUS: EditorOption<bool> = EditorOption { key: "editor.renderLineHighlightOnlyWhenFocus", validate: |value| boolean(value, false) };
 pub(super) const RENDER_WHITESPACE: EditorOption<&str> = EditorOption { key: "editor.renderWhitespace", validate: |value| string_set(value, "selection", &["none", "boundary", "selection", "trailing", "all"]) };
 pub(super) const ROUNDED_SELECTION: EditorOption<bool> = EditorOption { key: "editor.roundedSelection", validate: |value| boolean(value, true) };
 pub(crate) const SCROLL_BEYOND_LAST_LINE: EditorOption<bool> = EditorOption { key: "editor.scrollBeyondLastLine", validate: |value| boolean(value, true) };

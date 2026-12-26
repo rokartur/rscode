@@ -2392,7 +2392,13 @@ impl Workbench {
         // outputView.ts `OutputEditor.getConfigurationOverrides`: renderLineHighlight none.
         // cellEditorOptions.ts: renderLineHighlightOnlyWhenFocus.
         // simpleEditorOptions.ts: an interactive input's is none.
-        let line_highlight = editor.document().scheme != crate::output::OUTPUT_SCHEME && (!in_cell || focused) && !self.is_interactive_input(editor) && !is_comment_input(editor);
+        let line_highlight = match editor.document().scheme == crate::output::OUTPUT_SCHEME || self.is_interactive_input(editor) || is_comment_input(editor) {
+            false if focused || !(in_cell || self.editor_option(editor, &super::editor_options::RENDER_LINE_HIGHLIGHT_ONLY_WHEN_FOCUS)) => self.editor_option(editor, &super::editor_options::RENDER_LINE_HIGHLIGHT),
+            _ => "none",
+        };
+        // currentLineHighlight.ts `_shouldRenderInContent` and `_shouldRenderInMargin`: only the first needs empty selections.
+        let highlight_content = matches!(line_highlight, "line" | "all") && all_empty;
+        let highlight_margin = matches!(line_highlight, "gutter" | "all");
         let char_width = metrics.char_width;
         let fold_controls = self.fold_controls.opacity(cx.background_executor().now());
         let settings_file = self.edits_settings_file(editor);
@@ -2457,15 +2463,14 @@ impl Workbench {
                     .when_some(coverage.get(&index).and_then(|line| self.coverage_gutter(*line)), |number, gutter| number.relative().child(gutter))
                     .on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, _, _| workbench.testing.coverage.line_numbers_target = Some(model_id)))
                     .children(line_number_label(metrics.line_numbers, index, primary_line, editor.document().lines.len()).filter(|_| segment.first));
-                let mut current_line = div().absolute().inset_0();
-                if line_highlight && all_empty && (0..selections.len()).any(|cursor_index| editor.head_view_line(cursor_index) == view_line) {
-                    if let Some(background) = colors.line_background {
-                        current_line = current_line.bg(background);
-                    }
-                    if let Some(border) = colors.line_border {
-                        current_line = current_line.border(px(line_border_width)).border_color(border);
-                    }
-                }
+                let has_cursor = (highlight_content || highlight_margin) && (0..selections.len()).any(|cursor_index| editor.head_view_line(cursor_index) == view_line);
+                let current_line = |part: &'static str| {
+                    div()
+                        .absolute()
+                        .debug_selector(move || format!("current-line-{part}-{view_line}"))
+                        .when_some(colors.line_background, |line, background| line.bg(background))
+                        .when_some(colors.line_border, |line, border| line.border(px(line_border_width)).border_color(border))
+                };
                 // The text scrolls left under the fixed margin and current line border.
                 let mut content = div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left - shift));
                 // selections.ts: inner corner pieces of every selection go before the rest (issue #77777).
@@ -2779,7 +2784,7 @@ impl Workbench {
                     .overflow_hidden()
                     .text_color(colors.text)
                     .children(self.stack_frame_line(editor, index))
-                    .child(current_line)
+                    .when(has_cursor && highlight_content, |content| content.child(current_line("content").inset_0()))
                     .child(self.wrapped_segment_clip(content, segment, shift, scroll_left, char_width))
                     .children(self.word_wrap_indicator(editor, segment, scroll_left, char_width))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -2893,6 +2898,8 @@ impl Workbench {
                     .relative()
                     .flex()
                     .when(settings_file, |row| row.on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, window, cx| workbench.edit_setting_mouse_moved(model_id, index, window, cx))))
+                    // currentLineHighlight.css `.current-line-margin-both`: one border around the margin and the content.
+                    .when(has_cursor && highlight_margin, |row| row.child(current_line("margin").top_0().bottom_0().left_0().w(px(metrics.content_left())).when(highlight_content, |margin| margin.border_r_0())))
                     .children(self.diff_margin(editor, index, metrics))
                     .child(
                         div()
