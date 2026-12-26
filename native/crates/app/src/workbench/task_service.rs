@@ -1477,9 +1477,12 @@ mod tests {
         // Stopped while c is looked up, and asked for again before it is found: only the second run goes on.
         request("$executeTask", handle("c"), cx);
         request("$terminateTask", json!(tasks[0].id), cx);
-        request("$executeTask", handle("c"), cx);
         let mut starts = 0;
-        for _ in 0..6 {
+        for round in 0..6 {
+            // One answer behind, so its lookup ends second: the test scheduler ends equal ones in a random order.
+            if round == 1 {
+                request("$executeTask", handle("c"), cx);
+            }
             cx.run_until_parked();
             for message in host.try_iter() {
                 starts += usize::from(message.method == "$onDidStartTask");
