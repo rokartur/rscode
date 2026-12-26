@@ -303,15 +303,23 @@ impl HostSync {
 
     fn send_group_tabs(&mut self, group: u32, tabs: Vec<Value>) {
         let slot = self.tabs.iter().position(|(id, _)| *id == group).expect("the host has the group");
-        let mut sent = std::mem::take(&mut self.tabs[slot].1);
+        let mut sent = self.tabs[slot].1.clone();
         for index in (0..sent.len()).rev() {
-            if !tabs.iter().any(|tab| tab["id"] == sent[index]["id"]) {
+            // As many tabs of an id stay as are shown: two may share one (rscode#1629).
+            let id = sent[index]["id"].clone();
+            let count = |tabs: &[Value]| tabs.iter().filter(|tab| tab["id"] == id).count();
+            if count(&sent) > count(&tabs) {
                 let closed = sent.remove(index);
                 self.send_tab_operation(group, TAB_CLOSE, index, closed, None);
+                // extHostEditorTabs.ts `acceptTabOperation` forgets the active tab when one of its id closes.
+                for tab in sent.iter_mut().filter(|tab| tab["id"] == id) {
+                    tab["isActive"] = json!(false);
+                }
             }
         }
         for (index, tab) in tabs.iter().enumerate() {
-            match sent.iter().position(|old| old["id"] == tab["id"]) {
+            // The tabs before `index` are placed: two of one id must not take each other's place.
+            match sent.iter().skip(index).position(|old| old["id"] == tab["id"]).map(|position| index + position) {
                 None => {
                     sent.insert(index, tab.clone());
                     self.send_tab_operation(group, TAB_OPEN, index, tab.clone(), None);
@@ -330,6 +338,13 @@ impl HostSync {
                 }
                 Some(_) => {}
             }
+        }
+        // An update of a tab that is not active makes the host forget the active one of its id too.
+        if let Some((index, active)) = tabs.iter().enumerate().find(|(_, tab)| tab["isActive"] == true)
+            && tabs.iter().filter(|tab| tab["id"] == active["id"]).count() > 1
+            && self.tabs[slot].1 != tabs
+        {
+            self.send_tab_operation(group, TAB_UPDATE, index, active.clone(), None);
         }
         self.tabs[slot].1 = sent;
     }
@@ -1031,6 +1046,59 @@ mod tests {
         let delta = &drain(&receiver)[1].args[0];
         assert_eq!(delta["newActiveEditor"], Value::Null);
         assert!(delta.get("addedEditors").is_none());
+    }
+
+    /// rscode#1629: two tabs with one id panicked with an insertion index past the end. The host keeps their order and
+    /// its active tab.
+    #[test]
+    fn two_tabs_with_one_id_open_move_and_close() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        sync.tabs = vec![(0, Vec::new())];
+        let tab = |id: &str, active: bool| json!({ "id": id, "isActive": active });
+        // extHostEditorTabs.ts `ExtHostEditorTabGroup`: the ids and `_activeTabId`.
+        let (mut shown, mut active_id): (Vec<Value>, Value) = (Vec::new(), Value::Null);
+        for tabs in [
+            vec![tab("a", false), tab("b", false), tab("a", true)],
+            vec![tab("b", false), tab("a", true), tab("a", false)],
+            vec![tab("a", true)],
+            vec![tab("a", true), tab("a", false), tab("b", false)],
+            vec![tab("b", false), tab("a", true)],
+            vec![tab("b", true)],
+            vec![],
+        ] {
+            sync.send_group_tabs(0, tabs.clone());
+            for message in drain(&receiver) {
+                let operation = &message.args[0];
+                let index = operation["index"].as_u64().unwrap() as usize;
+                let (id, active) = (operation["tabDto"]["id"].clone(), operation["tabDto"]["isActive"] == true);
+                match operation["kind"].as_u64().unwrap() as u8 {
+                    TAB_OPEN => {
+                        shown.insert(index, id.clone());
+                        if active {
+                            active_id = id;
+                        }
+                    }
+                    TAB_CLOSE => {
+                        if shown.remove(index) == active_id {
+                            active_id = Value::Null;
+                        }
+                    }
+                    TAB_UPDATE if active => active_id = id,
+                    TAB_UPDATE => {
+                        if active_id == id {
+                            active_id = Value::Null;
+                        }
+                    }
+                    _ => {
+                        let moved = shown.remove(operation["oldIndex"].as_u64().unwrap() as usize);
+                        shown.insert(index, moved);
+                    }
+                }
+            }
+            assert_eq!(shown, tabs.iter().map(|tab| tab["id"].clone()).collect::<Vec<_>>());
+            assert_eq!(active_id, tabs.iter().find(|tab| tab["isActive"] == true).map_or(Value::Null, |tab| tab["id"].clone()), "{tabs:?}");
+        }
     }
 
     /// rscode#535: an extension resolved `..` of the Welcome page's URI and asked for a recursive watch of the
