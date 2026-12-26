@@ -228,11 +228,15 @@ impl Workbench {
                 false => resource["path"].as_str().map(PathBuf::from),
             };
             let document = match (editor["id"].as_str(), path) {
-                // A file deleted since is left out, as `FileEditorInput` would show its error placeholder.
-                (Some(FILE_EDITOR_INPUT), Some(path)) => match self.read_document(value["resourceJSON"]["scheme"].as_str().unwrap_or("file"), &path) {
-                    Ok(document) => document,
-                    Err(_) => continue,
-                },
+                // As `TextFileEditor.setInput`: a binary or too large file is a placeholder, never loaded as text. A file
+                // deleted or unreadable since is left out.
+                (Some(FILE_EDITOR_INPUT), Some(path)) => {
+                    let document = self.read_file_editor_document(value["resourceJSON"]["scheme"].as_str().unwrap_or("file"), &path, false, false);
+                    if matches!(document.open_error, Some(crate::editor::OpenError::NotFound | crate::editor::OpenError::Failed)) {
+                        continue;
+                    }
+                    document
+                }
                 // Its text comes from its backup (backup_tracker.rs `restore_backups`).
                 (Some(UNTITLED_EDITOR_INPUT), Some(path)) => crate::editor::TextDocument::untitled(&path, "", value["modeId"].as_str(), &self.languages, &self.settings.lock().unwrap()),
                 (Some(PLAYGROUND_INPUT), _) => self.new_playground_document(),

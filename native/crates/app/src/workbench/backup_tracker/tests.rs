@@ -198,6 +198,33 @@ fn a_folder_window_backs_up_in_the_folders_backup_home(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A restored tab whose file now reads as binary is a placeholder; its backup still comes back as dirty text.
+#[gpui::test]
+fn a_backup_of_a_tab_restored_as_a_placeholder_comes_back_as_text(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, vcx) = open(cx, &dir, "{}");
+    type_x(&workbench, vcx);
+    workbench.update_in(vcx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    vcx.run_until_parked();
+    let path = dir.join("folder/a.txt");
+    let editor_part = workbench.read_with(vcx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("memento/workbench.parts.editor").map(str::to_owned).unwrap());
+    std::fs::write(&path, [0u8, 1, 0, 2, b'\n', 0, b'\n']).unwrap();
+
+    let (restored, vcx) = open_with_editor_part(cx, &dir, "{}", Some(editor_part));
+    restored.read_with(vcx, |workbench, _| {
+        let model = workbench.editors.model("file", &path).unwrap();
+        assert!(model.is_dirty());
+        assert_eq!((model.document().open_error.clone(), model.document().lines.join("\n")), (None, "xa".to_owned()));
+    });
+    // Undo goes back to the file's text, never to the placeholder's empty one.
+    for _ in 0..3 {
+        restored.update_in(vcx, |workbench, window, cx| _ = workbench.execute_command("undo", vec![], window, cx));
+        vcx.run_until_parked();
+    }
+    restored.read_with(vcx, |workbench, _| assert_eq!(workbench.editors.model("file", &path).unwrap().document().lines.join("\n").len(), 7));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// textFileEditorModel.ts `doResolveFromBackup`: the backup of a file that is gone still opens, dirty with the
 /// backed up text, and orphaned when its meta says so.
 #[gpui::test]

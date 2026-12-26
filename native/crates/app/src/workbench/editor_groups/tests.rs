@@ -762,6 +762,23 @@ fn sticky_editors_come_back_sticky_from_workspace_storage(cx: &mut TestAppContex
     assert_eq!(tabs, [("c.txt".to_string(), true), ("a.txt".to_string(), false), ("b.txt".to_string(), false)]);
 }
 
+/// A restored tab goes through the same guard as an opened file: a binary one comes back as its placeholder.
+#[gpui::test]
+fn a_binary_tab_comes_back_as_a_placeholder_not_as_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("part-state-binary", &["a.txt"], cx);
+    std::fs::write(dir.join("a.txt"), [0u8, 1, 0, 2, b'\n', 0, b'\n']).unwrap();
+    let saved = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("memento/workbench.parts.editor").map(str::to_owned).unwrap());
+    workbench.update(cx, |workbench, _| workbench.editors.close(0));
+    let storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+    storage.lock().unwrap().set("memento/workbench.parts.editor", saved);
+    workbench.update(cx, |workbench, _| workbench.restore_workspace_state(storage));
+    let restored = workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.active().unwrap().document();
+        (document.open_error.clone(), document.lines.len())
+    });
+    assert_eq!(restored, (Some(crate::editor::OpenError::Binary(7)), 1));
+}
+
 /// The sticky tab's Unpin Editor hover, again after the tab's context menu closes by Escape under a still pointer.
 #[gpui::test]
 fn the_unpin_hover_comes_back_after_the_tab_menu_closes(cx: &mut TestAppContext) {

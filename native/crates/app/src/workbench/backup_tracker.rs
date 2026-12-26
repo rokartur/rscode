@@ -234,6 +234,22 @@ impl Workbench {
             let Ok((_, model_path)) = super::host_requests::uri_parts(&backup.resource.to_json()) else { continue };
             match self.editors.model(&scheme, &model_path) {
                 Some(model) if model.is_dirty() => continue,
+                // A restored tab's placeholder holds no text: the backup needs the file's model (it was Open Anyway).
+                // The text goes in as an edit, so every editor of the model follows, and leaves no undo step.
+                Some(model) if model.document().open_error.is_some() => {
+                    if let Ok(disk) = self.read_document(&scheme, &model_path) {
+                        self.update_model(&scheme, &model_path, &disk.lines.join(disk.eol), true, cx);
+                        let model = self.editors.model_mut(&scheme, &model_path).expect("found above");
+                        let key = model.undo_key();
+                        let mut document = model.document_mut();
+                        document.open_error = None;
+                        document.encoding = disk.encoding;
+                        document.too_large_for_tokenization = disk.too_large_for_tokenization;
+                        document.too_large_for_syncing = disk.too_large_for_syncing;
+                        drop(document);
+                        self.editors.undo_redo.borrow_mut().remove_elements(&key);
+                    }
+                }
                 Some(_) => {}
                 None => {
                     let document = match scheme.as_str() {
