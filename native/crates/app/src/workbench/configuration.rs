@@ -268,6 +268,9 @@ impl Workbench {
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
         }
+        if affects(change, "workbench.editor.openPositioning") || affects(change, "workbench.editor.focusRecentEditorAfterClose") {
+            self.read_editor_group_settings();
+        }
         if affects(change, "scm.repositories.selectionMode") {
             self.scm_selection_mode_changed();
         }

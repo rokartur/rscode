@@ -968,6 +968,70 @@ fn auto_lock_groups_locks_a_new_group_of_a_listed_editor(cx: &mut TestAppContext
     assert_eq!(locked, [false, true]);
 }
 
+/// editorGroupModel.ts `onConfigurationUpdated`: a changed setting places the next tab and picks the next active one.
+#[gpui::test]
+fn the_open_positioning_and_close_settings_apply_when_they_change(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("tab-position-settings", &[], cx);
+    for name in ["1.txt", "2.txt", "3.txt"] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    workbench.update_in(cx, |workbench, window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.open_file(dir.join("1.txt"), true, window, cx);
+        for (key, value) in [("workbench.editor.openPositioning", json!("first")), ("workbench.editor.focusRecentEditorAfterClose", json!(false))] {
+            workbench.update_configuration(&json!({ "target": 2, "key": key, "value": value }), cx).unwrap();
+        }
+        workbench.open_file(dir.join("2.txt"), true, window, cx);
+        workbench.open_file(dir.join("3.txt"), true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(groups(&workbench, cx).0, [["3.txt", "2.txt", "1.txt"]]);
+    // The most recent editor besides 2 is 3, its right neighbor is 1.
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.activate(1);
+        workbench.editors.close(1);
+        assert_eq!(workbench.editors.active().unwrap().document().name(), "1.txt");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `openPositioning` places the tabs the user opens: a restored group keeps its order and active tab, and a merge the
+/// target's active tab.
+#[gpui::test]
+fn a_restored_and_a_merged_group_keep_their_active_tab_with_first_positioning(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("restore-positioning", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update(cx, |workbench, _| workbench.editors.activate(0));
+    run(&workbench, "workbench.action.pinEditor", cx);
+    run(&workbench, "workbench.action.unpinEditor", cx);
+    let saved = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("memento/workbench.parts.editor").map(str::to_owned).unwrap());
+    let state = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| (groups(workbench, cx).0, workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name()));
+    let before = state(&workbench, cx);
+    assert_eq!(before, (vec![vec!["a.txt".to_owned(), "b.txt".to_owned(), "c.txt".to_owned()]], "a.txt".to_owned()));
+    let storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+    storage.lock().unwrap().set("memento/workbench.parts.editor", saved);
+    workbench.update(cx, |workbench, _| {
+        for index in (0..3).rev() {
+            workbench.editors.close(index);
+        }
+        workbench.editors.open_positioning = crate::editor::OpenPositioning::First;
+        workbench.restore_workspace_state(storage);
+        assert_eq!(workbench.editors.open_positioning, crate::editor::OpenPositioning::First, "for the next open");
+    });
+    assert_eq!(state(&workbench, cx), before);
+
+    let target = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        std::fs::write(dir.join("d.txt"), "").unwrap();
+        workbench.open_file(dir.join("d.txt"), true, window, cx);
+        let source = workbench.editor_group_id();
+        workbench.merge_group(source, target, window, cx);
+    });
+    assert_eq!(state(&workbench, cx).1, "a.txt");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// editorGroupView.ts: with `workbench.editor.enablePreview` off a single click opens pinned, and turning it off
 /// (Toggle Keep Editors) pins the preview editor; a settings change turning it on again brings previews back.
 #[gpui::test]
