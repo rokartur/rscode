@@ -1399,6 +1399,9 @@ pub(super) struct Native {
     view: View,
     content: UserContentManager,
     proxy: gio::SocketService,
+    /// The view's context and the proxy's certificate, to trust the hosts of local resource roots set later.
+    context: WebContext,
+    certificate: gio::TlsCertificate,
 }
 
 impl Native {
@@ -1409,6 +1412,8 @@ impl Native {
         let address = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
         let address = proxy.add_address(&address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>).expect("a loopback port");
         let port = address.downcast::<gio::InetSocketAddress>().expect("an inet address").port();
+        let trusted = certificate.clone();
+        let hosts = resource_hosts(&resources.roots.borrow());
         let (proxy_token, proxy_auth) = proxy_credentials();
         let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, port, proxy_auth });
         proxy.connect_incoming(move |_, connection, _| {
@@ -1468,9 +1473,16 @@ impl Native {
         });
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
-        load_with_http_rules(&web, &content, url);
+        trust_then_load(&hosts, |host| context.allow_tls_certificate_for_host(&trusted, host), || load_with_http_rules(&web, &content, url));
         pump::nudge_pump();
-        Native { view: Offscreen::new(web), content, proxy }
+        Native { view: Offscreen::new(web), content, proxy, context, certificate: trusted }
+    }
+
+    /// Trusts the hosts of `roots` before the page can load from them, as the constructor does for the first roots.
+    pub(super) fn trust_resource_roots(&self, roots: &[files::Resource]) {
+        for host in resource_hosts(roots) {
+            self.context.allow_tls_certificate_for_host(&self.certificate, &host);
+        }
     }
 
     pub(super) fn view(&self) -> View {
@@ -1526,6 +1538,24 @@ impl Native {
         self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
         pump::nudge_pump();
     }
+}
+
+/// The hosts of a view's local resource roots, the only hosts it can load resources from: each is trusted before the
+/// first load and again when the roots change, because the trust a `CONNECT` asks for can reach the network process
+/// after the handshake (port/notes.md Webviews).
+fn resource_hosts(roots: &[files::Resource]) -> Vec<String> {
+    let mut hosts: Vec<String> = roots.iter().map(super::resource_host).collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    hosts
+}
+
+/// Runs `trust` for each host, then `load`: the trust travels to the network process ahead of the first load.
+fn trust_then_load(hosts: &[String], mut trust: impl FnMut(&str), load: impl FnOnce()) {
+    for host in hosts {
+        trust(host);
+    }
+    load();
 }
 
 /// Loads `url` in `view` once HTTP_LOOPBACK_ONLY_RULES are a filter of `content`; webkit2gtk-rs binds no filter store.
@@ -1841,12 +1871,13 @@ fn gdk_scroll_delta(delta: ScrollDelta) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, resource_hosts, trust_then_load, unpremultiply_bgra};
 
     /// A pinch reaches the page as Chromium's Ctrl+wheel: zooming in by 10% is a `deltaY` of -100 * ln 1.1, whatever the
     /// view's height, which WebKitGTK scales a GDK unit by (44 pixels in a view 300 high, 106 in one 1100 high).
@@ -1934,6 +1965,28 @@ mod tests {
         assert_eq!(out, [12, 1, 2, 255, 25, 1, 3, 128, 22, 1, 2, 255, 45, 1, 3, 128]);
         let outside = Bounds::new(point(DevicePixels(4), DevicePixels(3)), size(DevicePixels(2), DevicePixels(1)));
         assert_eq!(read_image(&image, outside, &mut out), None);
+    }
+
+    fn root(scheme: &str, authority: &str, path: &str) -> files::Resource {
+        files::Resource { scheme: scheme.into(), authority: authority.into(), path: path.into(), query: String::new() }
+    }
+
+    #[test]
+    fn a_view_trusts_the_hosts_of_its_local_resource_roots() {
+        let roots = [root("file", "", "/home/a/media"), root("file", "", "/home/a/out"), root("memfs", "my-host", "/")];
+        assert_eq!(resource_hosts(&roots), ["file+.vscode-resource.vscode-cdn.net", "memfs+my-002dhost.vscode-resource.vscode-cdn.net"]);
+        // A resource URL's host, as WebKit reads it from the page (`%2B` included), is one of them.
+        let requested = url::Url::parse("https://file%2B.vscode-resource.vscode-cdn.net/home/a/media/pre.js").expect("a resource URL");
+        assert!(resource_hosts(&roots).iter().any(|host| Some(host.as_str()) == requested.host_str()));
+        assert!(resource_hosts(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_view_trusts_local_resources_before_its_first_load() {
+        let hosts = resource_hosts(&[root("file", "", "/w"), root("memfs", "my-host", "/")]);
+        let steps = RefCell::new(Vec::new());
+        trust_then_load(&hosts, |host| steps.borrow_mut().push(format!("trust {host}")), || steps.borrow_mut().push("load".into()));
+        assert_eq!(steps.into_inner(), ["trust file+.vscode-resource.vscode-cdn.net", "trust memfs+my-002dhost.vscode-resource.vscode-cdn.net", "load"]);
     }
 
     fn loopback(last: u8, port: u16) -> SocketAddrV4 {
