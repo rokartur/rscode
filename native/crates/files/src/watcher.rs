@@ -3271,4 +3271,35 @@ mod tests {
         assert!(!watches.lock().unwrap().contains_key(&2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// rscode#1742: a registered flat watch at a replaced folder must not stop a live recursive watch from
+    /// reattaching to the folder and walking below it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_flat_watch_at_a_replaced_folder_does_not_block_recursive_reattach() {
+        let dir = std::env::temp_dir().join(format!("files-flat-reattach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let replaced = dir.join("child");
+        let nested = replaced.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut watcher = Watcher::new(|_| {}).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        *watcher.fs_events.lock().unwrap() = Box::new(StubBackend(move |op: &PathOp| {
+            if let PathOp::Watch(path, _) = op {
+                recorded.lock().unwrap().push(path.clone());
+            }
+            Ok(())
+        }));
+        watcher.watch(1, &dir, true, &["never".into()]).unwrap();
+        watcher.watches.lock().unwrap().get_mut(&1).unwrap().cut_short.store(true, Ordering::Relaxed);
+        watcher.watch(2, &replaced, false, &[]).unwrap();
+        assert!(watcher.watches.lock().unwrap()[&2].registered);
+        seen.lock().unwrap().clear();
+
+        watch_created_folder(&watcher.watches, &watcher.fs_events, &replaced, &watcher.errors);
+        let reattached = seen.lock().unwrap().clone();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(reattached.contains(&replaced) && reattached.contains(&nested), "{reattached:?}");
+    }
 }
