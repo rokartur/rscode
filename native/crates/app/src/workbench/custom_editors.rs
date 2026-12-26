@@ -12,6 +12,7 @@ use gpui::{Context, IntoElement, Styled, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::editor_groups::DropDestination;
 use super::host_requests::uri_parts;
 use super::media_preview::{media_kind, media_preview_contributions};
 use super::webview_panels::{WEBVIEW_PANEL_SCHEME, WebviewPanel};
@@ -73,12 +74,13 @@ struct Provider {
     supports_side_by_side_diff: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PendingPlacement {
     Default,
     /// Resolve a fresh column from the source group and tab only once the provider is ready.
     Group(u32, u32),
     Replace(u32, u32),
+    Drop(DropDestination),
 }
 
 struct PendingOpen {
@@ -219,7 +221,24 @@ impl Workbench {
         self.open_with_resolver_in_group(resource, override_id, options, None, window, cx)
     }
 
-    pub(super) fn open_with_resolver_in_group(&mut self, resource: &Value, override_id: Option<&str>, mut options: Value, source: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn open_with_resolver_in_group(&mut self, resource: &Value, override_id: Option<&str>, options: Value, source: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let placement = source.map_or(PendingPlacement::Default, |(group, tab)| PendingPlacement::Group(group, tab));
+        self.resolve_editor_input(resource, override_id, options, placement, window, cx)
+    }
+
+    pub(super) fn open_dropped_resource(&mut self, resource: Value, destination: DropDestination, window: &mut Window, cx: &mut Context<Self>) {
+        drop(self.resolve_editor_input(&resource, None, json!({ "pinned": true }), PendingPlacement::Drop(destination), window, cx));
+    }
+
+    fn resolve_editor_input(&mut self, resource: &Value, override_id: Option<&str>, mut options: Value, placement: PendingPlacement, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let source = match placement {
+            PendingPlacement::Group(group, tab) => Some((group, tab)),
+            _ => None,
+        };
+        let drop_destination = match &placement {
+            PendingPlacement::Drop(destination) => Some(destination.clone()),
+            _ => None,
+        };
         let view_type = match (override_id, uri_parts(resource)) {
             (Some("default"), _) | (None, Err(_)) => None,
             (Some(view_type), _) => Some(view_type.to_owned()),
@@ -238,15 +257,20 @@ impl Workbench {
                 if source.is_none() {
                     self.detach_custom_editors(resource);
                 }
-                self.open_notebook_in_group(resource.clone(), view_type, options, source, window, cx)
+                self.open_notebook_in_group(resource.clone(), view_type, options, source, drop_destination, window, cx)
             }
             Some(view_type) => match media_kind(&view_type) {
                 Some(kind) => {
                     self.detach_custom_editors(resource);
+                    if let Some(destination) = drop_destination {
+                        return Outcome::Ready(self.with_drop_destination(destination, &mut options, cx, |workbench, options, _, cx| {
+                            workbench.show_media_preview(kind, &view_type, resource, options, true, window, cx);
+                            Ok(Value::Null)
+                        }));
+                    }
                     self.open_media_preview(kind, &view_type, resource, &options, window, cx)
                 }
                 None => {
-                    let placement = source.map_or(PendingPlacement::Default, |(group, tab)| PendingPlacement::Group(group, tab));
                     self.queue_custom_editor(view_type, resource.clone(), None, options, placement, window, cx)
                 },
             },
@@ -256,6 +280,19 @@ impl Workbench {
                         workbench.detach_custom_editors(resource);
                         workbench.api_open_editor(&[resource.clone(), json!([null, options])], window, cx)
                     }));
+                }
+                if let Some(destination) = drop_destination {
+                    let resource = resource.clone();
+                    self.with_host_text(resource.clone(), window, cx, move |workbench, window, cx| {
+                        let opened = workbench.with_drop_destination(destination, &mut options, cx, |workbench, options, _, cx| {
+                            workbench.detach_custom_editors(&resource);
+                            workbench.try_show_text_document(&resource, options, window, cx)
+                        });
+                        if let Err(error) = opened {
+                            eprintln!("[Editor Drop] cannot open {resource}: {error}");
+                        }
+                    });
+                    return Outcome::done();
                 }
                 self.detach_custom_editors(resource);
                 self.api_open_editor_resolving(vec![resource.clone(), json!([null, options])], window, cx)
@@ -880,7 +917,7 @@ impl Workbench {
         let custom_editors = &mut self.webview_panels.custom_editors;
         custom_editors.next_open_id += 1;
         let id = custom_editors.next_open_id;
-        if matches!(placement, PendingPlacement::Group(..) | PendingPlacement::Replace(..)) && !custom_editors.providers.contains_key(&view_type) {
+        if matches!(placement, PendingPlacement::Group(..) | PendingPlacement::Replace(..) | PendingPlacement::Drop(..)) && !custom_editors.providers.contains_key(&view_type) {
             cx.spawn(async move |workbench, cx| {
                 let error = match activation.await {
                     // RevivalPool waits for a resolver even after the activation event has completed.
@@ -907,27 +944,43 @@ impl Workbench {
         let (ready, waiting): (Vec<PendingOpen>, Vec<PendingOpen>) =
             std::mem::take(&mut custom_editors.pending).into_iter().partition(|open| custom_editors.providers.contains_key(&open.view_type));
         custom_editors.pending = waiting;
-        for mut open in ready {
-            let shown = self.show_pending_custom_editor(&mut open, window, cx);
-            match shown {
-                Ok(handle) if self.webview_panel_mut(&handle).is_some_and(|panel| panel.custom.as_ref().is_some_and(|custom| !custom.resolved)) => {
-                    self.webview_panels.custom_editors.opening.entry(handle).or_default().push((open.reply, open.options));
-                }
-                Ok(handle) => {
-                    self.apply_custom_editor_options(&handle, &open.options);
-                    _ = open.reply.send(Ok(Value::Null));
-                }
-                Err(error) => _ = open.reply.send(Err(error)),
+        for open in ready {
+            let provider = &self.webview_panels.custom_editors.providers[&open.view_type];
+            if matches!(open.placement, PendingPlacement::Drop(_)) && provider.text && self.needs_host_text(&open.resource) {
+                self.with_host_text(open.resource.clone(), window, cx, move |workbench, window, cx| {
+                    if workbench.webview_panels.custom_editors.providers.contains_key(&open.view_type) {
+                        workbench.show_ready_custom_editor(open, window, cx);
+                        workbench.resolve_custom_editors(cx);
+                    } else {
+                        _ = open.reply.send(Err(serialized_error("The custom editor provider was unregistered")));
+                    }
+                });
+            } else {
+                self.show_ready_custom_editor(open, window, cx);
             }
         }
         self.resolve_custom_editors(cx);
+    }
+
+    fn show_ready_custom_editor(&mut self, mut open: PendingOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.show_pending_custom_editor(&mut open, window, cx);
+        match shown {
+            Ok(handle) if self.webview_panel_mut(&handle).is_some_and(|panel| panel.custom.as_ref().is_some_and(|custom| !custom.resolved)) => {
+                self.webview_panels.custom_editors.opening.entry(handle).or_default().push((open.reply, open.options));
+            }
+            Ok(handle) => {
+                self.apply_custom_editor_options(&handle, &open.options);
+                _ = open.reply.send(Ok(Value::Null));
+            }
+            Err(error) => _ = open.reply.send(Err(error)),
+        }
     }
 
     /// editorGroupView.ts `replaceEditors` opens the replacement in the source group before closing the original.
     fn show_custom_editor_input(&mut self, open: &mut PendingOpen, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
         match open.diff.take() {
             Some((original, label)) => self.show_custom_editor_diff(&open.view_type, original, &open.resource, label, &open.options, window, cx),
-            None => self.show_custom_editor(&open.view_type, &open.resource, &open.options, None, window, cx),
+            None => self.show_custom_editor(&open.view_type, &open.resource, &open.options, None, false, window, cx),
         }
     }
 
@@ -975,7 +1028,13 @@ impl Workbench {
             }
             let (view_type, resource) = (&open.view_type, &open.resource);
             return self.with_source_editor_group((group, tab), &mut open.options, cx, |workbench, options, later_group, cx| {
-                workbench.show_custom_editor(view_type, resource, options, later_group, window, cx)
+                workbench.show_custom_editor(view_type, resource, options, later_group, false, window, cx)
+            });
+        }
+        if let PendingPlacement::Drop(destination) = &open.placement {
+            let (view_type, resource) = (&open.view_type, &open.resource);
+            return self.with_drop_destination(destination.clone(), &mut open.options, cx, |workbench, options, later_group, cx| {
+                workbench.show_custom_editor(view_type, resource, options, later_group, true, window, cx)
             });
         }
         let PendingPlacement::Replace(group, tab) = open.placement else { return self.show_custom_editor_input(open, window, cx) };
@@ -1018,7 +1077,7 @@ impl Workbench {
 
     /// A custom text editor attaches a webview to the resource's text editor, opened or shown as `$tryShowTextDocument`
     /// does; a custom document gets a webview panel's editor of its own, one per resource and view type.
-    fn show_custom_editor(&mut self, view_type: &str, resource: &Value, options: &Value, later_group: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
+    fn show_custom_editor(&mut self, view_type: &str, resource: &Value, options: &Value, later_group: Option<u32>, dropped: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
         let (_, path) = uri_parts(resource)?;
         let provider = &self.webview_panels.custom_editors.providers[view_type];
         let (text, extension, retain) = (provider.text, provider.extension.clone(), provider.options["retainContextWhenHidden"] == true);
@@ -1048,7 +1107,7 @@ impl Workbench {
             // A custom document with several editors gets one more in the active group.
             let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel) && (!multiple || in_active_group(panel))) {
                 Some(panel) => panel.handle.clone(),
-                None => self.add_custom_document_editor(view_type, title, &extension, retain, Some(custom), options["pinned"] != true),
+                None => self.add_custom_document_editor_with_placement(view_type, title, &extension, retain, Some(custom), options["pinned"] != true, dropped),
             };
             if let Some(panel) = self.webview_panel_mut(&handle) {
                 panel.find_enabled = find_enabled;
@@ -1184,11 +1243,17 @@ impl Workbench {
 
     /// A custom document's own editor: a webview panel with the placeholder model `webview-panel/webview-<viewType>-<handle>`.
     pub(super) fn add_custom_document_editor(&mut self, view_type: &str, title: String, extension: &Value, retain: bool, custom: Option<CustomEditor>, preview: bool) -> String {
+        self.add_custom_document_editor_with_placement(view_type, title, extension, retain, custom, preview, false)
+    }
+
+    fn add_custom_document_editor_with_placement(&mut self, view_type: &str, title: String, extension: &Value, retain: bool, custom: Option<CustomEditor>, preview: bool, dropped: bool) -> String {
         let handle = self.next_custom_editor_handle();
         let placeholder = super::webview_panels::webview_panel_path(Some(view_type), &handle);
         let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &placeholder, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
         self.webview_panels.panels.push(WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder.clone(), view_type, title, extension, Value::Null, retain, custom));
-        self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &placeholder);
+        if !dropped {
+            self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &placeholder);
+        }
         self.editors.open(document, preview);
         handle
     }

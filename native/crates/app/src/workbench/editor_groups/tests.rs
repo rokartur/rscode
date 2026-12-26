@@ -807,6 +807,82 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An explicit Explorer drop into a locked group keeps both the media editor and the following text editor there.
+#[gpui::test]
+fn files_dragged_from_the_explorer_open_media_and_text_in_the_locked_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("explorer-drop-locked", &["a.txt", "b.txt"], cx);
+    let image = dir.join("picture.png");
+    let text = dir.join("b.txt");
+    std::fs::write(&image, []).unwrap();
+    run(&workbench, "workbench.action.newGroupRight", cx);
+    run(&workbench, "workbench.action.lockEditorGroup", cx);
+    let right = workbench.update_in(cx, |workbench, window, cx| {
+        let right = workbench.editor_group_id();
+        let workspace = config::workspace::Workspace::folder(dir.clone());
+        let mut folder = crate::explorer::FileTree::new(workspace, workbench.settings.clone());
+        folder.selected = vec![image.clone(), text.clone()];
+        workbench.folder = Some(folder);
+        let items = workbench.explorer_drag(&image).expect("the image can be dragged");
+        workbench.drop_explorer_items(&items, right, window, cx);
+        right
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editor_group_id(), right);
+        assert!(workbench.editors.locked.contains(&right));
+        let (tabs, _) = workbench.editors.group_tabs(right);
+        assert_eq!(tabs.len(), 2);
+        let panel = workbench.webview_panels.panels.iter().find(|panel| panel.media.is_some() && panel.shows(&tabs[0])).expect("the image opened as a preview");
+        assert_eq!(panel.custom.as_ref().unwrap().resource, crate::editor::uri_value("file", &image));
+        assert_eq!(tabs[1].document().path, text);
+        assert!(tabs.iter().all(|tab| !tab.preview));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An explicit Explorer drop overrides revealIfOpen for a custom text editor already open in another group.
+#[gpui::test]
+fn files_dragged_from_the_explorer_open_custom_text_in_the_target_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("explorer-drop-custom", &["a.txt"], cx);
+    let custom = dir.join("custom.example");
+    std::fs::write(&custom, "custom text").unwrap();
+    let view_type = "test.explorerDrop";
+    let left = workbench.update_in(cx, |workbench, window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.revealIfOpen", "value": true }), cx).unwrap();
+        let description = json!({ "displayName": "Test", "contributes": { "customEditors": [
+            { "viewType": view_type, "displayName": "Test Editor", "selector": [{ "filenamePattern": "*.example" }] }
+        ] } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.test".into(), location: PathBuf::new(), description: description.into() });
+        let args = [json!({ "id": "port.test" }), json!(view_type), json!({}), json!({})];
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        workbench.open_file(custom.clone(), true, window, cx);
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!(workbench.custom_editor_over(editor).unwrap().view_type, view_type);
+        workbench.editor_group_id()
+    });
+    run(&workbench, "workbench.action.newGroupRight", cx);
+    let right = workbench.update_in(cx, |workbench, window, cx| {
+        let right = workbench.editor_group_id();
+        assert_ne!(right, left);
+        let workspace = config::workspace::Workspace::folder(dir.clone());
+        workbench.folder = Some(crate::explorer::FileTree::new(workspace, workbench.settings.clone()));
+        let items = workbench.explorer_drag(&custom).expect("the custom file can be dragged");
+        workbench.drop_explorer_items(&items, right, window, cx);
+        right
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editor_group_id(), right);
+        for group in [left, right] {
+            let tab = workbench.editors.group_tabs(group).0.iter().find(|tab| tab.document().path == custom).expect("the group has the custom file");
+            assert_eq!(workbench.custom_editor_over(tab).unwrap().view_type, view_type);
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// multiEditorTabsControl.ts `onDrop`: files from outside dropped on a tab open pinned at its index, a workspace file
 /// as a file (`allowWorkspaceOpen: false`), not as a workspace in a new window; on the bar's empty space after the last tab.
 /// The drops go through the window, so the tab bar's handlers must take them before the group's drop area.

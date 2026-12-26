@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::{PasteEdit, Workbench, file_transfer_items, kind_contains, matches_mime, paste_edit, sort_by_yield_to, strings};
 use crate::editor::{Position, Selection, utf16_column};
 use crate::language_features::Candidate;
+use crate::workbench::explorer_actions::DraggedItems;
 
 const REGISTER: &str = "$registerDocumentOnDropEditProvider";
 const URI_LIST: &str = "text/uri-list";
@@ -19,9 +20,33 @@ impl Workbench {
     /// `onDropIntoEditor`: the drop position takes the cursor, then the providers whose drop mime types match turn
     /// the dropped files into edits.
     pub(super) fn drop_into_editor(&mut self, position: Position, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = if paths.is_empty() { Vec::new() } else { default_drop_edits(&paths, &self.workspace_folders()) };
+        let (items, transfer_files) = file_transfer_items(&paths);
+        self.apply_editor_drop(position, items, transfer_files, defaults, window, cx);
+    }
+
+    /// explorerViewer.ts `onDragStart`: Explorer drags transfer resource URIs.
+    pub(in crate::workbench) fn drop_explorer_items_into_text(&mut self, line: usize, visible: f32, items: &DraggedItems, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_group_drop();
+        let resources = self.explorer_dragged_resources(items, false);
+        let absolute = resources.iter().map(|(path, uri)| {
+            if uri.scheme == "file" { path.to_string_lossy().into_owned() } else { uri.to_string(false) }
+        }).collect::<Vec<_>>();
+        let relative = self.folder.as_ref().and_then(|tree| resources.iter().map(|(path, _)| {
+            let folder = tree.root_of(path)?;
+            Some(path.strip_prefix(folder.fs_path()).ok()?.to_string_lossy().into_owned())
+        }).collect::<Option<Vec<_>>>());
+        let defaults = if resources.is_empty() { Vec::new() } else { path_drop_edits(absolute, relative) };
+        let uri_list = resources.iter().map(|(_, uri)| uri.to_string(false)).collect::<Vec<_>>().join("\r\n");
+        let uris = resources.iter().map(|(_, uri)| uri.to_json()).collect::<Vec<_>>();
+        let items = vec![json!([URI_LIST, { "id": "uri-list", "asString": uri_list, "uriListData": uris }])];
+        self.apply_editor_drop(self.position_at(line, visible), items, Vec::new(), defaults, window, cx);
+    }
+
+    fn apply_editor_drop(&mut self, position: Position, items: Vec<Value>, transfer_files: Vec<(String, PathBuf)>, defaults: Vec<PasteEdit>, window: &mut Window, cx: &mut Context<Self>) {
         self.paste_edits.drop_target = None;
         let Some(editor) = self.editors.active() else { return };
-        if self.editor_setting_value(editor, "editor.dropIntoEditor.enabled") == json!(false) || paths.is_empty() || self.edit_blocked(true, cx) {
+        if self.editor_setting_value(editor, "editor.dropIntoEditor.enabled") == json!(false) || defaults.is_empty() || self.edit_blocked(true, cx) {
             return cx.notify();
         }
         window.focus(&self.editor_focus, cx);
@@ -31,7 +56,6 @@ impl Workbench {
         editor.set_selections(vec![Selection::caret(position)]);
         let editor = self.editors.active().expect("checked above");
         let uri = editor.document().uri();
-        let (items, transfer_files) = file_transfer_items(&paths);
         let providers: Vec<u64> = self
             .language_features
             .ordered(REGISTER, &Candidate { uri: &uri, language: &editor.document().language_id })
@@ -52,7 +76,6 @@ impl Workbench {
             .map(|(request_id, handle)| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentOnDropEdits", vec![json!(handle), json!(request_id), uri.clone(), position_dto.clone(), transfer.clone()]))
             .collect();
         self.paste_edits.transfer_files = Some((providers.len(), transfer_files));
-        let defaults = default_drop_edits(&paths, &self.workspace_folders());
         let operation = cx.spawn_in(window, async move |workbench, cx| {
             let answers: Vec<Value> = join_all(calls).await.into_iter().map(|answer| answer.ok().and_then(Result::ok).unwrap_or(Value::Null)).collect();
             let _ = workbench.update_in(cx, |workbench, _, cx| {
@@ -128,9 +151,14 @@ fn drop_edit(handle: u64, dto: &Value) -> PasteEdit {
 /// `RelativePathProvider` then `PathProvider` (the newer registration answers first): the files' paths relative to
 /// their workspace folder, when every one has one, and their absolute paths, joined by spaces.
 fn default_drop_edits(paths: &[PathBuf], folders: &[PathBuf]) -> Vec<PasteEdit> {
-    let plural = paths.len() > 1;
+    let relative = paths.iter().map(|path| relative_path(path, folders)).collect();
+    let absolute = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+    path_drop_edits(absolute, relative)
+}
+
+fn path_drop_edits(absolute: Vec<String>, relative: Option<Vec<String>>) -> Vec<PasteEdit> {
+    let plural = absolute.len() > 1;
     let mut edits = Vec::new();
-    let relative: Option<Vec<String>> = paths.iter().map(|path| relative_path(path, folders)).collect();
     if let Some(relative) = relative {
         let (relative_key, relative_title) = match plural {
             true => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.relativePaths", "Insert Relative Paths"),
@@ -138,7 +166,6 @@ fn default_drop_edits(paths: &[PathBuf], folders: &[PathBuf]) -> Vec<PasteEdit> 
         };
         edits.push(path_edit(&crate::nls::localize_key(Some(relative_key), relative_title), "uri.path.relative", relative.join(" ")));
     }
-    let absolute: Vec<String> = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
     let (absolute_key, absolute_title) = match plural {
         true => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.paths", "Insert Paths"),
         false => ("vs/editor/contrib/dropOrPasteInto/browser/defaultProviders#defaultDropProvider.uriList.path", "Insert Path"),

@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, Context, Div, Window, canvas, div, prelude::*, px};
 
 use super::super::Workbench;
+use super::super::explorer_actions::DraggedItems;
 use super::super::add_tab::AddTabPlace;
 use super::super::editor_groups::TabBar;
 use super::{TabRow, WRAPPED_TAB_ROW_HEIGHT};
@@ -303,6 +304,7 @@ impl Workbench {
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |workbench, event: &gpui::MouseUpEvent, window, cx| workbench.double_click_tabs_container(group, event, window, cx)))
             // multiEditorTabsControl.ts: files dropped on the bar's empty space go after its last tab.
+            .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| workbench.drop_explorer_items_on_tabs(items, group, end, window, cx)))
             .on_drop(cx.listener(move |workbench, paths: &gpui::ExternalPaths, window, cx| workbench.drop_external_paths_on_tabs(paths.paths().to_vec(), group, end, window, cx)))
             .children(bottom_line)
             .children(rows);

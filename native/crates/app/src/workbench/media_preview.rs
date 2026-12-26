@@ -113,6 +113,11 @@ impl Workbench {
 
     /// mediaPreview.contribution.ts `createEditorInput`: one preview per file and editor in the target group.
     pub(super) fn open_media_preview(&mut self, kind: MediaKind, view_type: &str, resource: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.show_media_preview(kind, view_type, resource, options, false, window, cx);
+        Outcome::done()
+    }
+
+    pub(super) fn show_media_preview(&mut self, kind: MediaKind, view_type: &str, resource: &Value, options: &Value, dropped: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enter_requested_modal_group(&options["position"], window, cx) {
             self.activate_column(&options["position"], None);
         }
@@ -127,7 +132,9 @@ impl Workbench {
                 let placeholder = super::webview_panels::webview_panel_path(Some(view_type), &handle);
                 let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &placeholder, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
                 self.add_media_preview_panel(kind, view_type, resource, handle.clone(), (WEBVIEW_PANEL_SCHEME, placeholder), None, cx);
-                self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &document.path);
+                if !dropped {
+                    self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &document.path);
+                }
                 self.editors.open(document, options["pinned"] != true);
                 handle
             }
@@ -141,7 +148,6 @@ impl Workbench {
         if options["preserveFocus"] != true {
             self.focus_webview_panel(&handle, window, cx);
         }
-        Outcome::done()
     }
 
     /// mediaPreview.contribution.ts `createDiffEditorInput`: a `DiffEditorInput` of a preview per side, shown side by

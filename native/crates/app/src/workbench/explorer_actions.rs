@@ -1048,6 +1048,25 @@ impl Workbench {
         })
     }
 
+    /// Explorer drag resources from the source tree. Opening editors skips folders, while a URI-list includes them.
+    pub(super) fn explorer_dragged_resources(&self, items: &DraggedItems, files_only: bool) -> Vec<(PathBuf, crate::uri::Uri)> {
+        let Some(tree) = &self.folder else { return Vec::new() };
+        items.paths.iter().filter_map(|path| {
+            let resource = if files_only {
+                tree.dragged_file(path)?
+            } else {
+                tree.provider_resource(path).unwrap_or_else(|| Resource::from_fs_path(path))
+            };
+            Some((path.clone(), crate::uri::Uri {
+                scheme: resource.scheme,
+                authority: resource.authority,
+                path: resource.path,
+                query: resource.query,
+                fragment: String::new(),
+            }))
+        }).collect()
+    }
+
     /// `handleDragOver` with the pointer over `over`, or over the empty area below the rows: the folder it drops into
     /// (a file drops into its folder, the empty area into the last workspace folder), unless that would move an item
     /// onto itself, into its own folder or below itself. Roots alone reorder: over a root, before or after it by

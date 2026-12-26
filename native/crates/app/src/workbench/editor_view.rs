@@ -44,6 +44,7 @@ use serde_json::{Value, json};
 
 use font_info::{EditorFont, EditorFontStyled as _};
 
+use super::explorer_actions::DraggedItems;
 use super::Workbench;
 use super::editor_groups::TabBar;
 use super::minimap_view::minimap_info;
@@ -1576,6 +1577,11 @@ impl Workbench {
                     workbench.drag_files_over_text(None, false, cx);
                 }
             }))
+            .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<DraggedItems>, _, cx| {
+                if !event.bounds.contains(&event.event.position) {
+                    workbench.drag_files_over_text(None, false, cx);
+                }
+            }))
             .on_modifiers_changed(cx.listener(Self::sticky_modifiers_changed))
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.debug_hover_modifiers_changed(event.modifiers, window, cx);
@@ -2320,6 +2326,7 @@ impl Workbench {
     }
 
     pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let group = self.editors.id;
         // Of a notebook's cells, the playground's snippets, a (multi) diff's sides or a merge editor's inputs and result
         // only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
@@ -2864,6 +2871,24 @@ impl Workbench {
                         }
                         let visible = visible_at(workbench, window.mouse_position().x);
                         workbench.drop_files_on_text(index, visible, paths.paths().to_vec(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedItems>, _, cx| {
+                        if event.bounds.contains(&event.event.position) && group == workbench.editors.id && workbench.row_line_active(model_id, index) {
+                            workbench.drag_files_over_text(Some((index, visible_at(workbench, event.event.position.x))), event.event.modifiers.shift, cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| {
+                        let into_text = window.modifiers().shift && workbench.editors.group_active(group).is_some_and(|(editor, _)| {
+                            editor.model_id == model_id && index < editor.document().lines.len()
+                                && workbench.editor_setting_value(editor, "editor.dropIntoEditor.enabled") != json!(false)
+                        });
+                        if into_text {
+                            workbench.activate_group(group);
+                            let visible = visible_at(workbench, window.mouse_position().x);
+                            workbench.drop_explorer_items_into_text(index, visible, items, window, cx);
+                        } else {
+                            workbench.drop_explorer_items(items, group, window, cx);
+                        }
                     }))
                     .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
                         workbench.commenting_hover_moved(Some((model_id, index)), cx);

@@ -15,6 +15,7 @@ use gpui::{AsyncApp, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::editor_groups::DropDestination;
 use super::host_requests::uri_parts;
 use super::notebook_editor::CellReveal;
 use crate::backups;
@@ -676,10 +677,10 @@ impl Workbench {
 
     /// Shows the notebook of `uri` as `view_type`, resolving its model first when it is not open.
     pub(super) fn open_notebook(&mut self, uri: Value, view_type: String, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.open_notebook_in_group(uri, view_type, options, None, window, cx)
+        self.open_notebook_in_group(uri, view_type, options, None, None, window, cx)
     }
 
-    pub(super) fn open_notebook_in_group(&mut self, uri: Value, view_type: String, options: Value, source: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn open_notebook_in_group(&mut self, uri: Value, view_type: String, options: Value, source: Option<(u32, u32)>, drop_destination: Option<DropDestination>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let key = notebook::uri_string(&uri);
         // A scoped open publishes the model and replaces the old view only after its source is accepted.
         let show = move |workbench: &mut Self, uri: &Value, view_type: &str, key: &str, resolved: Option<(Value, bool)>, window: &mut Window, cx: &mut Context<Self>| {
@@ -701,7 +702,9 @@ impl Workbench {
                 }
                 shown
             };
-            if let Some(source) = source {
+            if let Some(destination) = drop_destination {
+                workbench.with_drop_destination(destination, &mut options, cx, |workbench, options, _, cx| show(workbench, options, cx))
+            } else if let Some(source) = source {
                 workbench.with_source_editor_group(source, &mut options, cx, |workbench, options, _, cx| show(workbench, options, cx))
             } else {
                 show(workbench, &options, cx)
