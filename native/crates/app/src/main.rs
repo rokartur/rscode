@@ -1014,6 +1014,8 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
     workbench.host_launch = Some(launch.clone());
     let activated = workbench.spawn_extension_host(host_start, launch, development, window, cx);
+    // runAutomaticTasks.ts waits for the task system (`hasTaskSystemInfo`): the host that provides tasks is spawned.
+    workbench.run_automatic_tasks(window, cx);
     if let Some(path) = screenshot {
         cx.spawn_in(window, async move |workbench, cx| {
             if activated.await.is_err() {

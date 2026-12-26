@@ -103,6 +103,8 @@ pub struct TaskService {
     /// mainThreadTask.ts `_requestedExecutions`: the executions `$executeTask` asked for whose run has not settled, by
     /// task id, the last one asked for.
     requested: HashMap<String, RequestedExecution>,
+    /// runAutomaticTasks.ts `_hasRunTasks`: the `folderOpen` tasks were looked for in this window.
+    pub(super) ran_automatic_tasks: bool,
 }
 
 /// mainThreadTask.ts `IRequestedExecution`, which the run keeps when a later one of the same id takes its place.
@@ -234,6 +236,7 @@ impl Workbench {
             workbench.with_task_trust(window, cx, move |workbench, window, cx| workbench.run_task_command(argument, window, cx))
         });
         self.register_task_pick_actions();
+        self.register_manage_automatic_tasks();
         // abstractTaskService.ts `_registerCommands`: `TaskCommandsRegistered.bindTo(this._contextKeyService).set(true)`.
         self.tasks.commands_registered = true;
     }
@@ -448,7 +451,7 @@ impl Workbench {
         cx.spawn(async move |workbench, cx| {
             let timeout = cx.background_executor().timer(std::time::Duration::from_secs(5));
             futures::future::select(join_all(activations), timeout).await;
-            let Ok(requests) = workbench.update(cx, |workbench, _| workbench.provide_tasks(task_type.as_deref())) else { return };
+            let Ok(requests) = workbench.update(cx, |workbench, cx| workbench.provide_tasks(task_type.as_deref(), cx)) else { return };
             let provided = requests.await;
             // A configuration no provided task matches goes to its type's providers to resolve (`resolveTask`).
             let unused: Vec<Task> = configured.iter().filter(|task| task.configures && task_type.as_deref().is_none_or(|wanted| task.definition["type"] == wanted) && !provided.iter().any(|provided| task.configures_task(provided))).cloned().collect();
@@ -473,21 +476,28 @@ impl Workbench {
         receiver
     }
 
-    /// `$provideTasks` of the providers registered for `task_type` (all without one).
-    fn provide_tasks(&self, task_type: Option<&str>) -> impl std::future::Future<Output = Vec<Task>> + use<> {
+    /// `$provideTasks` of the providers registered for `task_type` (all without one). A provider that does not answer
+    /// in 5 s gives no tasks (`raceTimeout(provider.provideTasks(...), 5000)`), so one silent provider does not hold
+    /// back the list.
+    fn provide_tasks(&self, task_type: Option<&str>, cx: &Context<Self>) -> impl std::future::Future<Output = Vec<Task>> + use<> {
         let mut requests = Vec::new();
         for (handle, provider_type) in &self.tasks.providers {
             if task_type.is_some_and(|wanted| wanted != provider_type) {
                 continue;
             }
             let valid_types: serde_json::Map<String, Value> = self.tasks.definitions.iter().map(|definition| (definition.task_type.clone(), json!(true))).chain([("shell".into(), json!(true)), ("process".into(), json!(true))]).collect();
-            requests.push(self.host.call("ExtHostTask", "$provideTasks", vec![json!(handle), Value::Object(valid_types)]));
+            let call = self.host.call("ExtHostTask", "$provideTasks", vec![json!(handle), Value::Object(valid_types)]);
+            requests.push(futures::future::select(call, cx.background_executor().timer(std::time::Duration::from_secs(5))));
         }
         let definitions = self.tasks.definitions.clone();
         let folders = self.folder_paths();
         async move {
             let mut provided = Vec::new();
-            for set in join_all(requests).await.into_iter().flatten().flatten() {
+            let answers = join_all(requests).await.into_iter().filter_map(|answer| match answer {
+                futures::future::Either::Left((answer, _)) => Some(answer),
+                futures::future::Either::Right(_) => None,
+            });
+            for set in answers.flatten().flatten() {
                 for dto in set["tasks"].as_array().into_iter().flatten() {
                     let definition = definitions.iter().find(|definition| definition.task_type == dto["definition"]["type"].as_str().unwrap_or_default());
                     if let Some(task) = Task::from_dto(dto, definition, dto_folder(dto, &folders)) {

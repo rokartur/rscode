@@ -208,6 +208,7 @@ mod output_compound;
 mod terminal_scrollbar;
 mod terminal_sticky_scroll;
 mod task_configure;
+mod run_automatic_tasks;
 pub mod task_matcher_prompt;
 pub mod task_quick_pick;
 pub(crate) mod task_service;

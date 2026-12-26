@@ -283,6 +283,8 @@ impl Workbench {
             if !to_add.is_empty() {
                 drop(self.run_extension_jobs(vec![Job::Delta(to_add, Vec::new())], None, cx, |error| error));
             }
+            // runAutomaticTasks.ts `onDidChangeTrust`: the `folderOpen` tasks Restricted Mode held back.
+            self.run_automatic_tasks(window, cx);
         } else {
             self.stop_rscode_components();
             self.restart_extension_host(
