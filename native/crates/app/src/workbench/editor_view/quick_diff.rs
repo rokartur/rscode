@@ -417,8 +417,12 @@ impl Workbench {
         self.editors.diffs.values().find(|diff| [&diff.original_editor, &diff.modified_editor].into_iter().flatten().any(|side| side.model_id == editor.model_id))
     }
 
-    /// mainThreadEditors.ts `handleTextEditorAdded`: each text editor's diff information, sent when it changed.
+    /// mainThreadEditors.ts `handleTextEditorAdded`: each text editor's diff information, sent when it changed and to
+    /// every editor the host got as added since the last time: its `TextEditor` is a new one there, without any.
     fn send_editor_diff_information(&mut self) {
+        for id in self.host.take_added_editors() {
+            self.quick_diffs.editor_diff_information.remove(&id);
+        }
         let mut sent = HashMap::new();
         for id in self.host.editor_ids() {
             let information = self.editor_diff_information(id);

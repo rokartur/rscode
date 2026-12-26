@@ -104,6 +104,10 @@ pub struct HostSync {
     readonly_documents: HashSet<String>,
     /// The snapshot ids of the visible editors the host has, one per group showing a text editor.
     editors: Vec<String>,
+    /// The URI string of the document each of `editors` showed when the host heard of it.
+    editor_documents: HashMap<String, String>,
+    /// The text editors sent as added since `take_added_editors`: each is a new `TextEditor` at the host.
+    added_editor_ids: Vec<String>,
     /// mainThreadEditors.ts `_editorPositionData`: each visible text editor's view column, as last sent.
     editor_positions: serde_json::Map<String, Value>,
     /// The options each visible text editor's host side has, as last sent.
@@ -160,11 +164,17 @@ const CODE_EDITOR_ID: &str = "vs.editor.ICodeEditor:1";
 
 impl HostSync {
     pub fn new(sender: impl Into<WakingSender<HostMessage>>) -> Self {
-        HostSync { sender: sender.into(), documents: Vec::new(), readonly_documents: HashSet::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), walkthrough_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, started: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default(), folder_locations_requested: false }
+        HostSync { sender: sender.into(), documents: Vec::new(), readonly_documents: HashSet::new(), editors: Vec::new(), editor_documents: HashMap::new(), added_editor_ids: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), walkthrough_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, started: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default(), folder_locations_requested: false }
     }
 
     pub fn editor_ids(&self) -> &[String] {
         &self.editors
+    }
+
+    /// The text editors the host got as added since the last call: an editor's first time, and each time it went as
+    /// removed and added again.
+    pub fn take_added_editors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.added_editor_ids)
     }
 
     /// Sends what changed in `group` since the last call: activation for new languages, the tab model, the
@@ -208,16 +218,22 @@ impl HostSync {
         }
         let visible = self.text_editors(group);
         let ids: Vec<String> = visible.iter().map(|(_, editor, _)| snapshot_id(editor)).collect();
-        let removed_editors: Vec<&String> = self.editors.iter().filter(|id| !ids.contains(id)).collect();
+        // mainThreadDocumentsAndEditors.ts: a text editor's id names its model, and upstream gives a renamed file a new
+        // model. A model here moves to the new resource and keeps its id (`move_models`), so its editor goes to the
+        // host as removed and added again: the host's `TextEditor` shows the new document, not the closed one.
+        let documents: HashMap<String, String> = visible.iter().map(|(_, editor, _)| (snapshot_id(editor), editor.document().uri_string())).collect();
+        let moved = |id: &String| self.editor_documents.get(id).zip(documents.get(id)).is_some_and(|(before, now)| before != now);
+        let removed_editors: Vec<&String> = self.editors.iter().filter(|id| !ids.contains(id) || moved(id)).collect();
         if !removed_editors.is_empty() {
             delta.insert("removedEditors".into(), json!(removed_editors));
         }
         let mut added_editors = Vec::new();
-        for (column, editor, viewport) in visible.iter().filter(|(_, editor, _)| !self.editors.contains(&snapshot_id(editor))) {
+        for (column, editor, viewport) in visible.iter().filter(|(_, editor, _)| !self.editors.contains(&snapshot_id(editor)) || moved(&snapshot_id(editor))) {
             let visible_lines = editor.visible_model_ranges(*viewport);
             let mut data = text_editor_add_data(editor, &visible_lines, options(editor));
             data["editorPosition"] = json!(column);
             added_editors.push(data);
+            self.added_editor_ids.push(snapshot_id(editor));
             if group.active().is_some_and(|active| std::ptr::eq(active, *editor)) {
                 self.visible_lines = Some(visible_lines);
             }
@@ -241,6 +257,7 @@ impl HostSync {
         self.documents.retain(|document| !removed.contains(document));
         self.documents.extend(added.iter().map(|editor| (editor.document().uri_string(), editor.document().uri())));
         self.editors = ids;
+        self.editor_documents = documents;
         self.active_editor = active_id;
         // mainThreadEditor.ts `_updatePropertiesNow`: the options a visible editor shows differently since last sent.
         let mut sent_options = HashMap::new();
