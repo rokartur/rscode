@@ -3238,8 +3238,8 @@ impl Workbench {
             _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
-        // `NavigationCommandRevealType.None` leaves the scroll.
-        let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
+        // `NavigationCommandRevealType.None` leaves the scroll, and so does coreCommands.ts `SelectAll`.
+        let reveal = if reveal && click_count < 4 { Reveal::All } else { Reveal::Nothing };
         self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
