@@ -88,6 +88,18 @@ fn the_host_shows_a_document_in_another_column_without_making_it_active(cx: &mut
         second
     });
 
+    // snippetController2.ts listens to its own editor: a selection outside the placeholders ends its session.
+    let session = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(second).unwrap().0.snippet_session.is_some());
+    workbench.update(cx, |workbench, cx| {
+        let snippets = [(Position::new(0, 0), Position::new(0, 0), "${1:one} ${2:two}", false)];
+        let insert = crate::workbench::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "snippet" };
+        workbench.with_group(second, |workbench| workbench.insert_snippets(insert, cx));
+    });
+    assert!(session(cx), "the shown editor has a snippet session");
+    let outside = json!({ "startLineNumber": 2, "startColumn": 2, "endLineNumber": 2, "endColumn": 2 });
+    show(&near, json!({ "position": 1, "preserveFocus": true, "selection": outside }), cx);
+    assert!(!session(cx), "a selection outside the placeholders ends the shown editor's snippet session");
+
     open(&workbench, vec![near, json!([1, { "preserveFocus": true }])], cx).unwrap();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), second, "a command's open makes its column active");
     std::fs::remove_dir_all(dir).unwrap();
