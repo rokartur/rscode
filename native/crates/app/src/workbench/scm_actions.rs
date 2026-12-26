@@ -580,6 +580,7 @@ impl Workbench {
         let args = vec![Self::provider_arg(provider), history_item_arg(history_item)];
         let references = history_item.references.clone();
         self.scm_graph.selected = Some(history_item.id.clone());
+        self.scm_graph.reveal_selected.set(false);
         let mut registry: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu != MenuId::ScmHistoryItemContext || item.group != "inline").cloned().collect();
         registry.extend(self.register_scm_history_item_ref_actions(&references, &context));
         let actions = menu_actions(&registry, MenuId::ScmHistoryItemContext, &context);
@@ -638,10 +639,11 @@ impl Workbench {
     fn reveal_current_scm_history_item(&mut self) {
         let graph = &mut self.scm_graph;
         let Some(revision) = graph.refs[0].as_ref().and_then(|current| current.revision.clone()) else { return };
-        let Some(index) = graph.view_models.iter().position(|view_model| view_model.history_item.id == revision) else { return };
-        let rows_before: usize = graph.view_models[..index].iter().map(|view_model| 1 + graph.changes.get(&view_model.history_item.id).and_then(Option::as_ref).map_or(0, Vec::len)).sum();
-        graph.selected = Some(revision);
-        graph.scroll.scroll_to_item(rows_before);
+        if graph.view_models.iter().any(|view_model| view_model.history_item.id == revision) {
+            graph.selected = Some(revision);
+            // Resolve the logical row in the next draw's active list/tree layout, not the previous frame's geometry.
+            graph.reveal_selected.set(true);
+        }
     }
 
     /// `workbench.scm.action.graph.viewChanges`: the multi diff editor of an item against its parent, or of the

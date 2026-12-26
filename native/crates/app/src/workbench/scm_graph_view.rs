@@ -1,15 +1,20 @@
 //! The Source Control Graph view (scmHistoryViewPane.ts): the "Graph" pane under "Changes" with the history items of
 //! the active repository's history provider, their swimlane graph (scmHistory.ts), reference badges and changes.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Rgba, Window, canvas, div, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
-use super::scm_view::ROW_HEIGHT;
+use super::scm_tree::{TreeRow, history_tree_rows, visible_rows};
+use super::scm_view::{ROW_HEIGHT, TWISTIE};
 use super::view_panes::{SCM_HISTORY_VIEW, ViewPane};
+use crate::file_icons::FolderIcon;
 use crate::scm::Provider;
 use crate::scm_history::{
     ColorId, HISTORY_ITEM_BASE_REF_COLOR, HISTORY_ITEM_REF_COLOR, HISTORY_ITEM_REMOTE_REF_COLOR, HistoryItem, HistoryItemKind, HistoryItemRef, HistoryItemViewModel, SCM_INCOMING_HISTORY_ITEM_ID,
@@ -44,15 +49,56 @@ pub struct ScmGraph {
     history_items: Vec<HistoryItem>,
     pub(super) merge_base: Option<String>,
     pub(super) view_models: Vec<HistoryItemViewModel>,
-    /// The expanded history items with their `SCMHistoryItemChangeDto`s, `None` while they load.
-    pub(super) changes: HashMap<String, Option<Vec<Value>>>,
+    /// Expanded items with their request identity and changes, `None` while they load.
+    pub(super) changes: HashMap<String, (u64, Option<HistoryChanges>)>,
+    change_request: u64,
     /// The selected history item's id.
     pub(super) selected: Option<String>,
+    pub(super) reveal_selected: Rc<Cell<bool>>,
     pub(super) scroll: gpui::ScrollHandle,
     /// `_repositoryOutdated`: refs changed in the background while the list was scrolled down.
     pub(super) outdated: bool,
     /// The per-ref commands of the last history item menu (`_contextMenuDisposables`), disposed by the next one.
     pub(super) ref_commands: Vec<(String, crate::commands::Registration)>,
+}
+
+/// An expanded history item's changes and layouts, prepared once on the background executor.
+pub(super) struct HistoryChanges {
+    items: Vec<Value>,
+    tree: Vec<TreeRow>,
+    compact: Option<Vec<TreeRow>>,
+    collapsed: HashSet<PathBuf>,
+}
+
+impl HistoryChanges {
+    fn prepare(answer: Value, root: &Path) -> Self {
+        let mut items = match answer { Value::Array(items) => items, _ => Vec::new() };
+        sort_history_item_changes(&mut items);
+        let paths: Vec<_> = items.iter().map(|change| super::host_requests::uri_parts(&change["uri"]).map(|(_, path)| path).unwrap_or_default()).collect();
+        let (tree, compact) = history_tree_rows(root, &paths);
+        Self { items, tree, compact, collapsed: HashSet::new() }
+    }
+
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn is_collapsed(&self, path: &Path) -> bool {
+        !self.collapsed.is_empty() && path.ancestors().any(|ancestor| self.collapsed.contains(ancestor))
+    }
+
+    fn visit_rows(&self, tree: bool, compact: bool, mut visit: impl FnMut(&TreeRow)) {
+        if !tree {
+            for index in 0..self.len() {
+                visit(&TreeRow::Resource { index, depth: 0 });
+            }
+            return;
+        }
+        let rows = if compact { self.compact.as_ref().unwrap_or(&self.tree) } else { &self.tree };
+        for row in visible_rows(rows, &|path| self.is_collapsed(path)) {
+            visit(row);
+        }
+    }
 }
 
 /// scmHistoryViewPane.ts `HistoryItemRefsFilter`: all refs, the current refs, or the refs by id.
@@ -294,16 +340,19 @@ impl Workbench {
             return;
         }
         let Some((item_id, parent_id)) = changes_request(view_model, &graph.refs, graph.merge_base.as_deref()) else { return };
-        graph.changes.insert(id.clone(), None);
+        graph.change_request += 1;
+        let request = graph.change_request;
+        graph.changes.insert(id.clone(), (request, None));
         let generation = graph.generation;
         let call = self.host.call_cancellable("ExtHostSCM", "$provideHistoryItemChanges", vec![json!(handle), json!(item_id), json!(parent_id)]);
+        let root = self.scm.model.provider(handle).and_then(|provider| super::host_requests::uri_parts(&provider.root_uri).ok()).map(|(_, path)| path).unwrap_or_default();
         cx.spawn(async move |workbench, cx| {
-            let mut changes = call.await.ok().and_then(Result::ok).and_then(|changes| changes.as_array().cloned()).unwrap_or_default();
-            sort_history_item_changes(&mut changes);
+            let answer = call.await.ok().and_then(Result::ok).unwrap_or_default();
+            let changes = cx.background_executor().spawn(async move { HistoryChanges::prepare(answer, &root) }).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let graph = &mut workbench.scm_graph;
                 if graph.generation == generation
-                    && let Some(entry) = graph.changes.get_mut(&id)
+                    && let Some((current, entry)) = graph.changes.get_mut(&id) && *current == request && entry.is_none()
                 {
                     *entry = Some(changes);
                     cx.notify();
@@ -326,11 +375,16 @@ impl Workbench {
         }
     }
 
-    /// The Graph pane: the history items with their expanded changes and "Load More", virtualizing offscreen rows so
-    /// scrolling through auto-loaded pages stays O(viewport).
+    /// The Graph pane: the history items with their expanded changes and "Load More", only building elements
+    /// for the viewport rather than every loaded row.
     pub(super) fn scm_graph_pane(&self, provider: &Provider, window: &Window, cx: &mut Context<Self>) -> ViewPane {
         let graph = &self.scm_graph;
         let handle = provider.handle;
+        let tree = self.scm_graph_view_mode() == "tree";
+        let compact = tree && self.setting("scm.compactFolders") != json!(false);
+        let indent = if tree { self.tree_indent() } else { 0. };
+        let a11y = window.is_a11y_active();
+        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
         let scroll_top = -f32::from(graph.scroll.offset().y);
         let view = scroll_top - 110.0..scroll_top + f32::from(window.viewport_size().height);
         let space = |height: f32| div().h(px(height)).flex_none().into_any_element();
@@ -338,28 +392,39 @@ impl Workbench {
         let mut top = 0.;
         let mut out_of_view = 0.;
         let mut has_items = false;
+        let reveal = graph.reveal_selected.get();
+        let mut selected_top = None;
         for (index, view_model) in graph.view_models.iter().enumerate() {
             has_items = true;
+            if reveal && graph.selected.as_ref() == Some(&view_model.history_item.id) {
+                selected_top = Some(top);
+            }
             let changes = graph.changes.get(&view_model.history_item.id);
             if top + ROW_HEIGHT > view.start && top < view.end {
                 if out_of_view > 0. {
                     rows.push(space(std::mem::take(&mut out_of_view)));
                 }
-                rows.push(self.scm_history_item_row(handle, index, view_model, changes.is_some(), cx).into_any_element());
+                rows.push(self.scm_history_item_row(handle, index, view_model, changes.is_some(), a11y, cx).into_any_element());
             } else {
                 out_of_view += ROW_HEIGHT;
             }
             top += ROW_HEIGHT;
-            for (change_index, change) in changes.into_iter().flatten().flatten().enumerate() {
-                if top + ROW_HEIGHT > view.start && top < view.end {
-                    if out_of_view > 0. {
-                        rows.push(space(std::mem::take(&mut out_of_view)));
+            if let Some(changes) = changes.and_then(|(_, changes)| changes.as_ref()) {
+                changes.visit_rows(tree, compact, |row| {
+                    if top + ROW_HEIGHT > view.start && top < view.end {
+                        if out_of_view > 0. {
+                            rows.push(space(std::mem::take(&mut out_of_view)));
+                        }
+                        let element = match row {
+                            TreeRow::Folder { path, label, depth } => self.scm_history_folder_row(view_model, path, label, *depth as f32 * indent, !changes.is_collapsed(path), cx),
+                            TreeRow::Resource { index, depth } => self.scm_history_change_row(&root, view_model, *index, &changes.items[*index], tree.then_some(*depth as f32 * indent), cx),
+                        };
+                        rows.push(element.into_any_element());
+                    } else {
+                        out_of_view += ROW_HEIGHT;
                     }
-                    rows.push(self.scm_history_change_row(provider, view_model, change_index, change, cx).into_any_element());
-                } else {
-                    out_of_view += ROW_HEIGHT;
-                }
-                top += ROW_HEIGHT;
+                    top += ROW_HEIGHT;
+                });
             }
         }
         if out_of_view > 0. {
@@ -367,17 +432,35 @@ impl Workbench {
         }
         if let Some(last) = graph.view_models.last().filter(|_| !graph.exhausted && has_more(&graph.view_models)) {
             rows.push(self.scm_graph_load_more_row(handle, last, cx).into_any_element());
+            top += ROW_HEIGHT;
         }
         if !has_items && !graph.loading {
             rows.extend(self.view_welcome(SCM_HISTORY_VIEW, window, cx).map(IntoElement::into_any_element));
         }
-        let body = self.scrollable("scm-graph-list", Some(&graph.scroll), div().id("scm-graph-list").debug_selector(|| "scm-graph-list".into()).children(rows), cx).flex_1().into_any_element();
+        let label = crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmHistoryViewPane#scm history"), "Source Control History").into_owned();
+        let mut body = self.scrollable("scm-graph-list", Some(&graph.scroll), div().id("scm-graph-list").role(gpui::Role::Tree).aria_label(label).debug_selector(|| "scm-graph-list".into()).children(rows), cx).flex_1();
+        if reveal {
+            let pending = graph.reveal_selected.clone();
+            let scroll = graph.scroll.clone();
+            // The body only prepaints when visible; its current bounds also cover a resize while collapsed.
+            body = body.child(canvas(move |bounds, window, cx| {
+                let viewport = f32::from(bounds.size.height);
+                if viewport > 0. && pending.replace(false)
+                    && let Some(selected_top) = selected_top
+                    && let Some(target) = super::scm_view::reveal_offset(selected_top, ROW_HEIGHT, top, viewport, -f32::from(scroll.offset().y))
+                {
+                    scroll.set_offset(point(scroll.offset().x, px(-target)));
+                    super::part_view::redraw_after_frame(window, cx);
+                }
+            }, |_, _, _, _| ()).absolute().inset_0());
+        }
+        let body = body.into_any_element();
         // scmHistoryViewPane.ts `ViewPaneShowActions.WhenExpanded`: the actions show while the pane is expanded.
         ViewPane { id: SCM_HISTORY_VIEW, title: "Graph".into(), description: None, actions: Some(self.scm_graph_title_actions(provider, window, cx).into_any_element()), draws_more: true, show_actions: true, body }
     }
 
     /// `HistoryItemRenderer.renderElement`: the graph, the subject with the author as description, the badges.
-    fn scm_history_item_row(&self, handle: u64, index: usize, view_model: &HistoryItemViewModel, expanded: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_history_item_row(&self, handle: u64, index: usize, view_model: &HistoryItemViewModel, expanded: bool, a11y: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let history_item = &view_model.history_item;
         let mut paths = graph_paths(view_model);
         // scm.css: the last path of an expanded item is 3px wide.
@@ -407,6 +490,14 @@ impl Workbench {
         let selected = self.scm_graph.selected.as_ref() == Some(&history_item.id);
         div()
             .id(("scm-history-item", index))
+            .role(gpui::Role::TreeItem)
+            .when(a11y, |row| {
+                let message = crate::command_palette::strip_icons(if history_item.message.is_empty() { &history_item.subject } else { &history_item.message });
+                let message = message.trim();
+                row.aria_label(history_item.author.as_ref().filter(|author| !author.is_empty()).map_or_else(|| message.to_owned(), |author| format!("{message}, {author}")))
+            })
+            .aria_expanded(expanded)
+            .aria_selected(selected)
             .h(px(ROW_HEIGHT))
             .pr(px(12.))
             .flex()
@@ -449,35 +540,84 @@ impl Workbench {
         )
     }
 
-    /// `HistoryItemChangeRenderer` in list mode: the graph columns, the file icon, the name and its folder.
-    fn scm_history_change_row(&self, provider: &Provider, view_model: &HistoryItemViewModel, change_index: usize, change: &Value, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// `HistoryItemChangeRenderer` for a file: list mode shows the folder description, tree mode indents the name.
+    fn scm_history_change_row(&self, root: &Path, view_model: &HistoryItemViewModel, change_index: usize, change: &Value, tree_indent: Option<f32>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let path = super::host_requests::uri_parts(&change["uri"]).map(|(_, path)| path).unwrap_or_default();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
-        let folder = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = tree_indent.is_none().then(|| path.parent().and_then(|parent| parent.strip_prefix(root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default());
         let language = self.languages.language_of(&path, "").to_string();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
-        let columns = &view_model.output_swimlanes;
-        let graph_width = SWIMLANE_WIDTH * (columns.len() + 1) as f32;
-        let placeholder = graph_canvas(self.resolve_paths(&placeholder_paths(columns, Some(history_item_index(view_model)))), None, graph_width);
         let history_item = view_model.history_item.clone();
         let opened = change.clone();
         let (menu_item, menu_change) = (history_item.clone(), change.clone());
+        self.scm_history_child_row(view_model, format!("scm-history-change-{}-{change_index}", history_item.id).into())
+            .aria_label(name.clone())
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.open_scm_history_change(&history_item, &opened, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_scm_history_change_menu(&menu_item, &menu_change, event.position, window, cx)))
+            .child(icon.ml(px(TWISTIE + tree_indent.unwrap_or(0.))).mr(px(6.)))
+            .child(div().flex_none().whitespace_nowrap().child(name))
+            .children(folder.map(|folder| div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(folder)))
+    }
+
+    /// A history folder groups changes only; unlike a Changes resource group it has no worktree commands.
+    fn scm_history_folder_row(&self, view_model: &HistoryItemViewModel, path: &Path, label: &str, indent: f32, expanded: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let foreground = self.foreground_or("sideBar.foreground");
+        let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground));
+        let id = view_model.history_item.id.clone();
+        let key = path.to_path_buf();
+        let (twistie_item, twistie_key) = (id.clone(), key.clone());
+        let twistie_id = gpui::SharedString::from(format!("scm-history-folder-twistie-{id}-{}", path.display()));
+        self.scm_history_child_row(view_model, format!("scm-history-folder-{id}-{}", path.display()).into())
+            .aria_label(label.to_string())
+            .aria_expanded(expanded)
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| {
+                if event.is_keyboard() || !workbench.list_click_mode().expand_on_double_click || event.click_count() == 2 {
+                    workbench.toggle_scm_history_folder(&id, &key, cx);
+                }
+            }))
+            .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground).ml(px(indent))
+                .id(twistie_id.clone()).debug_selector(move || twistie_id.to_string())
+                .role(gpui::Role::Button).aria_label(crate::nls::localize_key(None, if expanded { "Collapse" } else { "Expand" }).into_owned())
+                .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    workbench.toggle_scm_history_folder(&twistie_item, &twistie_key, cx);
+                })))
+            .children(icon.map(|icon| icon.ml(px(3.)).mr(px(3.))))
+            .child(div().flex_1().min_w_0().ml(px(3.)).truncate().child(label.to_string()))
+    }
+
+    fn toggle_scm_history_folder(&mut self, id: &str, path: &Path, cx: &mut Context<Self>) {
+        if let Some(changes) = self.scm_graph.changes.get_mut(id).and_then(|(_, changes)| changes.as_mut()) {
+            if changes.is_collapsed(path) {
+                changes.collapsed.retain(|ancestor| !path.starts_with(ancestor));
+            } else {
+                changes.collapsed.insert(path.to_path_buf());
+            }
+            if let Some(view) = self.movable_view(SCM_HISTORY_VIEW) {
+                let part = self.container_location(self.view_container(&view));
+                self.notify_parts(&[super::part_view::CachedPart::Grid(part)], cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    fn scm_history_child_row(&self, view_model: &HistoryItemViewModel, id: gpui::SharedString) -> gpui::Stateful<Div> {
+        let columns = &view_model.output_swimlanes;
+        let graph_width = SWIMLANE_WIDTH * (columns.len() + 1) as f32;
+        let placeholder = graph_canvas(self.resolve_paths(&placeholder_paths(columns, Some(history_item_index(view_model)))), None, graph_width);
         div()
-            .id(gpui::SharedString::from(format!("scm-history-change-{}-{change_index}", history_item.id)))
+            .id(id.clone())
+            .role(gpui::Role::TreeItem)
+            .debug_selector(move || id.to_string())
             .h(px(ROW_HEIGHT))
             .pr(px(12.))
             .flex()
             .items_center()
             .cursor_pointer()
             .hover(|row| row.bg(self.color("list.hoverBackground")))
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.open_scm_history_change(&history_item, &opened, window, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_scm_history_change_menu(&menu_item, &menu_change, event.position, window, cx)))
             .child(placeholder)
-            .child(icon.ml(px(16.)).mr(px(6.)))
-            .child(div().flex_none().whitespace_nowrap().child(name))
-            .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(folder))
     }
 
     /// `HistoryItemLoadMoreRenderer`: with `scm.graph.pageOnScroll` on (the default), paints the shimmer placeholder

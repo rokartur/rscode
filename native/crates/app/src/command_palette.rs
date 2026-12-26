@@ -632,12 +632,15 @@ pub fn strip_icons(label: &str) -> String {
 
 /// Length of the `$([A-Za-z0-9-]+(~[A-Za-z]+)?)` at the start of `text`.
 fn icon_length(text: &str) -> Option<usize> {
-    let inner = &text[2..];
-    let end = inner.find(')')?;
-    let (name, modifier) = inner[..end].split_once('~').map_or((&inner[..end], None), |(name, modifier)| (name, Some(modifier)));
-    let name_ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    let modifier_ok = modifier.is_none_or(|modifier| !modifier.is_empty() && modifier.chars().all(|c| c.is_ascii_alphabetic()));
-    (name_ok && modifier_ok).then_some(2 + end + 1)
+    let inner = &text.as_bytes()[2..];
+    let name = inner.iter().take_while(|&&b| b.is_ascii_alphanumeric() || b == b'-').count();
+    if name == 0 { return None; }
+    let end = if inner.get(name) == Some(&b'~') {
+        let modifier = inner[name + 1..].iter().take_while(|b| b.is_ascii_alphabetic()).count();
+        if modifier == 0 { return None; }
+        name + 1 + modifier
+    } else { name };
+    (inner.get(end) == Some(&b')')).then_some(3 + end)
 }
 
 /// `or(matchesBaseContiguousSubString, matchesWords)`.

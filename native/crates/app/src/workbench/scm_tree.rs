@@ -301,31 +301,51 @@ pub fn list_rows(resources: &[Resource], sort_key: &str) -> Vec<TreeRow> {
 #[derive(Default)]
 struct Folder {
     folders: Vec<(String, Folder)>,
+    positions: HashMap<String, usize>,
     resources: Vec<usize>,
+}
+
+impl Folder {
+    fn build(root: &Path, paths: &[PathBuf]) -> Self {
+        let mut top = Self::default();
+        for (index, path) in paths.iter().enumerate() {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            let mut folder = &mut top;
+            for part in relative.parent().into_iter().flat_map(|parent| parent.components()) {
+                let part = part.as_os_str().to_string_lossy().into_owned();
+                let position = if let Some(&position) = folder.positions.get(&part) { position } else {
+                    let position = folder.folders.len();
+                    folder.positions.insert(part.clone(), position);
+                    folder.folders.push((part, Self::default()));
+                    position
+                };
+                folder = &mut folder.folders[position].1;
+            }
+            folder.resources.push(index);
+        }
+        top
+    }
+
+    fn rows(&self, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
+        let mut rows = Vec::new();
+        push_children(self, PathBuf::new(), 0, paths, compact, collapsed, &mut rows);
+        rows
+    }
+
+    fn can_compact(&self) -> bool {
+        self.folders.iter().any(|(_, child)| (child.resources.is_empty() && child.folders.len() == 1) || child.can_compact())
+    }
 }
 
 /// `ResourceTree` of the resources at `paths` under `root`, then the rows of a compressible tree, folders first by name.
 pub fn tree_rows(root: &Path, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
-    let mut top = Folder::default();
-    for (index, path) in paths.iter().enumerate() {
-        let relative = path.strip_prefix(root).unwrap_or(path);
-        let mut folder = &mut top;
-        let parts: Vec<String> = relative.parent().into_iter().flat_map(|parent| parent.components()).map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-        for part in parts {
-            let position = match folder.folders.iter().position(|(name, _)| *name == part) {
-                Some(position) => position,
-                None => {
-                    folder.folders.push((part, Folder::default()));
-                    folder.folders.len() - 1
-                }
-            };
-            folder = &mut folder.folders[position].1;
-        }
-        folder.resources.push(index);
-    }
-    let mut rows = Vec::new();
-    push_children(&top, PathBuf::new(), 0, paths, compact, collapsed, &mut rows);
-    rows
+    Folder::build(root, paths).rows(paths, compact, collapsed)
+}
+
+/// Both history layouts from one topology; a wide tree without compactable chains needs only one row vector.
+pub(super) fn history_tree_rows(root: &Path, paths: &[PathBuf]) -> (Vec<TreeRow>, Option<Vec<TreeRow>>) {
+    let folders = Folder::build(root, paths);
+    (folders.rows(paths, false, &|_| false), folders.can_compact().then(|| folders.rows(paths, true, &|_| false)))
 }
 
 fn push_children(folder: &Folder, path: PathBuf, depth: usize, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool, rows: &mut Vec<TreeRow>) {
@@ -381,6 +401,11 @@ mod tests {
                 TreeRow::Resource { index: 0, depth: 0 },
             ]
         );
+        let (plain, compact) = history_tree_rows(Path::new("/r"), &paths);
+        assert_eq!(plain, tree_rows(Path::new("/r"), &paths, false, &|_| false));
+        assert_eq!(compact, Some(rows));
+        let wide = [PathBuf::from("/r/a/x"), PathBuf::from("/r/b/y")];
+        assert!(history_tree_rows(Path::new("/r"), &wide).1.is_none());
         let collapsed = tree_rows(Path::new("/r"), &paths, true, &|path| path == Path::new("lib"));
         assert_eq!(collapsed.len(), 5);
     }

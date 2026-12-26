@@ -187,6 +187,11 @@ fn strip_icons_like_icon_labels_test() {
     assert_eq!(strip_icons("$(Hello World"), "$(Hello World");
     assert_eq!(strip_icons("$(Hello) World"), " World");
     assert_eq!(strip_icons("$(Hello) W$(oi)rld"), " Wrld");
+    assert_eq!(strip_icons("$(bad$(ok)"), "$(bad");
+    assert_eq!(strip_icons(r"\$(gear~spin) $(ok) word"), r"\$(gear~spin) word");
+    assert_eq!(strip_icons("$(gear~) $(naïve)"), "$(gear~) $(naïve)");
+    let malformed = "$(".repeat(10_000);
+    assert_eq!(strip_icons(&malformed), malformed);
 }
 
 fn extension(description: Value) -> ScannedExtension {
