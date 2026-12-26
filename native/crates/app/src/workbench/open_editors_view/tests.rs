@@ -208,9 +208,10 @@ fn rows_show_the_open_editors_menu(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.unpinEditor", vec![json!({ "editorIndex": 0 })], window, cx)));
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().all(|editor| !editor.sticky)));
     workbench.update_in(cx, |workbench, window, cx| workbench.show_open_editors_context_menu(0, Row::Editor(0, 0), pointer, window, cx));
+    let reveal = if cfg!(target_os = "windows") { "Reveal in File Explorer" } else if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Open Containing Folder" };
     assert_eq!(
         menu_titles(&workbench, cx),
-        ["Open to the Side", "Reveal in Finder", "---", "Copy Path", "Copy Relative Path", "---", "Reopen Editor With...", "---", "(Save)", "(Revert File)", "---", "(Compare with Saved)", "Select for Compare", "---", "Close", "Close Others", "Close Saved", "Close All"]
+        ["Open to the Side", reveal, "---", "Copy Path", "Copy Relative Path", "---", "Reopen Editor With...", "---", "(Save)", "(Revert File)", "---", "(Compare with Saved)", "Select for Compare", "---", "Close", "Close Others", "Close Saved", "Close All"]
     );
     cx.simulate_keystrokes("escape");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));

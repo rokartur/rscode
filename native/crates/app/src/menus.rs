@@ -285,6 +285,15 @@ type Row = (MenuId, Option<MenuId>, &'static str, &'static str, &'static str, f6
 /// taskService.ts `TaskExecutionSupportedContext`.
 const TASK_EXECUTION_SUPPORTED: &str = "shellExecutionSupported && processExecutionSupported || customExecutionSupported";
 
+/// fileActions.contribution.ts `REVEAL_IN_OS_LABEL`.
+const REVEAL_IN_OS_LABEL: &str = if cfg!(target_os = "windows") {
+    "Reveal in File Explorer"
+} else if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Open Containing Folder"
+};
+
 const WORKBENCH_MENUS: &[Row] = &[
     // menubar.contribution.ts
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarFileMenu), "", "&&File", "", 1., None, None),
@@ -813,10 +822,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     // fileActions.contribution.ts and electron-browser/fileActions.contribution.ts `appendEditorTitleContextMenuItem`.
     (MenuId::EditorTitleContext, None, "copyFilePath", "Copy Path", "1_cutcopypaste", 0., Some("isFileSystemResource"), None),
     (MenuId::EditorTitleContext, None, "copyRelativeFilePath", "Copy Relative Path", "1_cutcopypaste", 0., Some("isFileSystemResource"), None),
-    (MenuId::EditorTitleContext, None, "revealFileInOS", "Reveal in Finder", "2_files", 0., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), Some("!multipleEditorsSelectedInGroup")),
+    (MenuId::EditorTitleContext, None, "revealFileInOS", REVEAL_IN_OS_LABEL, "2_files", 0., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), Some("!multipleEditorsSelectedInGroup")),
     // fileActions.contribution.ts: MenuId.OpenEditorsContext.
     (MenuId::OpenEditorsContext, None, "explorer.openToSide", "Open to the Side", "navigation", 10., Some("isFileSystemResource || resourceScheme == 'untitled'"), None),
-    (MenuId::OpenEditorsContext, None, "revealFileInOS", "Reveal in Finder", "navigation", 20., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), None),
+    (MenuId::OpenEditorsContext, None, "revealFileInOS", REVEAL_IN_OS_LABEL, "navigation", 20., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), None),
     (MenuId::OpenEditorsContext, None, "workbench.action.reopenWithEditor", "Reopen Editor With...", "1_open", 10., Some("activeEditorAvailableEditorIds && !groupFocusedInOpenEditors"), None),
     (MenuId::OpenEditorsContext, None, "copyFilePath", "Copy Path", "1_cutcopypaste", 10., Some("isFileSystemResource"), None),
     (MenuId::OpenEditorsContext, None, "copyRelativeFilePath", "Copy Relative Path", "1_cutcopypaste", 20., Some("isFileSystemResource"), None),
@@ -845,7 +854,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExplorerContext, None, "compareSelected", "Compare Selected", "3_compare", 30., Some("!explorerResourceIsFolder && resourceSet && listDoubleSelection"), None),
     // timeline.contribution.ts.
     (MenuId::ExplorerContext, None, "files.openTimeline", "Open Timeline", "4_timeline", 1., Some("resourceSet && timelineHasProvider"), None),
-    (MenuId::ExplorerContext, None, "revealFileInOS", "Reveal in Finder", "navigation", 20., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), None),
+    (MenuId::ExplorerContext, None, "revealFileInOS", REVEAL_IN_OS_LABEL, "navigation", 20., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), None),
     // imageCarousel.contribution.ts `OpenImagesInCarouselFromExplorerAction`.
     (MenuId::ExplorerContext, None, "workbench.action.openImagesInCarousel", "Open in Images Preview", "navigation", 25., Some("config.imageCarousel.explorerContextMenu.enabled && (explorerResourceIsFolder || resourceExtname =~ /^\\.(png|jpg|jpeg|jpe|gif|webp|svg|bmp|ico|mp4|webm|mov)$/i)"), None),
     // externalTerminal.contribution.ts; the port has no remote, so the `vscode-remote` alternative is left out.
@@ -1301,6 +1310,8 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::TerminalTabEmptyAreaContext, "New Terminal With Profile...") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.newWithProfile.short"), title),
                 (MenuId::ProblemsPanelContext, "Copy") => crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#copyMarker"), title),
                 (MenuId::ProblemsPanelContext, "Copy Message") => crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#copyMessage"), title),
+                (MenuId::EditorTitleContext | MenuId::OpenEditorsContext | MenuId::ExplorerContext, "Reveal in File Explorer") => crate::nls::localize_key(Some("vs/workbench/contrib/files/electron-browser/fileActions.contribution#revealInWindows"), title),
+                (MenuId::EditorTitleContext | MenuId::OpenEditorsContext | MenuId::ExplorerContext, "Open Containing Folder") => crate::nls::localize_key(Some("vs/workbench/contrib/files/electron-browser/fileActions.contribution#openContainer"), title),
                 _ => crate::nls::localize_in(&scope, title),
             };
             if value != title.as_str() {
