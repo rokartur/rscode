@@ -240,10 +240,11 @@ fn completion_labels_and_debug_adapters_come_from_the_extension(cx: &mut TestApp
     assert_eq!(labels, json!([{ "detail": ": i32", "filterRange": [0, 4], "label": "name", "text": "name: i32" }]));
     let adapter = run(&workbench, cx, "_zed.debugAdapter", json!({ "adapter": "fixture-debug", "configuration": { "name": "Run", "request": "launch", "type": "fixture-debug" }, "extensionId": "zed.fixture" })).unwrap();
     assert_eq!((adapter["request"].clone(), adapter["configuration"]["name"].clone(), adapter["connection"]["host"].clone()), (json!("launch"), json!("Run"), json!("127.0.0.1")));
-    assert!(adapter["command"].as_str().unwrap().ends_with("globalStorage/zed.fixture/adapter/run"), "{adapter}");
-    set(&workbench, cx, "fixture-debug.binary.path", json!("/opt/fixture/adapter"));
+    assert!(std::path::Path::new(adapter["command"].as_str().unwrap()).ends_with("globalStorage/zed.fixture/adapter/run"), "{adapter}");
+    let installed = if cfg!(windows) { "C:/opt/fixture/adapter" } else { "/opt/fixture/adapter" };
+    set(&workbench, cx, "fixture-debug.binary.path", json!(installed));
     let attach = run(&workbench, cx, "_zed.debugAdapter", json!({ "adapter": "fixture-debug", "configuration": { "name": "Attach", "processId": 7, "type": "fixture-debug" }, "extensionId": "zed.fixture" })).unwrap();
-    assert_eq!((attach["request"].clone(), attach["configuration"]["request"].clone(), attach["command"].clone()), (json!("attach"), json!("attach"), json!("/opt/fixture/adapter")));
+    assert_eq!((attach["request"].clone(), attach["configuration"]["request"].clone(), attach["command"].clone()), (json!("attach"), json!("attach"), json!(installed)));
     let schemas = run(&workbench, cx, "_zed.languageServerSchemas", json!({ "extensionId": "zed.fixture", "server": "fixture-ls" })).unwrap();
     assert_eq!(schemas, json!({ "initializationOptions": null, "workspaceConfiguration": null }));
 }
