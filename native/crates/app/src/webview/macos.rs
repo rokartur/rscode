@@ -13,11 +13,11 @@ use std::sync::OnceLock;
 use block2::RcBlock;
 use gpui::{App, Bounds, FocusHandle, Focusable, NativeView, Pixels, Window};
 pub use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectNSKeyValueCoding, NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURLResponse, NSURLSession, NSURLSessionConfiguration};
-use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
+use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKFullscreenState, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
@@ -208,6 +208,31 @@ impl Native {
     }
 }
 
+// A `WKWebView` that keeps an unhandled Escape from leaving full screen. WebKit sends the key to the page first;
+// when the page leaves Escape unhandled, AppKit forwards `cancelOperation:` up the responder chain, where NSWindow
+// treats it as leaving full screen (rscode#921). Consuming the command here leaves the page's Escape handlers and the
+// workbench's own Escape bindings alone while the window stays full screen. In element full screen, WebKit's own
+// full-screen window controller leaves element full screen through this command, so it is forwarded there.
+define_class!(
+    #[unsafe(super(WKWebView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CodeGpuiWebView"]
+    struct EscapeConsumingWebView;
+
+    impl EscapeConsumingWebView {
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, sender: Option<&AnyObject>) {
+            // SAFETY: `fullscreenState` is a WKWebView getter, on the main thread (`thread_kind = MainThreadOnly`).
+            let fullscreen = unsafe { self.fullscreenState() };
+            if fullscreen != WKFullscreenState::NotInFullscreen {
+                // SAFETY: `cancelOperation:` is an NSResponder method; forwarding to super lets WebKit's full-screen
+                // window controller exit element full screen as it does for a plain WKWebView.
+                let _: () = unsafe { msg_send![super(self), cancelOperation: sender] };
+            }
+        }
+    }
+);
+
 /// A WKWebView loading `url`, with the scheme and message handlers that answer it.
 fn web_view(resources: Rc<Resources>, url: String) -> View {
     let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
@@ -244,8 +269,10 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(INPUT_COLOR_SCHEME_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
         content.addUserScript(&script);
     }
-    // SAFETY: main thread; the view copies `configuration`.
-    let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &configuration) };
+    let view = EscapeConsumingWebView::alloc(mtm).set_ivars(());
+    // SAFETY: `initWithFrame:configuration:` is WKWebView's designated initializer, on the main thread (`mtm`); the view copies `configuration`.
+    let view: Retained<EscapeConsumingWebView> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: &*configuration] };
+    let view: View = view.into_super();
     let no = objc2_foundation::NSNumber::new_bool(false);
     let no: &objc2::runtime::AnyObject = &no;
     // SAFETY: `drawsBackground` is a key WKWebView answers (private, macOS 10.12+) with an NSNumber; main thread.
@@ -639,7 +666,7 @@ mod tests {
     use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
     use objc2_web_kit::WKWebView;
 
-    use super::set_inspectable;
+    use super::{EscapeConsumingWebView, set_inspectable};
 
     /// WKWebView on macOS 13.0 to 13.2 has no `setInspectable:`, as a plain NSObject has none: the message would raise
     /// and abort the test (rscode#351, rscode#353).
@@ -653,5 +680,14 @@ mod tests {
     fn web_view_has_set_inspectable_from_macos_13_3() {
         let from_13_3 = NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: 13, minorVersion: 3, patchVersion: 0 });
         assert_eq!(WKWebView::class().instance_method(sel!(setInspectable:)).is_some(), from_13_3);
+    }
+
+    /// The view subclass overrides `cancelOperation:` itself; without that override an unhandled Escape reaches
+    /// NSWindow and leaves full screen (rscode#921).
+    #[test]
+    fn web_view_consumes_cancel_operation() {
+        let ours = EscapeConsumingWebView::class().instance_method(sel!(cancelOperation:)).expect("subclass implements cancelOperation:");
+        let inherited = WKWebView::class().instance_method(sel!(cancelOperation:)).map(|method| method.implementation());
+        assert_ne!(Some(ours.implementation()), inherited);
     }
 }
