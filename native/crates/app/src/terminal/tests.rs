@@ -84,6 +84,7 @@ fn read_until_exit(receiver: &mut PtyReceiver) -> (Vec<u8>, Option<i32>) {
     loop {
         assert!(Instant::now() < deadline, "no exit after {} bytes", output.len());
         match receiver.events.try_recv() {
+            Ok(PtyEvent::Ready(_)) => {}
             Ok(PtyEvent::Data(bytes)) => {
                 assert!(receiver.flow.unacked() <= HIGH_WATERMARK + 64 * 1024);
                 output.extend_from_slice(&bytes);
@@ -203,6 +204,7 @@ fn a_paused_flood_does_not_block_paste_keys_or_parser_replies() {
     loop {
         assert!(start.elapsed() < Duration::from_secs(6), "pump stalled after {} bytes", output.len());
         match receiver.events.try_recv() {
+            Ok(PtyEvent::Ready(_)) => {}
             Ok(PtyEvent::Data(packet)) => {
                 _ = instance.process(&packet, &colors);
                 receiver.flow.ack(packet.len());

@@ -95,7 +95,7 @@ fn a_webview_view_resolves_again_after_a_host_restart(cx: &mut TestAppContext) {
     assert_eq!(first.len(), 1);
     set_html(&first[0], "old", cx);
 
-    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
+    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx).detach());
     assert_eq!(pages(cx), [], "the stopped host's webview goes with it");
     register_provider(&workbench, cx);
     draw(cx);
