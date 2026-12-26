@@ -849,7 +849,8 @@ impl Workbench {
         let Some(handle) = self.scm.focused else { return };
         let Some(provider) = self.scm.model.provider_mut(handle) else { return };
         if provider.input.value == self.scm.input.value {
-            if selection != self.scm.input.selection && self.scm.input_view.reveal_caret() {
+            if selection != self.scm.input.selection {
+                self.scm.input_view.reveal_caret();
                 cx.notify();
             }
             return;
