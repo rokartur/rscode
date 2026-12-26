@@ -220,8 +220,7 @@ impl Workbench {
                 // FileOperation.Move
                 2 => {
                     if let Ok((source_scheme, ref source)) = uri_parts(&pair["source"]) {
-                        changed |= self.move_models(source_scheme, source, scheme, target, cx);
-                        self.move_custom_editors(source_scheme, source, scheme, target);
+                        changed |= self.editors_follow_move(source_scheme, source, scheme, target, cx);
                         if source_scheme == "file" && scheme == "file" {
                             self.move_local_history(source, target, cx);
                         }
@@ -250,8 +249,7 @@ impl Workbench {
                 // FileOperation.Move
                 2 => {
                     if let Ok((source_scheme, ref source)) = uri_parts(&pair["source"]) {
-                        changed |= self.move_models(source_scheme, source, scheme, target, cx);
-                        self.move_custom_editors(source_scheme, source, scheme, target);
+                        changed |= self.editors_follow_move(source_scheme, source, scheme, target, cx);
                     }
                 }
                 _ => {}
@@ -309,13 +307,20 @@ impl Workbench {
         self.host.send_dirty_state(&self.editors, model, false);
     }
 
-    fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {
-        // A move of a resource onto itself succeeds and changes nothing (fileService.ts `doMoveCopy`), and its working
-        // copies are left alone (workingCopyFileService.ts, "if source and target are not equal"): the model is not
-        // its own target, which `move_onto_open_model` would revert and close.
+    /// The models and the custom text editors of a moved resource follow it; returns whether a model moved. A move of a
+    /// resource onto itself succeeds and changes nothing (fileService.ts `doMoveCopy`), and its working copies are
+    /// left alone (workingCopyFileService.ts, "if source and target are not equal"): a model is not its own target,
+    /// which `move_onto_open_model` would revert and close, and a custom editor does not open again in a new webview.
+    fn editors_follow_move(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {
         if source_scheme == target_scheme && source == target {
             return false;
         }
+        let moved = self.move_models(source_scheme, source, target_scheme, target, cx);
+        self.move_custom_editors(source_scheme, source, target_scheme, target);
+        moved
+    }
+
+    fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {
         let sources = self.model_paths_under(source_scheme, source);
         for old in &sources {
             let rest = old.strip_prefix(source).expect("model_paths_under");
