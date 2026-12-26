@@ -436,6 +436,100 @@ fn the_dock_follows_the_recently_opened_list_after_800_ms(cx: &mut TestAppContex
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Two folders are recently opened and one was removed from the jump list; `meanwhile` runs before the update that
+/// finds it, which takes it out of Open Recent and redraws the Welcome page's list without waiting for the next focus.
+#[cfg(windows)]
+#[track_caller]
+fn assert_removal_reaches_open_recent(name: &str, cx: &mut TestAppContext, meanwhile: impl FnOnce(&Workbench)) {
+    use crate::recently_opened::{Kind, add, entry, jump_list, path};
+    let (dir, workbench, cx) = workbench_with(name, "{}", cx);
+    let (kept, removed) = (entry(Kind::Folder, Path::new("C:\\kept"), None), entry(Kind::Folder, Path::new("C:\\removed"), None));
+    jump_list::fake::set(vec![jump_list::quoted(&path(&removed).unwrap().to_string_lossy())]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add(&mut workbench.shared_storage.lock().unwrap(), vec![kept.clone(), removed]);
+        workbench.recently_opened_changed(window, cx);
+        meanwhile(workbench);
+        assert_eq!(workbench.recently_opened.workspaces.len(), 2);
+    });
+    let redrawn = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = redrawn.clone();
+    cx.update(|_, cx| cx.observe(&workbench, move |_, _| seen.set(true)).detach());
+    cx.executor().advance_clock(super::DOCK_DOCUMENTS_DELAY);
+    cx.run_until_parked();
+    assert!(redrawn.get(), "the Welcome page draws the new list");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.recently_opened.workspaces.clone()), [kept]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`.
+#[cfg(windows)]
+#[gpui::test]
+fn an_entry_removed_from_the_jump_list_leaves_open_recent(cx: &mut TestAppContext) {
+    assert_removal_reaches_open_recent("jump-list-removed", cx, |_| {});
+}
+
+/// An update replaced while it wrote the jump list has already taken the entry out of the storage.
+#[cfg(windows)]
+#[gpui::test]
+fn a_replaced_jump_list_update_still_refreshes_open_recent(cx: &mut TestAppContext) {
+    assert_removal_reaches_open_recent("jump-list-replaced", cx, |workbench| {
+        crate::recently_opened::update_jump_list(&workbench.shared_storage).unwrap();
+    });
+}
+
+/// The entry leaves the storage before the shell refuses the list.
+#[cfg(windows)]
+#[gpui::test]
+fn a_failed_jump_list_update_still_refreshes_open_recent(cx: &mut TestAppContext) {
+    assert_removal_reaches_open_recent("jump-list-failed", cx, |_| crate::recently_opened::jump_list::fake::fail());
+}
+
+/// Clear Recently Opened writes the jump list although this process last wrote an empty one: another process may have
+/// filled it since.
+#[cfg(windows)]
+#[gpui::test]
+fn clearing_the_recently_opened_always_writes_the_jump_list(cx: &mut TestAppContext) {
+    use crate::recently_opened::{clear, jump_list};
+    let (dir, workbench, cx) = workbench_with("jump-list-cleared", "{}", cx);
+    jump_list::fake::set(Vec::new());
+    let change = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            clear(&mut workbench.shared_storage.lock().unwrap());
+            workbench.recently_opened_changed(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    change(cx);
+    change(cx);
+    assert_eq!(jump_list::fake::lists().len(), 1, "an unchanged list is not written again");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = true;
+        workbench.clear_recently_opened(window, cx);
+    });
+    cx.run_until_parked();
+    let lists = jump_list::fake::lists();
+    assert_eq!(lists.len(), 2);
+    assert!(lists[1].iter().all(|category| category.items.is_empty()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// storageMainService.ts `useInMemoryStorage`: extension tests run without the user's history, so they leave the jump
+/// list made of it alone.
+#[cfg(windows)]
+#[gpui::test]
+fn extension_tests_leave_the_jump_list_alone(cx: &mut TestAppContext) {
+    use crate::recently_opened::jump_list;
+    let (dir, workbench, cx) = workbench_with("jump-list-extension-tests", "{}", cx);
+    jump_list::fake::set(Vec::new());
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.development = Some(exthost::extension_development::ExtensionDevelopment { extension_path: dir.clone(), tests_path: Some(dir.join("tests")) });
+        workbench.recently_opened_changed(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(jump_list::fake::lists().len(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// labels.ts `splitRecentLabel`: the Welcome page's Recent list and Open Recent show a Windows path's name with its
 /// parent beside it (win32 `basename` and `dirname`), not the whole path followed by `.`.
 #[test]

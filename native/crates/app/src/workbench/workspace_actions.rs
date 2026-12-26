@@ -34,6 +34,17 @@ struct DockDocuments {
 
 impl gpui::Global for DockDocuments {}
 
+/// The app's one pending update of the Windows jump list, and the recently opened it last showed.
+#[cfg(windows)]
+#[derive(Default)]
+struct JumpList {
+    update: Option<Task<()>>,
+    shown: Option<recently_opened::RecentlyOpened>,
+}
+
+#[cfg(windows)]
+impl gpui::Global for JumpList {}
+
 /// `IWindowOpenable`: a folder or `.code-workspace` file opens as the window's workspace, anything else as a file.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Openable {
@@ -417,6 +428,11 @@ impl Workbench {
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 recently_opened::clear(&mut workbench.shared_storage.lock().unwrap());
                 workbench.clear_editor_history();
+                // Another process may have filled the taskbar since this one's last list, so an equal one is written too.
+                #[cfg(windows)]
+                {
+                    cx.default_global::<JumpList>().shown = None;
+                }
                 workbench.recently_opened_changed(window, cx);
             });
         })
@@ -428,6 +444,8 @@ impl Workbench {
         self.recently_opened = recently_opened::load(&mut self.shared_storage.lock().unwrap());
         self.update_menubar(window, cx);
         self.update_dock_documents(cx);
+        #[cfg(windows)]
+        self.update_jump_list(window, cx);
     }
 
     /// `macOSRecentDocumentsUpdater`: the Dock's recent documents follow the list 800 ms after its last change, from
@@ -453,6 +471,57 @@ impl Workbench {
         });
         // A new change cancels the waiting update, as `ThrottledDelayer.trigger` does.
         cx.default_global::<DockDocuments>().update = Some(update);
+    }
+
+    /// `handleWindowsJumpList`: the jump list follows the list, off the main thread and only when it changed. Not in
+    /// portable mode, to leave no traces on the machine, and not in extension tests, whose history is an empty one in
+    /// memory.
+    #[cfg(windows)]
+    fn update_jump_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let extension_tests = self.development.as_ref().is_some_and(|development| development.tests_path.is_some());
+        if extension_tests || !recently_opened::has_jump_list() {
+            return;
+        }
+        let storage = self.shared_storage.clone();
+        let window = window.window_handle();
+        let cleared = self.recently_opened == recently_opened::RecentlyOpened::default();
+        let update = cx.spawn(async move |workbench, cx| {
+            // A burst of changes updates once, as the Dock does; a cleared list leaves the taskbar at once.
+            if !cleared {
+                cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
+            }
+            let shown = cx.update(|cx| cx.default_global::<JumpList>().shown.take());
+            let (shown, stored) = cx.background_executor().spawn(async move {
+                let recent = recently_opened::load(&mut storage.lock().unwrap());
+                if shown.as_ref() == Some(&recent) {
+                    return (shown, recent);
+                }
+                let shown = match recently_opened::update_jump_list(&storage) {
+                    Ok(published) => Some(published),
+                    Err(error) => {
+                        eprintln!("[jump list] {error}");
+                        None
+                    }
+                };
+                let stored = recently_opened::load(&mut storage.lock().unwrap());
+                (shown, stored)
+            }).await;
+            cx.update(|cx| cx.default_global::<JumpList>().shown = shown);
+            // `removeRecentlyOpened` fires `onDidChangeRecentlyOpened`: Open Recent loses the removed entries too, also
+            // when the shell then refused the list or a replaced update took them out of the storage. This thread
+            // reads the storage only for a menu that is behind it, and again, as it may have changed since.
+            let _ = window.update(cx, |_, window, cx| {
+                workbench.update(cx, |workbench, cx| {
+                    if stored != workbench.recently_opened {
+                        workbench.recently_opened = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
+                        workbench.update_menubar(window, cx);
+                        // The Welcome page lists them too.
+                        cx.notify();
+                    }
+                })
+            });
+        });
+        cx.default_global::<JumpList>().update = Some(update);
     }
 
     /// menubarControl.ts `onDidChangeWindowFocus`: other windows (processes) change the list, so it is read again

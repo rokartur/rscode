@@ -2,6 +2,8 @@
 //! `history.recentlyOpenedPathsList` in the shared storage in workspaces.ts `toStoreData` form. Entries stay as
 //! stored, so ones of schemes the port cannot open (remote) survive its writes.
 
+#[cfg(windows)]
+pub(crate) mod jump_list;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +15,8 @@ use storage::Storage;
 
 use crate::editor_history::{file_path, file_uri_string};
 use crate::quick_input::path_label;
+#[cfg(windows)]
+use crate::workbench::workspace_actions::split_recent_label;
 
 pub const STORAGE_KEY: &str = "history.recentlyOpenedPathsList";
 const MAX_TOTAL_RECENT_ENTRIES: usize = 500;
@@ -22,6 +26,9 @@ const COMMON_FILES_FILTER: [&str; 3] = ["COMMIT_EDITMSG", "MERGE_MSG", "git-reba
 const MAX_DOCK_WORKSPACES: usize = 7;
 /// ...`MAX_MACOS_DOCK_RECENT_ENTRIES_TOTAL`.
 const MAX_DOCK_ENTRIES: usize = 10;
+/// The jump list's slots that go to files when there are any.
+#[cfg(windows)]
+const MAX_JUMP_LIST_FILES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -87,7 +94,7 @@ pub fn label(entry: &Value) -> String {
     }
     let path = path(entry).expect("a `file` entry");
     match kind(entry) {
-        Some(Kind::Workspace) => format!("{} (Workspace)", path_label(&path.with_extension(""), None)),
+        Some(Kind::Workspace) => crate::nls::localize_args("vs/workbench/services/label/common/labelService#workspaceNameVerbose", "{0} (Workspace)", &[&path_label(&path.with_extension(""), None)]),
         _ => path_label(&path, None),
     }
 }
@@ -185,6 +192,75 @@ pub fn set_dock_documents(documents: &[(PathBuf, bool)]) {
 /// Tests leave the machine's Dock alone; Linux and Windows have no Dock.
 #[cfg(any(test, not(target_os = "macos")))]
 pub fn set_dock_documents(_documents: &[(PathBuf, bool)]) {}
+
+/// Not in portable mode. Tests leave the machine's list alone: only one with a fake shell has a list.
+#[cfg(windows)]
+pub fn has_jump_list() -> bool {
+    #[cfg(test)]
+    return jump_list::fake::is_set();
+    #[cfg(not(test))]
+    crate::portable::data().is_none()
+}
+
+/// `updateWindowsJumpList`: New Window, the recent folders and workspaces and the recent files in the menu of the
+/// taskbar button. Entries the user removed there leave the recently opened too. Upstream leaves files to the shell's
+/// own Recent category, which lists only types the app is registered for; here they are a category like the folders.
+/// Returns the recently opened the list was made of.
+#[cfg(windows)]
+pub fn update_jump_list(shared: &std::sync::Mutex<Storage>) -> windows::core::Result<RecentlyOpened> {
+    use crate::nls::localize_key;
+    let program = std::env::current_exe()?.to_string_lossy().into_owned();
+    let scope = "vs/platform/workspaces/electron-main/workspacesHistoryMainService";
+    let new_window = jump_list::Item {
+        title: localize_key(Some(&format!("{scope}#newWindow")), "New Window").into_owned(),
+        description: localize_key(Some(&format!("{scope}#newWindowDesc")), "Opens a new window").into_owned(),
+        arguments: "-n".into(),
+        icon: program.clone(),
+    };
+    let mut published = RecentlyOpened::default();
+    jump_list::publish(&program, &[new_window], |slots, removed| {
+        published = without_removed(&mut shared.lock().unwrap(), &removed);
+        jump_list_categories(&published, slots, &program)
+    })?;
+    Ok(published)
+}
+
+/// The recently opened after the entries the user removed from the jump list, given by their arguments, left it.
+#[cfg(windows)]
+fn without_removed(shared: &mut Storage, removed: &[String]) -> RecentlyOpened {
+    let uris: Vec<String> = removed.iter().filter_map(|arguments| config::uri::Uri::try_file(jump_list::unquoted(arguments)?).ok()).map(|uri| uri.to_string(false)).collect();
+    if !uris.is_empty() {
+        remove(shared, &uris.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    load(shared)
+}
+
+/// The recent folders and workspaces, then the recent files, most recent first and `slots` in all. The disk is not
+/// asked whether they exist, as upstream does not: a path on a sleeping network drive would hold the list up.
+#[cfg(windows)]
+fn jump_list_categories(recent: &RecentlyOpened, slots: usize, program: &str) -> Vec<jump_list::Category> {
+    use crate::nls::localize_key;
+    // `getWindowsJumpListLabel`: a stored label wins over the path.
+    let item = |entry: &Value, path: &Path, icon: &str| jump_list::Item {
+        title: split_recent_label(&label(entry)).0,
+        description: entry["label"].as_str().map_or_else(|| path_label(path, None), str::to_owned),
+        arguments: jump_list::quoted(&path.to_string_lossy()),
+        icon: icon.into(),
+    };
+    let local = |entry| Some((entry, path(entry)?));
+    let files = recent.files.iter().filter_map(local).filter(|(_, path)| !is_common_file(path));
+    let files: Vec<_> = files.take(MAX_JUMP_LIST_FILES.min(slots / 2)).map(|(entry, path)| item(entry, &path, program)).collect();
+    let folders: Vec<_> = recent.workspaces.iter().filter_map(local).take(slots - files.len()).collect();
+    let has_workspaces = folders.iter().any(|(entry, _)| kind(entry) == Some(Kind::Workspace));
+    // `simulate folder icon`.
+    let folders = folders.iter().map(|(entry, path)| item(entry, path, "explorer.exe")).collect();
+    let scope = "vs/platform/workspaces/electron-main/workspacesHistoryMainService";
+    let folders_name = match has_workspaces {
+        true => localize_key(Some(&format!("{scope}#recentFoldersAndWorkspaces")), "Recent Folders & Workspaces").into_owned(),
+        false => localize_key(Some(&format!("{scope}#recentFolders")), "Recent Folders").into_owned(),
+    };
+    vec![jump_list::Category { name: folders_name, items: folders }, jump_list::Category { name: "Recent Files".into(), items: files }]
+}
 
 fn is_common_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| COMMON_FILES_FILTER.iter().any(|filter| name == *filter))
