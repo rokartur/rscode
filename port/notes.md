@@ -54,6 +54,18 @@ Decision (Artur), later: the Electron process, IPC and DOM layers (`base/browser
 
 ## Remote (proposal)
 
+### Windows Subsystem for Linux
+
+The Windows UI extension `rscode.wsl` resolves `wsl+<distribution>` through `extensions/builtin/wsl/extension.js` (`register`). The desktop keeps the workspace as a `vscode-remote` URI. The existing remote agent handles files, search, terminals and workspace extensions in Linux.
+
+The design follows VS Code's `extensions/vscode-test-resolver/src/extension.ts` for the WSL launcher, connection token and localhost readiness, and RSCode's Open Remote SSH integration for the server archive, authority and label formatter. The launcher supplies the distribution and paths as separate arguments to `wsl.exe --exec`. It checks the exact installed name and asks before running a server for the first time in that window.
+
+The resolver checks an archive against its SHA-256 sidecar and checks the extracted product metadata against the packaged desktop before starting Node. The digest detects corruption. Use only trusted archives since whoever supplies an archive can also replace its checksum. Each window holds the server's input pipe open. Closing the pipe stops that server. The server listens on loopback and uses a private token file.
+
+Use `bun test extensions/builtin/wsl port/tools/windows/wsl-servers.test.ts` for the resolver and packaging checks. See [the WSL guide](../docs/wsl.md) for a Windows run.
+
+### Remote SSH
+
 Decision (proposal, awaiting Artur, rscode#28; not a decision until he answers): Remote-SSH through `jeanp413.open-remote-ssh` (Open VSX, MIT) and a server built from the upstream tag, phase by phase (ledger M35). It reopens part of the remote rows of Artur's "removed parts" decision above: `platform/remote`, `workbench/services/remote`, `workbench/contrib/remote` and `MainThreadLabelService`. Tunnels, managed sockets, WSL, dev containers and remote coding agents stay removed. Until Artur answers, a local window shows no remote UI: no `status.host`, `remoteName` and `remoteConnectionState` empty, no remote command in the palette but Close Remote Connection in a virtual workspace (its precondition is `remoteName || virtualWorkspace`, as upstream), no Remote Explorer in the activity bar without a remote view.
 
 P0, the resolver (initial prototype, before the connection and folder support described below)

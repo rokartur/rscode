@@ -11,6 +11,7 @@
 import { closeSync, cpSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, writeFeedEntries } from '../package/app-files.ts';
+import { bundleWslServers } from './wsl-servers.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 if (process.platform !== 'win32') {
@@ -33,8 +34,14 @@ cpSync(realpathSync(Bun.which('bun')!), join(out, 'bun.exe'));
 const shellCommand = readFileSync(join(vscodeSrc, 'resources/win32/bin/code.cmd'), 'utf8').replaceAll('@@NAME@@', name);
 mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', `${name}.cmd`), shellCommand.replace(/\r?\n/g, '\r\n'));
+const wslLauncher = readFileSync(join(import.meta.dir, 'wsl-launcher.sh'), 'utf8').replaceAll('\r\n', '\n');
+writeFileSync(join(out, 'bin', name), wslLauncher, { mode: 0o755 });
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 await copyAppFiles(app, extensionsDir, platform, arch);
+// Optional offline WSL packages for a build without published server archives.
+if (process.env.RSCODE_WSL_BUNDLE_DIR) {
+	await bundleWslServers(process.env.RSCODE_WSL_BUNDLE_DIR, app, displayVersion(product));
+}
 
 // IMAGE_FILE_HEADER.Machine of a PE file: 0x8664 x64, 0xaa64 arm64. A .NET assembly (1.150.0's PSReadLine DLLs) says
 // 0x14c whatever it runs on: one with a CLR header (data directory 14) is skipped.

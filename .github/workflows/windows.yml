@@ -12,6 +12,10 @@ on:
         description: Sign release packages on main (version tags always sign)
         type: boolean
         default: false
+      wsl:
+        description: Bundle the Linux x64 WSL server in an unsigned test build
+        type: boolean
+        default: false
       prerelease:
         description: An Insiders build (quality insider, version <VERSION>-insider)
         type: boolean
@@ -25,8 +29,48 @@ defaults:
     shell: bash
 
 jobs:
+  wsl-server:
+    if: inputs.wsl && !inputs.release && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: bun test extensions/builtin/wsl port/tools/windows/wsl-servers.test.ts port/tools/build/build-reh.test.ts
+      - name: Prepare VS Code 1.151.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rsync libxkbfile-dev libsecret-1-dev libkrb5-dev libx11-dev
+          git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
+          cd upstream
+          npx -y pnpm@12.26.0 install --frozen-lockfile
+      - name: Build and verify the Linux x64 server for this desktop commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease && '1' || '' }}
+        run: |
+          bun port/tools/build/build-reh
+          bash port/tools/build/build-reh-verify.sh native/target/reh/dist/*.tar.gz "$GITHUB_SHA"
+          bun extensions/builtin/wsl/tests/windows-smoke.js --linux-server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wsl-server
+          path: native/target/reh/dist/*
+          if-no-files-found: error
+          compression-level: 0
+
   windows:
-    if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
+    needs: wsl-server
+    if: ${{ !cancelled() && !failure() && (!inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag') }}
     runs-on: windows-latest
     timeout-minutes: 240
     steps:
@@ -62,10 +106,16 @@ jobs:
       - name: webview smoke
         if: ${{ !cancelled() }}
         run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.wsl-server.result == 'success'
+        with:
+          name: wsl-server
+          path: native/target/wsl-server
       - name: package
         if: ${{ !cancelled() }}
         run: bun port/tools/windows/package-windows
         env:
+          RSCODE_WSL_BUNDLE_DIR: ${{ needs.wsl-server.result == 'success' && 'native/target/wsl-server' || '' }}
           PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
       - name: packaged smoke
         if: ${{ !cancelled() }}

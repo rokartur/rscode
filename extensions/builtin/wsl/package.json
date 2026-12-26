@@ -1,0 +1,43 @@
+{
+	"name": "wsl",
+	"displayName": "WSL",
+	"description": "Open folders and run workspace extensions in a Windows Subsystem for Linux distribution.",
+	"publisher": "rscode",
+	"author": { "name": "httpssh", "url": "https://github.com/httpssh" },
+	"version": "1.0.0",
+	"license": "MIT",
+	"engines": { "vscode": "^1.151.0" },
+	"main": "./extension.js",
+	"extensionKind": ["ui"],
+	"enabledApiProposals": ["resolvers"],
+	"activationEvents": [
+		"onResolveRemoteAuthority:wsl",
+		"onCommand:rscode.wsl.connect",
+		"onCommand:rscode.wsl.openFolder",
+		"onCommand:rscode.wsl.reopenFolder",
+		"onCommand:rscode.wsl.reopenWindows"
+	],
+	"capabilities": { "untrustedWorkspaces": { "supported": true } },
+	"contributes": {
+		"commands": [
+			{ "category": "WSL", "command": "rscode.wsl.connect", "title": "Connect to WSL" },
+			{ "category": "WSL", "command": "rscode.wsl.openFolder", "title": "Open Folder in WSL..." },
+			{ "category": "WSL", "command": "rscode.wsl.reopenFolder", "title": "Reopen Folder in WSL" },
+			{ "category": "WSL", "command": "rscode.wsl.reopenWindows", "title": "Reopen Folder in Windows" }
+		],
+		"menus": {
+			"statusBar/remoteIndicator": [
+				{ "command": "rscode.wsl.connect", "when": "isWindows", "group": "remote_20_wsl_1@1" },
+				{ "command": "rscode.wsl.openFolder", "when": "isWindows", "group": "remote_20_wsl_1@2" },
+				{ "command": "rscode.wsl.reopenFolder", "when": "isWindows && !remoteName && workbenchState == folder", "group": "remote_20_wsl_1@3" },
+				{ "command": "rscode.wsl.reopenWindows", "when": "isWindows && remoteName == wsl && workbenchState == folder", "group": "remote_20_wsl_1@4" }
+			],
+			"commandPalette": [
+				{ "command": "rscode.wsl.connect", "when": "isWindows" },
+				{ "command": "rscode.wsl.openFolder", "when": "isWindows" },
+				{ "command": "rscode.wsl.reopenFolder", "when": "isWindows && !remoteName && workbenchState == folder" },
+				{ "command": "rscode.wsl.reopenWindows", "when": "isWindows && remoteName == wsl && workbenchState == folder" }
+			]
+		}
+	}
+}
