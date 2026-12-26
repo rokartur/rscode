@@ -5,12 +5,13 @@
 import { cpSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fetchedBuiltins, inertPackages, ownBuiltins, packageDirs, shippedBuiltins, shipsFetchedFile, treeSitterLanguages } from './shipped-files.ts';
 import { bundleClient, copyTsrs } from '../tsrs/package.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 const root = join(import.meta.dir, '../../..');
+export const targetDir = resolve(root, 'native', process.env.CARGO_TARGET_DIR || 'target');
 
 // A latest build is a VS Code stable build, quality `stable`; a pre-release is an Insiders build: quality `insider` and
 // version `<VERSION>-insider`, as gulpfile.vscode.ts writes them. `commit` and `date` identify the build to the update
@@ -273,7 +274,7 @@ async function installNodeGyp() {
 	if (nodeGyp) {
 		return nodeGyp;
 	}
-	const dir = join(process.env.CARGO_TARGET_DIR ?? join(root, 'native/target'), 'node-gyp');
+	const dir = join(targetDir, 'node-gyp');
 	mkdirSync(dir, { recursive: true });
 	for (const file of ['package.json', 'package-lock.json']) {
 		cpSync(join(root, 'port/tools/package/node-gyp', file), join(dir, file));

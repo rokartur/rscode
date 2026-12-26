@@ -52,10 +52,14 @@ runs:
         bun-version: 1.4.5
         # Default caching saves a 47 MB entry per PR ref and pollutes the 10 GB repo cache limit; download takes ~1.5 s.
         no-cache: true
+    - id: rust-version
+      shell: bash
+      run: |
+        echo "channel=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' native/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
     # Pinned by SHA, the action no longer reads the toolchain from its ref.
     - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       with:
-        toolchain: stable
+        toolchain: ${{ steps.rust-version.outputs.channel }}
         components: clippy
     - id: zig
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

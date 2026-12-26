@@ -3,7 +3,7 @@
 // Info.plist with the reference's document types, the display version and the rscode URL protocol; then codesign with the hardened
 // runtime and `spctl -a`. Run on the Studio after a release build and port/tools/build/build-exthost:
 //   port/tools/infra/studio 'port/tools/macos/package-app'    env IDENTITY="Developer ID Application: ..." (default ad-hoc "-";
-//   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), OUT (default native/target/RSCode.app),
+//   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), CARGO_TARGET_DIR (relative to native/ if not absolute), OUT (default <target dir>/RSCode.app),
 //   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider; else quality stable), TAG (the GitHub release tag, default v<display version>, app-files.ts displayVersion),
 //   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}'),
 //   ARCH (arm64 or x64, default the host's; for another arch first `cargo gc build --release -p app --target <triple>`)
@@ -12,13 +12,13 @@
 //   RSCode-<display version>-darwin-<arch>.zip and darwin-<arch>-prerelease.json, and darwin-<arch>.json unless PRERELEASE=1.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeFeedEntries } from '../package/app-files.ts';
+import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, targetDir, writeFeedEntries } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 const root = process.cwd();
 const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extensions');
-const out = process.env.OUT ?? join(root, 'native/target/RSCode.app');
+const out = process.env.OUT ?? join(targetDir, 'RSCode.app');
 const identity = process.env.IDENTITY ?? '-';
 // VS Code's target platform names (darwin-arm64, darwin-x64), as stores/mod.rs CURRENT_TARGET_PLATFORM and the update feeds.
 const platform = process.platform;
@@ -58,7 +58,7 @@ async function prepare() {
 	mkdirSync(join(contents, 'MacOS'), { recursive: true });
 	mkdirSync(app, { recursive: true });
 
-	cpSync(arch === hostArch ? 'native/target/release/rscode' : `native/target/${rustTarget}/release/rscode`, join(contents, 'MacOS/rscode'));
+	cpSync(join(targetDir, arch === hostArch ? 'release/rscode' : `${rustTarget}/release/rscode`), join(contents, 'MacOS/rscode'));
 	// bun lives in Resources, not MacOS: LaunchServices registers every Mach-O in Contents/MacOS as the
 	// bundle's executable and gives the extension host a second app registration and a bouncing Dock icon.
 	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'Resources/bun'));
@@ -252,7 +252,7 @@ async function downloadBun() {
 		throw new Error(`bun ${Bun.version} runs this script, the pinned ${arch} download is ${pinned.version}: update both`);
 	}
 	const [name, sha256] = pinned[arch];
-	const dir = join(root, 'native/target', `${name}-${pinned.version}`);
+	const dir = join(targetDir, `${name}-${pinned.version}`);
 	const binary = join(dir, name, 'bun');
 	if (existsSync(binary)) {
 		return binary;
