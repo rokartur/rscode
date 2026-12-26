@@ -11,32 +11,55 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSSavePanel, NSTextField, NSView};
+use objc2_app_kit::{NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSSavePanel, NSTextField, NSView, NSWindow};
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use super::{FileDialog, FileDialogLock, default_location};
 
 pub(super) fn show_open_dialog(mut dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<PathBuf>> {
+    let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
+    let (panel, format) = open_panel(&mut dialog, mtm);
+    let reader = panel.clone();
+    show(&dialog, &panel, format, cx, Vec::new(), move |ok| match ok {
+        true => reader.URLs().iter().filter_map(|url| url_path(&url)).collect(),
+        false => Vec::new(),
+    })
+}
+
+/// The open panel of a webview's file input (`WKUIDelegate` `runOpenPanelWithParameters`), as Chromium's
+/// FileSelectHelper shows one for an `<input type=file>` in Electron: a sheet on `window`, else a panel of its own.
+/// `done` gets the picked URLs, or `None` when cancelled or when the same dialog already shows for the window, once.
+/// Shown at once: WebKit calls the delegate outside a GPUI update.
+pub(crate) fn show_webview_open_panel(window: Option<Retained<NSWindow>>, mut dialog: FileDialog, done: impl FnOnce(Option<Retained<NSArray<NSURL>>>) + 'static) {
+    let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
+    let (panel, format) = open_panel(&mut dialog, mtm);
+    // No New Folder, unlike the workbench's pickers (`createDirectory`): Chromium's select_file_dialog_bridge.mm turns it
+    // off for an upload folder and leaves NSOpenPanel's default, off, for a file open.
+    panel.setCanCreateDirectories(false);
+    let reader = panel.clone();
+    let start = prepare(&dialog, &panel, format, window, move |ok| done(ok.unwrap_or(false).then(|| reader.URLs())));
+    if let Some(start) = start {
+        start();
+    }
+}
+
+/// An NSOpenPanel set up for `dialog`, and the Format pop-up's target, if any.
+fn open_panel(dialog: &mut FileDialog, mtm: MainThreadMarker) -> (Retained<NSOpenPanel>, Option<Retained<FormatHandler>>) {
     // "Ensure the path exists (if provided)".
     if dialog.default_path.as_ref().is_some_and(|path| !path.exists()) {
         dialog.default_path = None;
     }
-    let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseFiles(dialog.files);
     panel.setCanChooseDirectories(dialog.folders);
     panel.setAllowsMultipleSelection(dialog.multiple);
     panel.setCanCreateDirectories(true);
     panel.setTreatsFilePackagesAsDirectories(dialog.packages_as_directories);
-    let format = setup(&panel, &dialog, mtm);
+    let format = setup(&panel, dialog, mtm);
     if format.is_some() {
         panel.setAccessoryViewDisclosed(true);
     }
-    let reader = panel.clone();
-    show(&dialog, &panel, format, cx, Vec::new(), move |ok| match ok {
-        true => reader.URLs().iter().filter_map(|url| url_path(&url)).collect(),
-        false => Vec::new(),
-    })
+    (panel, format)
 }
 
 pub(super) fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Option<PathBuf>> {
@@ -54,29 +77,40 @@ fn show<T: 'static>(dialog: &FileDialog, panel: &NSSavePanel, format: Option<Ret
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     let ns_window = app.keyWindow().or_else(|| app.mainWindow());
+    let start = prepare(dialog, panel, format, ns_window, move |ok| {
+        let _ = sender.send(match ok {
+            Some(ok) => read(ok),
+            None => refused,
+        });
+    });
+    // Begun after this update returns, as the message box sheets are.
+    if let Some(start) = start {
+        cx.foreground_executor().spawn(async move { start() }).detach();
+    }
+    receiver
+}
+
+/// `acquireFileDialogLock` for `ns_window`, and what begins the sheet on it (a panel of its own without a window).
+/// `done` gets whether the panel was confirmed once it ends, or `None` right away, with no sheet to begin, when the
+/// same dialog already shows for the window.
+fn prepare(dialog: &FileDialog, panel: &NSSavePanel, format: Option<Retained<FormatHandler>>, ns_window: Option<Retained<NSWindow>>, done: impl FnOnce(Option<bool>) + 'static) -> Option<impl FnOnce() + 'static> {
     let Some(lock) = FileDialogLock::acquire(ns_window.as_ref().map(|window| Retained::as_ptr(window) as usize), dialog) else {
-        let _ = sender.send(refused);
-        return receiver;
+        done(None);
+        return None;
     };
-    let sender = Cell::new(Some((sender, crate::dialog::OpenDialog::new(), lock)));
+    let done = Cell::new(Some((done, crate::dialog::OpenDialog::new(), lock)));
     let handler = RcBlock::new(move |response: NSModalResponse| {
         // The Format pop-up's target lives as long as its sheet.
         let _target = &format;
-        if let Some((sender, _open, _lock)) = sender.take() {
-            let _ = sender.send(read(response == NSModalResponseOK));
+        if let Some((done, _open, _lock)) = done.take() {
+            done(Some(response == NSModalResponseOK));
         }
     });
     let panel = panel.retain();
-    // Begun after this update returns, as the message box sheets are.
-    cx.foreground_executor()
-        .spawn(async move {
-            match ns_window {
-                Some(ns_window) => panel.beginSheetModalForWindow_completionHandler(&ns_window, &handler),
-                None => panel.beginWithCompletionHandler(&handler),
-            }
-        })
-        .detach();
-    receiver
+    Some(move || match ns_window {
+        Some(ns_window) => panel.beginSheetModalForWindow_completionHandler(&ns_window, &handler),
+        None => panel.beginWithCompletionHandler(&handler),
+    })
 }
 
 /// file_dialog_mac.mm `SetupDialog` and `SetAllowedFileTypes`; the Format pop-up's target, if any.
