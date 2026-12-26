@@ -128,3 +128,30 @@ fn command_activation_waits_for_the_forwarded_registration() {
     reply.send(result).unwrap();
     assert_eq!(activation.try_recv().unwrap(), Some(Ok(json!(null))));
 }
+
+/// textModelResolverService.ts `doCreateReferencedObject`: a scheme with both providers opens from its file system,
+/// one with a content provider only from that.
+#[test]
+fn a_file_system_provider_wins_over_a_content_provider() {
+    let user = std::env::temp_dir().join(format!("resolve-text-content-{}", std::process::id())).join("User");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("a.txt"), b"file").unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+    let (host, mut peer) = ExtensionHost::silent(Inbox::default());
+    // The host's answer to the first request, the only one a content provider gets here.
+    let mut bytes = Vec::new();
+    encode_frame(&Frame { kind: FrameType::Regular, id: 1, ack: 0, data: rpc::encode(&Message::ReplyOk { req: 1, value: Reply::Json(json!("content")) }) }, &mut bytes);
+    peer.write_all(&bytes).unwrap();
+    let mut session = Session::new(host);
+    session.files = Some(exthost::main_thread_files::MainThreadFiles::new(&Default::default(), &[], settings, Inbox::default().waker(), std::sync::Arc::new(|_: &_| {})));
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(std::env::temp_dir(), "1.151.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    let mut main_thread = WorkbenchMainThread { events: futures::channel::mpsc::unbounded().0, requests: futures::channel::mpsc::unbounded().0, messages: std::sync::mpsc::channel().1, waiting: Vec::new(), content_providers: Default::default(), extensions };
+    let resource = files::user_data::to_user_data_resource(&files::Resource::from_fs_path(&user.join("a.txt")));
+    main_thread.content_providers.register(json!(1), resource.scheme.clone());
+    main_thread.content_providers.register(json!(2), "jar".into());
+
+    let read = main_thread.resolve_text_content(&mut session, &json!({ "scheme": resource.scheme, "path": resource.path }));
+    std::fs::remove_dir_all(user.parent().unwrap()).unwrap();
+    assert_eq!(read, Ok(json!(b"file")));
+    assert_eq!(main_thread.resolve_text_content(&mut session, &json!({ "scheme": "jar", "path": "/a.txt" })), Ok(json!("content")));
+}

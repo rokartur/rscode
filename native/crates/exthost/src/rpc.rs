@@ -55,7 +55,14 @@ impl Arg {
     }
 }
 
-fn decode_buffer(value: &Value) -> Option<Vec<u8>> {
+/// `bytes` as `VSBUFFER_KEY` JSON: one string, where an array of numbers takes a whole `Value` for each byte.
+pub fn encode_buffer(bytes: &[u8]) -> Value {
+    use base64::Engine;
+    serde_json::json!({ VSBUFFER_KEY: base64::engine::general_purpose::STANDARD.encode(bytes) })
+}
+
+/// The bytes of `VSBUFFER_KEY` JSON; `None` for any other value.
+pub fn decode_buffer(value: &Value) -> Option<Vec<u8>> {
     use base64::Engine;
     let encoded = value.as_object().filter(|object| object.len() == 1)?.get(VSBUFFER_KEY)?.as_str()?;
     base64::engine::general_purpose::STANDARD.decode(encoded).ok()

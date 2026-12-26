@@ -1120,6 +1120,11 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The model has newer contents than a `reload_provider_model` still waiting for its answer, which must not replace them.
+    pub(super) fn cancel_provider_reload(&mut self, scheme: &str, path: &Path) {
+        self.text_files.provider_reload_generations.remove(&(scheme.to_owned(), path.to_path_buf()));
+    }
+
     /// `FileService.onDidFilesChange` for a non-disk scheme (for example `git:`): reloads a clean open model
     /// through its extension host provider (`resolveTextContent`) and applies the update via `update_model`.
     pub(crate) fn reload_provider_model(&mut self, uri: &Value, cx: &mut Context<Self>) {

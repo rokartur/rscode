@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use config::configuration::Configuration;
 use config::registry::Registry;
 use config::uri::Uri;
@@ -927,7 +925,7 @@ pub fn restore_buffer_refs(value: &mut Value, buffers: &[Vec<u8>]) {
 /// `{"$vsbuffer": <base64>}` in the JSON the app reads.
 fn forwarded_arg(arg: Arg) -> Value {
     match arg {
-        Arg::Buffer(bytes) => json!({ VSBUFFER_KEY: STANDARD.encode(bytes) }),
+        Arg::Buffer(bytes) => crate::rpc::encode_buffer(&bytes),
         arg => arg_value(arg),
     }
 }

@@ -40,9 +40,75 @@ fn a_copy_onto_a_dirty_model_reverts_it_to_the_copied_file(cx: &mut gpui::TestAp
     type_text(&workbench, "1", cx);
     std::fs::write(&b, "beta").unwrap();
     std::fs::copy(&b, &a).unwrap();
-    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(3, &json!([{ "source": uri(&b), "target": uri(&a), "bytes": b"beta".to_vec() }]), cx));
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(3, &json!([{ "source": uri(&b), "target": uri(&a), "bytes": exthost::rpc::encode_buffer(b"beta") }]), cx));
     cx.run_until_parked();
     assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "beta".into(), false)]);
+}
+
+/// rscode#1624: the session reads a copied file's contents only when the workbench says a model has it open.
+#[gpui::test]
+fn the_workbench_names_the_targets_it_has_open(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-has-models", "alpha");
+    let targets = json!([uri(&dir.join("closed.txt")), uri(&dir.join("a.txt")), {}]);
+    let request = exthost::session::ForwardedRequest { req: 1, proxy: "workbench", method: "hasModels".into(), args: vec![targets] };
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+    let crate::commands::Outcome::Ready(answer) = outcome else { panic!("the answer is not ready") };
+    assert_eq!(answer, Ok(json!([false, true, false])));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A pair without `bytes` had no model when the session asked, after the copy: a model it has now was opened from the
+/// copied file, so its unsaved text stays dirty. `null` is a failed read, which soft-reverts.
+#[gpui::test]
+fn a_copy_leaves_a_model_opened_after_it_dirty(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-copy-late-open", "alpha");
+    let a = dir.join("a.txt");
+    type_text(&workbench, "1", cx);
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(3, &json!([{ "source": uri(&dir.join("b.txt")), "target": uri(&a) }]), cx));
+    assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "1alpha".into(), true)]);
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(3, &json!([{ "source": uri(&dir.join("b.txt")), "target": uri(&a), "bytes": null }]), cx));
+    assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "1alpha".into(), false)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A provider's text read before a create or copy can become a model after the session asked `hasModels`: the pair has no
+/// `bytes`, so the clean model reads the provider again. A dirty one keeps the user's text.
+#[gpui::test]
+fn a_provider_model_opened_late_reads_the_new_contents(cx: &mut gpui::TestAppContext) {
+    use crate::workbench::goto_symbol::tests::{answer, open};
+    let (workbench, cx, receiver, dir) = open(cx, "bulk-provider-late-open", "alpha");
+    let text = |target: &Value, cx: &mut VisualTestContext| {
+        let path = Path::new(target["path"].as_str().unwrap()).to_path_buf();
+        workbench.read_with(cx, |workbench, _| workbench.editors.model("fake-fs", &path).map(|model| (model.document().lines.join("\n"), model.is_dirty())))
+    };
+    for operation in [0, 3] {
+        let target = json!({ "scheme": "fake-fs", "path": format!("/{operation}.txt") });
+        let pairs = json!([{ "target": target }]);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let resource = target.clone();
+            workbench.with_host_text(target.clone(), window, cx, move |workbench, window, cx| drop(workbench.try_show_text_document(&resource, &json!({}), window, cx)));
+        });
+        answer(&receiver, "resolveTextContent", json!("old"), cx);
+        assert_eq!(text(&target, cx), Some(("old".into(), false)));
+        workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(operation, &pairs, cx));
+        answer(&receiver, "resolveTextContent", json!("new"), cx);
+        assert_eq!(text(&target, cx), Some(("new".into(), false)), "operation {operation}");
+
+        // The next operation brings its contents while a reload still waits: the older answer does not replace them.
+        let newest = json!([{ "target": target, "bytes": exthost::rpc::encode_buffer(b"newest") }]);
+        workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(operation, &pairs, cx));
+        workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(operation, &newest, cx));
+        answer(&receiver, "resolveTextContent", json!("older"), cx);
+        assert_eq!(text(&target, cx), Some(("newest".into(), false)), "operation {operation}");
+
+        type_text(&workbench, "1", cx);
+        let edited = text(&target, cx);
+        assert!(edited.as_ref().is_some_and(|(_, dirty)| *dirty));
+        workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(operation, &pairs, cx));
+        answer(&receiver, "resolveTextContent", json!("newer"), cx);
+        assert_eq!(text(&target, cx), edited, "operation {operation}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// textFileEditorModelManager.ts `onDidRunWorkingCopyFileOperation` for a move onto an open model: the target model

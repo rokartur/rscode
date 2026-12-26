@@ -273,10 +273,12 @@ impl WorkbenchMainThread {
         Err(format!("Unable to resolve text model content for resource {}", uri_text(uri)))
     }
 
-    /// `ITextModelService.createModelReference` for a resource the workbench has no model of: the text of the scheme's
-    /// content provider, else the bytes of its file system provider, in the form `$tryOpenDocument` reads at 2.
+    /// `ITextModelService.createModelReference` for a resource the workbench has no model of: the bytes of the
+    /// scheme's file system provider, else the text of its content provider, in the form `$tryOpenDocument` reads at 2.
+    /// As in `ResourceModelCollection.doCreateReferencedObject`, a file system not registered yet activates last.
     fn resolve_text_content(&self, session: &mut Session, uri: &Value) -> Result<Value, Value> {
-        if self.has_content_provider(uri) {
+        let has_file_system = session.files.as_ref().is_some_and(|files| files.has_provider(uri["scheme"].as_str().unwrap_or_default()));
+        if !has_file_system && self.has_content_provider(uri) {
             return self.provide_text_content(session, uri).map(Value::String).map_err(|detail| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_text(uri))));
         }
         match files::read_file(&mut Providers { session }, &resource(uri)) {
