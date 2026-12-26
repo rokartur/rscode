@@ -374,6 +374,10 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             workbench.models_after_file_operation(arg(&request, 0).as_u64().unwrap_or_default(), &arg(&request, 1), cx);
             Outcome::done()
         }),
+        ("workbench", "didRunFileServiceOperation") => (Forwarded, |workbench, request, _, cx| {
+            workbench.editors_after_file_operation(arg(&request, 0).as_u64().unwrap_or_default(), &arg(&request, 1), cx);
+            Outcome::done()
+        }),
         _ => return None,
     };
     Some(route)

@@ -22,14 +22,47 @@ fn tabs(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<
     })
 }
 
-/// workingCopyFileService.ts `delete`: the dirty models of a deleted folder's files are soft-reverted, their text kept.
+/// workingCopyFileService.ts `delete`: the dirty models of a deleted folder's files are soft-reverted "to be able to
+/// close any opened editor with these working copies", which editorService.ts `handleDeletedFile` then does.
 #[gpui::test]
-fn a_delete_soft_reverts_the_dirty_models_inside(cx: &mut gpui::TestAppContext) {
+fn a_delete_soft_reverts_the_dirty_models_inside_and_closes_their_editors(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-delete-soft-revert", "alpha");
     type_text(&workbench, "1", cx);
     assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "1alpha".into(), true)]);
     workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(1, &json!([{ "target": uri(&dir) }]), cx));
-    assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "1alpha".into(), false)]);
+    assert!(tabs(&workbench, cx).is_empty());
+}
+
+/// editorService.ts `onDidRunFileOperation` for an extension's `workspace.fs` (mainThreadFileSystem.ts `$rename`,
+/// `$delete`): a rename takes the file's editor to the new name (`handleMovedFile`), a delete closes its clean editors
+/// with `workbench.editor.closeOnFileDelete` off (`handleDeletedFile`, `isExternal` false) and leaves a dirty one
+/// (rscode#1825).
+#[gpui::test]
+fn the_hosts_rename_moves_the_editors_and_its_delete_closes_the_clean_ones(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-host-file-operations", "alpha");
+    let (a, b, c) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+    std::fs::write(&b, "beta").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(b.clone(), true, window, cx));
+    cx.run_until_parked();
+    let did_run = |operation: u64, pair: Value, cx: &mut VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "workbench", method: "didRunFileServiceOperation".into(), args: vec![json!(operation), json!([pair])] };
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+        assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))), "the workbench knows the request");
+        cx.run_until_parked();
+    };
+
+    std::fs::rename(&a, &c).unwrap();
+    did_run(2, json!({ "source": uri(&a), "target": uri(&c) }), cx);
+    assert_eq!(tabs(&workbench, cx), [("c.txt".into(), "alpha".into(), false), ("b.txt".into(), "beta".into(), false)]);
+
+    std::fs::remove_file(&c).unwrap();
+    did_run(1, json!({ "target": uri(&c) }), cx);
+    assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "beta".into(), false)]);
+
+    type_text(&workbench, "1", cx);
+    std::fs::remove_file(&b).unwrap();
+    did_run(1, json!({ "target": uri(&b) }), cx);
+    assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "1beta".into(), true)], "a dirty editor stays");
 }
 
 /// workingCopyFileService.ts `doMoveOrCopy`: a copy soft-reverts the target's dirty model, which then shows the copied file.
