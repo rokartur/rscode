@@ -11,7 +11,7 @@ use gpui::{Bounds, ClickEvent, Context, Div, MouseButton, Pixels, Stateful, Wind
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::custom_editors::{RANK_EXCLUSIVE, TEXT_EDITOR_ID};
+use super::custom_editors::{RANK_EXCLUSIVE, TEXT_EDITOR_ID, configure_pattern};
 use super::host_requests::uri_parts;
 use super::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
@@ -256,7 +256,7 @@ impl Workbench {
             let editor_id = id.clone();
             let default_resource = types.resource.clone();
             self.commands.register(&default_command, move |workbench, _, window, cx| {
-                workbench.set_default_editor(&default_resource, &editor_id, diff);
+                workbench.set_default_editor(&default_resource, &editor_id, diff, Some(window), cx);
                 match workbench.available_editor_types(&[]) {
                     Some(types) => workbench.reopen_editor_type(&types, &editor_id, window, cx),
                     None => Outcome::done(),
@@ -267,11 +267,14 @@ impl Workbench {
         let mut actions = reopen;
         // Only for a resource with an extension (1.151.0, #352734), as the open with picker: no `*.txt` association
         // from an untitled file without one.
-        if uri_parts(&types.resource).is_ok_and(|(_, path)| path.extension().is_some()) {
+        if let Some((_, path)) = uri_parts(&types.resource).ok().filter(|(_, path)| path.extension().is_some()) {
             actions.push(MenuAction::Separator);
+            // Not upstream: the title names the glob the command writes, this extension's when the all-files
+            // rule is the one winning, not the `*` it would overstate.
+            let pattern = configure_pattern(&types.pattern, &path);
             let submenu_title = match diff {
-                true => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.setDefaultDiff", "Set Default (Diff Only) for '{0}'", &[&types.pattern]),
-                false => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.setDefault", "Set Default for '{0}'", &[&types.pattern]),
+                true => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.setDefaultDiff", "Set Default (Diff Only) for '{0}'", &[&pattern]),
+                false => crate::nls::localize_args("vs/workbench/browser/parts/editor/editorTypePicker#editorType.setDefault", "Set Default for '{0}'", &[&pattern]),
             };
             actions.push(MenuAction::Submenu { title: submenu_title, actions: set_default, checked: false });
         }

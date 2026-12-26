@@ -224,7 +224,17 @@ impl Settings {
             self.configuration.folders.push((path, model));
         }
         self.configuration.layers_changed();
-        self.stamps = self.watched_files().into_iter().map(|path| (path.clone(), stamp(&path))).collect();
+        // Files watched before keep their stamp: a pending external edit of another layer is not stamped away
+        // unread by the folder change; only a newly watched folder's files, just read above, start stamped.
+        let old_stamps = std::mem::take(&mut self.stamps);
+        self.stamps = self
+            .watched_files()
+            .into_iter()
+            .map(|path| {
+                let last = old_stamps.iter().find(|(watched, _)| *watched == path).map_or_else(|| stamp(&path), |(_, last)| *last);
+                (path, last)
+            })
+            .collect();
         merge_changes(&changes)
     }
 
@@ -417,14 +427,31 @@ impl Settings {
     }
 
     fn reload_after_write(&mut self, editable: Editable) -> Change {
+        // Only the layers reloaded below are stamped as read: an external edit of another layer that landed
+        // before this write stays pending for `reload_changed_files` instead of being stamped away unread.
+        let user_files: Vec<PathBuf> = self.stamps.iter().map(|(path, _)| path.clone()).filter(|path| self.is_user_file(path)).collect();
         for (path, last) in &mut self.stamps {
-            *last = stamp(path);
+            if (editable == Editable::UserLocal) == user_files.contains(path) {
+                *last = stamp(path);
+            }
         }
         if editable == Editable::UserLocal {
             return self.reload_user_layers();
         }
         let mut changes = Vec::new();
-        if self.workspace_file().is_some() {
+        if let Some(file) = self.workspace_file().map(Path::to_path_buf) {
+            // The write preserved a folder list another writer saved after the last reload, and the file is
+            // stamped as read above: apply that list now, or no later reload would ever notice it. The stamp is
+            // left stale, so the watcher's reload still applies the folder change in the window.
+            let folders = Workspace::from_file(file.clone()).folders;
+            if self.workspace.as_ref().is_some_and(|workspace| workspace.folders != folders) {
+                changes.push(self.set_workspace_folders(folders));
+                for (path, last) in &mut self.stamps {
+                    if *path == file {
+                        *last = None;
+                    }
+                }
+            }
             let workspace = self.load_workspace();
             changes.push(self.configuration.compare_and_update_workspace(workspace));
         }
@@ -1223,6 +1250,39 @@ mod tests {
         let application = fixture.settings.get_value(Some("configurationEditing.service.applicationSetting"), &Overrides::default());
         assert_eq!(application, Some(json!("isSet")), "application settings are not read from a folder");
         assert!(fixture.settings.reload_changed_files().is_none());
+    }
+
+    #[test]
+    fn a_workspace_write_does_not_stamp_away_a_pending_user_edit() {
+        let mut fixture = Fixture::new("pending-user-edit", true);
+        // An external user edit lands, then a workspace write happens before the watcher reloads it.
+        write_file(&fixture.user("settings.json"), r#"{ "configurationEditing.service.testSetting": "edited" }"#);
+        fixture.write("configurationEditing.service.testSettingTwo", Some(json!("workspace")), Target::Workspace).unwrap();
+        let change = fixture.settings.reload_changed_files().expect("the pending user edit is still noticed");
+        assert_eq!(change.keys, ["configurationEditing.service.testSetting"]);
+        assert_eq!(fixture.settings.get_value(Some("configurationEditing.service.testSetting"), &Overrides::default()), Some(json!("edited")));
+        assert!(fixture.settings.reload_changed_files().is_none(), "the workspace write itself is not reloaded again");
+    }
+
+    #[test]
+    fn a_workspace_write_applies_a_folder_list_saved_before_it() {
+        let mut fixture = Fixture::with_workspace("workspace-write-folders", |root| {
+            let file = root.join("test.code-workspace");
+            write_file(&file, r#"{ "folders": [{ "path": "folder" }], "settings": { "configurationEditing.service.windowSetting": "workspace" } }"#);
+            Some(Workspace::from_file(file))
+        });
+        std::fs::create_dir_all(fixture.root.join("folder2")).unwrap();
+        // Another writer saves a new first folder, and a user edit lands, both before the watcher reloads them;
+        // the workspace write that follows stamps the workspace file as read.
+        write_file(&fixture.root.join("test.code-workspace"), r#"{ "folders": [{ "path": "folder2" }], "settings": { "configurationEditing.service.windowSetting": "workspace" } }"#);
+        write_file(&fixture.user("settings.json"), r#"{ "configurationEditing.service.testSetting": "edited" }"#);
+        fixture.write("configurationEditing.service.testSettingTwo", Some(json!("workspace")), Target::Workspace).unwrap();
+        let folders: Vec<PathBuf> = fixture.settings.workspace.iter().flat_map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf)).collect();
+        assert_eq!(folders, [fixture.root.join("folder2")], "the saved folder list is applied, not stamped away unread");
+        assert_eq!(parsed(&fixture.root.join("test.code-workspace"))["folders"][0]["path"], "folder2", "the write kept the new folders");
+        let change = fixture.settings.reload_changed_files().expect("the pending user edit is still noticed");
+        assert_eq!(change.keys, ["configurationEditing.service.testSetting"]);
+        assert!(fixture.settings.reload_changed_files().is_none(), "the workspace write itself is not reloaded again");
     }
 
     /// platform/configuration's configurationService.test.ts cases that read one user settings file.

@@ -24,8 +24,20 @@ use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 /// `DEFAULT_EDITOR_ASSOCIATION.id`: the text editor.
 pub(super) const TEXT_EDITOR_ID: &str = "default";
 const CONFIGURE_DEFAULT_ID: &str = "promptOpenWith.configureDefault";
+/// Not upstream: the all-files entry of the open with picker, and the association glob it writes.
+const CONFIGURE_ALL_ID: &str = "promptOpenWith.configureDefaultForAllFiles";
+const ALL_FILES_PATTERN: &str = "*";
 const ASSOCIATIONS_SETTING: &str = "workbench.editorAssociations";
 const DIFF_ASSOCIATIONS_SETTING: &str = "workbench.diffEditorAssociations";
+
+/// Not upstream: configuring one extension writes its glob, even when the all-files rule is the one winning;
+/// the label naming that write and the write itself take the pattern from here, so they cannot disagree.
+pub(super) fn configure_pattern(pattern: &str, path: &Path) -> String {
+    match pattern == ALL_FILES_PATTERN {
+        true => format!("*{}", path.extension().map(|extension| format!(".{}", extension.to_string_lossy())).unwrap_or_default()),
+        false => pattern.to_owned(),
+    }
+}
 
 /// editorResolverService.ts `priorityToRank`; the text editor ranks 2.
 /// `hasExclusiveMatch`.
@@ -100,6 +112,8 @@ pub struct OpenWithPicker {
     current: String,
     ids: Vec<String>,
     configure_default: bool,
+    /// The configure picker writes the all-files association (`*`) instead of the extension's glob.
+    configure_all: bool,
     reopen: bool,
     /// Opened from the empty editor hint, which offers the picked editor first next time.
     pub(super) remember_untitled_editor: bool,
@@ -726,17 +740,41 @@ impl Workbench {
     /// `getAssociationsForResourceByType`: a diff takes `workbench.diffEditorAssociations`, else the editor
     /// associations whose editor is not `explicit` for diffs; the longest glob first.
     fn matching_associations(&self, matches: &impl Fn(&str) -> bool, diff: bool) -> Vec<(String, String)> {
-        let matching = |setting| self.associations(setting).into_iter().filter(|(pattern, _)| matches(pattern)).collect::<Vec<_>>();
         if !diff {
-            return matching(ASSOCIATIONS_SETTING);
+            return self.matching_associations_for_setting(matches, ASSOCIATIONS_SETTING);
         }
-        let diff_associations = matching(DIFF_ASSOCIATIONS_SETTING);
+        let diff_associations = self.matching_associations_for_setting(matches, DIFF_ASSOCIATIONS_SETTING);
         if !diff_associations.is_empty() {
             return diff_associations;
         }
+        self.normal_associations_for_diff(matches)
+    }
+
+    /// The normal associations a diff falls back to when it has none of its own: those whose editor is not
+    /// `explicit` for diffs.
+    fn normal_associations_for_diff(&self, matches: &impl Fn(&str) -> bool) -> Vec<(String, String)> {
         let contributions = self.editor_contributions();
         let explicit = |view_type: &str| contributions.iter().any(|contribution| contribution.view_type == view_type && contribution.diff_rank == 0);
-        matching(ASSOCIATIONS_SETTING).into_iter().filter(|(_, view_type)| !explicit(view_type)).collect()
+        self.matching_associations_for_setting(matches, ASSOCIATIONS_SETTING).into_iter().filter(|(_, view_type)| !explicit(view_type)).collect()
+    }
+
+    fn matching_associations_for_setting(&self, matches: &impl Fn(&str) -> bool, setting: &str) -> Vec<(String, String)> {
+        // Not upstream: an all-files (`*`) association applies only where its editor can open the resource, one of
+        // its contribution patterns matching, the text editor always. Elsewhere the natural default stands, so a
+        // global Markdown editor is never forced onto a `.rs` file. A specific glob keeps upstream behavior.
+        let associations: Vec<(String, String)> = self.associations(setting).into_iter().filter(|(pattern, _)| matches(pattern)).collect();
+        if !associations.iter().any(|(pattern, view_type)| pattern == ALL_FILES_PATTERN && view_type != TEXT_EDITOR_ID) {
+            return associations;
+        }
+        let contributions = self.editor_contributions();
+        associations
+            .into_iter()
+            .filter(|(pattern, view_type)| {
+                pattern != ALL_FILES_PATTERN
+                    || view_type == TEXT_EDITOR_ID
+                    || contributions.iter().any(|contribution| &contribution.view_type == view_type && contribution.patterns.iter().any(|pattern| matches(pattern)))
+            })
+            .collect()
     }
 
     /// openWithEditorPicker.ts `doPick`: the text editor, then the resource's editors by rank, and the entry that
@@ -753,8 +791,19 @@ impl Workbench {
     }
 
     pub(super) fn show_open_with_picker(&mut self, resource: Value, current: String, configure_default: bool, reopen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_open_with_picker_scoped(resource, current, configure_default, false, reopen, window, cx);
+    }
+
+    fn show_open_with_picker_scoped(&mut self, resource: Value, current: String, configure_default: bool, configure_all: bool, reopen: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = uri_parts(&resource) else { return };
         let (default_id, pattern) = self.default_editor(scheme, &path, true, false);
+        // Not upstream: the per-extension entry configures this extension, never the all-files rule that may win it.
+        let pattern = configure_pattern(&pattern, &path);
+        // The all-files configure picker marks the editor the `*` association names, the text editor when there is none.
+        let default_id = match configure_all {
+            true => self.editor_associations().into_iter().find(|(pattern, _)| pattern == ALL_FILES_PATTERN).map_or_else(|| TEXT_EDITOR_ID.to_owned(), |(_, view_type)| view_type),
+            false => default_id,
+        };
         let mut entries = Vec::new();
         let mut ids = Vec::new();
         // openWithEditorPicker.ts `getEditorPicks`: an untitled resource lists the editors that can open it.
@@ -773,21 +822,30 @@ impl Workbench {
             entries.push(Entry::Item(Item { handle: ids.len() as i64, label, description, detail: Some(detail), ..Item::default() }));
             ids.push(id);
         }
-        if !configure_default && path.extension().is_some() {
+        if !configure_default && (scheme != "untitled" || path.extension().is_some()) {
             entries.push(Entry::Separator(None));
-            let label = crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.configureDefault", "Configure default editor for '{0}'...", &[&pattern]);
-            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, ..Item::default() }));
-            ids.push(CONFIGURE_DEFAULT_ID.to_owned());
+            if path.extension().is_some() {
+                let label = crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.configureDefault", "Configure default editor for '{0}'...", &[&pattern]);
+                entries.push(Entry::Item(Item { handle: ids.len() as i64, label, ..Item::default() }));
+                ids.push(CONFIGURE_DEFAULT_ID.to_owned());
+            }
+            if scheme != "untitled" {
+                // Not upstream: configure the default for every file, a per-extension association still overriding it.
+                let label = crate::nls::localize_key(Some("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.configureDefaultForAllFiles"), "Configure default editor for all files...").into_owned();
+                entries.push(Entry::Item(Item { handle: ids.len() as i64, label, ..Item::default() }));
+                ids.push(CONFIGURE_ALL_ID.to_owned());
+            }
         }
         let basename = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some(match configure_default {
-            true => crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.updateDefaultPlaceHolder", "Select new default editor for '{0}'", &[&pattern]),
-            false => crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.placeHolder", "Select editor for '{0}'", &[&basename]),
+        input.placeholder = Some(match (configure_default, configure_all) {
+            (true, true) => crate::nls::localize_key(Some("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.updateDefaultForAllFilesPlaceHolder"), "Select new default editor for all files").into_owned(),
+            (true, false) => crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.updateDefaultPlaceHolder", "Select new default editor for '{0}'", &[&pattern]),
+            (false, _) => crate::nls::localize_args("vs/workbench/services/editor/browser/openWithEditorPicker#promptOpenWith.placeHolder", "Select editor for '{0}'", &[&basename]),
         });
         input.can_accept_in_background = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::OpenWith(OpenWithPicker { resource, current, ids, configure_default, reopen, remember_untitled_editor: false }));
+        let id = self.quick_inputs.add(input, Owner::OpenWith(OpenWithPicker { resource, current, ids, configure_default, configure_all, reopen, remember_untitled_editor: false }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -804,8 +862,13 @@ impl Workbench {
                 if editor_id == CONFIGURE_DEFAULT_ID {
                     return self.show_open_with_picker(picker.resource, picker.current, true, picker.reopen, window, cx);
                 }
-                if picker.configure_default {
-                    self.set_default_editor(&picker.resource, editor_id, false);
+                if editor_id == CONFIGURE_ALL_ID {
+                    return self.show_open_with_picker_scoped(picker.resource, picker.current, true, true, picker.reopen, window, cx);
+                }
+                if picker.configure_all {
+                    self.set_default_editor_for_all_files(editor_id, Some(window), cx);
+                } else if picker.configure_default {
+                    self.set_default_editor(&picker.resource, editor_id, false, Some(window), cx);
                 }
                 match picker.reopen {
                     true => {
@@ -824,25 +887,116 @@ impl Workbench {
 
     /// editorResolverService.ts `setDefaultEditor`: the association for the default rule's glob, removed when the
     /// editor is the one the resource opens with without it; a diff's goes to `workbench.diffEditorAssociations`.
-    pub(super) fn set_default_editor(&mut self, resource: &Value, editor_id: &str, diff: bool) {
+    /// Not upstream: the glob's entry stays when removing it would hand the next open to another editor, through
+    /// a shorter association (the all-files rule included), the same glob in a lower settings layer, or, for a
+    /// diff, the normal associations it falls back to. An all-files rule for another editor keeps the entry even
+    /// when that editor cannot open this resource: it may open another resource the glob covers.
+    pub(super) fn set_default_editor(&mut self, resource: &Value, editor_id: &str, diff: bool, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        // An association saved to settings.json before the watcher reloads it must not be overwritten by the
+        // whole-map write below, so the changed files are read first and their change applied.
+        match window.as_deref_mut() {
+            Some(window) => self.reload_changed_settings_files_in_window(window, cx),
+            None => self.reload_changed_settings_files(cx),
+        }
         let Ok((scheme, path)) = uri_parts(resource) else { return };
         let setting = if diff { DIFF_ASSOCIATIONS_SETTING } else { ASSOCIATIONS_SETTING };
         let (default_id, pattern) = self.default_editor(scheme, &path, true, diff);
+        let pattern = configure_pattern(&pattern, &path);
         let (natural_id, _) = self.default_editor(scheme, &path, false, diff);
-        let mut associations = match self.setting(setting) {
-            Value::Object(associations) => associations,
-            _ => serde_json::Map::new(),
-        };
-        if editor_id == natural_id {
+        let mut associations = self.associations_to_write(setting);
+        let pattern_path = self.pattern_resource(scheme, &path);
+        let next_winner = resource_matcher(scheme, &pattern_path).and_then(|matches| {
+            let rest: Vec<(String, String)> = self.matching_associations(&matches, diff).into_iter().filter(|(glob, _)| glob != &pattern).collect();
+            match diff && rest.is_empty() {
+                true => self.normal_associations_for_diff(&matches).into_iter().next(),
+                false => rest.into_iter().next(),
+            }
+            .map(|(_, view_type)| view_type)
+        });
+        let all_files_other = |setting: &str| pattern != ALL_FILES_PATTERN && self.associations(setting).iter().any(|(glob, view_type)| glob == ALL_FILES_PATTERN && view_type != editor_id);
+        let fallback_wins = next_winner.is_some_and(|view_type| view_type != editor_id)
+            || all_files_other(setting)
+            || (diff && all_files_other(ASSOCIATIONS_SETTING))
+            || self.lower_layer_defines_association(setting, &pattern, editor_id);
+        if editor_id == natural_id && !fallback_wins {
             if associations.remove(&pattern).is_some() {
-                return self.update_setting(setting, Value::Object(associations));
+                return self.write_editor_associations(setting, associations, window, cx);
             }
             if default_id == editor_id {
                 return;
             }
         }
         associations.insert(pattern, json!(editor_id));
-        self.update_setting(setting, Value::Object(associations));
+        self.write_editor_associations(setting, associations, window, cx);
+    }
+
+    /// Not upstream: the all-files default is the `*` association, the other associations kept, so a per-extension
+    /// one (a longer glob) still overrides it. The text editor is written too, not removed: without `*` a file
+    /// with a natural custom default, a `.md` say, would keep that editor instead of opening as text.
+    pub(super) fn set_default_editor_for_all_files(&mut self, editor_id: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        match window.as_deref_mut() {
+            Some(window) => self.reload_changed_settings_files_in_window(window, cx),
+            None => self.reload_changed_settings_files(cx),
+        }
+        let mut associations = self.associations_to_write(ASSOCIATIONS_SETTING);
+        associations.insert(ALL_FILES_PATTERN.to_owned(), json!(editor_id));
+        self.write_editor_associations(ASSOCIATIONS_SETTING, associations, window, cx);
+    }
+
+    /// The associations written, a failure shown to the user instead of only logged: the pick they just made
+    /// silently not applying is worse than the notification. The redraw is requested here: reopening the same
+    /// editor returns early and would leave the notification undrawn. A workspace-target write also applies a
+    /// folder list another writer saved into the workspace file before the write, which the settings reload
+    /// after the write has already taken into the settings: the Explorer and the extension host follow it,
+    /// restarting the host when the first folder changed, as the watcher's reload does.
+    fn write_editor_associations(&mut self, setting: &str, associations: serde_json::Map<String, Value>, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let before = self.model_creation_options();
+        let change = match self.try_update_setting(setting, Value::Object(associations)) {
+            Ok(change) => change,
+            Err(error) => {
+                self.notify_error(error);
+                cx.notify();
+                return;
+            }
+        };
+        let folders_changed = self.settings.lock().unwrap().workspace.as_ref().map(|workspace| &workspace.folders) != self.workspace().map(|workspace| &workspace.folders);
+        if folders_changed {
+            // The write's own change, not an empty one: the folder settings it reloaded (files.associations
+            // among them) reach their listeners through workspace_folders_changed.
+            self.workspace_folders_changed(&change, before, window, cx);
+        }
+    }
+
+    /// The associations of the layer `update_setting` writes to, so writing one glob never copies another layer's
+    /// globs into it; the other layers keep supplying theirs when the associations are read back merged.
+    fn associations_to_write(&self, setting: &str) -> serde_json::Map<String, Value> {
+        let inspected = self.settings.lock().unwrap().configuration.inspect(setting, &config::configuration::Overrides::default());
+        for layer in [inspected.workspace_folder, inspected.workspace, inspected.user_local, inspected.application] {
+            match layer.value {
+                Some(Value::Object(associations)) => return associations,
+                Some(_) => return serde_json::Map::new(),
+                None => {}
+            }
+        }
+        serde_json::Map::new()
+    }
+
+    /// Whether a settings layer below the one `update_setting` writes to defines `pattern` for another editor,
+    /// so removing the written layer's entry would let that layer's entry resurface in the merged associations.
+    fn lower_layer_defines_association(&self, setting: &str, pattern: &str, editor_id: &str) -> bool {
+        let inspected = self.settings.lock().unwrap().configuration.inspect(setting, &config::configuration::Overrides::default());
+        let defines_other = |value: &Option<Value>| match value {
+            Some(Value::Object(associations)) => associations.get(pattern).and_then(Value::as_str).is_some_and(|view_type| view_type != editor_id),
+            _ => false,
+        };
+        let mut written = false;
+        for layer in [inspected.workspace_folder, inspected.workspace, inspected.user_local, inspected.application] {
+            if written && defines_other(&layer.value) {
+                return true;
+            }
+            written |= layer.value.is_some();
+        }
+        defines_other(&inspected.default_value)
     }
 
     /// `workbench.editorAssociations` as glob and editor id, the longest glob first.
@@ -850,8 +1004,9 @@ impl Workbench {
         self.associations(ASSOCIATIONS_SETTING)
     }
 
-    /// editorResolverService.ts `getAllUserAssociationsForSetting`: the workspace's globs, then the default's and
-    /// the user's for the globs the workspace leaves out; the longest glob first, equal lengths in that order.
+    /// editorResolverService.ts `getAllUserAssociationsForSetting`: the workspace's globs, then the user's, the
+    /// application layer's (a setting applied to all profiles, written there from a non-default profile) and the
+    /// default's for the globs the layers above leave out; the longest glob first, equal lengths in that order.
     fn associations(&self, setting: &str) -> Vec<(String, String)> {
         let inspected = self.settings.lock().unwrap().configuration.inspect(setting, &config::configuration::Overrides::default());
         let object = |value: Option<Value>| match value {
@@ -859,10 +1014,10 @@ impl Workbench {
             _ => serde_json::Map::new(),
         };
         let mut raw = object(inspected.workspace.value);
-        let mut default_and_user = object(inspected.default_value);
-        default_and_user.extend(object(inspected.user_local.value));
-        for (pattern, view_type) in default_and_user {
-            raw.entry(pattern).or_insert(view_type);
+        for layer in [inspected.user_local.value, inspected.application.value, inspected.default_value] {
+            for (pattern, view_type) in object(layer) {
+                raw.entry(pattern).or_insert(view_type);
+            }
         }
         let mut associations: Vec<(String, String)> = raw.into_iter().filter_map(|(pattern, view_type)| Some((pattern, view_type.as_str()?.to_owned()))).collect();
         associations.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.len()));
