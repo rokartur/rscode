@@ -587,6 +587,7 @@ impl OpenEditor {
         });
         drop(document);
         let change = self.apply_cursor_edits(edits, TYPED);
+        self.record_auto_whitespace(auto, change.as_ref());
         self.text_model_mut().history.last_kind = EditKind::TypingOther;
         change
     }
@@ -601,7 +602,9 @@ impl OpenEditor {
             CursorEdit::replace(start, end, text, start)
         });
         drop(document);
-        self.apply_cursor_edits(edits, command("lineBreakInsert"))
+        let change = self.apply_cursor_edits(edits, command("lineBreakInsert"));
+        self.record_auto_whitespace(auto, change.as_ref());
+        change
     }
 
     /// `deleteLeft`: with every cursor between an auto-closing pair's open and its close, both go.
@@ -696,7 +699,10 @@ impl OpenEditor {
             CursorEdit::replace(start, end, text, caret)
         });
         drop(document);
-        self.apply_between_stops(edits, command("tab"))
+        let carets = self.selections.iter().all(Selection::is_empty);
+        let change = self.apply_between_stops(edits, command("tab"));
+        self.record_auto_whitespace(auto, change.as_ref().filter(|_| carets));
+        change
     }
 
     /// Shift+Tab: `ShiftCommand` unshift over each cursor's lines.
@@ -986,6 +992,8 @@ impl OpenEditor {
         for &loser in &losers {
             commands[loser].edits.clear();
         }
+        let incoming: Vec<Replace> = commands.iter().flat_map(|command| command.edits.iter().cloned()).collect();
+        let trims = self.auto_whitespace_trims(&incoming);
         let model = self.text_model();
         let eol = model.document.eol;
         let lines = &model.document.lines;
@@ -999,6 +1007,8 @@ impl OpenEditor {
                 by_start.push((offset(edit.start), offset(edit.end), edit.text.replace('\n', eol).encode_utf16().count(), index, minor));
             }
         }
+        // No command's edits: they only move the ones after them.
+        by_start.extend(trims.iter().enumerate().map(|(minor, trim)| (offset(trim.start), offset(trim.end), 0, commands.len(), minor)));
         by_start.sort_by_key(|&(start, end, ..)| (start, end));
         let mut inverse: Vec<(usize, usize, usize, usize)> = Vec::new();
         let mut delta = 0isize;
@@ -1009,7 +1019,7 @@ impl OpenEditor {
         }
         inverse.sort_by_key(|&(index, minor, ..)| (index, minor));
         // Edits at one position apply last to first, so the first one's text ends up first.
-        let replaces: Vec<Replace> = commands.iter().flat_map(|command| command.edits.iter().cloned()).rev().collect();
+        let replaces: Vec<Replace> = trims.into_iter().chain(commands.iter().flat_map(|command| command.edits.iter().cloned()).rev()).collect();
         let before = self.selections.clone();
         drop(model);
         let change = self.apply(replaces, before.clone(), reason)?;
@@ -1047,6 +1057,9 @@ impl OpenEditor {
         let mut edits: Vec<_> = edits.into_iter().filter(|(start, end, text, _)| start != end || !text.is_empty()).collect();
         // Edits at one position apply last to first, so the first one's text ends up first (`_doApplyEdits` sorts ties by sortIndex).
         edits.reverse();
+        let incoming: Vec<Replace> = edits.iter().map(|(start, end, text, _)| Replace::new(*start, *end, normalize_line_breaks(text))).collect();
+        let trims = self.auto_whitespace_trims(&incoming);
+        edits.splice(0..0, trims.into_iter().map(|trim| (trim.start, trim.end, trim.text, false)));
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
         let model = self.text_model();
         let tracked: &[(Selection, [bool; 2])] = match &end {
@@ -1122,9 +1135,76 @@ impl OpenEditor {
         for loser in losers(edits.iter().map(|edit| edit.replaces.as_slice())) {
             edits[loser] = CursorEdit::new(Vec::new(), self.selections[loser]);
         }
-        let selections = selections_after(&edits, &self.selections);
-        let replaces = edits.into_iter().flat_map(|edit| edit.replaces).collect();
+        let mut selections = selections_after(&edits, &self.selections);
+        let mut replaces: Vec<Replace> = edits.into_iter().flat_map(|edit| edit.replaces).collect();
+        let trims = self.auto_whitespace_trims(&replaces);
+        for trim in &trims {
+            // A cursor on the emptied line, whose number counts the line breaks the edits before it put in.
+            let before = replaces.iter().filter(|edit| edit.start.line < trim.start.line || (edit.start == trim.start && edit.text.ends_with('\n')));
+            let line = before.fold(trim.start.line, |line, edit| line + edit.text.matches('\n').count() + edit.start.line - edit.end.line);
+            for position in selections.iter_mut().flat_map(|selection| [&mut selection.anchor, &mut selection.head]).filter(|position| position.line == line) {
+                position.column = 0;
+            }
+        }
+        replaces.extend(trims);
         self.apply(replaces, selections, reason)
+    }
+
+    /// textModel.ts `_pushEditOperations` with `trimAutoWhitespace`: the edits that empty the lines the last edit left with
+    /// its whitespace alone, unless one of the `incoming` edits touches the line. An edit away from a cursor (a formatter's)
+    /// empties none.
+    fn auto_whitespace_trims(&mut self, incoming: &[Replace]) -> Vec<Replace> {
+        if incoming.is_empty() {
+            return Vec::new();
+        }
+        let (version, lines) = std::mem::take(&mut self.text_model_mut().auto_whitespace);
+        let near_an_edit = |selection: &Selection| incoming.iter().any(|edit| edit.start.line <= selection.end().line && selection.start().line <= edit.end.line);
+        if version != self.text_model().version_id || !self.selections.iter().all(near_an_edit) {
+            return Vec::new();
+        }
+        let document = self.document();
+        let trim = |line: usize| {
+            let end = Position::new(line, cursor::line_len(&document.lines, line));
+            let start = Position::new(line, 0);
+            // An insert of a new line after or before the line leaves it alone.
+            let beside = |edit: &Replace| edit.start == edit.end && ((edit.start == end && edit.text.starts_with('\n')) || (edit.start == start && edit.text.ends_with('\n')));
+            let untouched = incoming.iter().all(|edit| line < edit.start.line || line > edit.end.line || beside(edit));
+            untouched.then(|| Replace::new(start, end, ""))
+        };
+        lines.into_iter().filter_map(trim).collect()
+    }
+
+    /// pieceTreeTextBuffer.ts `applyEdits` of an `isAutoWhitespaceEdit`: the lines `change` left with whitespace alone, for
+    /// `auto_whitespace_trims`. A line that had it before keeps it.
+    pub(super) fn record_auto_whitespace(&mut self, auto: AutoIndent, change: Option<&ContentChanged>) {
+        let Some(change) = change.filter(|_| auto.trim_auto_whitespace) else { return };
+        let mut changes: Vec<&ContentChange> = change.changes.iter().collect();
+        changes.sort_by_key(|change| (change.start_line, change.start_column));
+        let is_blank = |text: &str| text.chars().all(|char| char == ' ' || char == '\t');
+        let document = self.document();
+        let lines = &document.lines;
+        let mut blank = Vec::new();
+        // The line breaks put in less the ones taken out before a change.
+        let (mut added, mut removed) = (0, 0);
+        for change in changes {
+            let first = change.start_line - 1 + added - removed;
+            let breaks = change.text.matches('\n').count();
+            added += breaks;
+            removed += change.end_line - change.start_line;
+            if change.range_length > 0 {
+                continue;
+            }
+            // The line as it was: what is left and right of the inserted text.
+            let left = change.start_column - 1;
+            let inserted = change.text.rsplit('\n').next().map_or(0, |last| last.chars().count()) + if breaks == 0 { left } else { 0 };
+            let old: String = lines[first].chars().take(left).chain(lines[first + breaks].chars().skip(inserted)).collect();
+            let start = if is_blank(&old) { first } else { first + 1 };
+            blank.extend((start..=first + breaks).filter(|&line| !lines[line].is_empty() && is_blank(&lines[line]) && (line > first || lines[line] != old)));
+        }
+        blank.dedup();
+        drop(document);
+        let mut model = self.text_model_mut();
+        model.auto_whitespace = (model.version_id, blank);
     }
 
     /// Applies the replaces end to beginning, so each range still holds, as one model change event
@@ -1567,7 +1647,7 @@ pub(super) mod tests {
 
     /// `TestLanguageConfigurationService` with no language registered.
     pub(in crate::editor) fn no_rules(strategy: Strategy) -> AutoIndent<'static> {
-        AutoIndent { languages: Box::leak(Box::new(Languages::new(&[]))), strategy, closing: Default::default() }
+        AutoIndent { languages: Box::leak(Box::new(Languages::new(&[]))), strategy, closing: Default::default(), trim_auto_whitespace: true }
     }
 
     #[test]

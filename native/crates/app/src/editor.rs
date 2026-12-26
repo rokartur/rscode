@@ -824,6 +824,9 @@ pub struct TextModel {
     pub undo_redo: edit_stack::UndoService,
     /// `_initialUndoRedoSnapshot`: the model's stack before its first edit, restored when its elements are not kept.
     pub initial_undo_redo_snapshot: Option<crate::undo_redo::ResourceEditStackSnapshot>,
+    /// `_trimAutoWhitespaceLines`: the lines on which Enter or Tab left whitespace alone, in the version the edit made.
+    /// The next edit empties them. Any other version's are out of date.
+    pub(crate) auto_whitespace: (u32, Vec<usize>),
     /// The indent guide level of each line.
     pub guides: Vec<usize>,
     /// When the extension host last opened this model (`$tryOpenDocument`): it stays open without an editor
@@ -978,7 +981,7 @@ impl OpenEditor {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
         let utf16_offsets = utf16_offsets::Utf16Offsets::new(&document.lines);
-        let model = TextModel { document, utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let model = TextModel { document, utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, auto_whitespace: Default::default(), guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 

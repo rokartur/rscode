@@ -94,7 +94,7 @@ impl Cursor {
 
     /// `viewModel.type(text, 'keyboard')`.
     fn type_text(&mut self, text: &str) {
-        let auto = AutoIndent { languages: &self.languages, strategy: Strategy::Full, closing: self.options };
+        let auto = AutoIndent { languages: &self.languages, strategy: Strategy::Full, closing: self.options, trim_auto_whitespace: true };
         self.editor.type_keyboard(text, auto, false);
     }
 

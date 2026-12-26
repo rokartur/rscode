@@ -756,6 +756,8 @@ pub struct AutoIndent<'a> {
     pub languages: &'a Languages,
     pub strategy: Strategy,
     pub closing: Options<'a>,
+    /// `editor.trimAutoWhitespace`.
+    pub trim_auto_whitespace: bool,
 }
 
 impl<'a> AutoIndent<'a> {

@@ -122,7 +122,7 @@ fn move_with_rules(config: serde_json::Value, down: bool, lines: &[&str], given:
     languages.configure("moveLinesMode", &config);
     let mut model = with_selections(lines, &[given]);
     model.document_mut().language_id = "moveLinesMode".into();
-    model.move_lines(down, AutoIndent { languages: &languages, strategy: Strategy::Full, closing: Default::default() });
+    model.move_lines(down, AutoIndent { languages: &languages, strategy: Strategy::Full, closing: Default::default(), trim_auto_whitespace: true });
     assert_eq!(model.document().lines, expected);
     assert_eq!(selections(&model), [expected_selection]);
 }

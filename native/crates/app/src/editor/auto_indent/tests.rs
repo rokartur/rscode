@@ -66,12 +66,12 @@ impl Cursor {
 
     /// `viewModel.type(text, 'keyboard')`.
     fn type_text(&mut self, text: &str) {
-        self.editor.type_keyboard(text, AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default() }, false);
+        self.editor.type_keyboard(text, AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default(), trim_auto_whitespace: true }, false);
     }
 
     /// `CoreEditingCommands.Tab`.
     fn tab(&mut self) {
-        self.editor.tab(AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default() });
+        self.editor.tab(AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default(), trim_auto_whitespace: true });
     }
 
     /// `assertCursor`: the selection as (anchor line, anchor column, head line, head column).
@@ -126,6 +126,97 @@ fn issue_6862_enter_between_brackets_indents_and_outdents() {
     cursor.move_to(1, 32);
     cursor.type_text("\n");
     assert_eq!(cursor.editor.document().lines, ["function foo (params: string) {", "    ", "}"]);
+    // A formatter's edit away from the cursor leaves the indentation.
+    cursor.editor.execute_edits(vec![(Position::new(0, 12), Position::new(0, 13), String::new(), false)], None, crate::editor::edit::TYPED);
+    assert_eq!(cursor.editor.document().lines, ["function foo(params: string) {", "    ", "}"]);
+}
+
+#[test]
+fn remove_auto_whitespace_off() {
+    let mut cursor = Cursor::new(json!({}), &["    some  line abc  "]);
+    cursor.move_to(1, 21);
+    for _ in 0..2 {
+        cursor.editor.enter(AutoIndent { languages: &cursor.languages, strategy: Strategy::Full, closing: Default::default(), trim_auto_whitespace: false });
+    }
+    assert_eq!(cursor.value(), "    some  line abc  \n    \n    ");
+}
+
+#[test]
+fn remove_auto_whitespace_on_removes_only_whitespace_the_cursor_added() {
+    let mut cursor = Cursor::new(json!({}), &["    "]);
+    cursor.move_to(1, 5);
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    \n    ");
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    \n\n    ");
+
+    let mut cursor = Cursor::new(json!({}), &["    if (a) {", "        ", "", "", "    }"]);
+    cursor.move_to(3, 1);
+    cursor.tab();
+    assert_eq!(cursor.value(), "    if (a) {\n        \n    \n\n    }");
+    cursor.move_to(4, 1);
+    cursor.tab();
+    assert_eq!(cursor.value(), "    if (a) {\n        \n\n    \n    }");
+    cursor.move_to(5, 6);
+    cursor.type_text("something");
+    assert_eq!(cursor.value(), "    if (a) {\n        \n\n\n    }something");
+}
+
+#[test]
+fn remove_auto_whitespace_on_test_1() {
+    let mut cursor = Cursor::new(json!({}), &["    some  line abc  "]);
+    // A line with text keeps its trailing whitespace.
+    cursor.move_to(1, 21);
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    some  line abc  \n    ");
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    some  line abc  \n\n    ");
+    cursor.tab();
+    assert_eq!(cursor.value(), "    some  line abc  \n\n        ");
+    cursor.type_text("\n");
+    assert_eq!((cursor.value().as_str(), cursor.cursor()), ("    some  line abc  \n\n\n        ", (4, 9, 4, 9)));
+    // Trimmed if we will keep only text.
+    cursor.move_to(1, 5);
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    \n    some  line abc  \n\n\n");
+    // Trimmed if we will keep only text by selection.
+    cursor.select((2, 5), (3, 1));
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    \n    \n    \n\n");
+}
+
+#[test]
+fn issue_15118_remove_auto_whitespace_when_pasting_entire_line() {
+    let mut cursor = Cursor::new(json!({}), &["    function f() {", "        // I'm gonna copy this line", "        return 3;", "    }"]);
+    cursor.move_to(3, 18);
+    cursor.type_text("\n");
+    assert_eq!((cursor.line(4), cursor.cursor()), ("        ", (4, 9, 4, 9)));
+    cursor.editor.paste(crate::editor::Pasted { text: "        // I'm gonna copy this line\n", paste_on_new_line: true, multicursor_text: None, is_block: false }, true, false);
+    assert_eq!(cursor.value(), "    function f() {\n        // I'm gonna copy this line\n        return 3;\n        // I'm gonna copy this line\n\n    }");
+    assert_eq!(cursor.cursor(), (5, 1, 5, 1));
+}
+
+/// The emptied line is part of the edit: one undo brings its whitespace back. After an undo the lines are out of date.
+#[test]
+fn auto_whitespace_goes_at_every_cursor_and_comes_back_with_undo() {
+    let mut cursor = Cursor::new(json!({}), &["    a", "    b", "c"]);
+    cursor.editor.set_selections(vec![Selection::caret(Position::new(0, 5)), Selection::caret(Position::new(1, 5))]);
+    cursor.type_text("\n");
+    cursor.type_text("\n");
+    assert_eq!(cursor.value(), "    a\n\n    \n    b\n\n    \nc");
+    assert_eq!(cursor.editor.selections, [Selection::caret(Position::new(2, 4)), Selection::caret(Position::new(5, 4))]);
+    cursor.editor.undo();
+    assert_eq!(cursor.value(), "    a\n    \n    b\n    \nc");
+    cursor.type_text("x");
+    assert_eq!(cursor.value(), "    a\n    x\n    b\n    x\nc");
+
+    // Insert Line Below is a command of its own path.
+    let mut cursor = Cursor::new(json!({}), &["    a", "b"]);
+    cursor.move_to(1, 1);
+    let auto = AutoIndent { languages: &cursor.languages, strategy: Strategy::Full, closing: Default::default(), trim_auto_whitespace: true };
+    cursor.editor.insert_line_after(auto);
+    cursor.editor.insert_line_after(auto);
+    assert_eq!((cursor.value().as_str(), cursor.cursor()), ("    a\n\n    \nb", (3, 5, 3, 5)));
 }
 
 #[test]
@@ -570,7 +661,7 @@ mod typescript {
     fn shift(lines: &[&str], unshift: bool, selection: ((usize, usize), (usize, usize)), expected: &[&str], expected_selection: (usize, usize, usize, usize)) {
         let mut cursor = cursor(lines, Strategy::Full).tabs();
         cursor.select(selection.0, selection.1);
-        let auto = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default() };
+        let auto = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default(), trim_auto_whitespace: true };
         match unshift {
             true => cursor.editor.outdent(auto),
             false => cursor.editor.indent_lines(auto),
