@@ -955,7 +955,7 @@ impl Workbench {
         uri_parts(&model.uri).ok().map(|(scheme, path)| (scheme.to_owned(), path))
     }
 
-    pub(super) fn active_notebook_editor(&self) -> Option<&NotebookEditor> {
+    pub(crate) fn active_notebook_editor(&self) -> Option<&NotebookEditor> {
         let tab_model_id = self.editors.active_tab().filter(|editor| editor.document().scheme == NOTEBOOK_EDITOR_SCHEME)?.model_id;
         self.host.notebooks.editor(tab_model_id)
     }

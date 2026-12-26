@@ -36,23 +36,38 @@ impl Workbench {
             Direction::Undo => service.borrow_mut().undo(&key),
             Direction::Redo => service.borrow_mut().redo(&key),
         };
-        self.run_undo_steps(service, next, window, cx);
+        let notebook = self.active_notebook_tab().filter(|(_, notebook)| notebook == &key)
+            .and_then(|(tab, notebook)| self.host.notebooks.model(&notebook).map(|model| (tab, notebook, model.cells.len())));
+        self.run_undo_steps_with_focus_repair(service, next, window, cx, notebook);
         Outcome::done()
     }
 
     /// The steps the service asks for: text elements run now, a confirmation, a closed model or a file element goes
     /// on after this update.
-    pub(super) fn run_undo_steps(&mut self, service: UndoService, mut next: Next<UndoElement>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_undo_steps(&mut self, service: UndoService, next: Next<UndoElement>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_undo_steps_with_focus_repair(service, next, window, cx, None);
+    }
+
+    fn run_undo_steps_with_focus_repair(&mut self, service: UndoService, mut next: Next<UndoElement>, window: &mut Window, cx: &mut Context<Self>, notebook: Option<(u32, String, usize)>) {
+        let mut repair = notebook.map(|(tab, notebook, len)| move |workbench: &mut Self, cx: &mut Context<Self>| {
+            if workbench.host.notebooks.model(&notebook).is_some_and(|model| model.cells.len() < len) {
+                workbench.repair_notebook_focus(tab, &notebook, cx);
+            }
+        });
         let next = loop {
             match next {
                 Next::Run(running) if !runs_on_the_host(&running.work) => next = self.run_text_element(&service, running, cx),
                 other => break other,
             }
         };
-        if matches!(next, Next::Done) && service.borrow().warnings.is_empty() {
-            return;
+        if matches!(next, Next::Done) {
+            if let Some(repair) = repair.take() { repair(self, cx); }
+            if service.borrow().warnings.is_empty() { return; }
         }
-        cx.spawn_in(window, async move |workbench, cx| continue_undo_steps(&workbench, cx, service, next).await).detach();
+        cx.spawn_in(window, async move |workbench, cx| {
+            continue_undo_steps(&workbench, cx, service, next).await;
+            if let Some(repair) = repair { let _ = workbench.update(cx, repair); }
+        }).detach();
     }
 
     /// A text or cells element's `undo()` / `redo()` on each of its models, then the service goes on with its group.

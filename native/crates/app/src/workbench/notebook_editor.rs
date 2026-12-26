@@ -293,6 +293,7 @@ impl Drop for BackLayer {
 #[derive(Clone, Copy)]
 pub(super) enum CellReveal {
     InView,
+    FirstLine,
     Center,
     CenterIfOutside,
     Top,
@@ -1090,14 +1091,18 @@ impl Workbench {
         let Some(model) = self.host.notebooks.editor(tab).and_then(|editor| self.host.notebooks.model(&editor.notebook)) else { return };
         let rows = self.notebook_rows(tab, model);
         let (Some(first), Some(last)) = (rows.get(start), rows.get(end.max(start + 1) - 1)) else { return };
-        let (top, bottom) = (first.layout.top, last.layout.top + last.layout.height);
+        let top = first.layout.top;
+        let bottom = match reveal {
+            CellReveal::FirstLine => top + layout::CELL_TOP_MARGIN + layout::EDITOR_TOP_PADDING + self.notebook_line_height(),
+            _ => last.layout.top + last.layout.height,
+        };
         let view = self.notebook_views.views.entry(tab).or_default();
         let height = f32::from(view.bounds.get().size.height);
         let center = |top: f32, bottom: f32| (top + bottom) / 2. - height / 2.;
         let scroll_top = match reveal {
-            CellReveal::InView if top < view.scroll_top || bottom - top > height => top,
-            CellReveal::InView if bottom > view.scroll_top + height => bottom - height,
-            CellReveal::InView => view.scroll_top,
+            CellReveal::InView | CellReveal::FirstLine if top < view.scroll_top || bottom - top > height => top,
+            CellReveal::InView | CellReveal::FirstLine if bottom > view.scroll_top + height => bottom - height,
+            CellReveal::InView | CellReveal::FirstLine => view.scroll_top,
             CellReveal::Center => center(top, first.layout.top + first.layout.height),
             CellReveal::CenterIfOutside if top < view.scroll_top || top > view.scroll_top + height => center(top, first.layout.top + first.layout.height),
             CellReveal::CenterIfOutside => view.scroll_top,
@@ -1714,6 +1719,19 @@ impl Workbench {
         applied.map_err(|error| error["message"].as_str().unwrap_or("Error").to_owned())
     }
 
+    /// Cell history may remove the focused cell; repair its ranges only after the undo group.
+    pub(super) fn repair_notebook_focus(&mut self, tab: u32, notebook: &str, cx: &mut Context<Self>) {
+        if let Some(len) = self.host.notebooks.model(notebook).map(|model| model.cells.len())
+            && let Some(editor) = self.host.notebooks.editors.iter_mut().find(|editor| editor.tab_model_id == tab && editor.notebook == notebook)
+            && (editor.focus >= len || editor.selections.iter().any(|&(_, end)| end > len))
+        {
+            editor.focus = editor.focus.min(len.saturating_sub(1));
+            editor.selections.retain_mut(|(start, end)| { *end = (*end).min(len); *start < *end });
+            if len > 0 && editor.selections.is_empty() { editor.selections.push((editor.focus, editor.focus + 1)); }
+            self.editors_changed(cx);
+        }
+    }
+
     /// notebookUndoRedo.ts over `NotebookViewModel.undo` / `redo`: with the notebook editor focused, the
     /// notebook's stack runs; a text element's cells get the focus, its markup cells their editors. None outside a
     /// focused notebook editor.
@@ -1755,7 +1773,10 @@ impl Workbench {
             Direction::Redo => service.borrow_mut().redo(&key),
         };
         self.run_undo_steps(service, next, window, cx);
-        let Some(&(first, _, _)) = cells.first() else { return Some(crate::commands::Outcome::done()) };
+        let Some(&(first, _, _)) = cells.first() else {
+            self.repair_notebook_focus(tab, &notebook, cx);
+            return Some(crate::commands::Outcome::done());
+        };
         let view = self.notebook_views.views.entry(tab).or_default();
         view.editing.extend(cells.iter().filter(|(_, _, markup)| *markup).map(|(_, handle, _)| *handle));
         if let Some(editor) = self.host.notebooks.editors.iter_mut().find(|editor| editor.tab_model_id == tab) {

@@ -79,7 +79,7 @@ const MISSING: &[&str] = &[
     "notebook.addFindMatchToSelection", "notebook.cell.collapseCellInput", "notebook.cell.collapseCellOutput",
     "notebook.cell.copyUp", "notebook.cell.cursorPageDown", "notebook.cell.cursorPageDownSelect",
     "notebook.cell.cursorPageUp", "notebook.cell.cursorPageUpSelect", "notebook.cell.detectLanguage",
-    "notebook.cell.executeAndInsertBelow", "notebook.cell.executeAndSelectBelow", "notebook.cell.expandCellInput",
+    "notebook.cell.expandCellInput",
     "notebook.cell.expandCellOutput", "notebook.cell.focusInOutput", "notebook.cell.focusOutOutput",
     "notebook.cell.nullAction", "notebook.cell.openFailureActions", "notebook.cell.output.selectAll",
     "notebook.cell.pasteAbove", "notebook.cell.toggleOutputScrolling", "notebook.centerActiveCell",

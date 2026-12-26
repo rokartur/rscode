@@ -67,6 +67,8 @@ pub struct ContextMenu {
     mouse_up_enabled: bool,
     /// `menuActionOptions.arg` and `getActionsContext`, passed to the command that runs.
     pub(super) args: Vec<Value>,
+    /// Stable row identity for the two native execute-and-advance commands.
+    pub(super) notebook_cell: Option<(u32, u64)>,
     /// The items that run an action of their own instead of their command (an `Action` with a `run`), by item id.
     pub(super) item_runs: HashMap<String, ItemRun>,
     /// A split button's dropdown: the workspace storage key that remembers the command run from it
@@ -170,6 +172,7 @@ impl Workbench {
             alt: window.modifiers().alt,
             mouse_up_enabled: false,
             args,
+            notebook_cell: None,
             item_runs: HashMap::new(),
             primary_action_storage_key: None,
             remember_primary_action: false,
@@ -449,6 +452,7 @@ impl Workbench {
             _ => id.clone(),
         };
         let args = menu.args.clone();
+        let cell = menu.notebook_cell.filter(|_| matches!(id.as_str(), Self::SELECT_BELOW | Self::INSERT_BELOW));
         let item_run = menu.item_runs.get(&id).cloned();
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
@@ -467,7 +471,7 @@ impl Workbench {
                 run(self, window, cx);
                 None
             }
-            None => Some(self.execute_command(&id, args, window, cx)),
+            None => Some(self.execute_command_at_cell(&id, args, cell, window, cx)),
         };
         self.extensions_viewlet.menu_store = None;
         self.appearance_editor.menu_terminal = None;

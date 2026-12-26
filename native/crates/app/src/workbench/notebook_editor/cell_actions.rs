@@ -191,6 +191,7 @@ impl Workbench {
                 }
                 let context = workbench.key_context(window);
                 workbench.show_context_menu_actions(actions.clone(), &context, bounds.get(), args.clone(), window, cx);
+                if let Some(menu) = &mut workbench.context_menu { menu.notebook_cell = Some((tab, handle)); }
             }));
         div().flex().items_center().rounded(px(5.)).hover(|item| item.bg(self.color("toolbar.hoverBackground"))).child(primary).child(chevron)
     }
@@ -245,6 +246,7 @@ impl Workbench {
                 let Some(row) = workbench.notebook_rows(tab, model).into_iter().find(|row| row.handle == handle) else { return };
                 let context = workbench.cell_toolbar_context(model, &row, window);
                 let actions = menu_group_actions(&workbench.menus, cell_toolbar_menus(&context).0, &context, |group| !is_inline(group));
+                if actions.is_empty() { return }
                 let args = vec![json!({ "start": row.index, "end": row.index + 1, "ui": true }), model.uri.clone()];
                 // The pointer leaves the preview for the menu, which lies over the webview upstream (`mouseLeaveMarkupCell`);
                 // here the hidden webview never reports it.
@@ -253,6 +255,7 @@ impl Workbench {
                     view.hovered = None;
                 }
                 workbench.show_context_menu_actions(actions, &context, bounds.get(), args, window, cx);
+                if let Some(menu) = &mut workbench.context_menu { menu.notebook_cell = Some((tab, handle)); }
             }))
     }
 
@@ -308,6 +311,9 @@ impl Workbench {
 
     pub(in crate::workbench) fn register_notebook_cell_commands(&mut self) {
         self.register_notebook_fold_commands();
+        for (id, insert) in [(Self::SELECT_BELOW, false), (Self::INSERT_BELOW, true)] {
+            self.commands.register(id, move |w, args, window, cx| w.execute_cell_and_advance(&args, insert, window, cx));
+        }
         self.commands.register("notebook.cell.delete", |workbench, args, window, cx| {
             let Some((key, cell)) = workbench.cell_from_args(&args) else { return Outcome::done() };
             let Some(tab) = workbench.host.notebooks.editors.iter().find(|editor| editor.notebook == key).map(|editor| editor.tab_model_id) else { return Outcome::done() };
@@ -400,6 +406,76 @@ impl Workbench {
         // layoutActions.ts: forwards its arguments, which from the editor title have no `ui`, so it changes nothing.
         self.commands.register("notebook.toggleCellToolbarPositionFromEditorTitle", |workbench, args, window, cx| workbench.execute_command("notebook.toggleCellToolbarPosition", args, window, cx));
         self.commands.register("workbench.notebook.layout.configure", |workbench, _, window, cx| workbench.execute_command("workbench.notebook.layout.configure.editorTitle", Vec::new(), window, cx));
+    }
+
+    pub(crate) const SELECT_BELOW: &str = "notebook.cell.executeAndSelectBelow";
+    pub(crate) const INSERT_BELOW: &str = "notebook.cell.executeAndInsertBelow";
+
+    /// A shortcut acts on one cell of the active editor; arbitrary command arguments are not multi-cell ranges.
+    pub(crate) fn notebook_shortcut_target(&self, args: &[Value]) -> Option<(u32, u64, Vec<u64>)> {
+        let editor = self.active_notebook_editor()?;
+        let model = self.host.notebooks.model(&editor.notebook)?;
+        if args.first().is_some_and(|arg| arg["ui"] == true) {
+            if args.get(1).is_some_and(|uri| uri != &model.uri) { return None }
+            let cell = model.cells.get(usize::try_from(args[0]["start"].as_u64()?).ok()?)?;
+            return Some((editor.tab_model_id, cell.handle, vec![cell.handle]));
+        }
+        let cell = model.cells.get(editor.focus)?;
+        let selected = if editor.selections.is_empty() { vec![cell.handle] } else {
+            editor.selections.iter().flat_map(|&(a, b)| a..b.min(model.cells.len()))
+                .filter_map(|i| (model.cells[i].kind == CODE).then_some(model.cells[i].handle)).collect()
+        };
+        Some((editor.tab_model_id, cell.handle, selected))
+    }
+
+    /// executeActions.ts: move focus, then execute the original code selection. Interactive history is read-only.
+    fn execute_cell_and_advance(&mut self, args: &[Value], insert: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some((tab, handle, selected)) = self.notebook_shortcut_target(args) else { return Outcome::done() };
+        let key = self.host.notebooks.editor(tab).expect("shortcut target").notebook.clone();
+        let model = self.host.notebooks.model(&key).expect("shortcut target");
+        let index = model.index_of_handle(handle).expect("shortcut target");
+        let cell = &model.cells[index];
+        let kind = cell.kind;
+        let interactive = self.active_interactive();
+        let limit = model.cells.len() - usize::from(interactive.is_some_and(|i| i.repl));
+        if index >= limit { return Outcome::done() }
+        let next = index + 1;
+        let target = if !insert && next < limit {
+            Some((model.cells[next].handle, false))
+        } else if interactive.is_none() {
+            let edit = !insert || self.editor_focus.is_focused(window);
+            let language = if kind == MARKUP { "markdown" } else {
+                self.host.notebooks.kernels.resolve(&model.view_type, &key)
+                    .and_then(|k| k.supported_languages.first().filter(|_| !k.supported_languages.contains(&cell.language)))
+                    .unwrap_or(&cell.language)
+            }.to_owned();
+            self.insert_cell_data(&key, next, kind, &language, None, cx).map(|h| (h, edit))
+        } else { None };
+        if kind == MARKUP && let Some(view) = self.notebook_views.views.get_mut(&tab) {
+            view.editing.remove(&handle);
+            cx.notify();
+        }
+        if let Some((target, edit)) = target {
+            if self.notebook_views.views.get(&tab).is_some_and(|v| !v.collapsed.is_empty()) {
+                let model = self.host.notebooks.model(&key).expect("still open");
+                let ancestors = self.notebook_folding_ranges(model).into_iter().filter(|&(a, b)| a < next && next <= b);
+                let view = self.notebook_views.views.get_mut(&tab).expect("has folds");
+                for (a, _) in ancestors { view.collapsed.remove(&model.cells[a].handle); }
+            }
+            let view = self.notebook_views.views.entry(tab).or_default();
+            if edit && kind == MARKUP { view.editing.insert(target); } else { view.editing.remove(&target); }
+            self.focus_notebook_cell(tab, target, edit, window, cx);
+            let mode = match (insert, self.setting("notebook.scrolling.revealNextCellOnExecute").as_str()) {
+                (false, Some("none")) => None,
+                (true, _) => Some(super::CellReveal::CenterIfOutside),
+                (_, Some("fullCell")) => Some(super::CellReveal::InView),
+                _ => Some(super::CellReveal::FirstLine),
+            };
+            if let Some(mode) = mode { self.reveal_notebook_cells(tab, next, next + 1, mode, cx); }
+        }
+        if kind != CODE { return Outcome::done() }
+        let run = self.execute_notebook_cells(&key, selected, window, cx);
+        if insert { Outcome::done() } else { run }
     }
 
     /// The notebook and the handle of the cell a cell command runs on: the toolbar's or API's range start, else the
@@ -535,15 +611,15 @@ impl Workbench {
             CODE => model.cells[..index].iter().rev().chain(&model.cells).find(|cell| cell.kind == CODE).map_or("plaintext".to_owned(), |cell| cell.language.clone()),
             _ => "markdown".to_owned(),
         };
-        let cell = json!({ "cellKind": kind, "language": language, "source": "", "outputs": [], "metadata": {} });
-        if !self.edit_notebook_cells(key, vec![json!({ "editType": 1, "index": index, "count": 0, "cells": [cell] })], Some(index), cx) {
-            return;
-        }
-        let inserted = self.host.notebooks.model(key).expect("still open").cells[index].handle;
-        if kind != CODE {
-            self.edit_markup_cell(inserted);
-        }
+        let Some(inserted) = self.insert_cell_data(key, index, kind, &language, Some(index), cx) else { return };
+        if kind != CODE { self.edit_markup_cell(inserted); }
         window.focus(&self.editor_focus, cx);
+    }
+
+    fn insert_cell_data(&mut self, key: &str, index: usize, kind: u64, language: &str, focus: Option<usize>, cx: &mut Context<Self>) -> Option<u64> {
+        let cell = json!({ "cellKind": kind, "language": language, "source": "", "outputs": [], "metadata": {} });
+        self.edit_notebook_cells(key, vec![json!({ "editType": 1, "index": index, "count": 0, "cells": [cell] })], focus, cx)
+            .then(|| self.host.notebooks.model(key).expect("still open").cells[index].handle)
     }
 
     /// cellOperations.ts `changeCellToKind` from the toolbar: the cell replaced by one of `kind` with its text,

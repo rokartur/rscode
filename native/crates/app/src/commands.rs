@@ -123,6 +123,10 @@ impl Workbench {
     /// `CommandService.executeCommand`: runs the command at once when `onCommand:<id>` is done or the host is not up yet,
     /// else waits for that activation first, registered or not, as an extension may override the command (issue #71471).
     pub fn execute_command(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.execute_command_at_cell(id, args, None, window, cx)
+    }
+
+    pub(crate) fn execute_command_at_cell(&mut self, id: &str, args: Vec<Value>, cell: Option<(u32, u64)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.welcome_command_executed(id);
         self.record_terminal_command(id);
         let side = self.leave_side_group_for(id);
@@ -132,13 +136,15 @@ impl Workbench {
         // there would run a key's command after the keys typed behind it.
         let run_now = !self.host.activation_events.contains(&event) || activation.clone().now_or_never().is_some() || !self.host.installed_extensions_registered;
         if let Some(handler) = self.commands.get(id).filter(|_| run_now) {
-            let outcome = self.run_handler(id, &handler, args, window, cx);
+            let outcome = self.run_handler(id, &handler, args, cell, window, cx);
             if let Some(side) = side {
                 self.return_to_side_group(side);
             }
             return outcome;
         }
         let (sender, receiver) = oneshot::channel();
+        // Activation may outlive a cell move, a focus change or even the notebook tab.
+        let source = (cell.is_none() && matches!(id, Self::SELECT_BELOW | Self::INSERT_BELOW)).then(|| self.notebook_shortcut_target(&args));
         let id = id.to_owned();
         let start = self.extension_host_starts;
         cx.spawn_in(window, async move |workbench, cx| {
@@ -149,7 +155,8 @@ impl Workbench {
             }
             let outcome = workbench.update_in(cx, |workbench, window, cx| match workbench.commands.get(&id) {
                 _ if !workbench.is_current_host(start) => Outcome::error("Canceled"),
-                Some(handler) => workbench.run_handler(&id, &handler, args, window, cx),
+                Some(_) if !workbench.extension_commands.contains_key(&id) && source.is_some_and(|before| before != workbench.notebook_shortcut_target(&args)) => Outcome::error("Canceled"),
+                Some(handler) => workbench.run_handler(&id, &handler, args, cell, window, cx),
                 None => Outcome::error(format!("command '{id}' not found")),
             });
             let result = match outcome {
@@ -164,7 +171,14 @@ impl Workbench {
     }
 
     /// Runs a command's handler; the multi-cursor commands then announce the cursors they added.
-    fn run_handler(&mut self, id: &str, handler: &Handler, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn run_handler(&mut self, id: &str, handler: &Handler, mut args: Vec<Value>, cell: Option<(u32, u64)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        if let Some((tab, handle)) = cell && !self.extension_commands.contains_key(id) {
+            let Some(index) = self.active_notebook_editor().filter(|editor| editor.tab_model_id == tab)
+                .and_then(|editor| self.host.notebooks.model(&editor.notebook))
+                .and_then(|model| model.index_of_handle(handle)) else { return Outcome::error("Canceled") };
+            args[0]["start"] = json!(index);
+            args[0]["end"] = json!(index + 1);
+        }
         let announced = crate::editor::ANNOUNCES_CURSOR_CHANGE.contains(&id);
         let before = self.editors.active().filter(|_| announced).map(|editor| editor.selections.clone());
         let outcome = handler(self, args, window, cx);
