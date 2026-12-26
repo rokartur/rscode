@@ -189,7 +189,7 @@ use workbench::Workbench;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
-    let args: Vec<String> = std::env::args().collect();
+    let args = argv::protocol_url_args(std::env::args().collect());
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {
         // An inherited one would reach the extension host and every program the app starts.

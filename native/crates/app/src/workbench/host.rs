@@ -347,6 +347,10 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         Ok((parsed, _)) => parsed,
         Err(error) => return eprintln!("[windows] {error}"),
     };
+    // launchMainService.ts `start`: the url service takes a second instance's `--open-url`.
+    if let Some(url) = parsed.non_empty_string("open-url") {
+        return super::url_handler::open_system_url(url.to_owned(), cx);
+    }
     let profile = CliProfile::from_args(&args, launched_from_cli);
     let mut command_line = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
