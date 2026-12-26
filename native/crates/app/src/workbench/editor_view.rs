@@ -62,7 +62,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
-use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
+use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FAST_SCROLL_SENSITIVITY, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_SCROLL_SENSITIVITY, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
 
 /// The editor font when neither `editor.fontFamily` nor the platform's monospace families name an installed family
 /// (`font_info.rs` `first_installed`), and of the widgets that do not read it yet.
@@ -2016,15 +2016,19 @@ impl Workbench {
                 return;
             }
         }
-        let fast = event.modifiers.alt;
+        // editorScrollbar.ts hands both sensitivities to the text area's scrollableElement.ts (rscode#1783).
+        let mut sensitivity = self.active_editor_option(&MOUSE_WHEEL_SCROLL_SENSITIVITY);
+        if event.modifiers.alt {
+            sensitivity *= self.active_editor_option(&FAST_SCROLL_SENSITIVITY);
+        }
         let scrolled = match event.delta {
             // scrollableElement.ts: only a physical mouse wheel scrolls smoothly.
             ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => self.scroll_smoothly(cx, |editor, viewport| {
-                editor.scroll_by_wheel(x, y, fast, viewport);
+                editor.scroll_by_wheel(x, y, sensitivity, viewport);
             }),
             ScrollDelta::Pixels(_) => {
                 let viewport = self.editors.viewport;
-                self.editors.active_mut().expect("the text area scrolls only with an editor open").scroll_by_wheel(x, y, fast, viewport)
+                self.editors.active_mut().expect("the text area scrolls only with an editor open").scroll_by_wheel(x, y, sensitivity, viewport)
             }
         };
         if scrolled {
@@ -4347,6 +4351,39 @@ mod tests {
         assert_eq!(level(cx), zoomed);
         cx.simulate_event(gpui::PinchEvent { delta: -0.1, ..pinch });
         assert!(level(cx) < zoomed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// editorScrollbar.ts hands `editor.mouseWheelScrollSensitivity` and `editor.fastScrollSensitivity` to the text
+    /// area's scrollableElement.ts: a notch is 50px times the first, times the second with Alt, both read for the
+    /// editor's language; 0 is 1 and a fast sensitivity of 0 or less is 5 (rscode#1783).
+    #[gpui::test]
+    fn the_wheel_follows_the_editor_scroll_sensitivities(cx: &mut TestAppContext) {
+        let settings = r#"{"editor.mouseWheelScrollSensitivity": 0.2, "[plaintext]": {"editor.fastScrollSensitivity": 2}}"#;
+        let (dir, workbench, cx) = workbench_in("wheel-sensitivity", settings, cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "line\n".repeat(500)).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+        cx.run_until_parked();
+        let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let position = cx.debug_bounds(format!("text-area-{id}").leak()).unwrap().center();
+        let top = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top);
+        let notch = |modifiers: gpui::Modifiers, cx: &mut VisualTestContext| {
+            let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-40.)));
+            cx.simulate_event(gpui::ScrollEvent { position, delta, modifiers, ..Default::default() });
+            cx.run_until_parked();
+            top(cx)
+        };
+        assert_eq!(notch(gpui::Modifiers::none(), cx), 10., "a notch is 0.2 times 50px");
+        assert_eq!(notch(gpui::Modifiers { alt: true, ..Default::default() }, cx), 30., "Alt adds the language's fast sensitivity 2");
+        workbench.update(cx, |workbench, _| {
+            workbench.update_setting("editor.mouseWheelScrollSensitivity", json!(0));
+            workbench.update_setting("[plaintext]", json!({ "editor.fastScrollSensitivity": -1 }));
+        });
+        assert_eq!(notch(gpui::Modifiers::none(), cx), 80., "0 is the default 1");
+        assert_eq!(notch(gpui::Modifiers { alt: true, ..Default::default() }, cx), 330., "a fast sensitivity of -1 is the default 5");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
