@@ -66,6 +66,30 @@ fn a_dirty_move_onto_an_open_model_gives_it_the_text(cx: &mut gpui::TestAppConte
     assert_eq!(active, Some(b));
 }
 
+/// mainThreadDocumentsAndEditors.ts: upstream gives a renamed file a new model, so the host gets a new text editor and
+/// `onDidChangeActiveTextEditor` fires. The model here keeps its id: its editor goes as removed and added with the new
+/// document, else `window.activeTextEditor.document` stays the closed one (rscode#1820).
+#[gpui::test]
+fn a_move_tells_the_host_its_editor_shows_the_new_document(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, receiver, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-move-host-editor", "alpha");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    receiver.try_iter().for_each(drop);
+    std::fs::rename(&a, &b).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &json!([{ "source": uri(&a), "target": uri(&b) }]), cx));
+    cx.run_until_parked();
+
+    let deltas: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| message.args[0].clone()).collect();
+    let [delta] = deltas.as_slice() else { panic!("one delta: {deltas:?}") };
+    let document = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    assert!(document["path"].as_str().unwrap().ends_with("b.txt"));
+    assert_eq!(delta["addedDocuments"][0]["uri"], document);
+    assert_eq!(delta["removedEditors"], json!([id]));
+    assert_eq!(delta["addedEditors"][0]["id"], json!(id));
+    assert_eq!(delta["addedEditors"][0]["documentUri"], document, "the editor shows the new document");
+    assert_eq!(delta["newActiveEditor"], json!(id), "`onDidChangeActiveTextEditor` fires");
+}
+
 /// editorService.ts `handleMovedFile` replaces the source's editors in every group, not only the active one.
 #[gpui::test]
 fn a_move_onto_an_open_model_replaces_the_source_in_every_group(cx: &mut gpui::TestAppContext) {
