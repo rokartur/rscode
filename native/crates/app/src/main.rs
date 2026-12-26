@@ -37,6 +37,7 @@ mod editor;
 mod editor_grid;
 mod navigation;
 mod editor_history;
+mod elevation;
 mod explorer;
 mod extension_enablement;
 mod extension_host_start;
@@ -967,6 +968,8 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         cx.quit();
     }
     workbench.restore_profile_state(storage.profile.clone(), application_storage);
+    // After the notification filters are restored: the root warning follows Do Not Disturb.
+    workbench.set_admin(elevation::is_admin(), keybindings::OS);
     workbench.start_kwin_blur(cx);
     workbench.restore_workspace_state(storage.workspace.clone());
     workbench.workspace_trust = workspace_trust;

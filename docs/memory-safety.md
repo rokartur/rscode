@@ -44,6 +44,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/dialog.rs` | The `NSView` behind a GPUI window handle | The view lives as long as the window. |
 | `app/src/dialog/linux.rs` | GTK dialog destroy, an X display query | The dialog and the display are the port's own and are not used after. |
 | `app/src/dialog/windows.rs` | `TaskDialogIndirect` | Strings and the button array outlive the modal call. |
+| `app/src/elevation.rs` | `AllocateAndInitializeSid`, `CheckTokenMembership`, `FreeSid`; libc `getuid` | The Administrators SID is freed once. The calls take only locals and constants. |
 | `app/src/file_dialog/macos.rs` | An Objective-C class for the format popup | The class declares NSObject as its superclass. |
 | `app/src/file_dialog/windows.rs` | COM file dialogs | Main thread, where GPUI initialized COM. Shell strings are freed once. |
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |

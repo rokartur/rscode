@@ -6,11 +6,14 @@ use config::service::Settings;
 use exthost::scan::scan_extension;
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 use serde_json::{Value, json};
+use storage::Storage;
 
 use super::reveal_path_items;
 use crate::host_sync::HostSync;
+use crate::keybindings::Os;
 use crate::languages::Languages;
 use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+use crate::notifications::Priority;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 use crate::workbench::window_title::default_title;
@@ -366,6 +369,56 @@ fn the_editor_actions_toggle_restores_the_hidden_location(cx: &mut TestAppContex
     set("workbench.editor.showTabs", json!("multiple"), cx);
     assert!(!menu(cx).iter().any(|title| title.starts_with("Editor Actions")), "tabs with the default location hold the actions");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowTitle.ts `getTitleDecorations` with window.ts `handleWarnings`: a window of an elevated process ends its title
+/// and its command center label with "[Administrator]" ("[Superuser]" off Windows), after the extension development
+/// prefix; off Windows a notification warns against running as root.
+#[gpui::test]
+fn an_elevated_window_marks_its_title_and_command_center(cx: &mut TestAppContext) {
+    for (os, suffix, warning_count) in [(Os::Windows, "[Administrator]", 0), (Os::Macintosh, "[Superuser]", 1), (Os::Linux, "[Superuser]", 1)] {
+        let (workbench, cx) = elevation_workbench(cx);
+        let titles = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.window_title(), workbench.command_center_label()));
+        let name = crate::product::name_long();
+        workbench.update(cx, |workbench, _| workbench.set_admin(false, os));
+        assert_eq!(titles(cx), (name.to_string(), "Search".to_string()), "{os:?}");
+        assert_eq!(root_warnings(&workbench, cx).len(), 0, "{os:?}");
+        workbench.update(cx, |workbench, _| workbench.set_admin(true, os));
+        assert_eq!(titles(cx), (format!("{name} {suffix}"), format!("Search {suffix}")), "{os:?}");
+        assert_eq!(root_warnings(&workbench, cx).len(), warning_count, "{os:?}");
+        workbench.update(cx, |workbench, _| workbench.extension_development = true);
+        assert_eq!(titles(cx), (format!("[Extension Development Host] {name} {suffix}"), format!("[Extension Development Host] Search {suffix}")), "{os:?}");
+    }
+}
+
+/// The root warning after `restore_profile_state`, as main.rs orders them: with a stored Do Not Disturb it stays in the
+/// notifications center and shows no toast.
+#[gpui::test]
+fn the_root_warning_respects_a_stored_do_not_disturb(cx: &mut TestAppContext) {
+    for do_not_disturb in [false, true] {
+        let (workbench, cx) = elevation_workbench(cx);
+        let storage = Arc::new(Mutex::new(Storage::in_memory()));
+        storage.lock().unwrap().set("notifications.doNotDisturbMode", do_not_disturb.to_string());
+        workbench.update(cx, |workbench, cx| {
+            workbench.restore_profile_state(storage.clone(), storage);
+            workbench.set_admin(true, Os::Linux);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(root_warnings(&workbench, cx), [if do_not_disturb { Priority::Silent } else { Priority::Default }]);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.notifications.toasts_visible()), !do_not_disturb);
+    }
+}
+
+fn elevation_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx))
+}
+
+/// The priority of each root warning in the notifications center.
+fn root_warnings(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<Priority> {
+    workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().filter(|item| item.message.raw.contains("as root user")).map(|item| item.priority).collect())
 }
 
 /// titlebarpart.css `.has-center`: the left and right areas start from the same width and grow alike, so in a wide

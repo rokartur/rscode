@@ -120,6 +120,22 @@ fn the_command_center_shows_a_configured_window_title(cx: &mut TestAppContext) {
     std::fs::remove_file(&file).unwrap();
 }
 
+/// windowTitle.ts `getFullWindowTitle` and `getCommandCenterLabel`: the decorations also go around a configured title.
+#[gpui::test]
+fn an_elevated_window_marks_a_configured_window_title(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-elevated-title-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let (workbench, cx) = workbench(&file, cx);
+    set(&workbench, cx, "window.title", json!("MyTitle"));
+    workbench.update(cx, |workbench, _| {
+        workbench.set_admin(true, crate::keybindings::Os::Windows);
+        assert_eq!((workbench.window_title(), workbench.command_center_label()), ("MyTitle [Administrator]".to_string(), "MyTitle [Administrator]".to_string()));
+        workbench.extension_development = true;
+        assert_eq!(workbench.window_title(), "[Extension Development Host] MyTitle [Administrator]");
+    });
+    std::fs::remove_file(&file).unwrap();
+}
+
 /// windowTitle.ts `isCustomTitleFormat`: an extension's `configurationDefaults` also makes the title custom.
 #[gpui::test]
 fn the_command_center_shows_a_title_an_extension_sets_as_the_default(cx: &mut TestAppContext) {

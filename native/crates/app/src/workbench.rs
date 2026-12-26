@@ -409,6 +409,8 @@ pub struct Workbench {
     wait_markers: Vec<PathBuf>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
+    /// windowTitle.ts `NLS_USER_IS_ADMIN` in an elevated window (`set_admin`): what the title ends with.
+    admin_suffix: Option<String>,
     /// The window's `--extensionDevelopmentPath` and `--extensionTestsPath`, kept for a host restart and a reload.
     pub development: Option<exthost::extension_development::ExtensionDevelopment>,
     /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
@@ -928,6 +930,7 @@ impl Workbench {
             wait_shown: Vec::new(),
             wait_markers: Vec::new(),
             extension_development: false,
+            admin_suffix: None,
             development: None,
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
@@ -1946,11 +1949,26 @@ impl Workbench {
     }
 
     /// windowTitle.ts `getTitleDecorations`: "[Extension Development Host]" before the title in an extension
-    /// development window.
-    fn title_decorated(&self, title: String) -> String {
-        match self.extension_development {
-            true => format!("{} {title}", crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#devExtensionWindowTitlePrefix"), "[Extension Development Host]")),
-            false => title,
+    /// development window, and "[Administrator]" ("[Superuser]" off Windows) after it in an elevated one.
+    fn title_decorated(&self, mut title: String) -> String {
+        if self.extension_development {
+            title = format!("{} {title}", crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#devExtensionWindowTitlePrefix"), "[Extension Development Host]"));
+        }
+        if let Some(suffix) = &self.admin_suffix {
+            title = format!("{title} {suffix}");
+        }
+        title
+    }
+
+    /// window.ts `handleWarnings`: marks the title of an elevated process (`elevation::is_admin`), and off Windows warns
+    /// against running as root.
+    pub fn set_admin(&mut self, is_admin: bool, os: Os) {
+        self.admin_suffix = is_admin.then(|| match os {
+            Os::Windows => crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#userIsAdmin"), "[Administrator]").into_owned(),
+            Os::Macintosh | Os::Linux => crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/windowTitle#userIsSudo"), "[Superuser]").into_owned(),
+        });
+        if is_admin && os != Os::Windows {
+            self.notify_warning(crate::nls::localize_args("vs/workbench/electron-browser/window#runningAsRoot", "It is not recommended to run {0} as root user.", &[crate::product::name_short()]));
         }
     }
 
