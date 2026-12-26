@@ -96,6 +96,18 @@ fn a_move_tells_the_host_its_editor_shows_the_new_document(cx: &mut gpui::TestAp
     assert_eq!(delta["addedEditors"][0]["id"], json!(id));
     assert_eq!(delta["addedEditors"][0]["documentUri"], document, "the editor shows the new document");
     assert_eq!(delta["newActiveEditor"], json!(id), "`onDidChangeActiveTextEditor` fires");
+
+    // There and back before the next frame: the editor the host got last shows the document the first one showed.
+    workbench.update(cx, |workbench, cx| {
+        std::fs::rename(&b, &a).unwrap();
+        workbench.models_after_file_operation(2, &json!([{ "source": uri(&b), "target": uri(&a) }]), cx);
+        std::fs::rename(&a, &b).unwrap();
+        workbench.models_after_file_operation(2, &json!([{ "source": uri(&a), "target": uri(&b) }]), cx);
+        workbench.update_quick_diff(cx);
+    });
+    cx.run_until_parked();
+    let again = receiver.try_iter().filter(|message| message.method == "$acceptEditorDiffInformation").count();
+    assert_eq!(again, 1, "an editor added again gets its diff information, whatever document it shows");
 }
 
 /// editorService.ts `handleMovedFile` replaces the source's editors in every group, not only the active one.

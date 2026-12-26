@@ -144,9 +144,8 @@ pub struct QuickDiffs {
     contributed: Vec<(u64, Provider)>,
     /// `$createSourceControlDiffInformation`: the model each handle follows and the last state it heard of.
     diff_information: HashMap<u64, ((String, PathBuf), Option<Value>)>,
-    /// `$acceptEditorDiffInformation`: what each text editor the host has last heard of, and the document the editor
-    /// showed then. An editor the host got again with another document (a renamed file) is a new one there, without any.
-    editor_diff_information: HashMap<String, (Option<String>, Value)>,
+    /// `$acceptEditorDiffInformation`: what each text editor the host has last heard of.
+    editor_diff_information: HashMap<String, Value>,
     /// `hiddenQuickDiffProviders`, read from profile storage once.
     hidden: Option<HashSet<String>>,
     /// The glyph under the pointer, by model id and line index, and the widths growing or shrinking back.
@@ -418,13 +417,17 @@ impl Workbench {
         self.editors.diffs.values().find(|diff| [&diff.original_editor, &diff.modified_editor].into_iter().flatten().any(|side| side.model_id == editor.model_id))
     }
 
-    /// mainThreadEditors.ts `handleTextEditorAdded`: each text editor's diff information, sent when it changed.
+    /// mainThreadEditors.ts `handleTextEditorAdded`: each text editor's diff information, sent when it changed and to
+    /// every editor the host got as added since the last time: its `TextEditor` is a new one there, without any.
     fn send_editor_diff_information(&mut self) {
+        for id in self.host.take_added_editors() {
+            self.quick_diffs.editor_diff_information.remove(&id);
+        }
         let mut sent = HashMap::new();
         for id in self.host.editor_ids() {
-            let information = (self.host.editor_document(id).map(str::to_owned), self.editor_diff_information(id));
+            let information = self.editor_diff_information(id);
             if self.quick_diffs.editor_diff_information.get(id) != Some(&information) {
-                self.host.send("ExtHostEditors", "$acceptEditorDiffInformation", vec![json!(id), information.1.clone()]);
+                self.host.send("ExtHostEditors", "$acceptEditorDiffInformation", vec![json!(id), information.clone()]);
             }
             sent.insert(id.clone(), information);
         }
