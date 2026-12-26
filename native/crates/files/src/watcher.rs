@@ -1501,6 +1501,7 @@ mod tests {
     /// lower without touching the machine's; skipped where unprivileged user namespaces are off.
     #[cfg(target_os = "linux")]
     fn in_a_user_namespace(name: &str) {
+        let _lock = crate::tests::lock_child_processes();
         if !std::process::Command::new("unshare").args(["-r", "true"]).status().is_ok_and(|status| status.success()) {
             return eprintln!("skipped: no unprivileged user namespace");
         }
