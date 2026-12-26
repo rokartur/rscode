@@ -883,3 +883,83 @@ fn a_middle_click_opens_the_match_pinned_and_keeps_the_focus(cx: &mut TestAppCon
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.focus.is_focused(window)), "the Search view keeps the focus");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `ReplaceAllAction` on a file row: the file's matches are replaced, the file leaves the results and no other file
+/// does, also when it is the last one.
+#[gpui::test]
+fn replacing_a_file_row_drops_only_that_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-replace-file-row", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "replace": "omega", "triggerSearch": true })], cx);
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2), ("sub/b.txt".to_string(), 2)]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.search.focused = Some(RowKey::File(dir.join("sub/b.txt")));
+        window.focus(&workbench.search.focus.clone(), cx);
+    });
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-1"));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("sub/b.txt")).unwrap(), "omegabet omega\n");
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// fileMatch.ts `onModelWillDispose`: a file saved and closed before its matches are found again still has them found
+/// in the text it was closed with.
+#[gpui::test]
+fn a_file_closed_before_its_matches_are_found_again_keeps_the_new_ones(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-model-closed", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 0))]);
+        window.focus(&workbench.editor_focus.clone(), cx);
+        drop(workbench.execute_command("type", vec![json!({ "text": "alpha " })], window, cx));
+    });
+    run(&workbench, "workbench.action.files.save", Vec::new(), cx);
+    run(&workbench, "workbench.action.closeActiveEditor", Vec::new(), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).is_none()), "the model left the editors");
+    cx.executor().advance_clock(MODEL_UPDATE_DELAY);
+    cx.run_until_parked();
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 3), ("sub/b.txt".to_string(), 2)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An edit while the Replace All prompt is open: the replace writes the matches found again in the text as it is.
+#[gpui::test]
+fn replace_all_finds_the_matches_again_once_confirmed(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-replace-all-after-edit", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "replace": "omega", "triggerSearch": true })], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("search.action.replaceAll", Vec::new(), window, cx));
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 0))]);
+        window.focus(&workbench.editor_focus.clone(), cx);
+        drop(workbench.execute_command("type", vec![json!({ "text": "alpha " })], window, cx));
+    });
+    cx.run_until_parked();
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().lines.clone());
+    assert_eq!(lines, ["omega omega beta", "omega", ""]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A match an edit grew keeps the start its row was drawn with: Dismiss on that row, before the matches are found
+/// again, dismisses the grown match.
+#[gpui::test]
+fn a_row_action_finds_its_match_after_the_edit_grew_it(cx: &mut TestAppContext) {
+    use crate::workbench::search_view::RowAction;
+    let (dir, workbench, cx) = search("search-grown-match", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha(?:beta)?", "isRegex": true, "triggerSearch": true })], cx);
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2), ("sub/b.txt".to_string(), 2)]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 5))]);
+        window.focus(&workbench.editor_focus.clone(), cx);
+        drop(workbench.execute_command("type", vec![json!({ "text": "beta" })], window, cx));
+    });
+    cx.run_until_parked();
+    let drawn = RowKey::Match(dir.join("a.txt"), [0, 0, 0, 5]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.search_row_action(&drawn, RowAction::Dismiss, window, cx));
+    cx.run_until_parked();
+    let ranges = workbench.read_with(cx, |workbench, _| workbench.search.result.files[0].matches.iter().map(|found| (found.range.start_line, found.range.start_column, found.range.end_column)).collect::<Vec<_>>());
+    assert_eq!(ranges, [(1, 0, 5)], "the grown match left the results");
+    std::fs::remove_dir_all(dir).unwrap();
+}

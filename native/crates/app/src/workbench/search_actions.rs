@@ -23,7 +23,7 @@ use super::links::{end_after, tracked};
 use super::search_view::{MessagePart, RowAction, RowKey, RowKind, SEARCH_FIELDS, SearchField, SearchOption, SearchUiState, SearchView, SideBarView};
 use crate::anything_quick_access::TextRange;
 use crate::commands::Outcome;
-use crate::editor::{ContentChanged, TextDocument, char_column};
+use crate::editor::{ContentChanged, SharedModel, TextDocument, char_column};
 use crate::editor::find::search::SearchParams;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
@@ -1131,35 +1131,55 @@ impl Workbench {
         let task = cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(MODEL_UPDATE_DELAY).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                if workbench.search.model_updates.remove(&task_key).is_some() && workbench.update_search_model(&task_key.0, &task_key.1) {
+                if let Some((model, _)) = workbench.search.model_updates.remove(&task_key)
+                    && workbench.update_search_model(&task_key.1, &model)
+                {
                     cx.notify();
                 }
             });
         });
-        self.search.model_updates.insert(key, task);
+        // The edited model itself, which a close can take out of the editors before the timer fires
+        // (fileMatch.ts `onModelWillDispose` finds the matches in it first).
+        self.search.model_updates.insert(key, (change.model.clone(), task));
     }
 
     /// The models edited since their matches were last found, found again now: before an action that acts on the
     /// matches by their ranges or indexes, and after a replace (fileMatch.ts `updatesMatchesForLineAfterReplace`).
     pub(super) fn update_search_models(&mut self) {
-        let pending: Vec<(String, PathBuf)> = self.search.model_updates.drain().map(|(key, _)| key).collect();
-        for (scheme, path) in pending {
-            self.update_search_model(&scheme, &path);
+        let pending: Vec<(PathBuf, SharedModel)> = self.search.model_updates.drain().map(|((_, path), (model, _))| (path, model)).collect();
+        for (path, model) in pending {
+            self.update_search_model(&path, &model);
         }
     }
 
     /// `FileMatchImpl.updateMatchesForModel`: the file's matches are found again in its model. Returns whether the
     /// file had results, which the Search view shows.
-    fn update_search_model(&mut self, scheme: &str, path: &Path) -> bool {
+    fn update_search_model(&mut self, path: &Path, model: &SharedModel) -> bool {
         let Some(pattern) = self.search.pattern.as_ref() else { return false };
         let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
-        let Some(model) = self.editors.model(scheme, path) else { return false };
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &pattern.pattern, is_regex: pattern.is_reg_exp, match_case: pattern.is_case_sensitive, word_separators: pattern.is_word_match.then_some(word_separators.as_str()) };
         let folder = file.folder;
-        self.search.result.set_model_matches(folder, path, &model.document().lines, &params);
+        self.search.result.set_model_matches(folder, path, &model.borrow().document.lines, &params);
         self.update_result_count_message();
         true
+    }
+
+    /// `update_search_models`, then the row `key` stands for now: a match row whose range the update changed is the
+    /// match found again at its start (a match the edit grew or replaced keeps its start, while its row was drawn
+    /// with the range that moved with the edit).
+    fn update_search_models_for_row(&mut self, key: &RowKey) -> RowKey {
+        self.update_search_models();
+        let RowKey::Match(path, range) = key else { return key.clone() };
+        let Some(file) = self.search.result.files.iter().find(|file| file.path == *path) else { return key.clone() };
+        let as_array = |found: &crate::search_model::Match| [found.range.start_line, found.range.start_column, found.range.end_line, found.range.end_column];
+        if file.matches.iter().any(|found| as_array(found) == *range) {
+            return key.clone();
+        }
+        match file.matches.iter().find(|found| (found.range.start_line, found.range.start_column) == (range[0], range[1])) {
+            Some(found) => RowKey::Match(path.clone(), as_array(found)),
+            None => key.clone(),
+        }
     }
 
     /// A click on a result row: a match opens in a preview editor, keeping the focus (`onPointer`), or pinned and
@@ -1292,6 +1312,7 @@ impl Workbench {
     /// `searchView.open`: the match's file opens with the match selected (`getEditorSelectionFromMatch`), a file's
     /// last match for a file row; with a replace string, the file's replace preview.
     pub(super) fn open_search_row(&mut self, key: &RowKey, preserve_focus: bool, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &self.update_search_models_for_row(key);
         let Some((path, found)) = self.search_row_match(key) else { return };
         if self.search.replace_active && !self.search.value(SearchField::Replace).is_empty() {
             return self.open_replace_preview(&path, preserve_focus, pinned, window, cx);
@@ -1395,7 +1416,8 @@ impl Workbench {
     /// the file or folder (`ReplaceAction`, `ReplaceAllAction`, `ReplaceAllInFolderAction`). The focus moves to the row
     /// that takes its place.
     pub(super) fn search_row_action(&mut self, key: &RowKey, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_search_models();
+        let drawn_key = key;
+        let key = &self.update_search_models_for_row(key);
         let folders = self.search_folders();
         let position = self.search.rows(&folders, Some(&self.collapse_results())).iter().position(|row| row.key == *key);
         let targets = self.search_row_targets(key);
@@ -1405,16 +1427,19 @@ impl Workbench {
                 if !self.search.replace_active {
                     return;
                 }
+                let paths: Vec<PathBuf> = targets.iter().map(|&(file, _)| self.search.result.files[file].path.clone()).collect();
                 self.replace_search_targets(&targets, cx);
-                // A file or folder replaced leaves the results; a replaced match follows its model.
+                // A file or folder replaced leaves the results; a replaced match follows its model. The replace found
+                // the files' matches again, which drops a file left without any and moves the indexes of the others.
                 if !matches!(key, RowKey::Match(..)) {
-                    self.dismiss_search_targets(&targets, cx);
+                    self.search.result.files.retain(|file| !paths.contains(&file.path));
+                    self.update_replace_previews(cx);
                 }
             }
         }
         self.update_result_count_message();
         let rows = self.search.rows(&folders, Some(&self.collapse_results()));
-        if self.search.focused.as_ref() == Some(key) || self.search.focused.is_none() {
+        if self.search.focused.as_ref().is_some_and(|focused| focused == key || focused == drawn_key) || self.search.focused.is_none() {
             self.search.focus_and_select(position.and_then(|index| rows.get(index.min(rows.len().saturating_sub(1)))).map(|row| row.key.clone()));
         }
         window.focus(&self.search.focus.clone(), cx);
@@ -1492,6 +1517,8 @@ impl Workbench {
                 return;
             }
             let _ = workbench.update(cx, |workbench, cx| {
+                // An edit while the prompt was open moved the matches it touched: the replace writes the ones found again.
+                workbench.update_search_models();
                 let targets: Vec<(usize, Option<usize>)> = (0..workbench.search.result.files.len()).map(|file| (file, None)).collect();
                 workbench.replace_search_targets(&targets, cx);
                 workbench.search.result = Default::default();
