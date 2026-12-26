@@ -312,6 +312,12 @@ impl Workbench {
             let _ = sender.send(false);
             return receiver;
         };
+        // An editor placeholder has no text model upstream, so `save` finds nothing to write: its empty document is not
+        // the file's text.
+        if model.document().open_error.is_some() {
+            let _ = sender.send(false);
+            return receiver;
+        }
         if !options.force && !model.is_dirty() {
             let _ = sender.send(true);
             return receiver;
@@ -553,6 +559,10 @@ impl Workbench {
         if scheme == super::webview_panels::WEBVIEW_PANEL_SCHEME {
             return self.save_custom_document_as(&path, cx);
         }
+        // shortcut: Save As of an editor placeholder does nothing, upgrade by copying the file as `doSaveAs` does.
+        if self.editors.model(&scheme, &path).is_some_and(|model| model.document().open_error.is_some()) {
+            return saved_already(false);
+        }
         let (sender, receiver) = oneshot::channel();
         let suggested = self.suggest_save_path(&scheme, &path);
         let picked = self.pick_file_to_save(suggested, cx);
@@ -724,6 +734,10 @@ impl Workbench {
     /// takes the source editor's place with its cursors and scroll.
     pub(super) fn do_save_as(&mut self, scheme: &str, path: &Path, target: PathBuf, options: SaveOptions, cx: &mut Context<Self>) -> bool {
         let Some(source) = self.editors.model(scheme, path) else { return false };
+        // Before the target takes the text: `save` writes no read-only model.
+        if source.document().open_error.is_some() || self.readonly("file", &target).is_some() {
+            return false;
+        }
         let text = source.document().lines.join(source.document().eol);
         let (encoding, language, indentation, eol) = (source.document().encoding.clone(), source.document().language_id.clone(), source.document().indentation, source.document().eol);
         let (selections, scroll) = (source.selections.clone(), source.scroll);
@@ -736,8 +750,27 @@ impl Workbench {
                 Ok(document) => drop(self.editors.open_model(document)),
                 Err(error) => {
                     self.show_save_error("file", &target, SaveError::Other(error.to_string()));
+                    cx.notify();
                     return false;
                 }
+            }
+            self.editors_changed(cx);
+        } else if self.editors.all_editors().any(|editor| editor.document().is("file", &target) && editor.document().open_error.is_some()) {
+            // `doSaveAsTextFile` takes the text model another group has.
+            // shortcut: a binary or too large target open as a placeholder is refused, upgrade by replacing it so that a
+            // failed save keeps its bytes (upstream deletes it first).
+            if !self.editors.resolve_placeholder_from_open("file", &target) {
+                let error = self.editors.model("file", &target).and_then(|model| model.document().open_error.clone()).expect("a placeholder");
+                if error != OpenError::NotFound {
+                    let name = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy();
+                    self.notify_error(crate::nls::localize_args("vs/workbench/contrib/files/browser/editors/textFileSaveErrorHandler#genericSaveError", "Failed to save '{0}': {1}", &[&name, &super::editor_placeholder::label(&error)]));
+                    cx.notify();
+                    return false;
+                }
+                let document = TextDocument::from_text("file", &target, "", encoding.clone(), None, &self.languages, &self.settings.lock().unwrap());
+                self.editors.resolve_placeholder(document);
+                // No file has this stat: one that is there by the write, or by a retry of it, is a conflict.
+                self.text_files.stats.insert(("file".into(), target.clone()), (std::time::SystemTime::UNIX_EPOCH, u64::MAX));
             }
             self.editors_changed(cx);
         }
