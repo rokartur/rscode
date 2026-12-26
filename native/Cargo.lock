@@ -280,6 +280,7 @@ dependencies = [
  "ghostty_vt",
  "gpui",
  "gpui_platform",
+ "gpui_platform_linux",
  "gpui_sum_tree",
  "gtk",
  "icu_collator",

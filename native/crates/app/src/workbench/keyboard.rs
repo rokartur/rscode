@@ -45,6 +45,8 @@ pub struct Keybindings {
     pub resolver: Resolver,
     /// Counts the resolver's rebuilds, so the Keyboard Shortcuts editor knows its rows are stale.
     pub(super) generation: u64,
+    /// The generation of the keyboard mapper the resolver was built on: the mapper is the app's, the resolver this window's.
+    mapper_generation: u64,
     /// Chords pressed so far in multi-chord mode, with their labels.
     chords: Vec<(Chord, String)>,
     chord_checker: Option<Task<()>>,
@@ -79,7 +81,7 @@ impl Default for Keybindings {
     fn default() -> Self {
         static NEXT_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let system_wide_owner = NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), system_wide_owner, logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, mapper_generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), system_wide_owner, logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -205,12 +207,24 @@ impl Workbench {
 
     /// nativeKeyboardLayout.ts: a new keyboard mapper when the input source or `keyboard.dispatch` and
     /// `keyboard.mapAltGrToCtrlAlt` change, and the keybindings resolved again on it.
-    pub fn refresh_keyboard_mapper(&mut self) {
+    pub fn refresh_keyboard_mapper(&mut self, cx: &mut Context<Self>) {
         let setting = |key| self.settings.lock().unwrap().get_value(Some(key), &Default::default());
         let dispatch_key_code = setting("keyboard.dispatch") == Some(json!("keyCode"));
         let map_alt_gr_to_ctrl_alt = setting("keyboard.mapAltGrToCtrlAlt") == Some(json!(true));
-        if crate::keyboard_mapper::refresh(dispatch_key_code, map_alt_gr_to_ctrl_alt) {
-            self.rebuild_resolver();
+        self.resolve_on_mapper(crate::keyboard_mapper::refresh(dispatch_key_code, map_alt_gr_to_ctrl_alt), cx);
+    }
+
+    /// Resolves the keybindings again on a mapper newer than theirs, whichever window's key installed it. The chords
+    /// pressed on the old one stand for other keys on the new one, so they are dropped.
+    fn resolve_on_mapper(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.keybindings.mapper_generation == generation {
+            return;
+        }
+        self.keybindings.mapper_generation = generation;
+        self.rebuild_resolver();
+        self.cancel_keybinding_repeat();
+        if !self.keybindings.chords.is_empty() {
+            self.leave_chord_mode(cx);
         }
     }
 
@@ -297,7 +311,7 @@ impl Workbench {
         // Windows has no native event to read; its layout check is one GetKeyboardLayout per key. Tests keep the
         // US key codes, as macOS tests have no native event.
         if native_event.is_some() || (keybindings::OS == keybindings::Os::Windows && cfg!(not(test))) {
-            self.refresh_keyboard_mapper();
+            self.refresh_keyboard_mapper(cx);
         }
         let chord = crate::keyboard_mapper::event_chord(keystroke);
         if self.keybindings.logging {

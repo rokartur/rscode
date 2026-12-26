@@ -1,6 +1,8 @@
 //! native-keymap's `keyboard_x.cc` over x11rb and xkbcommon: the XKB rules names and group of the X server, and
-//! the character each key gives in the active group.
+//! the character each key gives in the active group. From the first key down on, GPUI's keymap and group replace the
+//! X server's: under Wayland, Xwayland learns of a layout switch only while one of its windows has the focus.
 
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
@@ -12,16 +14,54 @@ use xkbcommon::xkb as xkbc;
 
 use super::KeyEvent;
 
+/// The key down GPUI is dispatching, which its `Keystroke` reports without the key code; none for a synthesized one.
 pub fn current_key_event() -> Option<KeyEvent> {
-    None
+    let (key_code, modifiers) = gpui_platform_linux::current_key_down()?;
+    let code = XKB_KEY_CODES.iter().find(|(_, code)| *code == key_code)?.0;
+    Some(KeyEvent { code, ctrl: modifiers.control, shift: modifiers.shift, alt: modifiers.alt, meta: modifiers.platform })
+}
+
+/// `getModifierState('AltGraph')` of the key down GPUI is dispatching.
+pub fn alt_graph_down() -> bool {
+    gpui_platform_linux::current_key_down().is_some() && gpui_platform_linux::alt_graph_down()
 }
 
 pub fn xkb_key_code(dom_code: &str) -> Option<u32> {
     XKB_KEY_CODES.iter().find(|(code, _)| code.eq_ignore_ascii_case(dom_code)).map(|(_, key_code)| *key_code)
 }
 
-/// `GetCurrentKeyboardLayoutImpl`: `XkbRF_GetNamesProp` and `XkbGetState`, null without an X display.
+/// Tells two keymaps apart that the X server names the same; 0 before the first key down. `current_layout_info` keeps
+/// the keymap it read, so no later one takes its address.
+pub fn keymap_id() -> usize {
+    gpui_platform_linux::active_keyboard().map_or(0, |(keymap, _)| keymap.get_raw_ptr() as usize)
+}
+
+/// The X server's layout info, with GPUI's group once a key went down. Every key down asks, so the X server is read
+/// again only for another keymap: a switch between the groups of one keeps its names.
 pub fn current_layout_info() -> Value {
+    thread_local! {
+        static READ: RefCell<Option<(xkbc::Keymap, u32, Value)>> = const { RefCell::new(None) };
+    }
+    let Some((keymap, group)) = gpui_platform_linux::active_keyboard() else { return x_layout_info() };
+    READ.with_borrow_mut(|read| {
+        if let Some((read_keymap, read_group, info)) = read.as_mut()
+            && read_keymap.get_raw_ptr() == keymap.get_raw_ptr()
+        {
+            if *read_group != group {
+                *read_group = group;
+                info["group"] = group.into();
+            }
+            return info.clone();
+        }
+        let mut info = x_layout_info();
+        info["group"] = group.into();
+        *read = Some((keymap, group, info.clone()));
+        info
+    })
+}
+
+/// `GetCurrentKeyboardLayoutImpl`: `XkbRF_GetNamesProp` and `XkbGetState`, null without an X display.
+fn x_layout_info() -> Value {
     let Some((connection, screen)) = x_connection() else {
         return Value::Null;
     };
@@ -41,20 +81,19 @@ pub fn current_layout_info() -> Value {
 }
 
 /// `GetKeyMapImpl`: each key with an XKB keycode looked up with no modifiers, Shift, Level3 (AltGr), Shift Level3,
-/// Level5 and Level3 Level5, in the active group; `{}` without an X display.
+/// Level5 and Level3 Level5, in the active group; `{}` before the first key down without an X display.
 pub fn current_raw_mapping() -> Value {
+    let keyboard = gpui_platform_linux::active_keyboard().or_else(|| {
+        let (connection, _) = x_connection()?;
+        let group = xkb_group(connection)?;
+        let context = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
+        let device = xkbc::x11::get_core_keyboard_device_id(connection);
+        Some((xkbc::x11::keymap_new_from_device(&context, connection, device, xkbc::KEYMAP_COMPILE_NO_FLAGS), group))
+    });
+    let Some((keymap, group)) = keyboard else { return json!({}) };
+    let (level3, level5) = level_modifiers(&keymap);
     let mut result = serde_json::Map::new();
-    let Some((connection, _)) = x_connection() else {
-        return Value::Object(result);
-    };
-    let Some(group) = xkb_group(connection) else {
-        return Value::Object(result);
-    };
-    let context = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
-    let device = xkbc::x11::get_core_keyboard_device_id(connection);
-    let keymap = xkbc::x11::keymap_new_from_device(&context, connection, device, xkbc::KEYMAP_COMPILE_NO_FLAGS);
     let mut state = xkbc::State::new(&keymap);
-    let (level3, level5) = level_modifiers(connection, &keymap);
     let shift = 1 << 0;
     for (code, keycode) in XKB_KEY_CODES {
         let mut character = |mods: u32| {
@@ -103,23 +142,22 @@ fn rules_names(connection: &XCBConnection, root: u32) -> Option<Vec<String>> {
     Some(property.value.split(|byte| *byte == 0).map(|name| String::from_utf8_lossy(name).into_owned()).collect())
 }
 
-/// `KeyModifierMaskToXModifierMask::Initialize`: the modifiers whose keys give `ISO_Level3_Shift` and
-/// `ISO_Level5_Shift`.
-fn level_modifiers(connection: &XCBConnection, keymap: &xkbc::Keymap) -> (u32, u32) {
+/// `KeyModifierMaskToXModifierMask::Initialize`: the real modifiers that the keys giving `ISO_Level3_Shift` and
+/// `ISO_Level5_Shift` hold down, read from the keymap itself: under Wayland the X server's belong to another keymap.
+fn level_modifiers(keymap: &xkbc::Keymap) -> (u32, u32) {
     let (mut level3, mut level5) = (0, 0);
-    let Some(mapping) = connection.get_modifier_mapping().ok().and_then(|cookie| cookie.reply().ok()) else {
-        return (level3, level5);
-    };
-    let keys_per_modifier = usize::from(mapping.keycodes_per_modifier());
-    for (index, key) in mapping.keycodes.iter().enumerate() {
-        if *key == 0 {
-            continue;
-        }
-        let modifier = 1 << (index / keys_per_modifier);
-        match keymap.key_get_syms_by_level(u32::from(*key).into(), 0, 0).first().map(|keysym| keysym.raw()) {
-            Some(xkbc::keysyms::KEY_ISO_Level3_Shift) => level3 = modifier,
-            Some(xkbc::keysyms::KEY_ISO_Level5_Shift) => level5 = modifier,
-            _ => {}
+    for keycode in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
+        let level = match keymap.key_get_syms_by_level(keycode.into(), 0, 0).first().map(|keysym| keysym.raw()) {
+            Some(xkbc::keysyms::KEY_ISO_Level3_Shift) => &mut level3,
+            Some(xkbc::keysyms::KEY_ISO_Level5_Shift) => &mut level5,
+            _ => continue,
+        };
+        let mut state = xkbc::State::new(keymap);
+        state.update_key(keycode.into(), xkbc::KeyDirection::Down);
+        // The eight real modifiers come first; the virtual ones (`LevelThree`) stand for one of them.
+        let held = state.serialize_mods(xkbc::STATE_MODS_DEPRESSED) & 0xff;
+        if held != 0 {
+            *level = held;
         }
     }
     (level3, level5)
@@ -155,3 +193,89 @@ const XKB_KEY_CODES: [(&str, u32); 183] = [
     ("BrowserRefresh", 181), ("BrowserFavorites", 164), ("ZoomToggle", 380), ("MailReply", 240), ("MailForward", 241), ("MailSend", 239), ("KeyboardLayoutSelect", 592),
     ("ShowAllWindows", 128),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keybindings::{Chord, parse_keybinding};
+    use crate::keyboard_mapper::{KeyboardMapper, for_layout};
+
+    /// The state of group `group` of the XKB layouts `layouts`, as GPUI keeps it.
+    fn state(layouts: &str, group: u32) -> xkbc::State {
+        let context = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
+        let keymap = xkbc::Keymap::new_from_names(&context, "", "", layouts, "", None, xkbc::KEYMAP_COMPILE_NO_FLAGS).expect("the system has the XKB layouts");
+        let mut state = xkbc::State::new(&keymap);
+        state.update_mask(0, 0, 0, 0, 0, group);
+        state
+    }
+
+    fn active_mapper() -> KeyboardMapper {
+        for_layout(&current_layout_info(), &current_raw_mapping(), false, false).expect("the layout has a key map")
+    }
+
+    /// The dispatch string of Ctrl and the key `code`, which GPUI names `key`.
+    fn ctrl_press(mapper: &KeyboardMapper, code: &str, key: &str) -> Option<String> {
+        let modifiers = gpui::Modifiers::control();
+        let fallback = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: key.into(), key_char: None });
+        let chord = gpui_platform_linux::with_key_down(xkb_key_code(code).unwrap(), modifiers, current_key_event).map_or(fallback, |event| mapper.event_chord(event, false, fallback));
+        mapper.dispatch(&mapper.resolve_chord(&chord)[0])
+    }
+
+    fn binding(mapper: &KeyboardMapper, keybinding: &str) -> Option<String> {
+        mapper.dispatch(&mapper.resolve_keybinding(&parse_keybinding(keybinding))[0][0])
+    }
+
+    /// rscode#833: GPUI names the latam Ñ key `;` after its US position, which that layout types with Shift+Comma.
+    #[test]
+    fn a_key_outside_ascii_dispatches_by_its_physical_key() {
+        gpui_platform_linux::set_active_keyboard(&state("latam", 0));
+        let mapper = active_mapper();
+        assert_eq!(current_raw_mapping()["Semicolon"]["value"], "ñ");
+        assert_eq!(ctrl_press(&mapper, "Semicolon", ";").as_deref(), Some("ctrl+[Semicolon]"));
+        assert!(current_key_event().is_none(), "no key down outside its dispatch");
+    }
+
+    /// The levels come from GPUI's keymap, not from the X server's modifiers.
+    #[test]
+    fn the_level_modifiers_are_the_keymap_s() {
+        let keymap = state("de", 0).get_keymap();
+        assert_eq!(level_modifiers(&keymap), (1 << 7, 1 << 5), "Mod5 and Mod3");
+        gpui_platform_linux::set_active_keyboard(&state("de", 0));
+        assert_eq!(current_raw_mapping()["KeyQ"]["withAltGr"], "@");
+    }
+
+    /// macLinuxKeyboardMapper.ts `resolveKeyboardEvent`: AltGr is Ctrl+Alt with `keyboard.mapAltGrToCtrlAlt`, and no
+    /// modifier without it, so AltGr+Q (`@` on a German layout) is Q as upstream.
+    #[test]
+    fn alt_gr_is_ctrl_alt_only_when_mapped() {
+        let mut held = state("de", 0);
+        held.update_mask(1 << 7, 0, 0, 0, 0, 0);
+        gpui_platform_linux::set_active_keyboard(&held);
+        let modifiers = gpui::Modifiers::none();
+        let fallback = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: "@".into(), key_char: Some("@".into()) });
+        let press = |map_alt_gr: bool| {
+            let mapper = for_layout(&current_layout_info(), &current_raw_mapping(), false, map_alt_gr).unwrap();
+            let chord = gpui_platform_linux::with_key_down(xkb_key_code("KeyQ").unwrap(), modifiers, || mapper.event_chord(current_key_event().unwrap(), alt_graph_down(), fallback));
+            mapper.dispatch(&mapper.resolve_chord(&chord)[0])
+        };
+        assert_eq!(press(true).as_deref(), Some("ctrl+alt+[KeyQ]"));
+        assert_eq!(press(false).as_deref(), Some("[KeyQ]"));
+        assert!(!alt_graph_down(), "no key down outside its dispatch");
+    }
+
+    /// A layout switch while the app runs: the A key of an AZERTY layout sits on the US Q, and Ctrl+A stays Ctrl+A.
+    #[test]
+    fn the_mapping_follows_the_active_group() {
+        gpui_platform_linux::set_active_keyboard(&state("us,fr", 0));
+        let us_info = current_layout_info();
+        let us = active_mapper();
+        assert_eq!(ctrl_press(&us, "KeyA", "a"), binding(&us, "ctrl+a"));
+        gpui_platform_linux::set_active_keyboard(&state("us,fr", 1));
+        assert_ne!(current_layout_info(), us_info, "the mapper is made again");
+        assert!(us_info.get("name").is_none(), "the layout info keeps native-keymap's fields");
+        let fr = active_mapper();
+        assert_eq!(ctrl_press(&fr, "KeyQ", "a").as_deref(), Some("ctrl+[KeyQ]"));
+        assert_eq!(ctrl_press(&fr, "KeyQ", "a"), binding(&fr, "ctrl+a"));
+        assert_eq!(ctrl_press(&fr, "KeyA", "q"), binding(&fr, "ctrl+q"));
+    }
+}

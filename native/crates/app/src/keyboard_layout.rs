@@ -9,13 +9,25 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-pub use linux::{current_key_event, current_layout_info, current_raw_mapping, xkb_key_code};
+pub use linux::{alt_graph_down, current_key_event, current_layout_info, current_raw_mapping, keymap_id, xkb_key_code};
 #[cfg(target_os = "macos")]
 pub use macos::{current_key_event, current_layout_info, current_physical_key, current_raw_mapping, input_method_active};
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{current_key_event, current_layout_info, current_raw_mapping, virtual_key};
+
+/// `getModifierState('AltGraph')` of the key down being dispatched, which only Linux reads apart from Ctrl+Alt here.
+#[cfg(not(target_os = "linux"))]
+pub fn alt_graph_down() -> bool {
+    false
+}
+
+/// The layout info alone names the key map here.
+#[cfg(not(target_os = "linux"))]
+pub fn keymap_id() -> usize {
+    0
+}
 
 /// The DOM codes with a macOS virtual key code, in the order of chromium's dom_code_data.inc that native-keymap
 /// walks (and so the order of the mapping's keys).

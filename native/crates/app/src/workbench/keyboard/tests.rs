@@ -579,3 +579,22 @@ fn keybinding_repeat_ends_on_a_native_menu_command(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(run_keys("right", cx, &calls), ["workbench.action.moveActiveEditorGroupLeft", "cursorRight"]);
 }
+
+/// A layout switch installs one mapper for the app, on the first window's key: the other windows resolve their
+/// keybindings on it too, once each, and a chord begun on the old one is dropped.
+#[gpui::test]
+fn each_window_resolves_its_keybindings_on_a_new_mapper(cx: &mut TestAppContext) {
+    let (first, _, _) = workbench_with(Vec::new(), cx);
+    let (second, cx, _) = workbench_with(Vec::new(), cx);
+    second.update(cx, |workbench, _| workbench.keybindings.chords.push((parse_keybinding("ctrl+q")[0], "Ctrl+Q".into())));
+    for workbench in [&first, &second] {
+        workbench.update(cx, |workbench, cx| {
+            let before = workbench.keybindings.generation;
+            workbench.resolve_on_mapper(7, cx);
+            assert_eq!(workbench.keybindings.generation, before + 1);
+            assert!(workbench.keybindings.chords.is_empty());
+            workbench.resolve_on_mapper(7, cx);
+            assert_eq!(workbench.keybindings.generation, before + 1, "resolved on this mapper already");
+        });
+    }
+}
