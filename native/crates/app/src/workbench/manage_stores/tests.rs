@@ -506,6 +506,43 @@ fn a_view_applies_only_the_answer_to_its_last_query(cx: &mut gpui::TestAppContex
     assert_eq!(workbench.read_with(cx, |workbench, _| (found(workbench), offline(workbench))), (false, true));
 }
 
+/// extensionsViewlet.ts `progress`: the container shows its bar while a view's gallery query is out. It goes with the
+/// answer, with a failure and when a local query replaces it; a Retry shows it again.
+#[gpui::test]
+fn the_view_shows_its_progress_bar_while_a_gallery_query_is_out(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("progress", both(gallery(), exthost::stores::test_support::closed_url()), cx);
+    let shown = |workbench: &Workbench| workbench.scoped_progress_bar(crate::workbench::extensions_view::VIEWLET_ID).is_some();
+    let start = |value: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.extensions.search", vec![json!(value)], window, cx));
+            shown(workbench)
+        })
+    };
+    // Popular, the empty search's view: Open VSX answers with no row and the Mirror fails.
+    assert!(start("", cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let popular = &workbench.extensions_viewlet.panes[1];
+        assert_eq!(popular.descriptor.id, "workbench.views.extensions.popular");
+        assert_eq!(popular.stores.iter().map(|paging| paging.error.is_some()).collect::<Vec<_>>(), [false, true]);
+        assert!(!shown(workbench));
+    });
+
+    let retried = workbench.update(cx, |workbench, cx| {
+        workbench.retry_store(1, "mirror", cx);
+        shown(workbench)
+    });
+    assert!(retried);
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| shown(workbench)));
+
+    assert!(start("toml", cx));
+    assert!(start("@id:redhat.toml", cx));
+    assert!(!start("@installed", cx));
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| shown(workbench)));
+}
+
 /// The Install of a manage menu asks the store of the row it was opened on, though another store lists the id first.
 #[gpui::test]
 fn a_manage_menu_installs_from_the_store_of_its_row(cx: &mut gpui::TestAppContext) {
