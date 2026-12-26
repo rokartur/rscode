@@ -86,6 +86,30 @@ fn scroll_keys_scroll_a_line_or_a_page_and_leave_the_cursor(cx: &mut TestAppCont
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// scrollableElement.ts `_onMouseWheel`: the wheel scrolls `editor.mouseWheelScrollSensitivity` times 50px a notch, and
+/// `editor.fastScrollSensitivity` times more with Alt (rscode#1783).
+#[gpui::test]
+fn the_wheel_follows_the_scroll_sensitivity_settings(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, _page, _line_height) = long_file("wheel-sensitivity", cx);
+    let model_id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    let bounds = cx.debug_bounds(format!("text-area-{model_id}").leak()).unwrap();
+    let wheel = |alt: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().scroll.top = 0.);
+        cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)), modifiers: gpui::Modifiers { alt, ..Default::default() }, ..Default::default() });
+        cx.run_until_parked();
+        cursor_and_scroll(&workbench, cx).2
+    };
+    assert_eq!((wheel(false, cx), wheel(true, cx)), (50., 250.));
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_setting("editor.mouseWheelScrollSensitivity", serde_json::json!(0.2));
+        workbench.update_setting("editor.fastScrollSensitivity", serde_json::json!(2));
+    });
+    assert_eq!((wheel(false, cx), wheel(true, cx)), (10., 20.));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// coreCommands.ts `CursorLineStart`/`CursorLineEnd` (macOS Ctrl+A/Ctrl+E): the model line's first and last column,
 /// with no toggle to the first non-blank character; the `Select` forms extend.
 #[gpui::test]

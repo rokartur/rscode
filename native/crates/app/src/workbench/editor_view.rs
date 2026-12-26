@@ -62,7 +62,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
-use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
+use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FAST_SCROLL_SENSITIVITY, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_SCROLL_SENSITIVITY, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
 
 /// The editor font when neither `editor.fontFamily` nor the platform's monospace families name an installed family
 /// (`font_info.rs` `first_installed`), and of the widgets that do not read it yet.
@@ -1999,8 +1999,8 @@ impl Workbench {
             return;
         }
         let (x, y) = match event.delta {
-            ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
+            ScrollDelta::Pixels(delta) => (f64::from(f32::from(delta.x)) / 40., f64::from(f32::from(delta.y)) / 40.),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (f64::from(delta.x), f64::from(delta.y)),
         };
         if self.active_editor_option(&MOUSE_WHEEL_ZOOM) {
             let modifiers = event.modifiers;
@@ -2008,7 +2008,7 @@ impl Workbench {
             // ScrollDelta::Lines is AppKit's imprecise delta of a mouse wheel, `isPhysicalMouseWheel` upstream.
             let physical_wheel = matches!(event.delta, ScrollDelta::Lines(_));
             let level = self.editor_zoom.level();
-            if self.editor_zoom.wheel(y, physical_wheel, has_zoom_modifiers, Instant::now()) {
+            if self.editor_zoom.wheel(y as f32, physical_wheel, has_zoom_modifiers, Instant::now()) {
                 cx.stop_propagation();
                 if self.editor_zoom.level() != level {
                     cx.notify();
@@ -2016,15 +2016,17 @@ impl Workbench {
                 return;
             }
         }
-        let fast = event.modifiers.alt;
+        let fast = if event.modifiers.alt { self.active_editor_option(&FAST_SCROLL_SENSITIVITY) } else { 1. };
+        let sensitivity = self.active_editor_option(&MOUSE_WHEEL_SCROLL_SENSITIVITY);
+        let [x, y] = [x, y].map(|delta| delta * sensitivity * fast);
         let scrolled = match event.delta {
             // scrollableElement.ts: only a physical mouse wheel scrolls smoothly.
             ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => self.scroll_smoothly(cx, |editor, viewport| {
-                editor.scroll_by_wheel(x, y, fast, viewport);
+                editor.scroll_by_wheel(x, y, viewport);
             }),
             ScrollDelta::Pixels(_) => {
                 let viewport = self.editors.viewport;
-                self.editors.active_mut().expect("the text area scrolls only with an editor open").scroll_by_wheel(x, y, fast, viewport)
+                self.editors.active_mut().expect("the text area scrolls only with an editor open").scroll_by_wheel(x, y, viewport)
             }
         };
         if scrolled {

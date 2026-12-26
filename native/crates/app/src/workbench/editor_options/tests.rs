@@ -57,6 +57,14 @@ fn an_int_option_is_clamped_and_parsed() {
     assert_eq!(validate(&TAB_SIZE, Value::Null), 4);
 }
 
+/// editorOptions.ts `mouseWheelScrollSensitivity` and `fastScrollSensitivity`: 0 is the default, and so is a negative
+/// `fastScrollSensitivity`.
+#[test]
+fn the_scroll_sensitivities_have_no_zero() {
+    assert_eq!([Value::Null, json!(0), json!(0.2), json!("2.5"), json!(-1)].map(|value| validate(&MOUSE_WHEEL_SCROLL_SENSITIVITY, value)), [1., 1., 0.2, 2.5, -1.]);
+    assert_eq!([Value::Null, json!(0), json!(0.2), json!("2.5"), json!(-1)].map(|value| validate(&FAST_SCROLL_SENSITIVITY, value)), [5., 5., 0.2, 2.5, 5.]);
+}
+
 /// editorOptions.ts `EditorFontSize.validate` and fontInfo.ts `EDITOR_FONT_DEFAULTS`: 0 is the platform default, else
 /// clamped to 6 to 100; a string is `parseFloat`.
 #[test]
