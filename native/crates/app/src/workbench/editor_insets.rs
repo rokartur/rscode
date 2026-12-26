@@ -188,6 +188,11 @@ impl Workbench {
         elements
     }
 
+    pub(super) fn inset_keyboard_state(&self, id: &str) -> Option<(u64, bool)> {
+        let handle = id.strip_prefix(INSET_ID_PREFIX).and_then(|handle| handle.parse::<i64>().ok())?;
+        self.webview_panels.insets.iter().find(|inset| inset.handle == handle)?.webview.as_ref().map(|webview| (webview.instance_id(), webview.has_keyboard()))
+    }
+
     /// webviewElement.ts events of an inset's host page; its messages go to `ExtHostEditorInsets`.
     pub(super) fn handle_editor_inset_event(&mut self, event: WebviewEvent) {
         let Some(handle) = event.id.strip_prefix(INSET_ID_PREFIX).and_then(|handle| handle.parse::<i64>().ok()) else { return };

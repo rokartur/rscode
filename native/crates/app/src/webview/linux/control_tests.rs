@@ -39,7 +39,7 @@ fn control_is_pressed_before_the_wheel_and_released_before_the_focus(cx: &mut gp
     }
     gtk::init().unwrap();
     let web = WebView::new();
-    let view = Offscreen::new(web.clone());
+    let view = Offscreen::new(web.clone(), std::rc::Rc::new(std::cell::Cell::new(true)), std::rc::Rc::new(std::cell::Cell::new(0)));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let log = |name: &'static str| {
         let seen = seen.clone();

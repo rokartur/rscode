@@ -127,6 +127,14 @@ impl NotebookViews {
         self.views.values_mut().filter_map(|view| view.webview.as_mut()).map(|back_layer| &mut back_layer.webview)
     }
 
+    pub(super) fn webview_keyboard_state(&self, tab: u32) -> Option<(u64, bool)> {
+        self.views.get(&tab)?.webview.as_ref().map(|back_layer| (back_layer.webview.instance_id(), back_layer.webview.has_keyboard()))
+    }
+
+    pub(super) fn any_webview_has_keyboard(&self) -> bool {
+        self.views.values().any(|view| view.webview.as_ref().is_some_and(|back_layer| back_layer.webview.has_keyboard()))
+    }
+
     pub(super) fn new(cx: &mut Context<Workbench>) -> Self {
         NotebookViews {
             views: HashMap::new(),
