@@ -546,6 +546,29 @@ fn reopening_after_failed_activation_keeps_the_original_editor(cx: &mut TestAppC
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Save As whose target opens in a custom editor that fails to start keeps the source's tab and says why.
+#[gpui::test]
+fn a_saved_copy_whose_custom_editor_fails_to_start_shows_the_error(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    let tab = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.bin": VIEW_TYPE }));
+        workbench.open_file(dir.join("folder/a.txt"), true, window, cx);
+        let tab = workbench.editors.active_tab().unwrap().model_id;
+        workbench.replace_tab_with_file(workbench.editors.id, tab, &dir.join("folder/a.bin"), window, cx);
+        tab
+    });
+    custom_editor_activation(&receiver).reply.unwrap().send(Err(json!({ "message": "activation failed" }))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active_tab().map(|tab| tab.model_id), Some(tab));
+        assert!(workbench.notifications.model.items.iter().any(|item| item.message.text() == "activation failed"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn reopening_with_a_late_text_provider_attaches_to_the_original_tab(cx: &mut TestAppContext) {
     let dir = scratch();
@@ -949,5 +972,26 @@ fn open_uri_waits_for_a_custom_text_editor_in_the_modal_group(cx: &mut TestAppCo
         let tab = workbench.modal_active_editor().unwrap();
         assert_eq!(workbench.custom_editor_over(tab).unwrap().view_type, "test.text");
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `saveCustomEditorAs` of a read-only document copies its file: `fileService.copy` does nothing when the target is the
+/// file itself, which the save dialog suggests.
+#[gpui::test]
+fn save_as_of_a_read_only_document_onto_its_file_keeps_it(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    let (file, copy) = (dir.join("folder/a.bin"), dir.join("folder/b.bin"));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource(&dir), Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
+    cx.run_until_parked();
+    answer(next(&receiver, "$createCustomDocument"), json!({ "editable": false }), cx);
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    for target in [&file, &copy] {
+        run(&workbench, "workbench.action.files.saveAs", cx);
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        assert_eq!((std::fs::read(&file).unwrap(), std::fs::read(target).unwrap()), (b"a".to_vec(), b"a".to_vec()), "{}", target.display());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
