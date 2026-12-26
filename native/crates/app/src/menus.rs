@@ -286,7 +286,7 @@ type Row = (MenuId, Option<MenuId>, &'static str, &'static str, &'static str, f6
 const TASK_EXECUTION_SUPPORTED: &str = "shellExecutionSupported && processExecutionSupported || customExecutionSupported";
 
 /// fileActions.contribution.ts `REVEAL_IN_OS_LABEL`.
-pub(crate) const REVEAL_IN_OS_LABEL: &str = if cfg!(target_os = "windows") {
+const REVEAL_IN_OS_LABEL: &str = if cfg!(target_os = "windows") {
     "Reveal in File Explorer"
 } else if cfg!(target_os = "macos") {
     "Reveal in Finder"
