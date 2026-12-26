@@ -24,7 +24,7 @@ use crate::terminal::{Processed, ShellLaunchConfig, TerminalInstance, injection}
 /// What the host last heard of a terminal, so a change is sent once.
 #[derive(Default, PartialEq)]
 pub(super) struct Reported {
-    title: String,
+    pub(super) title: String,
     dimensions: (usize, usize),
     shell_type: Option<&'static str>,
     selection: Option<String>,
@@ -383,7 +383,7 @@ impl Workbench {
             "cwd": launch.cwd,
             "hideFromUser": launch.hide_from_user,
         });
-        let (title, pid) = (instance.title(), instance.pid);
+        let (title, pid) = (self.terminal_title(instance), instance.pid);
         self.host.send("ExtHostTerminalService", "$acceptTerminalOpened", vec![json!(id), json!(launch.ext_host_terminal_id), json!(title), dto]);
         if let Some(pid) = pid {
             self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
@@ -489,11 +489,12 @@ impl Workbench {
             self.terminal_view.host.active = active;
             self.host.send("ExtHostTerminalService", "$acceptActiveTerminalChanged", vec![json!(active)]);
         }
+        // The resolved `tabs.title`, so a `cd` renames the terminal for extensions as it does in the tabs list.
+        let titles: Vec<String> = self.terminal_view.instances.iter().map(|instance| self.terminal_title(instance)).collect();
         let mut messages = Vec::new();
-        for instance in &self.terminal_view.instances {
+        for (instance, title) in self.terminal_view.instances.iter().zip(titles) {
             let id = instance.id;
             let reported = self.terminal_view.host.reported.entry(id).or_default();
-            let title = instance.title();
             if reported.title != title {
                 messages.push(("$acceptTerminalTitleChange", vec![json!(id), json!(title)]));
                 reported.title = title;

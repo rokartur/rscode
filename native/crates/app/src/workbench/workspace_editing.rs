@@ -258,6 +258,9 @@ impl Workbench {
         tree.invalidate_rows();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
+        // A folder rename changes `${workspaceFolderName}` without a `terminal.integrated` key, so the
+        // configuration path alone never republishes `Terminal.name`; the sync sends only changed titles.
+        self.sync_terminals_to_host();
         // configuration.ts `onDidChangeWorkspaceFolders`: the added folders' settings migrate too.
         self.migrate_configurations(cx);
         self.start_file_watcher(cx);
