@@ -283,6 +283,29 @@ mod tests {
     /// `mock`.
     const PAST_THE_TASKS: &str = "Configured debug type 'mock' is not supported.";
 
+    #[gpui::test]
+    fn a_pre_launch_task_that_never_starts_aborts_debugging(cx: &mut TestAppContext) {
+        use crate::tasks::configuration::Task;
+
+        let (workbench, cx) = super::super::update::tests::workbench(cx);
+        workbench.update(cx, |workbench, _| workbench.commands.register("test.cancel", |_, _, _, _| Outcome::done()));
+        let mut run = |options: Value, is_background| {
+            let task = Task { execution: Some(json!({ "command": "echo", "options": options })), is_background, ..Task::default() };
+            let wait = workbench.update_in(cx, |workbench, window, cx| workbench.run_task_for_debug(task, window, cx));
+            cx.run_until_parked();
+            match wait {
+                DebugTaskWait::Exit(mut ended) => ended.try_recv() == Ok(Some(None)),
+                DebugTaskWait::Inactive(mut inactive) => inactive.try_recv() == Ok(Some(true)),
+                DebugTaskWait::Idle => false,
+            }
+        };
+        let failed = run(json!({ "cwd": "${input:missing}" }), false);
+        let cancelled = run(json!({ "env": { "NAME": "${command:test.cancel}" } }), true);
+        let refused = run(json!({ "executable": Path::new(env!("VSCODE_SRC")).join("missing-shell") }), false);
+        let idle = workbench.read_with(cx, |workbench, _| workbench.running_tasks().is_empty());
+        assert_eq!((failed, cancelled, refused, idle), (true, true, true, true));
+    }
+
     fn start_with_pre_launch_task(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext, Receiver<HostMessage>) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();

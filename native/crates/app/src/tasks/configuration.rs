@@ -35,6 +35,8 @@ pub struct Task {
     pub definition: Value,
     /// `ITaskDTO.execution`: shell, process or custom; `None` for a configuration of a contributed type.
     pub execution: Option<Value>,
+    /// A configuring task's command options, applied once its provider supplies an execution.
+    pub command_options: Option<Box<Map<String, Value>>>,
     /// `ITaskSourceDTO` as the host gets it.
     pub source: Value,
     pub is_background: bool,
@@ -87,10 +89,19 @@ impl Task {
     /// `TaskDTO.to`: a task an extension provided or passed to `executeTask`.
     pub fn from_dto(dto: &Value, definition: Option<&TaskDefinition>, workspace_folder: Option<&Path>) -> Option<Task> {
         let name = dto["name"].as_str()?;
-        let execution = dto["execution"].clone();
+        let mut execution = dto["execution"].clone();
         let custom = execution["customExecution"] == "customExecution";
         if !custom && execution["commandLine"].is_null() && execution["command"].is_null() && execution["process"].is_null() {
             return None;
+        }
+        // mainThreadTask.ts ShellExecutionOptionsDTO.to: only an executable defines a provider shell.
+        if !custom && execution["process"].is_null()
+            && let Some(options) = execution.get_mut("options").and_then(Value::as_object_mut)
+            && options.get("executable").and_then(Value::as_str).is_none_or(str::is_empty)
+        {
+            options.remove("executable");
+            options.remove("shellArgs");
+            options.remove("shellQuoting");
         }
         let mut definition_value = dto["definition"].clone();
         if let Some(object) = definition_value.as_object_mut() {
@@ -108,6 +119,7 @@ impl Task {
             name: name.to_owned(),
             definition: identifier,
             execution: Some(execution),
+            command_options: None,
             source: source.clone(),
             is_background: dto["isBackground"] == true,
             group: Some(dto["group"].clone()).filter(|group| !group.is_null()),
@@ -132,6 +144,22 @@ impl Task {
         task.name = configuration.name.clone();
         task.label = configuration.label.clone();
         task.source = configuration.source.clone();
+        if let (Some(execution), Some(options)) = (&mut task.execution, &configuration.command_options)
+            && execution["customExecution"] != "customExecution"
+        {
+            let mut target = execution.get_mut("options").and_then(Value::as_object_mut).map(std::mem::take).unwrap_or_default();
+            assign_cwd_and_env(&mut target, options);
+            if execution["process"].is_null() && let Some(shell) = shell_configuration(options) {
+                for (key, field) in [("executable", "executable"), ("args", "shellArgs"), ("quoting", "shellQuoting")] {
+                    if let Some(value) = shell.get(key).filter(|value| !value.is_null() && (key != "executable" || value.as_str() != Some(""))) {
+                        target.insert(field.to_owned(), value.clone());
+                    }
+                }
+            }
+            if !target.is_empty() {
+                execution["options"] = Value::Object(target);
+            }
+        }
         if configuration.group.is_some() {
             task.group = configuration.group.clone();
         }
@@ -227,6 +255,7 @@ pub fn parse_tasks_json(config: &Value, folder: &Path, folder_uri: &Value, defin
             name: label,
             definition: identifier,
             execution: None,
+            command_options: external["options"].as_object().cloned().map(Box::new),
             source,
             workspace_folder: Some(folder.to_path_buf()),
             configures: true,
@@ -268,17 +297,8 @@ fn with_platform_command(external: &Value) -> Value {
     }
     if let Some(options) = platform.get("options").and_then(Value::as_object) {
         let mut target = merged["options"].as_object().cloned().unwrap_or_default();
-        if let Some(cwd) = options.get("cwd").filter(|cwd| cwd.is_string()) {
-            target.insert("cwd".to_owned(), cwd.clone());
-        }
-        if let Some(Value::Object(env)) = options.get("env") {
-            let mut variables = target.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
-            variables.extend(env.clone());
-            target.insert("env".to_owned(), Value::Object(variables));
-        }
-        // `ShellConfiguration.is`: an executable or string args, else the platform names no shell.
-        let shell = options.get("shell").filter(|shell| shell["executable"].is_string() || shell["args"].as_array().is_some_and(|args| args.iter().all(Value::is_string)));
-        if let Some(shell) = shell.and_then(Value::as_object) {
+        assign_cwd_and_env(&mut target, options);
+        if let Some(shell) = shell_configuration(options) {
             let mut properties = target.get("shell").and_then(Value::as_object).cloned().unwrap_or_default();
             for key in ["executable", "args", "quoting"] {
                 if let Some(value) = shell.get(key).filter(|value| !value.is_null()) {
@@ -290,6 +310,26 @@ fn with_platform_command(external: &Value) -> Value {
         merged["options"] = Value::Object(target);
     }
     merged
+}
+
+/// `CommandOptions.assignProperties`: override the directory and merge the environment by variable.
+fn assign_cwd_and_env(target: &mut Map<String, Value>, options: &Map<String, Value>) {
+    if let Some(cwd) = options.get("cwd").filter(|cwd| cwd.is_string()) {
+        target.insert("cwd".to_owned(), cwd.clone());
+    }
+    if let Some(Value::Object(env)) = options.get("env") {
+        let mut variables = target.get_mut("env").and_then(Value::as_object_mut).map(std::mem::take).unwrap_or_default();
+        if cfg!(windows) {
+            variables.retain(|name, _| !env.keys().any(|key| key.eq_ignore_ascii_case(name)));
+        }
+        variables.extend(env.clone());
+        target.insert("env".to_owned(), Value::Object(variables));
+    }
+}
+
+/// `ShellConfiguration.is`: an executable or string args.
+fn shell_configuration(options: &Map<String, Value>) -> Option<&Value> {
+    options.get("shell").filter(|shell| shell["executable"].is_string() || shell["args"].as_array().is_some_and(|args| args.iter().all(Value::is_string)))
 }
 
 /// The configuration properties every kind of entry has (`ConfigurationProperties.from`), with the globals
@@ -326,6 +366,7 @@ fn common_properties(external: &Value, globals: &Map<String, Value>, custom: boo
         name: String::new(),
         definition: Value::Null,
         execution: None,
+        command_options: None,
         source: Value::Null,
         is_background: external["isBackground"] == true,
         group,
@@ -438,20 +479,33 @@ mod tests {
     fn a_provided_task_dto_gets_its_extension_keyed_id() {
         let dto = json!({
             "_id": "ignored", "name": "build", "definition": { "type": "npm", "script": "build" },
-            "source": { "label": "npm", "extensionId": "vscode.npm" }, "execution": { "commandLine": "npm run build" }, "problemMatchers": []
+            "source": { "label": "npm", "extensionId": "vscode.npm" }, "problemMatchers": [],
+            "execution": { "commandLine": "npm run build", "options": { "cwd": "/w", "shellArgs": ["-l"], "shellQuoting": {} } }
         });
         let task = Task::from_dto(&dto, None, None).unwrap();
         assert_eq!((task.id.as_str(), task.label.as_str()), ("vscode.npm.script,build,type,npm,", "npm: build"));
+        assert_eq!(task.execution.unwrap()["options"], json!({ "cwd": "/w" }));
         let custom = json!({ "_id": "uuid-1", "name": "c", "definition": { "type": "t" }, "source": { "label": "x" }, "execution": { "customExecution": "customExecution" }, "problemMatchers": [] });
         assert_eq!(Task::from_dto(&custom, None, None).unwrap().id, "uuid-1");
     }
 
     #[test]
-    fn a_configuration_carries_its_run_options_onto_the_provided_task() {
-        let provided = Task { definition: json!({ "type": "t", "_key": "k" }), run_options: json!({}), ..Task::default() };
-        let configuration = Task { definition: json!({ "type": "t", "_key": "k" }), configures: true, run_options: json!({ "instanceLimit": 2 }), ..Task::default() };
-        assert!(configuration.configures_task(&provided));
-        assert_eq!(provided.customize(&configuration).run_options, json!({ "instanceLimit": 2 }));
+    fn a_configuration_merges_command_and_run_options_into_the_provided_task() {
+        let mode = if cfg!(windows) { "Mode" } else { "MODE" };
+        let (tasks, _) = parse(&json!({ "version": "2.0.0", "tasks": [{
+            "type": "npm", "script": "build", "runOptions": { "instanceLimit": 2 },
+            "options": { "cwd": "/w/app", "env": { "MODE": "test" }, "shell": { "executable": "", "args": ["-lc"] } }
+        }] }));
+        let execution = json!({ "commandLine": "npm run build", "options": {
+            "cwd": "/w", "env": { (mode): "dev", "KEEP": "1" }, "executable": "bash", "shellArgs": ["-c"]
+        } });
+        let provided = Task { definition: tasks[0].definition.clone(), execution: Some(execution), run_options: json!({}), ..Task::default() };
+        assert!(tasks[0].configures_task(&provided));
+        let task = provided.customize(&tasks[0]);
+        assert_eq!(task.run_options, json!({ "instanceLimit": 2 }));
+        assert_eq!(task.execution.unwrap(), json!({ "commandLine": "npm run build", "options": {
+            "cwd": "/w/app", "env": { "MODE": "test", "KEEP": "1" }, "executable": "bash", "shellArgs": ["-lc"]
+        } }));
     }
 
     #[test]

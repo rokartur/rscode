@@ -256,6 +256,8 @@ impl Workbench {
             name: config["name"].as_str().map(str::to_owned),
             executable: if extension_pty { PathBuf::new() } else { executable },
             args: if extension_pty { Vec::new() } else { args },
+            #[cfg(windows)]
+            windows_verbatim_args: false,
             cwd,
             env,
             icon: config["icon"]["id"].as_str().map(str::to_owned),

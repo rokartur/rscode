@@ -952,6 +952,10 @@ Scope as in the M19 Work row of port/ledger.md.
 
 ## Milestone 16: debug and testing
 
+- Decision (rscode#1806): `task_service.rs` (`start_task`, `launch_task`, `run_task_for_debug`) reports no exit code when input is cancelled, resolution fails or the terminal cannot start. Upstream `terminalTaskSystem.ts` (`_executeCommand`) returns zero on cancellation and `debugTaskRunner.ts` (`runTask`) waits for background events by task key. Here a prerequisite that never ran must stop its dependents and its own debug attempt, even if another instance runs later.
+
+- In `task_service.rs`, `run_dependencies` propagates cancellation to pending dependencies. If an extension terminates the request during input resolution, `start_task` skips the launch. Waiting for terminal attachment as in `terminalTaskSystem.ts` would let the command run after cancellation.
+
 - `debug.addConfiguration` (debugCommands.ts, debugEditorContribution.ts): the Run menu and picker insert only into folder `launch.json` models. An explicit workspace or user settings URI is unsupported and must not fall back to a folder. Malformed or non-object documents and non-array or duplicate `configurations` properties open without edits. A missing property is added after an undo stop.
 
 - Debug adapters run in the extension host (`ExtHostDebugService`), as on desktop: inline, executable and server adapters all reach `workbench/debug_service.rs` as `$acceptDAMessage`; the workbench speaks DAP through `$sendDAMessage`. Model and storage: `debug.rs` (breakpoints, function, data and exception breakpoints, watch expressions, `debug.*` storage keys as debugStorage.ts); session state: `debug/session.rs`; launch.json and debuggers: `debug/configuration.rs`; UI: `workbench/debug_view.rs` (Run and Debug view), `debug_console.rs`, `debug_toolbar.rs`, `breakpoint_widget.rs` (glyph margin, stack frame lines, condition/hit count/log message widget), `debug_commands.rs`.
