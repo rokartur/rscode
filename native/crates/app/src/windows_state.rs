@@ -186,7 +186,7 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
         });
         // Only a `file` folder is checked on disk.
         let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
-        let empty_with_backups = window.backup_path.is_some() && setting != "folders";
+        let empty_with_backups = window.workspace.is_none() && window.folder.is_none() && window.backup_path.is_some() && setting != "folders";
         if !has_workspace && !empty_with_backups {
             continue;
         }
@@ -413,6 +413,18 @@ mod tests {
         assert_eq!(to_restore("one", Some(empty.clone()), opened.clone()), vec![empty]);
         assert_eq!(to_restore("folders", None, opened.clone()), vec![folder]);
         assert!(to_restore("none", None, opened).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_workspace_or_folder_with_backup_is_not_restored() {
+        let dir = scratch("missing-with-backup");
+        let gone_workspace = WindowState { workspace: Some(dir.join("gone.code-workspace")), backup_path: Some(dir.join("Backups/ws")), ..WindowState::default() };
+        let gone_folder = WindowState { folder: Some(file_uri(&dir.join("gone-dir"))), backup_path: Some(dir.join("Backups/dir")), ..WindowState::default() };
+        let empty = WindowState { backup_path: Some(dir.join("Backups/empty")), ..WindowState::default() };
+        assert_eq!(to_restore("all", Some(gone_workspace.clone()), vec![gone_workspace.clone(), gone_folder.clone(), empty.clone()]), vec![empty.clone()]);
+        assert!(to_restore("one", Some(gone_workspace.clone()), vec![gone_workspace.clone(), gone_folder.clone()]).is_empty());
+        assert_eq!(to_restore("preserve", Some(gone_workspace), vec![gone_folder, empty.clone()]), vec![empty]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
