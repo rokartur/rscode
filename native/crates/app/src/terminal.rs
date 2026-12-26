@@ -1025,7 +1025,7 @@ fn paste_data(text: &str, bracketed: bool) -> String {
 }
 
 /// terminalEnvironment.ts `createTerminalEnvironment` for a local terminal: the window's environment, the
-/// `terminal.integrated.env.osx` and profile overrides (a null value unsets), then `addTerminalEnvironmentKeys`.
+/// `terminal.integrated.env.<platform>` and profile overrides (a null value unsets), then `addTerminalEnvironmentKeys`.
 pub fn create_environment(base: impl Iterator<Item = (String, String)>, overrides: &[HashMap<String, Option<String>>], version: &str, locale: &str, detect_locale: &str) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = base.collect();
     for (from, to) in [("VSCODE_NODE_OPTIONS", "NODE_OPTIONS"), ("VSCODE_NODE_REPL_EXTERNAL_MODULE", "NODE_REPL_EXTERNAL_MODULE")] {

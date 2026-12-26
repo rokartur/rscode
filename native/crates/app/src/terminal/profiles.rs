@@ -23,7 +23,7 @@ pub struct Profile {
 }
 
 /// `detectAvailableUnixProfiles`: the shells of /etc/shells (named by basename, `name (2)` for the second
-/// with that name), then `terminal.integrated.profiles.osx` over them; each kept only if its path exists.
+/// with that name), then `terminal.integrated.profiles.<platform>` over them; each kept only if its path exists.
 pub fn detect(configured: &Value, shells_file: &str, env_path: Option<&str>) -> Vec<Profile> {
     let mut entries: Vec<(String, Value)> = Vec::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
@@ -39,7 +39,35 @@ pub fn detect(configured: &Value, shells_file: &str, env_path: Option<&str>) -> 
         entries.push((name, json!({ "path": line, "isAutoDetected": true })));
     }
     apply_config_profiles(&mut entries, configured);
-    entries.into_iter().filter_map(|(name, value)| validate(name, &value, env_path)).collect()
+    let context = crate::variables::VariableContext { env: std::env::vars().collect(), home: std::env::home_dir(), ..Default::default() };
+    entries
+        .into_iter()
+        .filter_map(|(name, mut value)| {
+            value["path"] = json!(resolved_paths(&value["path"], &context)?);
+            validate(name, &value, env_path)
+        })
+        .collect()
+}
+
+/// terminalTaskSystem.ts `_createShellLaunchConfig`: the arguments that make the shell `executable` run a command line.
+pub fn run_command_args(executable: &Path, windows: bool) -> &'static [&'static str] {
+    let name = executable.to_string_lossy().rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+    match (windows, name.as_str()) {
+        (true, "powershell.exe" | "pwsh.exe") => &["-Command"],
+        (true, "wsl.exe") => &["-e"],
+        (false, _) | (true, "bash.exe" | "zsh.exe" | "nu.exe") => &["-c"],
+        (true, _) => &["/d", "/c"],
+    }
+}
+
+/// `getValidatedProfile`'s `variableResolver` over a profile's path or paths; a path that does not resolve stays as written.
+fn resolved_paths(path: &Value, context: &crate::variables::VariableContext) -> Option<Vec<String>> {
+    let paths = match path {
+        Value::String(_) => std::slice::from_ref(path),
+        Value::Array(paths) => paths,
+        _ => return None,
+    };
+    Some(paths.iter().filter_map(Value::as_str).map(|path| crate::variables::resolve(path, context, &|_| None).unwrap_or_else(|_| path.to_owned())).collect())
 }
 
 /// `applyConfigProfilesToMap`: null or a profile without a path or source removes it; a new one keeps the old icon.
@@ -65,9 +93,11 @@ fn apply_config_profiles(entries: &mut Vec<(String, Value)>, configured: &Value)
     }
 }
 
-/// The setting `name` of this platform: `terminal.integrated.<name>.windows` on Windows, else `.osx`.
+/// The setting `name` of this platform: `terminal.integrated.<name>.windows`, `.osx` or `.linux` (terminal.ts
+/// `TerminalSettingPrefix` with the platform key). Linux read `.osx` and ignored its own settings (rscode#1280).
 pub fn setting(name: &str) -> String {
-    format!("terminal.integrated.{name}.{}", if cfg!(windows) { "windows" } else { "osx" })
+    let platform = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "osx" } else { "linux" };
+    format!("terminal.integrated.{name}.{platform}")
 }
 
 /// `detectAvailableWindowsProfiles`: PowerShell, Windows PowerShell, Git Bash, Command Prompt, Cygwin, MSYS2 and
@@ -109,13 +139,8 @@ pub fn detect_windows(configured: &Value, env: &HashMap<String, String>, wsl_dis
             Some(_) => continue,
             None => {}
         }
-        let paths: Vec<Value> = match &value["path"] {
-            Value::String(path) => vec![json!(path)],
-            Value::Array(paths) => paths.clone(),
-            _ => continue,
-        };
-        let resolved: Vec<String> = paths.iter().filter_map(Value::as_str).map(|path| crate::variables::resolve(path, &context, &|_| None).unwrap_or_else(|_| path.to_owned())).collect();
-        value["path"] = json!(resolved);
+        let Some(paths) = resolved_paths(&value["path"], &context) else { continue };
+        value["path"] = json!(paths);
         let required = value["requiresPath"].as_str().or_else(|| value["requiresPath"]["path"].as_str());
         if required.is_some_and(|required| !Path::new(required).is_file()) {
             continue;
@@ -348,7 +373,7 @@ pub fn find_executable(name: &str, env_path: Option<&str>) -> Option<PathBuf> {
     None
 }
 
-/// `getDefaultProfile`: the configured `terminal.integrated.defaultProfile.osx` if it names a configured profile,
+/// `getDefaultProfile`: the configured `terminal.integrated.defaultProfile.<platform>` if it names a configured profile,
 /// else the profile of the system shell ($SHELL), else a generated one that launches a zsh or bash as a login
 /// shell (`_getUnresolvedFallbackDefaultProfile`).
 pub fn default_profile(profiles: &[Profile], default_name: Option<&str>, system_shell: &str) -> Profile {
@@ -416,6 +441,40 @@ pub(crate) fn login_shell() -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// terminal.ts: each platform reads its own `terminal.integrated.*` settings; Linux read macOS's (rscode#1280).
+    #[test]
+    fn terminal_settings_are_the_platform_s_own() {
+        #[cfg(windows)]
+        const PLATFORM: &str = "windows";
+        #[cfg(target_os = "macos")]
+        const PLATFORM: &str = "osx";
+        #[cfg(not(any(windows, target_os = "macos")))]
+        const PLATFORM: &str = "linux";
+        for name in ["profiles", "defaultProfile", "automationProfile", "env"] {
+            assert_eq!(setting(name), format!("terminal.integrated.{name}.{PLATFORM}"));
+        }
+    }
+
+    #[test]
+    fn a_shell_runs_a_command_line_with_its_own_flag() {
+        for (shell, args) in [("C:\\Windows\\System32\\cmd.exe", &["/d", "/c"][..]), ("C:\\pwsh.EXE", &["-Command"]), ("C:/Git/bin/bash.exe", &["-c"]), ("wsl.exe", &["-e"])] {
+            assert_eq!(run_command_args(Path::new(shell), true), args, "{shell}");
+        }
+        assert_eq!(run_command_args(Path::new("/usr/bin/pwsh"), false), ["-c"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_configured_path_resolves_its_variables() {
+        let context = crate::variables::VariableContext { env: HashMap::from([("SHELLS".into(), "/opt/shells".into())]), home: Some("/srv/alice".into()), ..Default::default() };
+        assert_eq!(resolved_paths(&json!("${userHome}/bin/sh"), &context), Some(vec!["/srv/alice/bin/sh".to_owned()]));
+        assert_eq!(resolved_paths(&json!(["${env:SHELLS}/zsh", "/bin/sh"]), &context), Some(vec!["/opt/shells/zsh".to_owned(), "/bin/sh".into()]));
+        assert_eq!(resolved_paths(&Value::Null, &context), None);
+        // `detect` resolves before it looks for the file: an unset variable is empty, which leaves the path of a shell.
+        let configured = json!({ "sh": { "path": "${env:RSCODE_TEST_NOT_SET}/bin/sh" } });
+        assert_eq!(detect(&configured, "", None).into_iter().map(|profile| profile.path).collect::<Vec<_>>(), [PathBuf::from("/bin/sh")]);
+    }
 
     // macOS only: a container's user may have no passwd entry.
     #[cfg(target_os = "macos")]

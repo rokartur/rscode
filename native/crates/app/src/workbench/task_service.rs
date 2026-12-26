@@ -906,10 +906,9 @@ impl Workbench {
                 let (executable, mut args) = match options["executable"].as_str() {
                     Some(shell) => (PathBuf::from(shell), options["shellArgs"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect()),
                     None => {
-                        let profile = self.default_terminal_profile();
-                        let mut args = profile.args;
-                        args.push("-c".into());
-                        (profile.path, args)
+                        let (shell, mut args) = self.automation_shell();
+                        args.extend(crate::terminal::profiles::run_command_args(&shell, cfg!(windows)).iter().map(|arg| arg.to_string()));
+                        (shell, args)
                     }
                 };
                 args.push(command_line.clone());
@@ -1722,6 +1721,38 @@ mod tests {
         });
         assert_eq!(resources, [dir.join("src/a.ts")]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// terminalTaskSystem.ts `_createShellLaunchConfig` (`allowAutomationShell`): a shell task runs in the automation
+    /// profile's shell with its arguments, and in the default profile's without one or for one that has no path.
+    #[gpui::test]
+    fn a_shell_task_runs_in_the_automation_profile(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-automation-shell-{}", std::process::id()));
+        let workspace = config::workspace::Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::file(dir.clone(), "folder".into())], transient: false };
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let mut launch = |automation: Value| {
+            let key = crate::terminal::profiles::setting("automationProfile");
+            std::fs::create_dir_all(dir.join("User")).unwrap();
+            std::fs::write(dir.join("User/settings.json"), json!({ key: automation }).to_string()).unwrap();
+            let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+            workbench.update(cx, |workbench, _| {
+                *workbench.settings.lock().unwrap() = settings;
+                let (launch, _) = workbench.task_launch_config(&Task::default(), &json!({ "commandLine": "cd /tmp" }));
+                (launch.executable, launch.args, workbench.default_terminal_profile())
+            })
+        };
+        let (executable, args, _) = launch(json!({ "path": "/opt/automation/bash", "args": ["--norc"] }));
+        let run = |shell: &Path, args: &[String]| [args.to_vec(), crate::terminal::profiles::run_command_args(shell, cfg!(windows)).iter().map(|arg| arg.to_string()).collect(), vec!["cd /tmp".into()]].concat();
+        assert_eq!((&executable, args), (&PathBuf::from("/opt/automation/bash"), run(&executable, &["--norc".into()])));
+        let (executable, args, _) = launch(json!({ "path": "${workspaceFolder}/tools/bash", "args": ["${workspaceFolder}", "${env:"] }));
+        assert_eq!((&executable, args), (&PathBuf::from(format!("{}/tools/bash", dir.display())), run(&executable, &[dir.to_string_lossy().into_owned(), "${env:".into()])));
+        for unset in [Value::Null, json!({ "args": ["--norc"] })] {
+            let (executable, args, default) = launch(unset);
+            assert_eq!((&executable, args), (&default.path, run(&executable, &default.args)));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// problemCollectors.ts `openModels` follows `modelService.onModelAdded`: a file shown only in another group is
