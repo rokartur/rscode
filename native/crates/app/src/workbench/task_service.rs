@@ -322,10 +322,19 @@ impl Workbench {
                             let _ = reply.send(Err(crate::commands::error_value("Task not found")));
                             return;
                         };
-                        let _ = reply.send(Ok(json!({ "id": id, "task": task.to_dto() })));
+                        let execution = json!({ "id": id, "task": task.to_dto() });
+                        let _ = reply.send(Ok(execution.clone()));
                         if requested.is_some() && let Ok(ran) = workbench.update_in(cx, |workbench, window, cx| workbench.run_requested_task(task, requested.clone(), window, cx)) {
-                            let _ = ran.await;
-                            let _ = workbench.update(cx, |workbench, _| untrack(workbench));
+                            let code = ran.await.ok().flatten();
+                            let _ = workbench.update(cx, |workbench, _| {
+                                // A task whose dependency failed never started, so no other end reaches the host, which
+                                // ignores a second one. This end has only the task's id: it would end an instance that
+                                // still runs.
+                                if code != Some(0) && !workbench.tasks.active.iter().any(|active| active.task.id == id) {
+                                    workbench.host.send("ExtHostTask", "$OnDidEndTask", vec![execution]);
+                                }
+                                untrack(workbench);
+                            });
                         }
                     })
                     .detach();
@@ -797,7 +806,7 @@ impl Workbench {
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
         let resolved_definition = self.resolve_variables(&task.definition, self.task_folder(&task)).unwrap_or_else(|_| task.definition.clone());
-        self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, json!(start_id)]);
+        self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, start_id_argument(start_id.as_deref())]);
         let pid = self.terminal_view.instance(terminal).and_then(|instance| instance.pid);
         if let Some(pid) = pid {
             self.host.send("ExtHostTask", "$onDidStartTaskProcess", vec![json!({ "id": task.id, "processId": pid })]);
@@ -1131,7 +1140,7 @@ impl Workbench {
             self.show_task_terminal_silently(active.terminal, cx);
         }
         self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
-        self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(active.start_id)]);
+        self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, start_id_argument(active.start_id.as_deref())]);
         for waiter in active.waiters {
             let _ = waiter.send(code);
         }
@@ -1215,6 +1224,12 @@ impl Workbench {
     }
 }
 
+/// The start id of a custom execution, `undefined` for any other task: extHostTask.ts `$OnDidEndTask` ignores the end
+/// of a task whose start id is `null`.
+fn start_id_argument(start_id: Option<&str>) -> Value {
+    start_id.map_or_else(exthost::rpc::undefined, |id| json!(id))
+}
+
 async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dependencies: Vec<Task>, in_sequence: bool) -> bool {
     if in_sequence {
         for task in dependencies {
@@ -1288,6 +1303,8 @@ fn shell_command_line(execution: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gpui::Entity;
+
     use super::*;
 
     #[test]
@@ -1696,6 +1713,123 @@ mod tests {
         let exit = request("MainThreadTerminalService", "$sendProcessExit", vec![json!(terminal), json!(0)]);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_terminal_request(exit, window, cx)));
         assert_eq!(events(cx), ended);
+    }
+
+    /// mainThreadTask.ts sends `starting?.id` with `$onDidStartTask` and no start id with a shell task's `$OnDidEndTask`.
+    /// extHostTask.ts tells them from a custom execution's by `undefined`: with `null` it drops the end, and the task
+    /// stays in `tasks.taskExecutions`.
+    #[gpui::test]
+    fn only_a_custom_execution_sends_a_start_id(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update(cx, |workbench, _| workbench.tasks.matchers = crate::tasks::problem_matcher::Registry::new(&[]));
+        // The start ids of `$onWillStartTask`, `$onDidStartTask` and `$OnDidEndTask`.
+        let mut start_ids = |execution: Value| {
+            let dto = json!({ "_id": "gulp-build", "name": "build", "definition": { "type": "gulp", "task": "build" }, "source": { "label": "gulp" }, "execution": execution, "problemMatchers": [] });
+            let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTask", method: "$executeTask".into(), args: vec![dto] };
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_task_request(request, window, cx)));
+            cx.run_until_parked();
+            let (mut reserved, mut started) = (None, None);
+            for message in host.try_iter() {
+                match message.method {
+                    "$onWillStartTask" => reserved = Some(message.args[1].clone()),
+                    "$onDidStartTask" => started = Some((message.args[1].as_u64().unwrap() as u32, message.args[3].clone())),
+                    _ => {}
+                }
+            }
+            let (terminal, started) = started.expect("the task started");
+            workbench.update_in(cx, |workbench, window, cx| workbench.task_process_exited(terminal, Some(0), window, cx));
+            let ended = host.try_iter().find(|message| message.method == "$OnDidEndTask").expect("the task ended").args[1].clone();
+            (reserved, started, ended)
+        };
+
+        let undefined = exthost::rpc::undefined();
+        assert_eq!(start_ids(json!({ "commandLine": "exit 0" })), (None, undefined.clone(), undefined), "a shell task");
+
+        let (reserved, started, ended) = start_ids(json!({ "customExecution": "customExecution" }));
+        let reserved = reserved.expect("a custom execution is reserved");
+        assert!(reserved.is_string());
+        assert_eq!((&started, &ended), (&reserved, &reserved), "a custom execution");
+    }
+
+    /// A workbench whose folder's tasks.json has `tasks`, with their ids.
+    fn workbench_with_tasks<'a>(cx: &'a mut gpui::TestAppContext, dir: &Path, tasks: Value) -> (Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, Vec<String>, &'a mut gpui::VisualTestContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        std::fs::write(dir.join(".vscode/tasks.json"), json!({ "version": "2.0.0", "tasks": tasks }).to_string()).unwrap();
+        let workspace = config::workspace::Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::file(dir.to_path_buf(), "folder".into())], transient: false };
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+        let ids = workbench.update(cx, |workbench, _| {
+            workbench.tasks.matchers = crate::tasks::problem_matcher::Registry::new(&[]);
+            workbench.configured_tasks().into_iter().map(|task| task.id).collect()
+        });
+        (workbench, host, ids, cx)
+    }
+
+    /// The ids of the tasks that end when the process of `terminal` exits with `code`.
+    fn ended_by_exit(workbench: &Entity<Workbench>, host: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, cx: &mut gpui::VisualTestContext, terminal: u32, code: i32) -> Vec<String> {
+        workbench.update_in(cx, |workbench, window, cx| workbench.task_process_exited(terminal, Some(code), window, cx));
+        cx.run_until_parked();
+        host.try_iter().filter(|message| message.method == "$OnDidEndTask").map(|message| message.args[0]["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// `$executeTask` of the task `id`, whose dependency exits with `code`: the ids of the tasks that end then.
+    fn ended_by_dependency(workbench: &Entity<Workbench>, host: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, cx: &mut gpui::VisualTestContext, id: &str, code: i32) -> Vec<String> {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTask", method: "$executeTask".into(), args: vec![json!({ "id": id, "workspaceFolder": {} })] };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_task_request(request, window, cx)));
+        let mut terminal = None;
+        for _ in 0..4 {
+            cx.run_until_parked();
+            // `_activateTaskProviders` waits for the host's answers.
+            for message in host.try_iter() {
+                if message.method == "$onDidStartTask" {
+                    terminal = message.args[1].as_u64();
+                } else if let Some(reply) = message.reply {
+                    let _ = reply.send(Ok(Value::Null));
+                }
+            }
+        }
+        ended_by_exit(workbench, host, cx, terminal.expect("the dependency started") as u32, code)
+    }
+
+    /// mainThreadTask.ts `$executeTask` ends a task that never started because a dependency failed: the host has had
+    /// its execution since `$getTaskExecution`. After a dependency that succeeds it sends nothing more, as upstream.
+    #[gpui::test]
+    fn a_task_whose_dependency_failed_ends_in_the_host(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("rscode-failed-dependency-{}", std::process::id()));
+        let (workbench, host, ids, cx) = workbench_with_tasks(cx, &dir, json!([{ "label": "step", "type": "shell", "command": "exit 0" }, { "label": "all", "dependsOn": ["step"] }]));
+        let [step, all] = &ids[..] else { panic!("two tasks: {ids:?}") };
+
+        let failed = ended_by_dependency(&workbench, &host, cx, all, 1);
+        let succeeded = ended_by_dependency(&workbench, &host, cx, all, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(failed, [step.clone(), all.clone()], "the dependency failed");
+        assert_eq!(succeeded, [step.clone()], "the dependency succeeded");
+    }
+
+    /// The end of a run whose dependency failed names the task alone, so the host would end the instance that still
+    /// runs. terminalTaskSystem.ts `run` never gets there: it checks `instanceLimit` before the dependencies.
+    #[gpui::test]
+    fn a_failed_dependency_does_not_end_the_running_instance_in_the_host(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("rscode-failed-dependency-running-{}", std::process::id()));
+        let (workbench, host, ids, cx) = workbench_with_tasks(cx, &dir, json!([{ "label": "step", "type": "shell", "command": "exit 0" }, { "label": "build", "type": "shell", "command": "exit 0", "dependsOn": ["step"] }]));
+        let [step, build] = &ids[..] else { panic!("two tasks: {ids:?}") };
+
+        let first = ended_by_dependency(&workbench, &host, cx, build, 0);
+        let running: Vec<(String, u32)> = workbench.update(cx, |workbench, _| workbench.tasks.active.iter().map(|active| (active.task.id.clone(), active.terminal)).collect());
+        let second = ended_by_dependency(&workbench, &host, cx, build, 1);
+        let last = ended_by_exit(&workbench, &host, cx, running[0].1, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first, [step.clone()]);
+        assert_eq!(running.iter().map(|(id, _)| id).collect::<Vec<_>>(), [build], "the first run started");
+        assert_eq!(second, [step.clone()], "the first run goes on");
+        assert_eq!(last, [build.clone()], "the first run ended");
     }
 
     /// terminalTaskSystem.ts `_executeCommand` resolves the matchers' `${workspaceFolder}` (`_collectMatcherVariables`)
