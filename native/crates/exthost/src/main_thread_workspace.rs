@@ -71,7 +71,7 @@ impl MainThreadWorkspace {
 
     /// The methods this module answers; other MainThreadWorkspace calls keep their default reply.
     pub fn serves(method: &str) -> bool {
-        matches!(method, "$startFileSearch" | "$startTextSearch" | "$checkExists" | "$requestResourceTrust")
+        matches!(method, "$startFileSearch" | "$startTextSearch" | "$checkExists")
     }
 
     /// Starts request `req`; its reply comes later from `take_outgoing`.
@@ -80,11 +80,6 @@ impl MainThreadWorkspace {
             Some(Arg::Json(value)) => value.clone(),
             _ => Value::Null,
         };
-        // The port has no dialog for a resource's trust: git's openRepository registers no repository without a yes.
-        if method == "$requestResourceTrust" {
-            let _ = self.sender.send((req, Outgoing::Reply(Message::ReplyOk { req, value: Reply::Json(json!(true)) })));
-            return;
-        }
         let cancellation = Arc::new(Cancellation::default());
         self.searches.insert(req, cancellation.clone());
         let sender = self.sender.clone();

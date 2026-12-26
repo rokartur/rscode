@@ -866,6 +866,8 @@ impl Session {
             ("MainThreadStorage", _) if self.storage.is_some() => return self.storage.as_mut().expect("checked by the match guard").serve(method, args),
             // A session without a window; the workbench answers with its window's focus.
             ("MainThreadWindow", "$getInitialState") => return Reply::Json(json!({ "isFocused": true, "isActive": true })),
+            // A session without a window (exthost-probe); the workbench answers through its workspace trust service.
+            ("MainThreadWorkspace", "$requestResourceTrust" | "$requestWorkspaceTrust" | "$isResourceTrusted") => return Reply::Json(json!(self.workspace_trusted)),
             ("MainThreadUrls", "$createAppUri") => return Reply::Json(app_uri(&arg(0))),
             // product.json has no `enableTelemetry`: upstream's NullTelemetryService drops extension events, and so does the port.
             ("MainThreadTelemetry", "$publicLog" | "$publicLog2") => {}
@@ -1125,5 +1127,112 @@ mod tests {
         }
         assert_eq!(session.results.len(), 1);
         assert!(session.unawaited.is_empty());
+    }
+
+    fn send_host_request(peer: &mut crate::SilentPeer, id: u32, req: u32, proxy: &str, method: &str, args: Vec<Arg>) {
+        let request = Message::Request { req, rpc_id: proxy_id(proxy), method: method.into(), args, cancellable: false };
+        let mut bytes = Vec::new();
+        crate::frame::encode_frame(&crate::frame::Frame { kind: crate::frame::FrameType::Regular, id, ack: 0, data: rpc::encode(&request) }, &mut bytes);
+        std::io::Write::write_all(peer, &bytes).unwrap();
+    }
+
+    fn read_reply(peer: &mut crate::SilentPeer, reader: &mut crate::frame::FrameReader) -> (u32, Reply) {
+        let mut chunk = [0u8; 4096];
+        loop {
+            while let Some(frame) = reader.next_frame().unwrap() {
+                if frame.kind != crate::frame::FrameType::Regular {
+                    continue;
+                }
+                if let Message::ReplyOk { req, value } = rpc::decode(&frame.data).unwrap() {
+                    return (req, value);
+                }
+            }
+            let read = std::io::Read::read(peer, &mut chunk).expect("the session answers");
+            assert!(read > 0, "the session closed before replying");
+            reader.push(&chunk[..read]);
+        }
+    }
+
+    /// Trust RPCs on `MainThreadWorkspace` must flow to the workbench via `forward` even when
+    /// `session.workspace` is installed (the app installs `MainThreadWorkspace` for every window).
+    #[test]
+    fn workspace_trust_requests_are_forwarded_instead_of_answered_locally() {
+        let inbox = crate::Inbox::default();
+        let waker = inbox.waker();
+        let (host, mut peer) = ExtensionHost::silent(inbox);
+        let mut session = Session::new(host);
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), std::env::temp_dir(), None)));
+        session.workspace = Some(MainThreadWorkspace::new(Vec::new(), settings, Path::new("/app"), waker.clone()));
+        session.workspace_trusted = false;
+
+        let (forwarded_tx, forwarded_rx) = std::sync::mpsc::channel();
+        let (replies_tx, replies_rx) = std::sync::mpsc::channel();
+        let replies_tx = crate::WakingSender::new(replies_tx, waker);
+        session.forward(
+            |proxy, method| (proxy == "MainThreadWorkspace" && matches!(method, "$requestWorkspaceTrust" | "$isResourceTrusted" | "$requestResourceTrust")).then_some(main_thread::Path::Forwarded),
+            move |request| drop(forwarded_tx.send(request)),
+            replies_rx,
+        );
+
+        let methods = [
+            ("$requestWorkspaceTrust", vec![Arg::Json(json!({}))]),
+            ("$isResourceTrusted", vec![Arg::Json(json!({ "scheme": "file", "path": "/repo" }))]),
+            ("$requestResourceTrust", vec![Arg::Json(json!({ "uri": { "scheme": "file", "path": "/repo" } }))]),
+        ];
+        for (index, (method, args)) in methods.iter().enumerate() {
+            let id = index as u32 + 1;
+            send_host_request(&mut peer, id, id, "MainThreadWorkspace", method, args.clone());
+        }
+
+        let mut forwarded = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.log.host_calls.values().sum::<u32>() < methods.len() as u32 && Instant::now() < deadline {
+            assert!(session.pump(Duration::from_millis(50)).unwrap());
+            forwarded.extend(forwarded_rx.try_iter());
+        }
+        forwarded.extend(forwarded_rx.try_iter());
+        let forwarded_methods: Vec<String> = forwarded.iter().map(|req| req.method.clone()).collect();
+        assert_eq!(forwarded_methods, ["$requestWorkspaceTrust", "$isResourceTrusted", "$requestResourceTrust"]);
+
+        for req in &forwarded {
+            replies_tx.send((req.req, Ok(json!(false)))).unwrap();
+        }
+        assert!(session.pump(Duration::from_millis(50)).unwrap());
+
+        let mut reader = crate::frame::FrameReader::default();
+        let replies: Vec<(u32, Reply)> = (0..methods.len()).map(|_| read_reply(&mut peer, &mut reader)).collect();
+        assert_eq!(replies, [(1, Reply::Json(json!(false))), (2, Reply::Json(json!(false))), (3, Reply::Json(json!(false)))]);
+    }
+
+    /// Without `forward` (standalone `exthost-probe` / headless sessions), trust RPCs follow `session.workspace_trusted`.
+    #[test]
+    fn unforwarded_workspace_trust_requests_follow_workspace_trusted() {
+        for trusted in [false, true] {
+            let inbox = crate::Inbox::default();
+            let waker = inbox.waker();
+            let (host, mut peer) = ExtensionHost::silent(inbox);
+            let mut session = Session::new(host);
+            let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), std::env::temp_dir(), None)));
+            session.workspace = Some(MainThreadWorkspace::new(Vec::new(), settings, Path::new("/app"), waker));
+            session.workspace_trusted = trusted;
+
+            let methods = [
+                ("$requestWorkspaceTrust", vec![Arg::Json(json!({}))]),
+                ("$isResourceTrusted", vec![Arg::Json(json!({ "scheme": "file", "path": "/repo" }))]),
+                ("$requestResourceTrust", vec![Arg::Json(json!({ "uri": { "scheme": "file", "path": "/repo" } }))]),
+            ];
+            for (index, (method, args)) in methods.iter().enumerate() {
+                let id = index as u32 + 1;
+                send_host_request(&mut peer, id, id, "MainThreadWorkspace", method, args.clone());
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while session.log.host_calls.values().sum::<u32>() < methods.len() as u32 && Instant::now() < deadline {
+                assert!(session.pump(Duration::from_millis(50)).unwrap());
+            }
+            assert!(session.pump(Duration::from_millis(10)).unwrap());
+            let mut reader = crate::frame::FrameReader::default();
+            let replies: Vec<(u32, Reply)> = (0..methods.len()).map(|_| read_reply(&mut peer, &mut reader)).collect();
+            assert_eq!(replies, [(1, Reply::Json(json!(trusted))), (2, Reply::Json(json!(trusted))), (3, Reply::Json(json!(trusted)))], "trusted={trusted}");
+        }
     }
 }
