@@ -1,0 +1,49 @@
+diff --git a/src/vs/workbench/api/common/extHostClipboard.ts b/src/vs/workbench/api/common/extHostClipboard.ts
+--- a/src/vs/workbench/api/common/extHostClipboard.ts
++++ b/src/vs/workbench/api/common/extHostClipboard.ts
+@@ -5,4 +5,8 @@
+
++import { AsyncLocalStorage } from 'node:async_hooks';
+ import { IMainContext, MainContext } from './extHost.protocol.js';
+ import type * as vscode from 'vscode';
++
++// Carry the native menu invocation across awaits without sharing it with concurrent commands.
++export const menuInvocation = new AsyncLocalStorage<string | undefined>();
+
+@@ -19,3 +23,4 @@
+ 			writeText(value: string) {
+-				return proxy.$writeText(value);
++				const key = menuInvocation.getStore();
++				return key ? proxy.$writeText(value, key) : proxy.$writeText(value);
+ 			}
+diff --git a/src/vs/workbench/api/common/extHostCommands.ts b/src/vs/workbench/api/common/extHostCommands.ts
+--- a/src/vs/workbench/api/common/extHostCommands.ts
++++ b/src/vs/workbench/api/common/extHostCommands.ts
+@@ -5,2 +5,3 @@
+
++import { menuInvocation } from './extHostClipboard.js';
+ import { validateConstraint } from '../../../base/common/types.js';
+@@ -225,3 +226,3 @@
+ 			try {
+-				const result = await this.#proxy.$executeCommand(id, hasBuffers ? new SerializableObjectWithBuffers(toArgs) : toArgs, retry);
++				const result = await this.#proxy.$executeCommand(id, hasBuffers ? new SerializableObjectWithBuffers(toArgs) : toArgs, retry, menuInvocation.getStore());
+ 				return revive<any>(result);
+@@ -329,3 +330,4 @@
+ 			args = args.map(arg => this._argumentProcessors.reduce((r, p) => p.processArgument(r, cmdHandler.extension), arg));
+-			return this._executeContributedCommand(id, args, true);
++			const key = (args[0] as { $rscodeWebviewMenuInvocation?: unknown } | null)?.$rscodeWebviewMenuInvocation;
++			return menuInvocation.run(typeof key === 'string' ? key : undefined, () => this._executeContributedCommand(id, args, true));
+ 		}
+diff --git a/src/vs/workbench/api/common/extHost.protocol.ts b/src/vs/workbench/api/common/extHost.protocol.ts
+--- a/src/vs/workbench/api/common/extHost.protocol.ts
++++ b/src/vs/workbench/api/common/extHost.protocol.ts
+@@ -151,3 +151,3 @@
+ 	$readText(): Promise<string>;
+-	$writeText(value: string): Promise<void>;
++	$writeText(value: string, menuInvocation?: string): Promise<void>;
+ }
+@@ -158,3 +158,3 @@
+ 	$fireCommandActivationEvent(id: string): void;
+-	$executeCommand(id: string, args: unknown[] | SerializableObjectWithBuffers<unknown[]>, retry: boolean): Promise<unknown | undefined>;
++	$executeCommand(id: string, args: unknown[] | SerializableObjectWithBuffers<unknown[]>, retry: boolean, menuInvocation?: string): Promise<unknown | undefined>;
+ 	$getCommands(): Promise<string[]>;

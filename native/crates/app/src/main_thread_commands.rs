@@ -102,10 +102,8 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadCommands", "$registerCommand") => (Forwarded, |workbench, request, _, _| {
             let id = arg(&request, 0).as_str().unwrap_or_default().to_owned();
             let handler_id = id.clone();
-            let registration = workbench.commands.register(id.clone(), move |workbench, args, _, _| {
-                let mut call_args = vec![json!(handler_id)];
-                call_args.extend(args);
-                Outcome::Pending(workbench.host.call("ExtHostCommands", "$executeContributedCommand", call_args))
+            let registration = workbench.commands.register(id.clone(), move |workbench, args, window, cx| {
+                workbench.call_contributed_command(&handler_id, args, window, cx)
             });
             // DisposableMap.set disposes the registration it replaces.
             if let Some(replaced) = workbench.extension_commands.insert(id.clone(), registration) {
@@ -132,7 +130,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             if retry && !args.is_empty() && workbench.commands.get(&id).is_none() {
                 return retry_after_activation(workbench.host.activate_by_event(&format!("onCommand:{id}")), cx);
             }
-            workbench.execute_command(&id, args, window, cx)
+            let callback = request.args.get(3).and_then(Value::as_str).map(str::to_owned);
+            match callback {
+                Some(key) => workbench.execute_callback_command(&id, args, None, Some(key), window, cx),
+                None => workbench.execute_forwarded_command(&id, args, None, window, cx),
+            }
         }),
         ("MainThreadCommands", "$getCommands") => (Forwarded, |workbench, _, _, _| Outcome::Ready(Ok(json!(workbench.commands.ids().collect::<Vec<_>>())))),
         ("MainThreadCommands", _) => (Forwarded, unknown_method),
@@ -257,8 +259,10 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         }),
         ("MainThreadLanguageFeatures", _) => (Forwarded, unknown_method),
         ("MainThreadClipboard", "$readText") => (Blocking, |_, _, _, cx| Outcome::Ready(Ok(json!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default())))),
-        ("MainThreadClipboard", "$writeText") => (Blocking, |_, request, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(arg(&request, 0).as_str().unwrap_or_default().to_string()));
+        ("MainThreadClipboard", "$writeText") => (Blocking, |workbench, request, window, cx| {
+            let text = request.args.first().and_then(Value::as_str).unwrap_or_default();
+            let key = request.args.get(1).and_then(Value::as_str).filter(|key| workbench.menu_callback_valid(key, window));
+            workbench.write_menu_clipboard(key, ClipboardItem::new_string(text.to_owned()), cx);
             Outcome::done()
         }),
         ("MainThreadPower", _) => (Blocking, |_, request, _, _| Outcome::Ready(crate::power::request(&request.method, &request.args).map_err(|error| serialized_error(&error)))),

@@ -33,6 +33,8 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::Native;
 #[cfg(target_os = "windows")]
+pub(crate) use windows::clipboard_sequence;
+#[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
 #[cfg(target_os = "linux")]
 pub use linux::set_popup_theme;
@@ -87,6 +89,8 @@ const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
 /// `webview-ready` once the page handed over its port.
 #[derive(Debug)]
 pub struct WebviewEvent {
+    /// Identify the page that queued a menu or focus event, even after its panel is recreated.
+    pub(crate) page_source: Option<WebviewInstance>,
     pub id: String,
     pub channel: String,
     pub data: Value,
@@ -129,7 +133,21 @@ fn pre_dir_on(app_root: &Path, os: Os) -> PathBuf {
     root.join("src/vs/workbench/contrib/webview/browser/pre")
 }
 
+/// Panel handles survive recreation. A weak reference identifies one page without keeping it alive.
+#[derive(Clone, Debug)]
+pub(crate) struct WebviewInstance(std::rc::Weak<Resources>);
+
+impl WebviewInstance {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl Webview {
+    pub(crate) fn instance(&self) -> WebviewInstance {
+        WebviewInstance(Rc::downgrade(&self.resources))
+    }
+
     /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
     pub fn new(window: &gpui::Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
         let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: RefCell::new(roots), events });
@@ -301,8 +319,11 @@ struct Resources {
 
 impl Resources {
     /// A `{ channel, data }` text the bridge script posted to the native message handler.
-    fn receive(&self, text: &str) {
-        if let Some(event) = host_message(&self.id, text) {
+    fn receive(self: &Rc<Self>, text: &str) {
+        if let Some(mut event) = host_message(&self.id, text) {
+            if matches!(event.channel.as_str(), "did-context-menu" | "did-focus") {
+                event.page_source = Some(WebviewInstance(Rc::downgrade(self)));
+            }
             let _ = self.events.unbounded_send(event);
         }
     }
@@ -347,7 +368,7 @@ impl Resources {
         let path = resource.path.clone();
         let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
         let read = ResourceRead { resource, respond };
-        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
+        let _ = self.events.unbounded_send(WebviewEvent { page_source: None, id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
         true
     }
 }
@@ -573,7 +594,7 @@ fn host_message(id: &str, text: &str) -> Option<WebviewEvent> {
     let Ok(Value::Object(mut message)) = serde_json::from_str(text) else { return None };
     let channel = message.remove("channel").and_then(|channel| channel.as_str().map(str::to_string)).unwrap_or_default();
     let data = message.remove("data").unwrap_or(Value::Null);
-    Some(WebviewEvent { id: id.to_string(), channel, data, read: None })
+    Some(WebviewEvent { page_source: None, id: id.to_string(), channel, data, read: None })
 }
 
 /// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
@@ -960,6 +981,22 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recreated_page_with_same_panel_handle_does_not_own_the_menu() {
+        let page = || Rc::new(Resources { id: "h1".into(), pre_dir: PathBuf::new(), roots: RefCell::default(), events: futures::channel::mpsc::unbounded().0 });
+        let (events, mut queue) = futures::channel::mpsc::unbounded();
+        let original = Rc::new(Resources { id: "h1".into(), pre_dir: PathBuf::new(), roots: RefCell::default(), events });
+        original.receive(r#"{"channel":"did-context-menu"}"#);
+        original.receive(r#"{"channel":"did-focus"}"#);
+        let owner = queue.try_recv().unwrap().page_source.unwrap();
+        let focus = queue.try_recv().unwrap().page_source.unwrap();
+        assert!(focus.matches(&owner));
+        assert!(owner.matches(&WebviewInstance(Rc::downgrade(&original))));
+        drop(original);
+        let replacement = page();
+        assert!(!owner.matches(&WebviewInstance(Rc::downgrade(&replacement))));
+    }
 
     #[test]
     fn host_messages_use_the_origin_assigned_to_the_view() {
