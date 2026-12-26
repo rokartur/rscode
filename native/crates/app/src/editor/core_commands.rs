@@ -296,17 +296,22 @@ impl OpenEditor {
 
     /// `MoveOperations.moveToPrevBlankLine`, `moveToNextBlankLine` over view lines or model lines.
     fn blank_line(&self, index: usize, next: bool, by_view_lines: bool) -> Position {
-        let is_blank = |start: usize, end: usize, line: usize| self.document().lines[line].chars().take(end).skip(start).all(is_blank_char);
+        let document = self.document();
         if by_view_lines {
+            // One model line's characters at a time: its view lines come one after the other.
+            let mut blanks = (usize::MAX, Vec::new());
             let blank = |view_line| {
-                let segment = self.segment(view_line);
-                is_blank(segment.start, segment.end, segment.line)
+                let (line, start, end) = self.view_line_columns(view_line);
+                if blanks.0 != line {
+                    blanks = (line, document.lines[line].chars().map(is_blank_char).collect());
+                }
+                blanks.1[start..end.unwrap_or(blanks.1.len())].iter().all(|blank| *blank)
             };
             let segment = self.segment(find_blank_line(self.head_view_line(index), self.view_line_count(), next, blank));
             return Position::new(segment.line, segment.start);
         }
-        let line_count = self.document().lines.len();
-        Position::new(find_blank_line(self.selections[index].head.line, line_count, next, |line| is_blank(0, usize::MAX, line)), 0)
+        let blank = |line: usize| document.lines[line].chars().all(is_blank_char);
+        Position::new(find_blank_line(self.selections[index].head.line, document.lines.len(), next, blank), 0)
     }
 
     /// `_moveToViewMinColumn`, `_moveToViewFirstNonWhitespaceColumn`, `_moveToViewCenterColumn` and
@@ -361,7 +366,7 @@ fn is_blank_char(c: char) -> bool {
 }
 
 /// Past the blank lines at `line`, then to the next blank one or the edge.
-fn find_blank_line(mut line: usize, line_count: usize, next: bool, blank: impl Fn(usize) -> bool) -> usize {
+fn find_blank_line(mut line: usize, line_count: usize, next: bool, mut blank: impl FnMut(usize) -> bool) -> usize {
     for leaving in [true, false] {
         while blank(line) == leaving
             && let Some(neighbour) = folding::shown_neighbour(line_count, &[], line, next)

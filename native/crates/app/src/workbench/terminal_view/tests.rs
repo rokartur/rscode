@@ -1576,3 +1576,22 @@ fn new_with_cwd_starts_the_terminal_in_that_folder(cx: &mut gpui::TestAppContext
         assert!(view.focus.is_focused(window));
     });
 }
+
+/// terminalEnvironment.ts `getCwd` resolves the variables of a launch's `cwd`; a UNC host needs `security.allowedUNCHosts`.
+#[gpui::test]
+fn new_with_cwd_resolves_variables_and_checks_the_unc_host(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    let run = |cwd: &str, cx: &mut gpui::VisualTestContext| {
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.newWithCwd", vec![serde_json::json!({ "cwd": cwd })], window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let view = &workbench.terminal_view;
+            (matches!(outcome, crate::commands::Outcome::Ready(Ok(_))), view.group_instances().len(), view.instance(view.active_instance_id().unwrap()).unwrap().launch.cwd.clone())
+        })
+    };
+    assert_eq!(run("${pathSeparator}", cx), (true, 2, std::path::MAIN_SEPARATOR_STR.into()));
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    let (ran, count, _) = run(r"\\host\share", cx);
+    files::unc::restrict_unc_access_on_this_thread(None);
+    assert_eq!((ran, count), (false, 2));
+}

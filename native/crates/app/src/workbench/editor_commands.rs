@@ -131,7 +131,6 @@ impl Workbench {
             if workbench.editors.active().is_some_and(|editor| editor.selections != selections_before) {
                 workbench.editor_cursor_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::Nothing }, cx);
             }
-            cx.notify();
             Outcome::done()
         });
         // coreCommands.ts `ScrollLineUp`/`ScrollLineDown` (Ctrl+Up/Down) and `ScrollPageUp`/`ScrollPageDown`

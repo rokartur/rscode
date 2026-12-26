@@ -747,6 +747,14 @@ impl OpenEditor {
         Segment { line, start, end, start_injected, end_injected, indent, first, last: index + 1 == breaks.offsets.len() }
     }
 
+    /// The model line of a view line and its columns in it, without measuring the line: no end for one that has no breaks.
+    pub(super) fn view_line_columns(&self, view_line: usize) -> (usize, usize, Option<usize>) {
+        let line = self.model_line(view_line);
+        let Some(breaks) = self.word_wrap.breaks.get(line).filter(|_| self.wraps()).and_then(|breaks| breaks.as_ref()) else { return (line, 0, None) };
+        let index = view_line - self.view_line(line);
+        (line, breaks.segment_start(index).0, Some(breaks.offsets[index]))
+    }
+
     /// The view line `position` shows on; `row_end` keeps a position at a wrap point on the view line it ends.
     pub fn position_view_line(&self, position: Position, row_end: bool) -> usize {
         let view_line = self.view_line(position.line);

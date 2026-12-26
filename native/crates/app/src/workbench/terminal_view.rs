@@ -529,7 +529,11 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.newWithCwd", |workbench, args, window, cx| {
-            let cwd = args.first().and_then(|args| args["cwd"].as_str()).filter(|cwd| !cwd.is_empty()).map(PathBuf::from);
+            let cwd = args.first().map(|args| &args["cwd"]).filter(|cwd| cwd.as_str().is_some_and(|cwd| !cwd.is_empty()));
+            let cwd = cwd.map(|cwd| workbench.resolve_terminal_cwd(cwd));
+            if let Some(Err(error)) = cwd.as_deref().map(files::unc::check_unc_access) {
+                return Outcome::error(error.to_string());
+            }
             workbench.create_terminal_at_default_location(cwd, window, cx);
             Outcome::done()
         });
@@ -1111,6 +1115,13 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// `getCwd` of a launch's own `cwd`: its variables resolved, or as it is when they fail to.
+    fn resolve_terminal_cwd(&self, cwd: &Value) -> PathBuf {
+        let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
+        let resolved = self.resolve_variables(cwd, root).ok();
+        PathBuf::from(resolved.as_ref().and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).or(cwd.as_str()).unwrap_or_default())
     }
 
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the

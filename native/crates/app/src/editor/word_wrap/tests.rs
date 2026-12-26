@@ -435,6 +435,7 @@ fn cursor_move_knows_view_lines_from_model_lines() {
         (12, serde_json::json!({ "to": "wrappedLineEnd" }), (0, 14), 2),
         (2, serde_json::json!({ "to": "right", "value": 100 }), (0, 5), 1),
         (7, serde_json::json!({ "to": "left", "value": 100 }), (0, 5), 1),
+        (2, serde_json::json!({ "to": "nextBlankLine", "by": "wrappedLine" }), (1, 0), 3),
     ] {
         editor.set_selections(vec![Selection::caret(Position::new(0, from))]);
         editor.cursor_move(crate::editor::core_commands::CursorMove::parse(&args).unwrap(), viewport);
