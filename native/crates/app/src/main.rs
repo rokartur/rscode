@@ -1446,9 +1446,27 @@ fn a_checkout_run_scans_the_port_extensions() {
     }
 }
 
-/// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
+/// `os.homedir()`: on Windows prefer `USERPROFILE` over `HOME` so MSYS2/Git Bash
+/// (`HOME=/home/<user>`) shares `.rscode` with sessions started from Explorer.
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE").filter(|v| !v.is_empty())?;
+                let path = std::env::var_os("HOMEPATH").filter(|v| !v.is_empty())?;
+                let mut combined = drive;
+                combined.push(path);
+                Some(combined)
+            })
+            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
 }
 
 fn prepare_user_data(override_dir: Option<&str>) -> anyhow::Result<PathBuf> {
