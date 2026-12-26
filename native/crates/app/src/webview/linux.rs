@@ -2047,40 +2047,44 @@ mod tests {
     }
 
     /// rscode#1332: GTK hears nothing of a lost PRIMARY, for which WebKit collapses the page's selection, and still
-    /// hears of a lost CLIPBOARD.
+    /// hears of a lost CLIPBOARD. The events go to a window of the test's own, which claims neither selection: a claim
+    /// would replace what the developer has copied.
     #[test]
     fn a_lost_primary_selection_leaves_the_pages_selection() {
         use gtk::glib::translate::ToGlibPtr;
+        use gtk::prelude::*;
         use gtk::{gdk, glib};
 
         if !in_gtk_child("a_lost_primary_selection_leaves_the_pages_selection") {
             return;
         }
         super::keep_selections_without_primary();
-        // GTK drops the contents of a clipboard it takes for lost, as it runs WebKit's clear callback.
-        let kept_after_loss = |selection: gdk::Atom| {
-            let contents = std::rc::Rc::new(());
-            let held = std::rc::Rc::downgrade(&contents);
-            let targets = [gtk::TargetEntry::new("UTF8_STRING", gtk::TargetFlags::empty(), 0)];
-            assert!(gtk::Clipboard::get(&selection).set_with_data(&targets, move |_, _, _| {
-                let _ = &contents;
-            }));
+        // GTK's clipboard learns of a loss by this signal of its owner widget, and then runs WebKit's clear callback.
+        let owner = gtk::Window::new(gtk::WindowType::Toplevel);
+        let losses = std::rc::Rc::new(std::cell::Cell::new(0));
+        let heard = losses.clone();
+        owner.connect_selection_clear_event(move |_, _| {
+            heard.set(heard.get() + 1);
+            glib::Propagation::Stop
+        });
+        owner.realize();
+        let window = owner.window().unwrap();
+        let hears_loss = |selection: gdk::Atom| {
+            let before = losses.get();
             // SAFETY: a new selection event, filled through its union member; it owns the window reference, and GDK
             // copies what it queues.
             unsafe {
-                let owner = gdk::ffi::gdk_selection_owner_get(selection.to_glib_none().0);
-                assert!(!owner.is_null());
                 let event = gdk::ffi::gdk_event_new(gdk::ffi::GDK_SELECTION_CLEAR);
-                (*event).selection.window = glib::gobject_ffi::g_object_ref(owner.cast()).cast();
+                (*event).selection.window = window.to_glib_full();
                 (*event).selection.selection = selection.to_glib_none().0;
                 gdk::ffi::gdk_event_put(event);
                 gdk::ffi::gdk_event_free(event);
             }
             while glib::MainContext::default().iteration(false) {}
-            held.upgrade().is_some()
+            losses.get() > before
         };
-        assert!(kept_after_loss(gdk::SELECTION_PRIMARY));
-        assert!(!kept_after_loss(gdk::SELECTION_CLIPBOARD));
+        assert!(!hears_loss(gdk::SELECTION_PRIMARY));
+        assert!(hears_loss(gdk::SELECTION_CLIPBOARD));
     }
 
     /// A view on an anchor at `position` in an X window of its own, with GPUI's XCB connection played by `connection`.
