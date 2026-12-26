@@ -627,17 +627,35 @@ impl Workbench {
         if let Some(extension) = local.iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(id)) {
             return Some(extension.clone());
         }
-        let viewlet = &self.extensions_viewlet;
-        let from_panes = viewlet.panes.iter().flat_map(|pane| pane.gallery.iter().flatten().take(rows(pane)));
+        self.gallery_entries(id, rows).next().map(|gallery| self.gallery_extension(gallery, &local))
+    }
+
+    /// The gallery entries of `id` among the first rows of each view, as many as `rows` says, then in the editors.
+    fn gallery_entries(&self, id: &str, rows: impl Fn(&Pane) -> usize) -> impl Iterator<Item = &GalleryExtension> {
+        let from_panes = self.extensions_viewlet.panes.iter().flat_map(move |pane| pane.gallery.iter().flatten().take(rows(pane)));
         let from_editor = self.extension_editors.iter().filter_map(|editor| editor.gallery.as_ref());
-        from_panes.chain(from_editor).find(|gallery| gallery.id.eq_ignore_ascii_case(id)).map(|gallery| self.gallery_extension(gallery, &local))
+        from_panes.chain(from_editor).filter(move |gallery| gallery.id.eq_ignore_ascii_case(id))
+    }
+
+    /// The store of the manage menu that runs a command on `id`, for that command alone.
+    fn take_menu_store(&mut self, id: &str) -> Option<String> {
+        self.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(id)).map(|(_, store)| store)
+    }
+
+    /// The extension a command acts on: that of the manage menu's store, and of no other, else the one found by its id.
+    fn requested_extension(&mut self, id: &str) -> Option<Extension> {
+        let menu_store = self.take_menu_store(id);
+        let found = self.find_extension(id);
+        let Some(store) = menu_store.filter(|store| found.as_ref().and_then(Extension::store) != Some(store.as_str())) else { return found };
+        let gallery = self.gallery_entries(id, |_| usize::MAX).find(|gallery| gallery.store == store)?;
+        Some(self.gallery_extension(gallery, &self.local_extensions()))
     }
 
     /// The store an install or a download of `id` asks: the one its arguments name, the manage menu's, else that of the
     /// extension as found by its id. Rows listed while a store is still out choose none, as a store before theirs may
     /// have the extension too.
     fn requested_store(&mut self, id: &str, args: &[Value]) -> Option<String> {
-        let menu_store = self.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(id)).map(|(_, store)| store);
+        let menu_store = self.take_menu_store(id);
         let settled = |pane: &Pane| pane.load.as_ref().map_or(usize::MAX, |load| load.base);
         args.get(2).and_then(Value::as_str).map(str::to_owned).or(menu_store).or_else(|| self.find_extension_in_rows(id, settled)?.store().map(str::to_owned))
     }
@@ -787,13 +805,13 @@ impl Workbench {
             }
         });
         self.commands.register("workbench.extensions.action.install.anotherVersion", |workbench, args, window, cx| {
-            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) {
+            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.requested_extension(id)) {
                 workbench.install_another_version(&extension, window, cx);
             }
             Outcome::done()
         });
         self.commands.register("workbench.extensions.action.installUnsigned", |workbench, args, window, cx| {
-            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) {
+            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.requested_extension(id)) {
                 workbench.install_unsigned(&extension, window, cx);
             }
             Outcome::done()

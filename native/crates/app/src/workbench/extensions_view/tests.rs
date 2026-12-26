@@ -316,3 +316,50 @@ fn rows_listed_early_do_not_choose_the_store_of_an_install_by_id(cx: &mut gpui::
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [(id, "open-vsx".to_owned())]);
 }
+
+/// Runs `command` from the manage menu of the second store's row, over which the first store's row of the same id came
+/// while the menu was open.
+fn run_from_a_menu_under_a_late_row(workbench: &gpui::Entity<Workbench>, command: &str, is_signed: bool, cx: &mut gpui::VisualTestContext) {
+    let trusted = [red_hat_in(workbench, cx, "open-vsx"), red_hat_in(workbench, cx, "mirror")];
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.trust_publishers(&trusted);
+    });
+    search(workbench, cx, "toml");
+    let ids = ["redhat.toml".to_owned()];
+    list_second_store(workbench, &ids, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut row = workbench.extensions_viewlet.panes[0].extensions[0].clone();
+        row.gallery.as_mut().expect("a gallery row").is_signed = is_signed;
+        workbench.show_manage_extension_menu(row, false, gpui::point(gpui::px(0.), gpui::px(0.)), window, cx);
+        answer(workbench, 0, &ids, cx);
+        assert_eq!(workbench.find_extension(&ids[0]).unwrap().store(), Some("open-vsx"), "the late row comes first");
+        let actions = &workbench.context_menu.as_ref().expect("the manage menu").levels[0].actions;
+        let item = actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, .. } if id == command));
+        workbench.run_context_menu_item(0, item.expect("the command's item"), false, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Install Specific Version keeps the store of the row its menu was opened on.
+#[gpui::test]
+fn a_late_row_does_not_change_the_store_of_a_specific_version(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("late-version", both(gallery(), gallery()), cx);
+    run_from_a_menu_under_a_late_row(&workbench, "workbench.extensions.action.install.anotherVersion", true, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
+}
+
+/// Install Anyway skips the signature check for the package of the row its menu was opened on, not another store's.
+#[gpui::test]
+fn a_late_row_does_not_change_the_store_of_an_unsigned_install(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("late-unsigned", both(gallery(), gallery()), cx);
+    run_from_a_menu_under_a_late_row(&workbench, "workbench.extensions.action.installUnsigned", false, cx);
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.dialogs.first().expect("the confirmation").dialog.message.contains("unknown source"));
+        workbench.close_custom_dialog(0, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
+}
