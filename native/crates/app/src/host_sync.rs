@@ -279,6 +279,13 @@ impl HostSync {
         }
     }
 
+    /// The ids of group `id`'s tabs as `send_tabs` names them to the host, in tab order: mainThreadEditorTabs.ts
+    /// `_tabInfoLookup`, which `$moveTab` and `$closeTab` find a tab by. A diff, merge, notebook, webview, terminal or
+    /// search editor tab has an id of its own, not `tab_id`'s.
+    pub fn group_tab_ids(&self, group: &EditorGroup, id: u32) -> Vec<String> {
+        self.group_tab_dtos(group, id).iter().filter_map(|tab| tab["id"].as_str().map(str::to_owned)).collect()
+    }
+
     fn group_tab_dtos(&self, group: &EditorGroup, id: u32) -> Vec<Value> {
         let (editors, active) = group.group_tabs(id);
         let dirty = |editor: &OpenEditor, diff: &DiffInput| group.model(&diff.modified.scheme, &diff.modified.path).unwrap_or(editor).is_dirty();
