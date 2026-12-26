@@ -473,5 +473,6 @@ fn execute_provider_commands_load_the_text_of_an_extension_s_scheme(cx: &mut Tes
     answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 4)]), cx);
     let Outcome::Pending(mut result) = outcome else { panic!("the extension host gives the text") };
     assert_eq!(result.try_recv().unwrap().unwrap().unwrap().as_array().unwrap().len(), 1);
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.model("memo", Path::new("/b.txt")).is_none(), "released with the command"));
     std::fs::remove_dir_all(dir).unwrap();
 }

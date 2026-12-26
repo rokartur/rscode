@@ -45,12 +45,16 @@ fn duplicate_workspace_symbols_are_dropped() {
 /// search.ts `compareItems`: a location may leave its range to `resolveWorkspaceSymbol`.
 #[test]
 fn workspace_symbols_without_a_range_are_kept() {
+    let ranged = |line| symbol("a", 5, None, line);
     let symbol = |supports_resolve: bool| {
         let dto = json!({ "name": "a", "kind": 5, "location": { "uri": { "scheme": "file", "path": "/work/src/main.ts" } } });
         WorkspaceSymbol::from_dto(1, supports_resolve, &dto).unwrap()
     };
     let symbols = deduplicate(vec![symbol(false), symbol(true), symbol(true)]);
     assert_eq!(symbols.iter().map(|symbol| symbol.supports_resolve).collect::<Vec<_>>(), [true, false]);
+    // One with a range takes its place when its provider resolves alike.
+    let symbols = deduplicate(vec![symbol(false), ranged(1), symbol(true), ranged(9)]);
+    assert_eq!(symbols.iter().map(|symbol| (symbol.supports_resolve, symbol.range.as_ref().map(|range| range.start.0))).collect::<Vec<_>>(), [(true, None), (false, Some(1)), (false, Some(9))]);
 }
 
 /// Cmd+T asks the providers for the filter after the typing delay, lists their symbols and opens the accepted one at

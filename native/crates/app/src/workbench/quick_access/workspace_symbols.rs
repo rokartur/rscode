@@ -2,6 +2,7 @@
 //! access, the symbols every workspace symbol provider gives for the first word of the filter, 200ms after the last
 //! keystroke, scored on the name and the container.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{Context, Task, Window};
@@ -188,8 +189,8 @@ fn symbol_query(query: &PreparedQuery) -> PreparedQuery {
 }
 
 /// `getWorkspaceSymbols`' `compareItems` and `groupBy`: of the symbols with the same name, kind, resource,
-/// intersecting range and container, the first one (a resolving provider's first). A symbol without a range goes before
-/// one with a range instead of equaling it, which keeps the order total.
+/// intersecting range and container, the first one (a resolving provider's first). A symbol without a range equals one
+/// with any range from a provider that resolves alike; comparing them so would leave the order not total.
 fn deduplicate(mut symbols: Vec<WorkspaceSymbol>) -> Vec<WorkspaceSymbol> {
     let compare = |a: &WorkspaceSymbol, b: &WorkspaceSymbol| {
         let by_range = match (&a.range, &b.range) {
@@ -206,6 +207,11 @@ fn deduplicate(mut symbols: Vec<WorkspaceSymbol>) -> Vec<WorkspaceSymbol> {
     };
     symbols.sort_by(compare);
     symbols.dedup_by(|later, first| compare(first, later).is_eq());
+    if symbols.iter().any(|symbol| symbol.range.is_none()) {
+        let key = |symbol: &WorkspaceSymbol| (symbol.name.clone(), symbol.kind, symbol.uri.clone(), symbol.supports_resolve, symbol.container.clone());
+        let with_range: HashSet<_> = symbols.iter().filter(|symbol| symbol.range.is_some()).map(key).collect();
+        symbols.retain(|symbol| symbol.range.is_some() || !with_range.contains(&key(symbol)));
+    }
     symbols
 }
 

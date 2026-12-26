@@ -18,7 +18,7 @@ use super::Workbench;
 use super::auto_save::SaveReason;
 use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
-use super::text_files::{Stat, read_with_stat};
+use super::text_files::{Stat, read_with_stat, stat};
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::{
@@ -35,6 +35,12 @@ use crate::host_sync::snapshot_id;
 mod tests;
 
 type HostResult = Result<Value, Value>;
+
+const TOO_LARGE_FOR_SYNCING: &str = "Files above 50MB cannot be synchronized with extensions.";
+
+fn cannot_open(scheme: &str, path: &Path, detail: &str) -> Value {
+    serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)))
+}
 
 impl Workbench {
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -175,7 +181,7 @@ impl Workbench {
                 return self.open_document_model(&uri, options, provider_content, false, accept_text_only, cx);
             }
         }
-        let too_large = || serialized_error(&format!("cannot open {}. Detail: Files above 50MB cannot be synchronized with extensions.", uri_string(scheme, path)));
+        let too_large = || cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING);
         let binary = || {
             let detail = crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#fileBinaryError"), "File seems to be binary and cannot be opened as text");
             serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)))
@@ -270,7 +276,7 @@ impl Workbench {
     /// `createModelReference` loads when none is open and holds until the result. A file is read off the main thread.
     pub(super) fn register_model_command(&mut self, id: impl Into<String>, handler: impl Fn(&mut Self, Vec<Value>, &mut Context<Self>) -> Outcome + 'static) {
         let handler = Rc::new(handler);
-        self.commands.register(id, move |workbench, args, window, cx| {
+        self.commands.register(id, move |workbench, args, _, cx| {
             let Some((resource, (scheme, path))) = args.first().and_then(|uri| Some((uri.clone(), uri_parts(uri).ok()?))) else { return Outcome::error("Illegal argument") };
             if workbench.editors.model(scheme, &path).is_some() {
                 return handler(workbench, args, cx);
@@ -279,8 +285,8 @@ impl Workbench {
             let (sender, receiver) = futures::channel::oneshot::channel();
             let handler = handler.clone();
             let held = (scheme.clone(), path.clone());
+            let hold = held.clone();
             let run = move |workbench: &mut Self, opened: HostResult, cx: &mut Context<Self>| {
-                workbench.command_models.push(held.clone());
                 let outcome = match opened {
                     Ok(_) => handler(workbench, args, cx),
                     Err(error) => Outcome::Ready(Err(error)),
@@ -301,10 +307,19 @@ impl Workbench {
                 .detach();
             };
             if !on_disk(&scheme) {
-                workbench.with_host_text(resource.clone(), window, cx, move |workbench, _, cx| {
-                    let opened = workbench.try_open_document(&resource, &Value::Null, &Value::Null, false, cx);
-                    run(workbench, opened, cx);
-                });
+                let content = workbench.needs_host_text(&resource).then(|| workbench.host.call("workbench", "resolveTextContent", vec![resource.clone()]));
+                cx.spawn(async move |workbench, cx| {
+                    let content = match content {
+                        Some(content) => content.await.ok().and_then(Result::ok).unwrap_or_default(),
+                        None => Value::Null,
+                    };
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.command_models.push(hold);
+                        let opened = workbench.open_command_document(&resource, &scheme, &path, &content, cx);
+                        run(workbench, opened, cx);
+                    });
+                })
+                .detach();
                 return Outcome::Pending(receiver);
             }
             let read = cx.background_spawn({
@@ -313,8 +328,24 @@ impl Workbench {
             });
             cx.spawn(async move |workbench, cx| {
                 let read = read.await;
+                let seen = read.as_ref().ok().and_then(|(stat, _)| *stat);
+                let Ok(opened) = workbench.update(cx, |workbench, cx| {
+                    workbench.command_models.push(hold);
+                    workbench.open_read_model(&scheme, &path, read, cx)
+                }) else {
+                    return;
+                };
+                // The file may have changed since the read, when there was no model to reload.
+                let changed = cx.background_spawn({
+                    let path = path.clone();
+                    async move { stat(&path).filter(|disk| Some(*disk) != seen).and_then(|_| read_with_stat(&path).ok()) }
+                });
+                let changed = changed.await;
                 let _ = workbench.update(cx, |workbench, cx| {
-                    let opened = workbench.open_read_model(&scheme, &path, read, cx);
+                    let opened = opened.and_then(|opened| match changed {
+                        Some(read) => workbench.update_read_model(&scheme, &path, seen, read, cx),
+                        None => Ok(opened),
+                    });
                     run(workbench, opened, cx);
                 });
             })
@@ -323,23 +354,46 @@ impl Workbench {
         });
     }
 
+    /// `try_open_document` for a command, which holds the model itself.
+    fn open_command_document(&mut self, resource: &Value, scheme: &str, path: &Path, content: &Value, cx: &mut Context<Self>) -> HostResult {
+        // Another open may have made the model meanwhile.
+        if self.editors.model(scheme, path).is_some() {
+            return Ok(Value::Null);
+        }
+        let opened = self.try_open_document(resource, &Value::Null, content, false, cx)?;
+        if let Some(model) = self.editors.model_mut(scheme, path) {
+            model.text_model_mut().host_reference = None;
+        }
+        Ok(opened)
+    }
+
     /// `try_open_document` for a file that was read already.
     fn open_read_model(&mut self, scheme: &str, path: &Path, read: std::io::Result<(Option<Stat>, Vec<u8>)>, cx: &mut Context<Self>) -> HostResult {
         // Another open may have made the model meanwhile.
         if self.editors.model(scheme, path).is_some() {
             return Ok(Value::Null);
         }
-        let error = |detail: String| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path)));
-        let (stat, bytes) = read.map_err(|failed| error(format!("Unable to read file '{}' ({failed})", path.display())))?;
+        let (stat, bytes) = read.map_err(|failed| cannot_open(scheme, path, &format!("Unable to read file '{}' ({failed})", path.display())))?;
         self.keep_stat(scheme, path, stat);
         let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap());
         if document.too_large_for_syncing {
-            return Err(error("Files above 50MB cannot be synchronized with extensions.".into()));
+            return Err(cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING));
         }
         self.editors.open_model(document);
-        // The file may have changed since the read, when there was no model to reload.
-        self.reload_model(scheme, path, cx);
         self.editors_changed(cx);
+        Ok(Value::Null)
+    }
+
+    /// `reload_model` with a file read again since `seen`, unless the model was edited or reloaded meanwhile.
+    fn update_read_model(&mut self, scheme: &str, path: &Path, seen: Option<Stat>, (stat, bytes): (Option<Stat>, Vec<u8>), cx: &mut Context<Self>) -> HostResult {
+        let reloaded = self.text_files.stats.get(&(scheme.to_owned(), path.to_path_buf())).copied() != seen;
+        let Some(model) = self.editors.model(scheme, path).filter(|model| !reloaded && !model.is_dirty()) else { return Ok(Value::Null) };
+        let text = encoding::decode(&bytes, &model.document().encoding);
+        if crate::editor::too_large_for_syncing(&text) {
+            return Err(cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING));
+        }
+        self.update_model(scheme, path, &text, true, cx);
+        self.keep_stat(scheme, path, stat);
         Ok(Value::Null)
     }
 
