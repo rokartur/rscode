@@ -589,16 +589,24 @@ impl Workbench {
             self.editor_groups.switch_part(active.1);
         }
         self.editors_changed(cx);
-        if moved || scrolled {
-            self.with_group(shown, |workbench| {
-                if moved {
-                    // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
-                    workbench.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
-                }
-                if scrolled {
-                    workbench.editor_scrolled(cx);
-                }
-            });
+        if stay {
+            // The listeners of the active code editor, historyService.ts among them, hear nothing of an editor in a group
+            // that stays inactive. The host hears its selection (mainThreadEditor.ts `onDidChangeCursorSelection`).
+            if moved && let Some((editor, _)) = self.editors.group_active(shown) {
+                self.host.send_selection(editor, source);
+            }
+            if scrolled {
+                self.with_group(shown, |workbench| workbench.editor_scrolled(cx));
+            }
+            cx.notify();
+            return Ok(json!(id));
+        }
+        if moved {
+            // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
+            self.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
+        }
+        if scrolled {
+            self.editor_scrolled(cx);
         }
         Ok(json!(id))
     }

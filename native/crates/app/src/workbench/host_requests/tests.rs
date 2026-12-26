@@ -84,6 +84,7 @@ fn the_host_shows_a_document_in_another_column_without_making_it_active(cx: &mut
         assert_eq!(name(editor), "near.js", "the other column shows the document");
         assert_eq!(json!(crate::host_sync::snapshot_id(editor)), shown, "the answer is the shown editor");
         assert_eq!(editor.selections[0].head, Position::new(1, 2), "the selection goes to the shown editor");
+        assert!(!workbench.navigation_editor_changed(), "the navigation history hears nothing of an editor that is not active");
         second
     });
 
