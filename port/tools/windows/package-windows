@@ -8,9 +8,10 @@
 // Run on Windows after `cargo build --release -p app` and port/tools/build/build-exthost, for the host's arch (windows.yml):
 //   bun port/tools/windows/package-windows    env VSCODE_GPUI_EXTENSIONS (default the VS Code tree's extensions), OUT
 //   (default <target dir>/RSCode-win32-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
-import { closeSync, cpSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, writeFeedEntries } from '../package/app-files.ts';
+import { bundleWslServers } from './wsl-servers.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 if (process.platform !== 'win32') {
@@ -33,8 +34,14 @@ cpSync(realpathSync(Bun.which('bun')!), join(out, 'bun.exe'));
 const shellCommand = readFileSync(join(vscodeSrc, 'resources/win32/bin/code.cmd'), 'utf8').replaceAll('@@NAME@@', name);
 mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', `${name}.cmd`), shellCommand.replace(/\r?\n/g, '\r\n'));
+const wslLauncher = readFileSync(join(import.meta.dir, 'wsl-launcher.sh'), 'utf8').replaceAll('\r\n', '\n');
+writeFileSync(join(out, 'bin', name), wslLauncher, { mode: 0o755 });
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 await copyAppFiles(app, extensionsDir, platform, arch);
+// Optional offline WSL packages for a build without published server archives.
+if (process.env.RSCODE_WSL_BUNDLE_DIR) {
+	await bundleWslServers(process.env.RSCODE_WSL_BUNDLE_DIR, app, displayVersion(product));
+}
 
 // IMAGE_FILE_HEADER.Machine of a PE file: 0x8664 x64, 0xaa64 arm64. A .NET assembly (1.150.0's PSReadLine DLLs) says
 // 0x14c whatever it runs on: one with a CLR header (data directory 14) is skipped.
@@ -58,7 +65,14 @@ if (wrong.length) {
 const archive = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.zip`);
 rmSync(archive, { force: true });
 // 7-Zip is on the Windows runners' PATH; Compress-Archive takes minutes for the app's 60k files.
-await Bun.$`7z a -tzip -mx=7 -bso0 ${archive} ${join(out, '*')}`;
+// Fall back to Windows' native bsdtar when 7-Zip is not installed locally.
+if (Bun.which('7z')) {
+	await Bun.$`7z a -tzip -mx=7 -bso0 ${archive} ${join(out, '*')}`;
+} else {
+	const bsdtar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+	const entries = readdirSync(out);
+	await Bun.$`${bsdtar} -a -cf ${archive} -C ${out} ${entries}`;
+}
 await writeFeedEntries(archive, product, platform, arch);
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];
 const archiveSize = (await Bun.$`du -sh ${archive}`.text()).split('\t')[0];

@@ -36,6 +36,10 @@ mod problems_table;
 pub(crate) mod modal_editor_group;
 mod problems_view;
 mod refactor_preview;
+mod remote;
+mod remote_ports;
+mod remote_search;
+pub(crate) use remote::RemotePortsSlot;
 mod view_containers;
 mod view_visibility;
 mod debug_toolbar;
@@ -64,7 +68,7 @@ mod dialog_view;
 mod backup_tracker;
 mod banner;
 mod dialogs;
-mod lifecycle;
+pub(crate) mod lifecycle;
 #[cfg(target_os = "macos")]
 pub(crate) use lifecycle::watch_macos_quit;
 mod editor_commands;
@@ -420,13 +424,17 @@ pub struct Workbench {
     pub(crate) extension_host_stopped: Option<u32>,
     /// The recent crashes of the window's extension hosts, which limit the automatic restarts.
     extension_host_crashes: extension_host_restart::CrashTracker,
-    /// How `open_window` runs this window's hosts; `None` in a workbench a test builds, whose restart starts no host.
+    extension_hosts_stopping: bool,
+    /// How `open_window` runs the local host, including in a remote window; `None` in a workbench a test builds.
     pub(crate) host_launch: Option<crate::extension_host_start::HostLaunch>,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
     pub proposed_api: exthost::proposed_api::ProposedApi,
     proxy_auth: proxy_auth::ProxyAuth,
     /// The command line profile this window was opened with, kept by a reload as the window's configuration is.
     pub cli_profile: crate::CliProfile,
+    /// The remote authority of a remote window and its resolve (workbench/remote.rs).
+    pub(crate) remote: remote::Remote,
+    pub(crate) remote_search: remote_search::RemoteSearch,
     /// workbench.ts `setUnexpectedErrorHandler(createUnexpectedErrorHandler(logService))`.
     pub unexpected_errors: crate::output::logger::UnexpectedErrorHandler,
     pub keybindings: keyboard::Keybindings,
@@ -934,10 +942,13 @@ impl Workbench {
             extension_locks: Default::default(),
             extension_host_stopped: None,
             extension_host_crashes: Default::default(),
+            extension_hosts_stopping: false,
             host_launch: None,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),
+            remote: Default::default(),
+            remote_search: Default::default(),
             unexpected_errors: Default::default(),
             keybindings: keyboard::Keybindings::default(),
             keybindings_editor: keybindings_editor_view::KeybindingsEditor::new(cx),
@@ -1298,6 +1309,7 @@ impl Workbench {
         workbench.register_workspace_trust_editor_commands();
         workbench.register_appearance_customization_commands();
         workbench.register_host_commands();
+        workbench.register_remote_commands();
         workbench.register_activation_error_commands();
         workbench.register_extension_bisect_commands();
         workbench.register_workspace_commands();
@@ -1392,13 +1404,17 @@ impl Workbench {
         workbench
     }
 
-    /// Switches to the profile's and the application's storage and reads the command history, the quick input
-    /// position, the notification filters and the hidden toolbar items from them.
+    /// Switches to the profile's and the application's storage and reads the command history, the cached label
+    /// formatters (for remote windows), the quick input position, the notification filters and the hidden toolbar
+    /// items from them.
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
         self.kwin_blur_ready = true;
         self.load_command_history();
+        if self.remote.authority.is_some() {
+            self.load_cached_label_formatters();
+        }
         self.load_quick_input_view_state();
         self.load_notification_filters();
         self.load_hidden_commands();
@@ -2545,15 +2561,21 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", &crate::nls::localize_key(Some("vs/workbench/contrib/workspace/browser/workspace.contribution#status.WorkspaceTrust"), "Workspace Trust"), None, true, item, cx));
+        // remoteIndicator.ts: a remote window's `status.host`, leftmost.
+        let remote = self.remote_status_entry().and_then(|entry| {
+            let item = self.extension_status_item(&entry, true, foreground, cx);
+            self.status_bar_entry(&entry.id, &entry.name, None, true, item, cx)
+        });
+        let restricted_mode = self.restricted_mode_status_item(remote.is_none(), foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", &crate::nls::localize_key(Some("vs/workbench/contrib/workspace/browser/workspace.contribution#status.WorkspaceTrust"), "Workspace Trust"), None, true, item, cx));
         let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.notifications"), "Notifications"), None, false, item, cx));
         let hidden_entries = self.hidden_status_entries();
-        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
+        let problems_first = remote.is_none() && restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
         let problems = self.status_bar_entry("status.problems", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#status.problems"), "Problems"), None, false, problems, cx);
-        let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
+        let mut left = Vec::from_iter(remote.into_iter().chain(restricted_mode).chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
+        left.extend(self.remote_ports_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
         left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.message"), "Status Message"), None, false, message, cx)));
         left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));

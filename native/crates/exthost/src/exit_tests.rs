@@ -55,7 +55,8 @@ fn a_dropped_host_deactivates_before_it_exits() {
     let script = r#"sleep 30 & echo $! > "$DIR/child.pid"; [ "$(dd bs=1 skip=13 count=1 2>/dev/null | od -An -tu1)" -eq 3 ] || exit 1; sleep 1; echo deactivated > "$DIR/log""#;
     let (host, pid) = fake_host(script, &dir, GRACE_TIME);
     let grandchild: i32 = written(&dir, "child.pid").trim().parse().unwrap();
-    let reaped = host.process.child.lock().unwrap().resources.as_ref().unwrap()._lifetime.as_ref().unwrap().0.clone();
+    let HostKind::Local(process) = &host.kind else { panic!("fake_host must start a local process") };
+    let reaped = process.child.lock().unwrap().resources.as_ref().unwrap()._lifetime.as_ref().unwrap().0.clone();
     let started = Instant::now();
     drop(host);
     let dropped_in = started.elapsed();
@@ -281,7 +282,8 @@ fn a_blocked_protocol_writer_cannot_delay_drop_or_forced_reaping() {
     let dir = test_dir("blocked-writer");
     let (host, pid) = fake_host(r#"trap '' TERM; echo up > "$DIR/up"; exec sleep 30"#, &dir, Duration::from_millis(100));
     assert_eq!(written(&dir, "up"), "up\n");
-    let writer = host.process.writer.clone();
+    let HostKind::Local(process) = &host.kind else { panic!("fake_host must start a local process") };
+    let writer = process.writer.clone();
     let blocked = writer.lock().unwrap();
     let (dropped, done) = channel();
     let session = std::thread::spawn(move || {

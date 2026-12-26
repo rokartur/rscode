@@ -20,6 +20,29 @@ pub fn path(proxy: &str, method: &str) -> Option<Path> {
 }
 
 impl Workbench {
+    /// `handle_host_request` of the host of `start`: a remote window's local host, once the remote host is the window's,
+    /// is answered with its own `HostSync` in place, so what it registers calls it back.
+    pub fn handle_host_request_of(&mut self, start: u32, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        if self.remote.local_host_start == Some(start)
+            && let Some(mut local) = self.remote.local_host.take()
+        {
+            std::mem::swap(&mut self.host, &mut local);
+            let outcome = self.handle_host_request(request, window, cx);
+            std::mem::swap(&mut self.host, &mut local);
+            self.remote.local_host = Some(local);
+            if let Some(change) = self.remote.deferred_configuration_change.take() {
+                self.host.send_configuration_change(&self.settings.lock().unwrap(), &change);
+            }
+            return outcome;
+        }
+        // Calls queued by either stopped host must not register state or edit the replacement host's documents.
+        if self.is_current_host(start) {
+            self.handle_host_request(request, window, cx)
+        } else {
+            Outcome::Ready(Err(serialized_error("Canceled")))
+        }
+    }
+
     /// Answers one host request, forwarded or blocking; the reply goes back to the host once the outcome is ready.
     pub fn handle_host_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some((path, handle)) = route(request.proxy, &request.method) else { return unknown_method(self, request, window, cx) };
@@ -76,6 +99,14 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadStatusBar", "$setEntry") => (Forwarded, |workbench, request, _, cx| workbench.set_extension_status_entry(&request.args, cx)),
         ("MainThreadStatusBar", "$disposeEntry") => (Forwarded, |workbench, request, _, cx| workbench.dispose_extension_status_entry(&request.args, cx)),
         ("MainThreadStatusBar", _) => (Forwarded, unknown_method),
+        // mainThreadLabelService.ts: a resolver's name for its remote host (remote.rs).
+        // mainThreadSearch.ts: the remote host's search providers and the matches of their searches.
+        // mainThreadTunnelService.ts: the remote host's ports and tunnels.
+        ("MainThreadTunnelService", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_tunnel_request(&request.method, &request.args, cx)),
+        ("MainThreadSearch", _) => (Forwarded, |workbench, request, _, _| workbench.handle_search_request(&request.method, &request.args)),
+        ("MainThreadLabelService", "$registerResourceLabelFormatter") => (Forwarded, |workbench, request, _, cx| workbench.register_label_formatter(&request.args, cx)),
+        ("MainThreadLabelService", "$unregisterResourceLabelFormatter") => (Forwarded, |workbench, request, _, cx| workbench.unregister_label_formatter(&request.args, cx)),
+        ("MainThreadLabelService", _) => (Forwarded, unknown_method),
         ("MainThreadLanguages", "$setLanguageStatus") => (Forwarded, |workbench, request, _, cx| {
             workbench.set_language_status(arg(&request, 0).as_u64().unwrap_or_default(), arg(&request, 1), cx);
             Outcome::done()
@@ -102,10 +133,13 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadCommands", "$registerCommand") => (Forwarded, |workbench, request, _, _| {
             let id = arg(&request, 0).as_str().unwrap_or_default().to_owned();
             let handler_id = id.clone();
-            let registration = workbench.commands.register(id.clone(), move |workbench, args, _, _| {
+            // The host that registered it runs it: in a remote window that may be the local one, beside the remote
+            // host that is the window's (`handle_host_request_of`).
+            let caller = workbench.host.plain_caller();
+            let registration = workbench.commands.register(id.clone(), move |_, args, _, _| {
                 let mut call_args = vec![json!(handler_id)];
                 call_args.extend(args);
-                Outcome::Pending(workbench.host.call("ExtHostCommands", "$executeContributedCommand", call_args))
+                Outcome::Pending(caller("ExtHostCommands", "$executeContributedCommand", call_args))
             });
             // DisposableMap.set disposes the registration it replaces.
             if let Some(replaced) = workbench.extension_commands.insert(id.clone(), registration) {
