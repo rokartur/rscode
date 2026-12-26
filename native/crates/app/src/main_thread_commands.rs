@@ -23,9 +23,11 @@ impl Workbench {
     /// Answers one host request, forwarded or blocking; the reply goes back to the host once the outcome is ready.
     pub fn handle_host_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some((path, handle)) = route(request.proxy, &request.method) else { return unknown_method(self, request, window, cx) };
+        // What the session asks on its own adds no reference: a model it was told of stays for the open that follows.
+        let from_host = request.proxy != "workbench";
         let outcome = handle(self, request, window, cx);
         // After the call, as `BoundModelReferenceCollection.add` cleans up after it adds a reference.
-        if path == Path::Blocking {
+        if path == Path::Blocking && from_host {
             self.release_host_models(cx);
         }
         outcome
@@ -323,6 +325,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "hasModel") => (Blocking, |workbench, request, _, _| Outcome::Ready(uri_parts(&arg(&request, 0)).map(|(scheme, path)| json!(workbench.editors.model(scheme, &path).is_some())))),
         ("workbench", "providerSaveText") => (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.provider_save_bytes(&arg(&request, 0), cx))),
         ("workbench", "providerSaved") => (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.provider_saved(&arg(&request, 0), cx))),
+        ("workbench", "providerSaveFailed") => (Blocking, |workbench, request, _, _| Outcome::Ready(workbench.provider_save_failed(&arg(&request, 0)))),
         ("workbench", "debugMemory") => (Forwarded, |workbench, request, _, cx| workbench.debug_memory_request(&request.args, cx)),
         ("workbench", "defaultSettingsContent") => (Forwarded, |workbench, request, _, _| Outcome::Ready(Ok(workbench.default_settings_content(&arg(&request, 0))))),
         ("workbench", "previewWorkspaceEdit") => (Forwarded, |workbench, request, window, cx| workbench.preview_workspace_edit(&arg(&request, 0), window, cx)),
