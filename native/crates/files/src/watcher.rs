@@ -322,6 +322,9 @@ pub struct Watcher {
     /// The roots of the recursive watches, by id, apart from `watches`: the event handler reads them while `unwatch`
     /// holds `watches` and waits for notify's thread.
     recursive_roots: Arc<RecursiveRoots>,
+    /// Serializes watch start, resume, uncovered restart, and backend restart without holding `watches` across I/O,
+    /// so `deliver_batches` and `covers_flat` keep running. Lock order: `POLLER` -> `starting` -> `watches` -> `fs_events` -> `errors`.
+    starting: Arc<Mutex<()>>,
     /// What notify's handler restarts after an unexpected error (`Handler::watcher`), set once the watcher exists.
     restart_target: Arc<OnceLock<Polled>>,
     /// The thread `queue_watch` and `queue_unwatch` hand their requests to, started by the first.
@@ -347,6 +350,7 @@ struct Registrar {
     on_changes: OnChanges,
     errors: Arc<Errors>,
     recursive_roots: Arc<RecursiveRoots>,
+    starting: Arc<Mutex<()>>,
     restart_target: Arc<OnceLock<Polled>>,
 }
 
@@ -427,13 +431,14 @@ impl Watcher {
         let watches: Arc<Mutex<HashMap<u64, Watch>>> = Arc::default();
         let errors: Arc<Errors> = Arc::default();
         let recursive_roots: Arc<RecursiveRoots> = Arc::default();
+        let starting: Arc<Mutex<()>> = Arc::default();
         let restart_target: Arc<OnceLock<Polled>> = Arc::default();
         let handler = Handler { sender, errors: errors.clone(), recursive_roots: recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: restart_target.clone() };
         let fs_events = Arc::new(Mutex::new(notify_backend(handler)?));
         let batch_watches = watches.clone();
         let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(on_changes))));
         let batch_on_changes = on_changes.clone();
-        let watcher = Watcher { fs_events, watches, on_changes, errors, recursive_roots, restart_target, queue: None, pending: VecDeque::new(), unfinished: Arc::default() };
+        let watcher = Watcher { fs_events, watches, on_changes, errors, recursive_roots, starting, restart_target, queue: None, pending: VecDeque::new(), unfinished: Arc::default() };
         let polled = watcher.polled();
         let _ = watcher.restart_target.set(polled.clone());
         std::thread::Builder::new().name("file-watcher".into()).spawn(move || deliver_batches(&receiver, &batch_watches, &batch_on_changes, &polled))?;
@@ -562,7 +567,7 @@ impl Watcher {
     }
 
     fn registrar(&self) -> Registrar {
-        Registrar { fs_events: self.fs_events.clone(), watches: self.watches.clone(), on_changes: self.on_changes.clone(), errors: self.errors.clone(), recursive_roots: self.recursive_roots.clone(), restart_target: self.restart_target.clone() }
+        Registrar { fs_events: self.fs_events.clone(), watches: self.watches.clone(), on_changes: self.on_changes.clone(), errors: self.errors.clone(), recursive_roots: self.recursive_roots.clone(), starting: self.starting.clone(), restart_target: self.restart_target.clone() }
     }
 
     fn polled(&self) -> Polled {
@@ -604,21 +609,41 @@ impl Registrar {
         let below = excludes.iter().map(|pattern| pattern.trim_end_matches('/')).filter(|pattern| !pattern.is_empty() && !pattern.ends_with("/**")).map(|pattern| format!("{pattern}/**"));
         let excludes: Vec<Glob> = excludes.iter().cloned().chain(below).map(|pattern| glob::parse(&pattern, glob::Options { ignore_case: !cfg!(target_os = "linux"), ..glob::Options::default() })).collect();
         let real_root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let _starting = self.starting.lock().unwrap();
         // Every recursive watch, before notify watches: a covered or suspended one may be registered later.
         if recursive {
             self.recursive_roots.lock().unwrap().insert(id, (path.to_path_buf(), real_root.clone()));
         }
+        let mut orphaned = Vec::new();
+        let mut discarded: Option<Watch> = None;
         let started = loop {
-            let (started, missing, epoch) = start_unlocked(&self.watches, &self.fs_events, path, &real_root, recursive, &excludes, &self.errors);
+            let (mut started, missing, epoch) = start_unlocked(&self.watches, &self.fs_events, path, &real_root, recursive, &excludes, &self.errors);
+            let deleted_before_insert = started == Started::Registered && matches!(path.try_exists(), Ok(false));
+            if deleted_before_insert {
+                orphaned.push(Watch { root: path.to_path_buf(), real_root: real_root.clone(), recursive, excludes: excludes.clone(), patterns: Vec::new(), registered: false, suspended: false, missing: false, cut_short: Arc::default() });
+                started = Started::Suspended { missing: true };
+            }
             let mut watches = self.watches.lock().unwrap();
             if needs_retry(&watches, &self.errors, path, &real_root, started, missing, epoch) {
+                if started == Started::Registered {
+                    discarded = Some(Watch { root: path.to_path_buf(), real_root: real_root.clone(), recursive, excludes: excludes.clone(), patterns: Vec::new(), registered: false, suspended: false, missing: false, cut_short: Arc::default() });
+                }
                 continue;
+            }
+            if started != Started::Registered
+                && let Some(prev) = discarded.take()
+            {
+                orphaned.push(prev);
             }
             let mut watch = Watch { root: path.to_path_buf(), real_root: real_root.clone(), recursive, excludes: excludes.clone(), patterns: patterns.clone(), registered: false, suspended: false, missing: false, cut_short: Arc::default() };
             watch.set(started);
             watches.insert(id, watch);
             break started;
         };
+        drop(_starting);
+        for watch in &orphaned {
+            unwatch_folders(&self.watches, &self.fs_events, &self.errors, watch);
+        }
         watch_folders(&self.watches, &self.fs_events, &self.errors, id, None);
         if recursive && started == Started::Registered {
             self.polled().coverage_changed(false);
@@ -646,6 +671,7 @@ impl Registrar {
 
     /// Starts the watches that ended ones covered, `recursive` when one of those was.
     fn start_uncovered(&self, recursive: bool) {
+        let _starting = self.starting.lock().unwrap();
         // The watches below their paths get their own place in the stream.
         let uncovered: Vec<(u64, PathBuf, PathBuf, bool, Vec<Glob>)> = {
             let watches = self.watches.lock().unwrap();
@@ -662,12 +688,16 @@ impl Registrar {
         let mut started_ids = Vec::new();
         let mut orphaned = Vec::new();
         for (id, root, real_root, is_recursive, excludes) in uncovered {
+            let mut discarded: Option<Watch> = None;
             loop {
                 let still_needed = {
                     let watches = self.watches.lock().unwrap();
                     watches.get(&id).is_some_and(|other| !other.registered && (!other.suspended || recursive && !other.missing))
                 };
                 if !still_needed {
+                    if let Some(prev) = discarded.take() {
+                        orphaned.push(prev);
+                    }
                     break;
                 }
                 let (started, missing, epoch) = start_unlocked(&self.watches, &self.fs_events, &root, &real_root, is_recursive, &excludes, &self.errors);
@@ -677,22 +707,39 @@ impl Registrar {
                     // nodejsWatcherLib.ts `watch` suspend a request they cannot stat.
                     Some(watch) if !watch.registered => {
                         if needs_retry(&watches, &self.errors, &root, &real_root, started, missing, epoch) {
+                            if started == Started::Registered {
+                                discarded = Some(Watch { root: root.clone(), real_root: real_root.clone(), recursive: is_recursive, excludes: excludes.clone(), patterns: Vec::new(), registered: false, suspended: false, missing: false, cut_short: Arc::default() });
+                            }
                             continue;
+                        }
+                        if started != Started::Registered
+                            && let Some(prev) = discarded.take()
+                        {
+                            orphaned.push(prev);
                         }
                         let watch = watches.get_mut(&id).expect("checked above");
                         watch.set(started);
                         suspended |= started.is_suspended();
                         started_ids.push(id);
                     }
-                    Some(_) => {}
+                    Some(_) => {
+                        if let Some(prev) = discarded.take() {
+                            orphaned.push(prev);
+                        }
+                    }
                     None if started == Started::Registered => {
                         orphaned.push(Watch { root, real_root, recursive: is_recursive, excludes, patterns: Vec::new(), registered: false, suspended: false, missing: false, cut_short: Arc::default() });
                     }
-                    None => {}
+                    None => {
+                        if let Some(prev) = discarded.take() {
+                            orphaned.push(prev);
+                        }
+                    }
                 }
                 break;
             }
         }
+        drop(_starting);
         for watch in &orphaned {
             unwatch_folders(&self.watches, &self.fs_events, &self.errors, watch);
         }
@@ -727,6 +774,7 @@ impl Registrar {
             on_changes: Arc::downgrade(&self.on_changes),
             errors: Arc::downgrade(&self.errors),
             recursive_roots: Arc::downgrade(&self.recursive_roots),
+            starting: Arc::downgrade(&self.starting),
         }
     }
 }
@@ -740,6 +788,7 @@ struct Polled {
     on_changes: Weak<Callback>,
     errors: Weak<Errors>,
     recursive_roots: Weak<RecursiveRoots>,
+    starting: Weak<Mutex<()>>,
 }
 
 impl Polled {
@@ -750,6 +799,7 @@ impl Polled {
             on_changes: self.on_changes.upgrade()?,
             errors: self.errors.upgrade()?,
             recursive_roots: self.recursive_roots.upgrade()?,
+            starting: self.starting.upgrade()?,
             restart_target: Arc::new(OnceLock::from(self.clone())),
         })
     }
@@ -805,19 +855,26 @@ fn run_poller() {
 /// `doWatch`). Returns whether the watcher is alive and still has
 /// suspended watches.
 fn resume_appeared(polled: &Polled) -> bool {
-    let (Some(watches), Some(fs_events), Some(on_changes), Some(errors), Some(recursive_roots)) =
-        (polled.watches.upgrade(), polled.fs_events.upgrade(), polled.on_changes.upgrade(), polled.errors.upgrade(), polled.recursive_roots.upgrade())
+    let (Some(watches), Some(fs_events), Some(on_changes), Some(errors), Some(recursive_roots), Some(starting)) =
+        (polled.watches.upgrade(), polled.fs_events.upgrade(), polled.on_changes.upgrade(), polled.errors.upgrade(), polled.recursive_roots.upgrade(), polled.starting.upgrade())
     else {
         return false;
     };
+    let suspended: Vec<(u64, PathBuf)> = {
+        let locked = watches.lock().unwrap();
+        locked.iter().filter(|(_, watch)| watch.suspended).map(|(id, watch)| (*id, watch.root.clone())).collect()
+    };
+    // Probe outside `watches`: a suspended path on a hung mount must not stall delivery for other watches.
+    let probed: Vec<(u64, bool)> = suspended.into_iter().map(|(id, root)| (id, std::fs::metadata(&root).is_err())).collect();
+    let _starting = starting.lock().unwrap();
     let appeared: Vec<u64> = {
         let mut locked = watches.lock().unwrap();
         let mut appeared = Vec::new();
-        for (id, watch) in locked.iter_mut().filter(|(_, watch)| watch.suspended) {
-            let missing = std::fs::metadata(&watch.root).is_err();
+        for (id, missing) in probed {
+            let Some(watch) = locked.get_mut(&id).filter(|watch| watch.suspended) else { continue };
             if watch.missing && !missing {
                 // Keep `missing = true` until commit so `start_uncovered` cannot take over and drop `Added`.
-                appeared.push(*id);
+                appeared.push(id);
             } else {
                 watch.missing = missing;
             }
@@ -842,13 +899,22 @@ fn resume_appeared(polled: &Polled) -> bool {
                 continue;
             }
         }
+        let mut discarded: Option<Watch> = None;
         loop {
             let (started, missing, epoch) = start_unlocked(&watches, &fs_events, &root, &real_root, recursive, &excludes, &errors);
             let mut locked = watches.lock().unwrap();
             match locked.get_mut(&id) {
                 Some(watch) if watch.suspended => {
                     if needs_retry(&locked, &errors, &root, &real_root, started, missing, epoch) {
+                        if started == Started::Registered {
+                            discarded = Some(Watch { root: root.clone(), real_root: real_root.clone(), recursive, excludes: excludes.clone(), patterns: Vec::new(), registered: false, suspended: false, missing: false, cut_short: Arc::default() });
+                        }
                         continue;
+                    }
+                    if started != Started::Registered
+                        && let Some(prev) = discarded.take()
+                    {
+                        orphaned.push(prev);
                     }
                     // A path a registered recursive watch covers now: that watch has delivered its `Added`, but not when it covers
                     // only the target of a link.
@@ -862,19 +928,28 @@ fn resume_appeared(polled: &Polled) -> bool {
                     }
                     restarted.push(id);
                 }
-                Some(_) => {}
+                Some(_) => {
+                    if let Some(prev) = discarded.take() {
+                        orphaned.push(prev);
+                    }
+                }
                 None if started == Started::Registered => {
                     if recursive {
                         recursive_roots.lock().unwrap().remove(&id);
                     }
                     orphaned.push(Watch { root, real_root, recursive, excludes, patterns: Vec::new(), registered: false, suspended: false, missing: false, cut_short: Arc::default() });
                 }
-                None => {}
+                None => {
+                    if let Some(prev) = discarded.take() {
+                        orphaned.push(prev);
+                    }
+                }
             }
             break;
         }
     }
     let polling = watches.lock().unwrap().values().any(|watch| watch.suspended);
+    drop(_starting);
     for watch in &orphaned {
         unwatch_folders(&watches, &fs_events, &errors, watch);
     }
@@ -1187,11 +1262,13 @@ fn unwatch_folders(watches: &Mutex<HashMap<u64, Watch>>, fs_events: &Mutex<Backe
             };
             batch.retain(|path| !watches.values().any(|watch| watch.registered && (watch.root == *path || walked(watch, path))));
             // Locked before `watches` is released, so that a watch started meanwhile adds its folders after this batch.
-            fs_events.lock().unwrap()
+            let backend = fs_events.lock().unwrap();
+            if !batch.is_empty() {
+                // Advance before releasing `watches` so an in-flight start detects cleanup and retries before committing.
+                errors.lock().unwrap().registration_epoch += 1;
+            }
+            backend
         };
-        if !batch.is_empty() {
-            errors.lock().unwrap().registration_epoch += 1;
-        }
         let mut ops: Vec<PathOp> = batch.into_iter().map(PathOp::unwatch).collect();
         // A folder deleted meanwhile has no watch left.
         while let Err(notify::UpdatePathsError { origin: Some(_), remaining, .. }) = fs_events.update_paths(ops) {
@@ -1332,7 +1409,8 @@ impl Handler {
     /// watcher.ts `restart`: a new backend (`init`), then every watch again (`watch(requests)`), the suspended ones too.
     fn restart(&self) {
         let Some(polled) = self.restart_target.get() else { return };
-        let (Some(watches), Some(fs_events)) = (polled.watches.upgrade(), polled.fs_events.upgrade()) else { return };
+        let (Some(watches), Some(fs_events), Some(starting)) = (polled.watches.upgrade(), polled.fs_events.upgrade(), polled.starting.upgrade()) else { return };
+        let _starting = starting.lock().unwrap();
         // `init` disposes the failed watcher before it creates the next (`MutableDisposable.value`): the next may need
         // the inotify instance the failed one holds. notify's drop only asks its thread to stop, so no lock waits. No
         // watch is registered meanwhile, so none is taken as covered by the failed one.
@@ -1373,6 +1451,7 @@ impl Handler {
         }
         drop(backend);
         drop(locked);
+        drop(_starting);
         for id in ids {
             watch_folders(&watches, &fs_events, &self.errors, id, None);
         }
