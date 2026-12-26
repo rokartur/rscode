@@ -20,6 +20,7 @@ use super::extension_bisect::BisectState;
 use super::extension_management::VersionKind;
 use super::themes::ThemeType;
 use super::input_box_view::InputView;
+use super::search_suggest::SuggestInput;
 use super::view_panes::{MINIMUM_BODY_SIZE, PaneContainer};
 use crate::commands::Outcome;
 use config::configuration::Overrides;
@@ -316,6 +317,8 @@ pub struct ExtensionsViewlet {
     pub focused: Option<(usize, usize)>,
     pub selected: Option<(usize, usize)>,
     pub(super) search_task: Option<Task<()>>,
+    /// The search box's suggest widget (extensionsViewlet.ts's `SuggestEnabledInput`).
+    pub(super) suggest: Option<super::search_suggest::Suggest>,
     pub(super) update_check: Option<Task<()>>,
     registry_ready_at: Instant,
     /// extensionsWatcher.ts: the folder of the profile's `extensions.json`, and the read 100 ms after its last change.
@@ -349,6 +352,7 @@ impl ExtensionsViewlet {
             focused: None,
             selected: None,
             search_task: None,
+            suggest: None,
             update_check: None,
             registry_ready_at: cx.background_executor().now() + REGISTRY_DELAY,
             profile_watcher: None,
@@ -866,6 +870,7 @@ impl Workbench {
         if input {
             context.insert("inputFocus".into(), json!(true));
             context.insert("inputBoxFocus".into(), json!(true));
+            self.search_suggest_context(SuggestInput::Extensions, context);
         }
         if list {
             context.insert("listFocus".into(), json!(true));
@@ -887,6 +892,7 @@ impl Workbench {
     pub(super) fn search_extensions(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show_view_container(VIEWLET_ID, cx);
         self.extensions_viewlet.search.set_value(value.to_owned());
+        self.extensions_viewlet.suggest = None;
         self.extensions_viewlet.search.select(value.chars().count(), value.chars().count());
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
         self.show_extensions_views(true, cx);
@@ -900,6 +906,10 @@ impl Workbench {
         if self.extensions_viewlet.search.value == before {
             return;
         }
+        let search = &self.extensions_viewlet.search;
+        let caret = search.selection.1;
+        let typed = (search.len() == before.chars().count() + 1).then(|| search.value.chars().nth(caret.wrapping_sub(1))).flatten();
+        self.update_search_suggest(SuggestInput::Extensions, typed);
         if self.extensions_viewlet.search.value.trim().is_empty() {
             return self.show_extensions_views(true, cx);
         }

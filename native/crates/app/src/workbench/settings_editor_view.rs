@@ -3,7 +3,6 @@
 //! media/settingsWidgets.css and the modern UI overrides draw it.
 
 mod list_widget;
-mod search_suggest;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +21,7 @@ use super::Workbench;
 use super::find_widget::HISTORY_LIMIT;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
+use super::search_suggest::SuggestInput;
 use super::keybindings_editor_view::{ModalHeader, SASH_SIZE};
 use crate::commands::Outcome;
 use crate::default_settings::{SettingsGroup, registered_groups};
@@ -77,7 +77,7 @@ pub struct SettingsEditor {
     /// The settings target tab: User, Workspace, or Folder with its folder.
     pub(super) target: Target,
     pub(super) folder: Option<PathBuf>,
-    groups: Vec<SettingsGroup>,
+    pub(super) groups: Vec<SettingsGroup>,
     model: Model,
     inspections: Vec<Inspection>,
     /// The search results in result order, `None` while browsing.
@@ -97,7 +97,7 @@ pub struct SettingsEditor {
     pub search_focus: FocusHandle,
     history: HistoryNavigator,
     pub list: list_widget::ListEditor,
-    suggest: Option<search_suggest::Suggest>,
+    pub(super) suggest: Option<super::search_suggest::Suggest>,
     /// The text or number control being edited: the setting and its value.
     pub value: Option<(usize, InputBox)>,
     pub value_view: InputView,
@@ -466,7 +466,7 @@ impl Workbench {
         context.insert("inSettingsEditor".into(), json!(true));
         context.insert("inSettingsSearch".into(), json!(search));
         if search {
-            self.settings_suggest_context(context);
+            self.search_suggest_context(SuggestInput::Settings, context);
         }
         context.insert("settingRowFocus".into(), json!(tree && editor.focused_setting().is_some()));
         context.insert("settingFirstRowFocus".into(), json!(tree && editor.focused == Some(0)));
@@ -574,7 +574,7 @@ impl Workbench {
         }
         let caret = editor.search.selection.1;
         let typed = (editor.search.len() == before.chars().count() + 1).then(|| editor.search.value.chars().nth(caret.wrapping_sub(1))).flatten();
-        self.update_settings_search_suggest(typed);
+        self.update_search_suggest(SuggestInput::Settings, typed);
         let editor = &mut self.settings_editor;
         editor.searching = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(SEARCH_DELAY).await;
@@ -1043,7 +1043,7 @@ impl Workbench {
                 cx,
             )))
             .child(widgets)
-            .children(self.settings_suggest_widget(7., window, cx))
+            .children(self.search_suggest_widget(SuggestInput::Settings, 7., 22., false, window, cx))
     }
 
     /// `SettingsTargetsWidget` under modern UI: rounded tabs, the checked one on `modernTab.activeBackground`.

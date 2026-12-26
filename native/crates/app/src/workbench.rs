@@ -139,6 +139,7 @@ mod layout;
 mod list_scroll;
 mod edge_scrollbar;
 mod search_list;
+mod search_suggest;
 mod tree_guides;
 mod local_history_actions;
 mod document_highlights;
@@ -1235,7 +1236,7 @@ impl Workbench {
         workbench.register_hover_commands();
         workbench.register_builtin_providers();
         workbench.register_suggest();
-        workbench.register_settings_suggest_commands();
+        workbench.register_search_suggest_commands();
         workbench.register_parameter_hints();
         workbench.register_code_actions();
         workbench.register_code_lens();

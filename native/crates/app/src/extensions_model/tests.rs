@@ -199,3 +199,16 @@ fn installed_order_sorts_multiple_language_packs_without_panicking() {
     assert_eq!(ordered.last().map(|extension| extension.name()), Some("disabled-extension"));
     assert_eq!(ordered.len(), extensions.len());
 }
+
+/// extensionQuery.test.ts `autocomplete`, asserted: a query with a sort or a category suggests no other.
+#[test]
+fn autocomplete() {
+    let has = |query: &str, item: &str| suggestions(query).iter().any(|suggestion| suggestion == item);
+    assert!(has("@sort:in", "@sort:installs "));
+    assert!(!has("@sort:installs", "@sort:rating "));
+    assert!(has("@category:blah", "@category:\"extension packs\" "));
+    assert!(!has("@category:\"extension packs\"", "@category:\"formatters\" "));
+    assert!(has("", "@installed ") && !has("@installed", "@installed "), "a command in the query is not suggested again");
+    assert!(has("@installed", "@tag:") && has("", "@contribute:commands "), "a subcommand-less item keeps no trailing space");
+    assert_eq!(["@installed ", "@ext:", "@sort:name ", "@category:\"themes\" "].map(suggestion_sort_key), ["a", "b", "c", "d"]);
+}
