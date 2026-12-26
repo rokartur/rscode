@@ -56,11 +56,14 @@ pub struct CursorMove {
 impl CursorMove {
     /// `CursorMove.parse`: `None` for an unknown `to`; an unknown `by` counts as none.
     pub fn parse(args: &Value) -> Option<Self> {
+        let by = MoveBy::deserialize(&args["by"]).ok();
+        // `_targetFoldedDown` and `_targetFoldedUp` take a step for a part of one.
+        let whole = |value: f64| if by == Some(MoveBy::FoldedLine) { value.ceil() } else { value };
         Some(CursorMove {
             to: MoveTo::deserialize(&args["to"]).ok()?,
-            by: MoveBy::deserialize(&args["by"]).ok(),
+            by,
             select: args["select"] == true,
-            value: args["value"].as_f64().filter(|value| *value != 0.).map_or(1, |value| value as i64),
+            value: args["value"].as_f64().filter(|value| *value != 0.).map_or(1, |value| whole(value) as i64),
             no_history: args["noHistory"] == true,
         })
     }
@@ -303,6 +306,8 @@ impl OpenEditor {
             let blank = |view_line| {
                 let (line, start, end) = self.view_line_columns(view_line);
                 if blanks.0 != line {
+                    #[cfg(test)]
+                    LINE_SCANS.set(LINE_SCANS.get() + 1);
                     blanks = (line, document.lines[line].chars().map(is_blank_char).collect());
                 }
                 blanks.1[start..end.unwrap_or(blanks.1.len())].iter().all(|blank| *blank)
@@ -363,6 +368,12 @@ impl OpenEditor {
 
 fn is_blank_char(c: char) -> bool {
     c == ' ' || c == '\t'
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The model lines a blank line search over view lines read.
+    pub(super) static LINE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Past the blank lines at `line`, then to the next blank one or the edge.

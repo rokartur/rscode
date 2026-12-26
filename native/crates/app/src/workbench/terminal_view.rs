@@ -1117,9 +1117,12 @@ impl Workbench {
         .detach();
     }
 
-    /// `getCwd` of a launch's own `cwd`: its variables resolved, or as it is when they fail to.
-    fn resolve_terminal_cwd(&self, cwd: &Value) -> PathBuf {
-        let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
+    /// `getCwd` of a launch's own `cwd`: its variables resolved against the last active local folder
+    /// (`getWorkspaceForTerminal`), or as it is when they fail to.
+    pub(super) fn resolve_terminal_cwd(&self, cwd: &Value) -> PathBuf {
+        let folders: Vec<_> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(PathBuf::from).collect();
+        let active = self.last_active_workspace_root().map(PathBuf::from).filter(|root| folders.contains(root));
+        let root = active.or_else(|| folders.first().cloned());
         let resolved = self.resolve_variables(cwd, root).ok();
         PathBuf::from(resolved.as_ref().and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).or(cwd.as_str()).unwrap_or_default())
     }

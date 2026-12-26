@@ -444,6 +444,19 @@ fn cursor_move_knows_view_lines_from_model_lines() {
 }
 
 #[test]
+fn a_blank_line_search_reads_a_wrapped_line_once() {
+    let mut group = editor(&format!("{}\n", "aaaa ".repeat(50)), 6);
+    let viewport = group.viewport;
+    let editor = group.active_mut().unwrap();
+    let args = crate::editor::core_commands::CursorMove::parse(&serde_json::json!({ "to": "nextBlankLine", "by": "wrappedLine" })).unwrap();
+    crate::editor::core_commands::LINE_SCANS.set(0);
+    editor.cursor_move(args, viewport);
+    assert_eq!(editor.selection().head, Position::new(1, 0));
+    // The wrapped line for its 50 view lines, then the blank one.
+    assert_eq!(crate::editor::core_commands::LINE_SCANS.get(), 2);
+}
+
+#[test]
 fn page_moves_count_view_lines() {
     let mut group = editor("aaaa bbbb cccc\nxy", 6);
     let editor = group.active_mut().unwrap();

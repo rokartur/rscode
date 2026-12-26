@@ -662,10 +662,13 @@ fn configure_tasks_offers_the_template_with_user_tasks_only(cx: &mut TestAppCont
 #[gpui::test]
 fn the_last_active_workspace_root_is_the_active_files_folder(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("active-root", &["folder", "other"], cx);
+    let terminal_cwd = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.resolve_terminal_cwd(&json!("${workspaceFolder}")));
+    assert_eq!(terminal_cwd(cx), dir.join("folder"), "the first local folder without an active file");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("other/sub/marker.json"), true, window, cx));
     cx.run_until_parked();
     let root = workbench.read_with(cx, |workbench, _| workbench.last_active_workspace_root());
     assert_eq!(root, Some(dir.join("other").to_string_lossy().into_owned()));
+    assert_eq!(terminal_cwd(cx), dir.join("other"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

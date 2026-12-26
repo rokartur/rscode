@@ -146,15 +146,17 @@ fn moves_to_lines_of_the_viewport() {
 fn a_fold_is_one_step_by_folded_lines() {
     // (hidden 0-based lines, from, to, count, expected)
     for (hidden, from, to, value, expected) in [
-        (3..4, 2, "down", 1, 3),
-        (3..4, 3, "down", 1, 5),
-        (2..3, 4, "up", 1, 2),
-        (2..3, 2, "up", 1, 1),
-        (2..3, 1, "down", 3, 5),
-        (1..4, 1, "down", 1, 5),
-        (1..4, 1, "down", 2, 5),
-        (1..4, 5, "up", 2, 1),
-        (3..5, 3, "down", 1, 3),
+        (3..4, 2, "down", 1., 3),
+        (3..4, 3, "down", 1., 5),
+        (2..3, 4, "up", 1., 2),
+        (2..3, 2, "up", 1., 1),
+        (2..3, 1, "down", 3., 5),
+        (1..4, 1, "down", 1., 5),
+        (1..4, 1, "down", 2., 5),
+        (1..4, 5, "up", 2., 1),
+        (3..5, 3, "down", 1., 3),
+        (3..4, 3, "down", 0.5, 5),
+        (2..3, 4, "up", 1.5, 1),
     ] {
         let mut editor = editor(FOLDED, "\n");
         editor.folding.set_hidden_areas(vec![hidden.clone()]);
