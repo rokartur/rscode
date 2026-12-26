@@ -486,6 +486,75 @@ fn clear_keeps_the_cursor_line_as_the_first_line() {
     assert_eq!(instance.term.cursor().point, Point::new(Line(0), Column(4)));
 }
 
+/// commandDetectionCapability.ts `_clearCommandsInViewport`: CSI `2J` forgets the command lines in the
+/// viewport and keeps the scrollback's, CSI `3J` forgets the scrollback's and shifts the rest, and an erase
+/// on the alternate screen touches neither. Records stay, so positions held by open menus keep their command.
+/// A sequence split across chunks still counts, wherever in the first chunk it started.
+#[test]
+fn erasing_the_display_drops_the_commands_it_covers() {
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let colors = dark_colors();
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
+    instance.process(b"1\r\n2\r\n3\r\n4\r\n5", &colors);
+    let history = instance.term.history_size() as i64;
+    assert!(history > 0);
+    let command = |prompt_line| FinishedCommand { prompt_line: Some(prompt_line), exit_code: Some(0), ..Default::default() };
+    instance.commands = vec![command(0), command(history + 1)];
+    instance.current = command(history + 2);
+    let highlight = |rows| Some(marks::NavigationHighlight { rows, outline_until: Instant::now() });
+    instance.navigation_highlight = highlight(0..=history + 1);
+    instance.process(b"\x1b[H\x1b[2J", &colors);
+    assert_eq!(instance.commands.iter().map(|command| command.prompt_line).collect::<Vec<_>>(), [Some(0), None], "the viewport line goes, the scrollback one stays, records keep their positions");
+    assert_eq!(instance.current.prompt_line, None);
+    assert_eq!(instance.navigation_highlight.as_ref().map(|highlight| highlight.rows.clone()), Some(0..=history - 1), "a highlight spanning the boundary keeps its scrollback rows");
+    instance.navigation_highlight = highlight(history..=history + 1);
+    instance.process(b"\x1b[2J", &colors);
+    assert!(instance.navigation_highlight.is_none(), "a highlight on erased rows goes, whatever mark anchored it");
+    instance.commands[0].executed_line = Some(history);
+    instance.process(b"\x1b[3J", &colors);
+    assert_eq!(instance.commands[0].prompt_line, None, "the scrollback line goes with the scrollback");
+    assert_eq!(instance.commands[0].executed_line, Some(0), "a command spanning the boundary keeps its surviving line, shifted");
+    instance.commands = vec![command(0)];
+    instance.process(b"\x1b[?1049h\x1b[2J\x1b[?1049l", &colors);
+    assert_eq!(instance.commands[0].prompt_line, Some(0), "an alternate-screen erase keeps the lines");
+    instance.process(b"some output before the erase\x1b[2", &colors);
+    instance.process(b"J", &colors);
+    assert_eq!(instance.commands[0].prompt_line, None, "a split sequence still erases, without slicing the new chunk by the old offset");
+    instance.process(b"\x1b[2", &colors);
+    instance.clear();
+    instance.commands = vec![command(0)];
+    instance.process(b"J", &colors);
+    assert_eq!(instance.commands[0].prompt_line, Some(0), "Clear aborts the split sequence at the scanner as at the parser, so its continuation erases nothing");
+    instance.commands = vec![command(0)];
+    instance.process(b"\x1b[2\x18J\x1b[3\x1aJ", &colors);
+    assert_eq!(instance.commands[0].prompt_line, Some(0), "CAN and SUB cancel the CSI in the parser, so the J after them is printed text, not an erase");
+    instance.process(b"\x1b[?1049h", &colors);
+    instance.clear();
+    instance.process(b"\x1b[?1049l", &colors);
+    assert_eq!(instance.commands[0].prompt_line, Some(0), "Clear on the alternate screen keeps the normal screen's command lines");
+    instance.process(b"1\r\n2\r\n3\r\n4\r\n5", &colors);
+    let history = instance.term.history_size() as i64;
+    assert!(history > 0);
+    instance.commands = vec![command(history + 1), command(0)];
+    instance.current = FinishedCommand::default();
+    instance.process(b"\x1b[2J", &colors);
+    assert_eq!(instance.commands.iter().map(|command| command.prompt_line).collect::<Vec<_>>(), [None, Some(0)], "a newer command in the scrollback does not hide an older one in the viewport, since the cursor can move up between commands");
+}
+
+/// The `clear` command itself: its prompt is erased by its own output, so the finished command it records
+/// has no line to decorate, and the commands before it in the viewport are gone.
+#[test]
+fn a_clear_command_leaves_no_command_decorations() {
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let colors = dark_colors();
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 6, Config::default());
+    instance.commands = vec![FinishedCommand { command: "ls".into(), prompt_line: Some(0), exit_code: Some(0), ..Default::default() }];
+    instance.process(b"\x1b]633;A\x07$ \x1b]633;B\x07clear\r\n\x1b]633;C\x07\x1b[H\x1b[2J\x1b[3J\x1b]633;D;0\x07", &colors);
+    assert_eq!(instance.commands.len(), 2, "the earlier record stays at its position: {:?}", instance.commands);
+    assert_eq!(instance.commands[1].prompt_line, None);
+    assert!(instance.decorated_commands().is_empty(), "{:?}", instance.decorated_commands());
+}
+
 /// terminalInstance.ts `_onProcessExit`: after the launch, an exit alert shows with `showExitAlert` unless the last
 /// input was Ctrl+D (xtermTerminal.ts `lastInputEvent`).
 #[test]
