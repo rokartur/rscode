@@ -754,7 +754,7 @@ impl Workbench {
         let label = self.tree_item_label(item);
         // `description: true`: the resource's folder as the label service shows it, relative to the workspace.
         let description = match item.dto["description"] {
-            Value::Bool(true) => super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().and_then(|(_, path)| path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace()))),
+            Value::Bool(true) => resource_path(&item.dto["resourceUri"]).and_then(|path| path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace()))),
             _ => item.description(),
         };
         let clicked = handle.clone();
@@ -829,7 +829,7 @@ impl Workbench {
     }
 
     fn tree_item_icon(&self, item: &TreeItem, foreground: gpui::Rgba) -> Option<Div> {
-        let resource = super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().map(|(_, path)| path);
+        let resource = resource_path(&item.dto["resourceUri"]);
         match item.theme_icon() {
             Some("file" | "folder") | None if item.dto["icon"].is_null() => {
                 // a `folder` or `file` theme icon without a resource (a group of servers) is the codicon.
@@ -1063,6 +1063,20 @@ impl Workbench {
         self.fetch_missing_children(cx);
         cx.notify();
     }
+}
+
+/// The path of an item's resource as its icon and its folder read it (getIconClasses.ts, resources.ts `dirname`): the
+/// URI's path, without the query and the fragment a model's path keeps (`uri_parts`).
+fn resource_path(uri: &Value) -> Option<std::path::PathBuf> {
+    let (scheme, path) = super::host_requests::uri_parts(uri).ok()?;
+    if scheme == "file" {
+        return Some(path);
+    }
+    let part = |key: &str| uri[key].as_str().unwrap_or_default();
+    Some(match (part("authority"), part("path")) {
+        ("", path) => path.into(),
+        (authority, path) => format!("//{authority}{path}").into(),
+    })
 }
 
 /// The file an icon URI (`UriComponents`) names: a file URI's `path` is `/c:/dir/icon.svg` on Windows, not a path the
