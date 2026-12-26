@@ -1236,7 +1236,15 @@ impl Workbench {
         }
         // The `~` and a workspace's folder are FileKind.ROOT_FOLDER items.
         let has_root_folder = home.is_some() || folder.is_some_and(|_| workspace.is_some_and(|workspace| workspace.file.is_some()));
-        (segments, is_relative, has_root_folder)
+        // `getElements`: `breadcrumbs.filePath` keeps the whole path, its last item or none.
+        let file_path = self.setting("breadcrumbs.filePath");
+        let cut = match file_path.as_str() {
+            Some("off") => segments.len(),
+            Some("last") => segments.len().saturating_sub(1),
+            _ => 0,
+        };
+        segments.drain(..cut);
+        (segments, is_relative, has_root_folder && cut == 0)
     }
 
     fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool, cx: &mut Context<Self>) -> Div {
