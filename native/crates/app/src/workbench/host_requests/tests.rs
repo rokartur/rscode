@@ -100,6 +100,19 @@ fn the_host_shows_a_document_in_another_column_without_making_it_active(cx: &mut
     show(&near, json!({ "position": 1, "preserveFocus": true, "selection": outside }), cx);
     assert!(!session(cx), "a selection outside the placeholders ends the shown editor's snippet session");
 
+    // The options of a choice are the active editor's suggest widget: a background selection inside one asks for none.
+    workbench.update(cx, |workbench, cx| {
+        let snippets = [(Position::new(0, 0), Position::new(0, 0), "${1|one,two|} ", false)];
+        let insert = crate::workbench::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "snippet" };
+        workbench.with_group(second, |workbench| workbench.insert_snippets(insert, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.snippet_choice_shown = None);
+    let inside = json!({ "startLineNumber": 1, "startColumn": 2, "endLineNumber": 1, "endColumn": 2 });
+    show(&near, json!({ "position": 1, "preserveFocus": true, "selection": inside }), cx);
+    assert!(session(cx), "a selection inside a placeholder keeps the session");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.snippet_choice_shown.is_none()), "the choice of an editor that is not active shows no options");
+
     open(&workbench, vec![near, json!([1, { "preserveFocus": true }])], cx).unwrap();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), second, "a command's open makes its column active");
     std::fs::remove_dir_all(dir).unwrap();

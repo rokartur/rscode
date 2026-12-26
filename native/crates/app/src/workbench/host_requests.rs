@@ -592,12 +592,15 @@ impl Workbench {
         if stay {
             // The listeners of the active code editor, historyService.ts among them, hear nothing of an editor in a group
             // that stays inactive. The host hears its selection (mainThreadEditor.ts `onDidChangeCursorSelection`), and
-            // so does the editor's own snippet session (snippetController2.ts listens to the editor it belongs to).
+            // so does the editor's own snippet session (snippetController2.ts listens to the editor it belongs to); the
+            // options of a choice stay out of it, the suggest widget being the active editor's.
             if moved {
                 if let Some((editor, _)) = self.editors.group_active(shown) {
                     self.host.send_selection(editor, source);
                 }
-                self.with_group(shown, |workbench| workbench.snippet_state_changed(cx));
+                self.with_group(shown, |workbench| {
+                    workbench.end_finished_snippet_session();
+                });
             }
             if scrolled {
                 self.with_group(shown, |workbench| workbench.editor_scrolled(cx));
