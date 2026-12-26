@@ -101,6 +101,10 @@ Root: HKA; Subkey: "{#OwnershipKey}"; ValueType: string; ValueName: "PathSuffix"
 Root: HKA; Subkey: "{#EnvKey}"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin')){#PathFlags}
 ; App Paths: the Run dialog and Explorer's address bar find the app by name.
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ApplicationName}.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\{#ApplicationName}.exe"; Flags: uninsdeletekey
+; electronUrlListener.ts `setAsDefaultProtocolClient`: rscode:// links, a browser sign-in's callback for one.
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}"; ValueType: string; ValueName: ""; ValueData: "URL:{#UrlProtocol}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ApplicationName}.exe"" --open-url -- ""%1"""
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

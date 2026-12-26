@@ -338,6 +338,28 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// launchMainService.ts `start`: a second instance's `--open-url` goes to the url service, not to a new window.
+    #[gpui::test]
+    fn a_url_a_second_instance_hands_over_opens_in_the_last_active_window(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-second-instance-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
+        let args = vec!["rscode".to_owned(), "--open-url".to_owned(), format!("{URL_PROTOCOL}://file{}:2:1", url_path(&file))];
+        cx.cx.update(|cx| super::super::host::start_open_window(args, dir.clone(), false, false, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1);
+        let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
+        assert_eq!(opened, Some((fs_path_of(&file), 1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// app.ts `open-file`: a `.code-workspace` file Finder hands the running app opens in a window of its folders.
     #[gpui::test]
     fn a_workspace_file_from_finder_opens_a_window_of_its_folders(cx: &mut gpui::TestAppContext) {

@@ -165,3 +165,15 @@ fn argv_warnings_follow_the_display_language_pack() {
     assert_parse(&["--extensionHomePath", "/e"], json!({ "_": [], "extensions-dir": "/e" }), &["Opcja 'extensionHomePath' jest przestarzała: Użyj extensions-dir zamiast tego."]);
     assert_eq!(parse_and_validate(&strings(&["-g", "a.txt:x"])).unwrap_err(), "Argumenty w trybie `--goto` powinny mieć format `FILE(:LINE(:CHARACTER))`.");
 }
+
+/// electronUrlListener.ts registers `--open-url --`: what a crafted url adds after its closing quote is dropped.
+#[test]
+fn a_protocol_url_cannot_add_flags() {
+    let args = strings(&["rscode", "--open-url", "--", "rscode://file/a", "--disable-workspace-trust", "--extensionDevelopmentPath=x"]);
+    assert_eq!(protocol_url_args(args), ["rscode", "--open-url", "rscode://file/a"]);
+    assert_eq!(protocol_url_args(strings(&["rscode", "--open-url", "--"])), ["rscode", "--open-url"]);
+    let direct = strings(&["rscode", "--open-url", "rscode://file/a", "--wait"]);
+    assert_eq!(protocol_url_args(direct.clone()), direct);
+    let other = strings(&["rscode", "a.txt", "--", "--open-url"]);
+    assert_eq!(protocol_url_args(other.clone()), other);
+}

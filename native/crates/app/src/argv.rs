@@ -742,6 +742,16 @@ pub fn add_arg(argv: &mut Vec<String>, args: &[&str]) {
     argv.splice(at..at, args.iter().map(|arg| arg.to_string()));
 }
 
+/// `--open-url -- <url>`, the command VS Code registers for its protocol (electronUrlListener.ts): the url becomes the
+/// flag's value and what follows it goes, so a url with a quote in it cannot add flags (CVE-2018-1000006).
+pub fn protocol_url_args(mut args: Vec<String>) -> Vec<String> {
+    if let Some(at) = args.windows(2).position(|pair| pair == ["--open-url", "--"]) {
+        args.remove(at + 1);
+        args.truncate(at + 2);
+    }
+    args
+}
+
 fn format_usage(option: &Opt) -> String {
     let args = match option.args {
         [] => String::new(),
