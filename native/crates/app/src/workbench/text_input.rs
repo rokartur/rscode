@@ -19,7 +19,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::save_participants::SaveParticipants;
 use crate::editor::edit_stack::{TYPING_LABEL, UndoElement};
-use crate::editor::{Position, Selection, uri_string, utf16_column};
+use crate::editor::{Position, Selection, utf16_column};
 use crate::local_history;
 
 /// The text participants to run: all, or the ones `SaveParticipantsContribution` registers before or after
@@ -121,7 +121,7 @@ impl Workbench {
         let history_home = settings.user_home().join("History");
         drop(settings);
         let timestamp = metadata.modified().ok().and_then(|modified| modified.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as i64);
-        let (resource, path) = (uri_string(scheme, path), path.to_path_buf());
+        let (resource, path) = (local_history::resource_key(&history_home, scheme, path), path.to_path_buf());
         let added = cx.background_executor().spawn(async move {
             if let Err(error) = local_history::add_entry(&history_home, &resource, &path, source.as_deref(), None, timestamp, &limits) {
                 eprintln!("local history of {}: {error}", path.display());

@@ -536,6 +536,9 @@ impl Workbench {
     /// `computeMoreMinimalEdits` of each list, then `FormattingEdit.execute` between undo stops (explicit) with the
     /// cursor's relative position kept, and the cursor revealed when outside the viewport.
     fn apply_formatting_edits(&mut self, key: &ModelKey, state: (u32, Option<Position>), lists: Vec<Value>, mode: Mode, cx: &mut Context<Self>) -> bool {
+        if self.editors.model(&key.scheme, &key.path).is_none() {
+            return false;
+        }
         if key.close.as_ref().is_some_and(|guard| !guard.is_current(self)) || self.edit_state(key) != state {
             return false;
         }

@@ -109,7 +109,7 @@ impl MainThread for WorkbenchMainThread {
         let scheme = if is_document_request { args[0]["scheme"].as_str().unwrap_or_default() } else { "" };
         let capabilities = if is_document_request { (Providers { session: &mut *session }).capabilities(scheme) } else { None };
         // host_requests.rs opens `vscode` documents: the default settings content lives in the workbench.
-        let through_provider = scheme != "file" && scheme != "vscode" && capabilities.is_some();
+        let through_provider = scheme != "file" && scheme != "vscode" && capabilities.is_some() && !(method == "$trySaveDocument" && saves_on_disk(&args[0]));
         if method == "$tryOpenDocument" {
             // host_requests.rs reads the provider's bytes at 2 and whether paths ignore case at 3.
             args.resize(3, Value::Null);
@@ -317,6 +317,12 @@ const TOKEN_METHODS: [(&str, &str); 14] = [
     ("ExtHostNotebook", "$dataToNotebook"),
     ("ExtHostNotebook", "$notebookToData"),
 ];
+
+/// Whether the workbench writes a user data document itself, as `textFileService.save` does: with the conflict check
+/// and the Local History entry. The path of one with a query (host_requests.rs `uri_parts`) is no disk path.
+fn saves_on_disk(uri: &Value) -> bool {
+    uri["scheme"] == files::user_data::SCHEME && uri["query"].as_str().unwrap_or_default().is_empty()
+}
 
 /// mainThreadSaveParticipant.ts: the host's `onWillSaveTextDocument` listeners apply their edits through
 /// `$tryApplyWorkspaceEdit` while this waits; a failed or late listener is logged and the save goes on.

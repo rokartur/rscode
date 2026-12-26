@@ -15,7 +15,7 @@ use crate::commands::Outcome;
 use crate::dialog;
 use crate::editor::{TextDocument, on_disk, uri_string};
 use crate::editor_history;
-use crate::local_history::{self, Entry as HistoryEntry, Resource};
+use crate::local_history::{self, Entry as HistoryEntry, Resource, resource_key};
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput, path_label};
 use crate::timeline::{LOCAL_HISTORY_SOURCE, TimelineProvider, TimelineResult};
@@ -91,7 +91,7 @@ impl Workbench {
         // electron-browser/localHistoryCommands.ts: the entry's file in Finder.
         self.commands.register("workbench.action.localHistory.revealInOS", |workbench, args, _, cx| {
             if let Some((file, entry, _)) = workbench.find_local_history_entry(args.first()) {
-                cx.reveal_path(&local_history::entries_folder(&workbench.history_home(), &uri_string(&file.0, &file.1)).join(&entry.id));
+                cx.reveal_path(&local_history::entries_folder(&workbench.history_home(), &resource_key(&workbench.history_home(), &file.0, &file.1)).join(&entry.id));
             }
             Outcome::done()
         });
@@ -161,7 +161,7 @@ impl Workbench {
 
     /// `getEntries`: the file's entries, oldest first.
     fn local_history_entries(&self, file: &Resource) -> Vec<HistoryEntry> {
-        let folder = local_history::entries_folder(&self.history_home(), &uri_string(&file.0, &file.1));
+        let folder = local_history::entries_folder(&self.history_home(), &resource_key(&self.history_home(), &file.0, &file.1));
         local_history::read_entries(&folder).unwrap_or_else(|error| {
             eprintln!("local history of {}: {error}", file.1.display());
             Vec::new()
@@ -185,7 +185,7 @@ impl Workbench {
     /// the entry's location and file in the query.
     fn local_history_entry_uri(&self, file: &Resource, entry: &HistoryEntry) -> Value {
         let resource = uri_string(&file.0, &file.1);
-        let location = local_history::entries_folder(&self.history_home(), &resource).join(&entry.id);
+        let location = local_history::entries_folder(&self.history_home(), &resource_key(&self.history_home(), &file.0, &file.1)).join(&entry.id);
         // Written by hand: JSON.stringify keeps `location` first, serde_json's map sorts its keys.
         let query = format!("{{\"location\":{},\"associatedResource\":{}}}", json!(uri_string("file", &location)), json!(resource));
         json!({ "$mid": 1, "scheme": LOCAL_HISTORY_SCHEME, "path": file.1.to_string_lossy(), "query": query })
@@ -248,7 +248,7 @@ impl Workbench {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let (scheme, path) = (&file.0, &file.1);
-                let location = local_history::entries_folder(&workbench.history_home(), &uri_string(scheme, path)).join(&entry.id);
+                let location = local_history::entries_folder(&workbench.history_home(), &resource_key(&workbench.history_home(), scheme, path)).join(&entry.id);
                 if let Err(error) = std::fs::copy(&location, path) {
                     drop(dialog::show_message_box(
                         window,
@@ -271,7 +271,7 @@ impl Workbench {
                 drop(settings);
                 if let Some(limits) = limits {
                     let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
-                    if let Err(error) = local_history::add_entry(&workbench.history_home(), &uri_string(scheme, path), path, Some(RESTORE_SOURCE), None, timestamp, &limits) {
+                    if let Err(error) = local_history::add_entry(&workbench.history_home(), &resource_key(&workbench.history_home(), scheme, path), path, Some(RESTORE_SOURCE), None, timestamp, &limits) {
                         eprintln!("local history of {}: {error}", path.display());
                     }
                 }
@@ -314,7 +314,7 @@ impl Workbench {
                 if name.is_empty() {
                     return;
                 }
-                if let Err(error) = local_history::rename_entry(&self.history_home(), &uri_string(&file.0, &file.1), &entry_id, &name) {
+                if let Err(error) = local_history::rename_entry(&self.history_home(), &resource_key(&self.history_home(), &file.0, &file.1), &entry_id, &name) {
                     eprintln!("local history of {}: {error}", file.1.display());
                 }
                 self.local_history_changed(cx);
@@ -354,7 +354,7 @@ impl Workbench {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 for (file, entry) in &entries {
-                    if let Err(error) = local_history::remove_entry(&workbench.history_home(), &uri_string(&file.0, &file.1), &entry.id) {
+                    if let Err(error) = local_history::remove_entry(&workbench.history_home(), &resource_key(&workbench.history_home(), &file.0, &file.1), &entry.id) {
                         eprintln!("local history of {}: {error}", file.1.display());
                     }
                     workbench.close_local_history_entry(file, entry, window, cx);
@@ -547,7 +547,7 @@ impl Workbench {
                 let Some(limits) = local_history::limits(&settings, &file.1) else { return };
                 drop(settings);
                 let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
-                if let Err(error) = local_history::add_entry(&self.history_home(), &uri_string(&file.0, &file.1), &file.1, Some(&source), None, timestamp, &limits) {
+                if let Err(error) = local_history::add_entry(&self.history_home(), &resource_key(&self.history_home(), &file.0, &file.1), &file.1, Some(&source), None, timestamp, &limits) {
                     self.notify_error(format!("Unable to create a local history entry for '{}' ({error})", file.1.display()));
                 }
                 self.local_history_changed(cx);

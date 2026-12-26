@@ -194,7 +194,7 @@ impl Workbench {
         self.commands.register("revealInExplorer", |workbench, args, window, cx| {
             let focused_row = workbench.folder.as_ref().filter(|_| workbench.explorer.focus.is_focused(window)).and_then(|tree| tree.focused.clone());
             let path = match args.first().filter(|uri| uri["path"].is_string()) {
-                Some(uri) => Some(PathBuf::from(crate::uri::json_fs_path(uri))),
+                Some(uri) => Some(crate::editor::disk_path(uri)),
                 None => focused_row.or_else(|| workbench.editors.active().map(|editor| editor.document().path.clone())),
             };
             let Some(path) = path.filter(|path| workbench.workspace().is_some_and(|workspace| workspace.folder_of(path).is_some())) else {
@@ -271,7 +271,7 @@ impl Workbench {
             }
         }
         if let Some(uri) = args.first().filter(|uri| uri["path"].is_string()) {
-            return Some((!local_only || uri["scheme"].as_str().is_none_or(crate::editor::on_disk)).then(|| PathBuf::from(crate::uri::json_fs_path(uri))).into_iter().collect());
+            return Some((!local_only || uri["scheme"].as_str().is_none_or(crate::editor::on_disk)).then(|| crate::editor::disk_path(uri)).into_iter().collect());
         }
         let document = self.editors.active()?.document();
         Some((!local_only || crate::editor::on_disk(&document.scheme)).then(|| document.path.clone()).into_iter().collect())
