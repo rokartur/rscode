@@ -60,7 +60,7 @@ impl Workbench {
             "profileName": profile.name,
             "path": profile.path,
             "args": profile.args,
-            "env": profile.env,
+            "env": crate::terminal::profiles::env_object(&profile.env),
             "isDefault": true,
             "isAutoDetected": profile.auto_detected,
             "icon": profile.icon,
@@ -223,7 +223,7 @@ impl Workbench {
     /// mainThreadTerminalService.ts `$createTerminal` with terminalProfileResolverService.ts
     /// `resolveShellLaunchConfig`: no `shellPath` means the default profile; `ignoreConfigurationCwd` is set.
     fn extension_launch_config(&self, ext_host_terminal_id: &str, config: &Value) -> ShellLaunchConfig {
-        let launch_env: HashMap<String, Option<String>> = config["env"].as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect();
+        let launch_env: Vec<(String, Option<String>)> = config["env"].as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect();
         let (executable, args, profile_env) = match config["shellPath"].as_str() {
             Some(path) => {
                 let args = match &config["shellArgs"] {
@@ -231,7 +231,7 @@ impl Workbench {
                     Value::String(arg) => vec![arg.clone()],
                     _ => Vec::new(),
                 };
-                (PathBuf::from(path), args, HashMap::new())
+                (PathBuf::from(path), args, Vec::new())
             }
             None => {
                 let profile = self.default_terminal_profile();

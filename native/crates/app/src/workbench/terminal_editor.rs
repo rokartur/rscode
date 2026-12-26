@@ -423,7 +423,7 @@ impl Workbench {
             name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
             executable: PathBuf::from(launch["executable"].as_str()?),
             args: launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
-            env: self.terminal_environment(&Default::default()),
+            env: self.terminal_environment(&[]),
             cwd,
             icon: details["icon"]["id"].as_str().map(str::to_owned),
             color: details["color"].as_str().map(str::to_owned),

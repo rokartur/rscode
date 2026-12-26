@@ -893,7 +893,7 @@ impl Workbench {
     fn task_launch_config(&self, task: &Task, execution: &Value) -> (ShellLaunchConfig, String) {
         let options = &execution["options"];
         let cwd = options["cwd"].as_str().map(PathBuf::from).or_else(|| task.workspace_folder.clone()).unwrap_or_else(|| self.terminal_initial_cwd());
-        let env: HashMap<String, Option<String>> = options["env"].as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect();
+        let env: Vec<(String, Option<String>)> = options["env"].as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect();
         let nonce = exthost::main_thread_storage::generate_uuid();
         let (executable, args, echo, command_line_info) = match execution["process"].as_str() {
             Some(process) => {

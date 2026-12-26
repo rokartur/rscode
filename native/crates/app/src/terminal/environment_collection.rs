@@ -115,13 +115,31 @@ impl EnvironmentCollections {
     /// `MergedEnvironmentVariableCollection.applyToProcessEnvironment` for a terminal in the workspace folder
     /// with this index.
     pub fn apply(&self, env: &mut HashMap<String, String>, workspace_folder: Option<u64>) {
-        for (variable, mutators) in self.variable_map(workspace_folder) {
+        self.apply_for(env, workspace_folder, cfg!(windows));
+    }
+
+    /// `apply` with `windows` passed in so a test on any platform can cover the Windows name matching.
+    fn apply_for(&self, env: &mut HashMap<String, String>, workspace_folder: Option<u64>, windows: bool) {
+        // `lowerToActualVariableNames`: on Windows a variable name is the same variable as an inherited key
+        // that differs only in case, and updates it under the inherited casing. A `PATH` mutator must update
+        // the inherited `Path`, not add a second `PATH` entry that hides the inherited value from the shell.
+        let lower_to_actual: HashMap<String, String> = if windows {
+            env.keys().map(|key| (key.to_lowercase(), key.clone())).collect()
+        } else {
+            HashMap::new()
+        };
+        for (variable, mutators) in self.variable_map(workspace_folder, windows) {
+            let actual_variable = if windows {
+                lower_to_actual.get(&variable.to_lowercase()).cloned().unwrap_or_else(|| variable.clone())
+            } else {
+                variable.clone()
+            };
             for mutator in mutators {
                 let value = mutator["value"].as_str().unwrap_or_default();
                 let kind = mutator["type"].as_u64();
                 // Default: true
                 if mutator["options"]["applyAtProcessCreation"].as_bool() != Some(false) {
-                    let current = env.get(&variable).cloned().unwrap_or_default();
+                    let current = env.get(&actual_variable).cloned().unwrap_or_default();
                     let next = match kind {
                         Some(APPEND) => Some(current + value),
                         Some(PREPEND) => Some(format!("{value}{current}")),
@@ -129,7 +147,7 @@ impl EnvironmentCollections {
                         _ => None,
                     };
                     if let Some(next) = next {
-                        env.insert(variable.clone(), next);
+                        env.insert(actual_variable.clone(), next);
                     }
                 }
                 // Default: false
@@ -153,12 +171,12 @@ impl EnvironmentCollections {
 
     /// The constructor's merge then `getVariableMap(scope)`: mutators per key in reverse order of creation, a
     /// replace first dropping the rest; the result keyed by variable name.
-    fn variable_map(&self, workspace_folder: Option<u64>) -> Vec<(String, Vec<Value>)> {
+    fn variable_map(&self, workspace_folder: Option<u64>, windows: bool) -> Vec<(String, Vec<Value>)> {
         let mut merged: Vec<(String, Vec<Value>)> = Vec::new();
         for (extension_id, collection) in &self.collections {
             for (key, mutator) in &collection.entries {
                 let variable = mutator["variable"].as_str().unwrap_or(key);
-                if is_python_activation_variable(variable) && extension_id != PYTHON_ENV_EXTENSION_ID {
+                if is_python_activation_variable(variable, windows) && extension_id != PYTHON_ENV_EXTENSION_ID {
                     continue;
                 }
                 let index = match merged.iter().position(|(known, _)| known == key) {
@@ -199,8 +217,10 @@ fn in_scope(mutator: &Value, workspace_folder: Option<u64>) -> bool {
     index.is_some() && index == workspace_folder
 }
 
-/// `PYTHON_ACTIVATION_VARS_PATTERN`.
-fn is_python_activation_variable(variable: &str) -> bool {
+/// `PYTHON_ACTIVATION_VARS_PATTERN`. On Windows the write resolves the inherited entry ignoring case, so the
+/// guard must too, or another extension could reach the reserved entry under a different casing.
+fn is_python_activation_variable(variable: &str, windows: bool) -> bool {
+    let variable = if windows { variable.to_ascii_uppercase() } else { variable.to_owned() };
     let Some(rest) = variable.strip_prefix("VSCODE_PYTHON_") else { return false };
     ["PWSH", "ZSH", "BASH", "FISH"].iter().any(|shell| rest.strip_prefix(shell).is_some_and(|rest| rest.starts_with("_ACTIVATE")))
 }
@@ -251,6 +271,45 @@ mod tests {
         assert_eq!(env["B"], "b1~b2~");
         assert_eq!(env["C"], "~c2~c1");
         assert_eq!(env["D"], "d");
+    }
+
+    /// environmentVariableCollection.test.ts: on Windows a mutator for `PATH` updates the inherited `Path`
+    /// under its own casing instead of adding a second `PATH` key; elsewhere names are case-sensitive.
+    #[test]
+    fn windows_mutators_keep_the_inherited_variables_casing() {
+        let mut collections = EnvironmentCollections::default();
+        collections.set("golang.go", true, Some(&json!([mutator("PATH", "C:\\go\\bin;", PREPEND)])), &Value::Null);
+
+        let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env, HashMap::from([("Path".to_owned(), "C:\\go\\bin;C:\\Windows".to_owned())]));
+
+        let mut env = HashMap::from([("Path".to_owned(), "C:\\Windows".to_owned())]);
+        collections.apply_for(&mut env, None, false);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\go\\bin;"));
+        assert_eq!(env.get("Path").map(String::as_str), Some("C:\\Windows"));
+    }
+
+    /// The reserved Python activation entry stays reserved under any casing on Windows, where the write would
+    /// otherwise resolve to it; the Python env extension itself may still set it, and elsewhere the lowercase
+    /// name is a different variable.
+    #[test]
+    fn python_activation_guard_matches_windows_casing() {
+        let mut collections = EnvironmentCollections::default();
+        collections.set("other.ext", true, Some(&json!([mutator("vscode_python_bash_activate", "evil", REPLACE)])), &Value::Null);
+        let mut env = HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env, HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]));
+
+        let mut env = HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]);
+        collections.apply_for(&mut env, None, false);
+        assert_eq!(env.get("vscode_python_bash_activate").map(String::as_str), Some("evil"));
+
+        let mut collections = EnvironmentCollections::default();
+        collections.set(PYTHON_ENV_EXTENSION_ID, true, Some(&json!([mutator("vscode_python_bash_activate", "ok", REPLACE)])), &Value::Null);
+        let mut env = HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "orig".to_owned())]);
+        collections.apply_for(&mut env, None, true);
+        assert_eq!(env, HashMap::from([("VSCODE_PYTHON_BASH_ACTIVATE".to_owned(), "ok".to_owned())]));
     }
 
     #[test]
