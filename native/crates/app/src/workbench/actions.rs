@@ -190,10 +190,17 @@ impl Workbench {
 
     /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
-        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
+        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || !self.is_untitled(&self.group_editors(group)[index])).collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));
         saves
+    }
+
+    /// `EditorInputCapabilities.Untitled`: a custom editor has its document's, whose resource its placeholder names not.
+    fn is_untitled(&self, editor: &crate::editor::OpenEditor) -> bool {
+        let document = editor.document();
+        let custom = self.webview_panel(&document.path).filter(|_| document.scheme == super::webview_panels::WEBVIEW_PANEL_SCHEME).and_then(|panel| panel.custom.as_ref());
+        custom.map_or(document.scheme == "untitled", |custom| custom.resource["scheme"] == "untitled")
     }
 
     pub(super) fn dirty_editors(&self) -> Vec<usize> {
