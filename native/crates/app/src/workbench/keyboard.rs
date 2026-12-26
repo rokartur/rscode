@@ -72,6 +72,7 @@ struct Repeat {
 /// keybindingService.ts `_keybindingHoldMode`: what to run when the held key goes up or the window loses focus.
 struct HoldMode {
     release: fn(&mut Workbench),
+    modifiers: gpui::Modifiers,
     _blur: Subscription,
 }
 
@@ -263,7 +264,13 @@ impl Workbench {
 
     /// GPUI reports a modifier press as a change and a lone tap as a keystroke on release. Releasing Ctrl/Cmd
     /// after a focus chord does not end the repeat, pressing a different modifier does.
-    pub(super) fn repeat_modifiers_changed(&mut self, modifiers: gpui::Modifiers) {
+    pub(super) fn keybinding_modifiers_changed(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        // A click suppresses the lone modifier keystroke, but its key up still ends hold mode.
+        if let Some(hold) = &mut self.keybindings.hold_mode
+            && !std::mem::replace(&mut hold.modifiers, modifiers).is_subset_of(&modifiers)
+        {
+            self.reset_keybinding_hold_mode(cx);
+        }
         if let Some(repeat) = &self.keybindings.repeat
             && modifiers.modified() && repeat.modifiers != [modifiers.control, modifiers.shift, modifiers.alt, modifiers.platform]
         {
@@ -534,7 +541,7 @@ impl Workbench {
                 workbench.reset_keybinding_hold_mode(cx);
             }
         });
-        self.keybindings.hold_mode = Some(HoldMode { release, _blur: blur });
+        self.keybindings.hold_mode = Some(HoldMode { release, modifiers: window.modifiers(), _blur: blur });
         self.log_keybinding(&format!("+ Enabled hold-mode for {command}."));
         true
     }
