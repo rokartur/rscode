@@ -203,6 +203,8 @@ impl Workbench {
                     for path in self.model_paths_under(scheme, target) {
                         self.soft_revert_model(scheme, &path);
                     }
+                    // The file service deletes next, and editorService.ts hears it: the editors, clean by now, close.
+                    changed |= self.close_editors_of_deleted(scheme, target);
                 }
                 // FileOperation.Copy: workingCopyFileService.ts soft-reverts the target's dirty models, which then
                 // reload the copied file.
@@ -218,8 +220,7 @@ impl Workbench {
                 // FileOperation.Move
                 2 => {
                     if let Ok((source_scheme, ref source)) = uri_parts(&pair["source"]) {
-                        changed |= self.move_models(source_scheme, source, scheme, target, cx);
-                        self.move_custom_editors(source_scheme, source, scheme, target);
+                        changed |= self.editors_follow_move(source_scheme, source, scheme, target, cx);
                         if source_scheme == "file" && scheme == "file" {
                             self.move_local_history(source, target, cx);
                         }
@@ -233,6 +234,54 @@ impl Workbench {
         }
         self.resolve_custom_editors(cx);
         cx.notify();
+    }
+
+    /// editorService.ts `onDidRunFileOperation` for an operation that reached the file service without the working
+    /// copy file service, as an extension's `workspace.fs.rename` and `workspace.fs.delete` do (mainThreadFileSystem.ts):
+    /// the editors of a moved resource show it at its target (`handleMovedFile`), those of a deleted one close.
+    pub fn editors_after_file_operation(&mut self, operation: u64, pairs: &Value, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for pair in pairs.as_array().into_iter().flatten() {
+            let Ok((scheme, ref target)) = uri_parts(&pair["target"]) else { continue };
+            match operation {
+                // FileOperation.Delete
+                1 => changed |= self.close_editors_of_deleted(scheme, target),
+                // FileOperation.Move
+                2 => {
+                    if let Ok((source_scheme, ref source)) = uri_parts(&pair["source"]) {
+                        changed |= self.editors_follow_move(source_scheme, source, scheme, target, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            self.editors_changed(cx);
+        }
+        self.resolve_custom_editors(cx);
+        cx.notify();
+    }
+
+    /// editorService.ts `handleDeletedFile` of a delete made inside the workbench (`isExternal` false): every group's
+    /// editors of the resource and of the files inside it close unless dirty, also without
+    /// `workbench.editor.closeOnFileDelete`, which is for the deletes the file watcher reports. Returns whether one closed.
+    fn close_editors_of_deleted(&mut self, scheme: &str, resource: &Path) -> bool {
+        let mut closed = false;
+        for group in self.editors.group_ids_mru() {
+            let closed_here = self.with_group(group, |workbench| {
+                let deleted = |editor: &crate::editor::OpenEditor| editor.document().scheme == scheme && editor.document().path.starts_with(resource) && !editor.is_dirty();
+                let indices: Vec<usize> = (0..workbench.editors.editors.len()).filter(|index| deleted(&workbench.editors.editors[*index])).collect();
+                for index in indices.iter().rev() {
+                    workbench.editors.close(*index);
+                }
+                !indices.is_empty()
+            });
+            if closed_here {
+                self.close_group_if_empty(group);
+            }
+            closed |= closed_here;
+        }
+        closed
     }
 
     /// The paths of the models of `scheme` at `resource` or inside it (`isEqualOrParent`), each once.
@@ -256,6 +305,19 @@ impl Workbench {
         model.mark_saved();
         let model = self.editors.model(scheme, path).expect("found above");
         self.host.send_dirty_state(&self.editors, model, false);
+    }
+
+    /// The models and the custom text editors of a moved resource follow it; returns whether a model moved. A move of a
+    /// resource onto itself succeeds and changes nothing (fileService.ts `doMoveCopy`), and its working copies are
+    /// left alone (workingCopyFileService.ts, "if source and target are not equal"): a model is not its own target,
+    /// which `move_onto_open_model` would revert and close, and a custom editor does not open again in a new webview.
+    fn editors_follow_move(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {
+        if source_scheme == target_scheme && source == target {
+            return false;
+        }
+        let moved = self.move_models(source_scheme, source, target_scheme, target, cx);
+        self.move_custom_editors(source_scheme, source, target_scheme, target);
+        moved
     }
 
     fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {

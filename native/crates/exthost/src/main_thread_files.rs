@@ -197,7 +197,11 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
         }
         "$rename" | "$copy" => {
             let mode = if method == "$rename" { Mode::Move } else { Mode::Copy };
-            files::move_or_copy(fs, &resource(&json(0)), &resource(&json(1)), mode, json(2)["overwrite"] == true)?;
+            let (source, target) = (resource(&json(0)), resource(&json(1)));
+            files::move_or_copy(fs, &source, &target, mode, json(2)["overwrite"] == true)?;
+            if mode == Mode::Move {
+                did_run_file_service_operation(fs.session, FileOperation::Move, SourceTarget { source: Some(source), target });
+            }
             Ok(Reply::Empty)
         }
         "$mkdir" => {
@@ -205,8 +209,9 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
             Ok(Reply::Empty)
         }
         "$delete" => {
-            let options = json(1);
-            files::delete(fs, &resource(&json(0)), options["recursive"] == true, options["useTrash"] == true)?;
+            let (deleted, options) = (resource(&json(0)), json(1));
+            files::delete(fs, &deleted, options["recursive"] == true, options["useTrash"] == true)?;
+            did_run_file_service_operation(fs.session, FileOperation::Delete, SourceTarget { source: None, target: deleted });
             Ok(Reply::Empty)
         }
         "$ensureActivation" => {
@@ -655,6 +660,13 @@ impl WorkingCopyFiles for Providers<'_> {
     }
 }
 
+/// fileService.ts `onDidRunOperation` of a move or delete that an extension made through `workspace.fs`
+/// (mainThreadFileSystem.ts `$rename`, `$delete`): editorService.ts hears it and moves or closes the resource's
+/// editors. The working copy file service's operations tell the workbench themselves (`WorkingCopyFiles::did_run`).
+fn did_run_file_service_operation(session: &mut Session, operation: FileOperation, file: SourceTarget) {
+    _ = session.ask_workbench("workbench", "didRunFileServiceOperation", vec![json!(operation as u8), source_targets(&[file])]);
+}
+
 /// `SourceTargetPair[]` as the host revives them; a create or delete has no `source`.
 fn source_targets(files: &[SourceTarget]) -> Value {
     let mut pairs = Vec::new();
@@ -688,6 +700,44 @@ mod tests {
         assert_eq!(events[0]["created"][0]["path"], "/nonexistent/User/settings.json");
         assert_eq!(events[0]["session"], 7);
         assert_eq!(events[1]["changed"][0], file_uri(&path));
+    }
+
+    /// mainThreadFileSystem.ts `$rename` and `$delete` go to the file service, whose `onDidRunOperation` editorService.ts
+    /// hears for a move and a delete: the workbench is told of both, and not of a copy (rscode#1825).
+    #[test]
+    fn a_rename_and_a_delete_by_an_extension_tell_the_workbench() {
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        let (host, _peer) = crate::ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.files = Some(MainThreadFiles::new(&FileChanges::default(), &[], settings, crate::Inbox::default().waker(), Arc::new(|_: &_| {})));
+        let asked: Arc<Mutex<Vec<(String, Vec<Value>)>>> = Arc::default();
+        let (replies, workbench_replies) = channel();
+        let record = asked.clone();
+        session.forward(
+            |_, _| None,
+            move |request: crate::session::ForwardedRequest| {
+                record.lock().unwrap().push((request.method, request.args));
+                replies.send((request.req, Ok(Value::Null))).unwrap();
+            },
+            workbench_replies,
+        );
+        let folder = std::env::temp_dir().join(format!("host-file-operations-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let [a, b, c] = ["a.txt", "b.txt", "c.txt"].map(|name| file_uri(&folder.join(name)));
+        std::fs::write(folder.join("a.txt"), "a").unwrap();
+        let arg = |value: &Value| Arg::Json(value.clone());
+        let done = [
+            call(&mut session, "$copy", &[arg(&a), arg(&c), arg(&json!({ "overwrite": false }))]),
+            call(&mut session, "$rename", &[arg(&a), arg(&b), arg(&json!({ "overwrite": false }))]),
+            call(&mut session, "$delete", &[arg(&b), arg(&json!({ "recursive": false, "useTrash": false }))]),
+        ];
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(done, [Ok(Reply::Empty), Ok(Reply::Empty), Ok(Reply::Empty)]);
+        let (a, b) = (resource(&a), resource(&b));
+        let moved = source_targets(&[SourceTarget { source: Some(a), target: b.clone() }]);
+        let deleted = source_targets(&[SourceTarget { source: None, target: b }]);
+        let told = [("didRunFileServiceOperation".to_string(), vec![json!(2), moved]), ("didRunFileServiceOperation".to_string(), vec![json!(1), deleted])];
+        assert_eq!(*asked.lock().unwrap(), told);
     }
 
     /// mainThreadFileSystemEventService.ts: the workspace's changes reach the extensions from the window's workspace

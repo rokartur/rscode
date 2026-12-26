@@ -353,6 +353,32 @@ fn each_group_s_custom_text_editor_has_its_own_webview(cx: &mut TestAppContext) 
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// fileService.ts `doMoveCopy`: a move of a resource onto itself succeeds and changes nothing, so a custom text
+/// editor whose provider does not support a move keeps its webview (rscode#1825).
+#[gpui::test]
+fn a_rename_onto_itself_leaves_a_custom_text_editor_its_webview(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!("test.text"), json!({}), json!({ "supportsMove": false }), json!(false)];
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(workbench.open_with_resolver(&resource(&dir), Some("test.text"), json!({ "pinned": true }), window, cx));
+    });
+    cx.run_until_parked();
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let handle = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().and_then(|editor| workbench.custom_editor_over(editor)).map(|panel| json!(panel.handle)));
+    let before = handle(cx);
+    assert!(before.is_some(), "the custom editor is open");
+    receiver.try_iter().for_each(drop);
+
+    workbench.update(cx, |workbench, cx| workbench.editors_after_file_operation(2, &json!([{ "source": resource(&dir), "target": resource(&dir) }]), cx));
+    cx.run_until_parked();
+    assert_eq!(handle(cx), before, "the editor keeps its webview");
+    assert!(receiver.try_iter().all(|message| message.method != "$onDidDisposeWebviewPanel"), "no webview is disposed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// mainThreadCustomEditors.ts `resolveWebview` passes `editorGroupToColumn` of the editor's group; a copy into a new
 /// window (`copyEditorToNewWindow`) gets a webview of its own, like a split.
 #[gpui::test]
