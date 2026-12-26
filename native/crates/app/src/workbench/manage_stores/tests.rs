@@ -51,9 +51,9 @@ fn turning_a_store_on_or_off_writes_only_the_difference_from_the_product() {
     assert_eq!(entries, [json!({ "id": "open-vsx", "url": "https://mirror.example" }), json!({ "id": "mine", "type": "vscode", "url": "https://mine.example" })]);
 }
 
-struct Fixture {
+pub(in crate::workbench) struct Fixture {
     dir: std::path::PathBuf,
-    messages: std::sync::mpsc::Receiver<crate::host_sync::HostMessage>,
+    pub(in crate::workbench) messages: std::sync::mpsc::Receiver<crate::host_sync::HostMessage>,
 }
 
 impl Drop for Fixture {
@@ -64,7 +64,7 @@ impl Drop for Fixture {
 
 /// A workbench whose user `extensions.stores` are `stores` (none for null), with custom dialogs and the side bar
 /// showing; the host is a channel.
-fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gpui::TestAppContext) -> (Fixture, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
+pub(in crate::workbench) fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gpui::TestAppContext) -> (Fixture, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
     let dir = std::env::temp_dir().join(format!("code-gpui-stores-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let user = dir.join("data/User");
@@ -87,7 +87,7 @@ fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gp
     (Fixture { dir, messages }, workbench, cx)
 }
 
-fn search(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, value: &str) {
+pub(in crate::workbench) fn search(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, value: &str) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!(value)], window, cx)));
     cx.run_until_parked();
 }
@@ -103,12 +103,12 @@ fn stores_setting(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTest
     inspected.user_local.value.unwrap_or_default()
 }
 
-fn gallery() -> String {
+pub(in crate::workbench) fn gallery() -> String {
     serve_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))])
 }
 
 /// The product's Open VSX moved to `open_vsx`, and the user's Mirror at `mirror`.
-fn both(open_vsx: String, mirror: String) -> serde_json::Value {
+pub(in crate::workbench) fn both(open_vsx: String, mirror: String) -> serde_json::Value {
     json!([{ "id": "open-vsx", "url": open_vsx }, { "id": "mirror", "name": "Mirror", "type": "vscode", "url": mirror }, { "id": "zed-community", "enabled": false }])
 }
 
@@ -399,7 +399,7 @@ fn adding_a_store_that_signs_nothing_warns_first(cx: &mut gpui::TestAppContext) 
 }
 
 /// The extensions of the gallery installs sent to the host, with the store each came from.
-fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<(String, String)> {
+pub(in crate::workbench) fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<(String, String)> {
     messages.try_iter().filter_map(|message| match message.extensions {
         Some((exthost::extension_management::Job::InstallGallery(_, extension), _)) => Some((extension.id, extension.store)),
         _ => None,
@@ -407,7 +407,7 @@ fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>)
 }
 
 /// The trust key of Red Hat in the store `id`, a store the user named.
-fn red_hat_in(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, id: &str) -> (String, String) {
+pub(in crate::workbench) fn red_hat_in(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, id: &str) -> (String, String) {
     let authority = workbench.read_with(cx, |workbench, _| workbench.stores.get(id).and_then(exthost::stores::Store::publisher_authority)).expect("a store the user named");
     (format!("{authority}/redhat"), "Red Hat".into())
 }
@@ -504,6 +504,186 @@ fn a_view_applies_only_the_answer_to_its_last_query(cx: &mut gpui::TestAppContex
     cx.run_until_parked();
     let offline = |workbench: &Workbench| workbench.extensions_viewlet.panes.iter().any(|pane| pane.message.as_ref().is_some_and(|(_, message)| message.starts_with("Unable to search the Marketplace")));
     assert_eq!(workbench.read_with(cx, |workbench, _| (found(workbench), offline(workbench))), (false, true));
+}
+
+/// Moves the clock without running what is due, so that a store's answer can come after a wait no test has to sit out.
+pub(in crate::workbench) fn wait(cx: &gpui::VisualTestContext) {
+    cx.executor().dispatcher().as_test().unwrap().scheduler().clock().advance(std::time::Duration::from_secs(5));
+}
+
+/// The first view's ids and whether it still loads, each time they change, one task at a time.
+fn listings(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Vec<(Vec<String>, bool)> {
+    let mut seen: Vec<(Vec<String>, bool)> = Vec::new();
+    while cx.executor().tick() {
+        let now = workbench.read_with(cx, |workbench, _| {
+            let pane = &workbench.extensions_viewlet.panes[0];
+            (pane.extensions.iter().map(|extension| extension.identifier().id).collect(), pane.loading)
+        });
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    seen
+}
+
+/// A store that takes long does not hold back the rows of the others, and its own take their place in the stores' order.
+#[gpui::test(iterations = 10)]
+fn a_slow_store_does_not_hold_back_the_others_rows(cx: &mut gpui::TestAppContext) {
+    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
+    let (_fixture, workbench, cx) = workbench_on_stores("slow", both(gallery(), other), cx);
+    search(&workbench, cx, "");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
+    wait(cx);
+    let seen = listings(&workbench, cx);
+    assert!(seen.iter().any(|(ids, loading)| *loading && ids.len() == 1), "{seen:?}");
+    assert_eq!(seen.last().unwrap(), &(vec!["redhat.toml".to_owned(), "beta.toml".to_owned()], false));
+}
+
+/// Stores that answer within the grace period list at once: the rows do not come in two steps.
+#[gpui::test(iterations = 10)]
+fn stores_that_answer_soon_list_together(cx: &mut gpui::TestAppContext) {
+    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
+    let (_fixture, workbench, cx) = workbench_on_stores("soon", both(gallery(), other), cx);
+    search(&workbench, cx, "");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
+    let seen = listings(&workbench, cx);
+    assert!(seen.iter().all(|(ids, loading)| *loading != (ids.len() == 2) && ids.len() != 1), "{seen:?}");
+    assert_eq!(rows(&workbench, cx).len(), 2);
+}
+
+/// The selection stays on its extension when a late store's rows come before it.
+#[gpui::test(iterations = 10)]
+fn late_rows_keep_the_selected_extension(cx: &mut gpui::TestAppContext) {
+    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
+    let (_fixture, workbench, cx) = workbench_on_stores("selected", both(gallery(), other), cx);
+    search(&workbench, cx, "");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
+    wait(cx);
+    let mut selected = None;
+    while cx.executor().tick() {
+        workbench.update(cx, |workbench, _| {
+            let viewlet = &mut workbench.extensions_viewlet;
+            if let ([only], None) = (viewlet.panes[0].extensions.as_slice(), &selected) {
+                selected = Some(only.identifier().id);
+                (viewlet.focused, viewlet.selected) = (Some((0, 0)), Some((0, 0)));
+            }
+        });
+    }
+    workbench.read_with(cx, |workbench, _| {
+        let viewlet = &workbench.extensions_viewlet;
+        let row = viewlet.panes[0].extensions.iter().position(|extension| Some(extension.identifier().id) == selected);
+        assert!(row.is_some());
+        assert_eq!((viewlet.focused, viewlet.selected), (row.map(|row| (0, row)), row.map(|row| (0, row))));
+    });
+}
+
+/// Retry asks a failed store again while another is still out: its rows take the same place as if it had not failed.
+#[gpui::test(iterations = 10)]
+fn retry_asks_a_store_while_another_is_out(cx: &mut gpui::TestAppContext) {
+    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
+    let (_fixture, workbench, cx) = workbench_on_stores("retry-out", both(exthost::stores::test_support::closed_url(), other), cx);
+    let url = gallery();
+    search(&workbench, cx, "");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
+    let failed = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].stores[0].error.is_some();
+    // Either store may be the first to settle: the search starts again until the failure is.
+    let failed_first = (0..100).any(|_| {
+        workbench.update(cx, |workbench, cx| workbench.show_extensions_views(true, cx));
+        while !workbench.read_with(cx, |workbench, _| failed(workbench)) && cx.executor().tick() {}
+        workbench.read_with(cx, |workbench, _| failed(workbench) && workbench.extensions_viewlet.panes[0].loading)
+    });
+    assert!(failed_first);
+    workbench.update(cx, |workbench, cx| {
+        let mut stores = workbench.stores.all().to_vec();
+        stores[0].url = url;
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        workbench.retry_store(0, "open-vsx", cx);
+        assert!(!failed(workbench) && workbench.extensions_viewlet.panes[0].loading);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(&workbench, cx).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["redhat.toml", "beta.toml"]);
+}
+
+/// A Retry that joins the load of a single store lists its rows after the grace period, though that store is still out.
+#[gpui::test(iterations = 10)]
+fn a_retry_lists_its_rows_while_the_load_it_joined_is_out(cx: &mut gpui::TestAppContext) {
+    let closed = exthost::stores::test_support::closed_url;
+    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
+    let (_fixture, workbench, cx) = workbench_on_stores("retry-joins", both(closed(), closed()), cx);
+    search(&workbench, cx, "toml");
+    let failing = workbench.read_with(cx, |workbench, _| workbench.stores.clone());
+    let answering = {
+        let mut stores = failing.all().to_vec();
+        (stores[0].url, stores[1].url) = (gallery(), other);
+        Stores::new(stores, &crate::VERSION)
+    };
+    // The other store may settle before the timer runs: the load starts again until it does not.
+    let listed = (0..100).any(|_| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.stores = failing.clone();
+            workbench.show_extensions_views(true, cx);
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.stores = answering.clone();
+            workbench.retry_store(0, "open-vsx", cx);
+            workbench.retry_store(0, "mirror", cx);
+        });
+        let answered = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].stores.iter().filter(|paging| paging.pages_loaded > 0).count();
+        while workbench.read_with(cx, |workbench, _| answered(workbench)) == 0 && cx.executor().tick() {}
+        assert_eq!(rows(&workbench, cx).len(), 0);
+        wait(cx);
+        listings(&workbench, cx).iter().any(|(ids, loading)| *loading && ids.len() == 1)
+    });
+    assert!(listed);
+}
+
+/// A store's error row above the list, come or gone, does not move the rows of a scrolled list.
+#[gpui::test]
+fn an_error_row_does_not_move_a_scrolled_list(cx: &mut gpui::TestAppContext) {
+    let entries = (0..30).map(|index| format!("p{index}.toml")).map(|id| (id.clone(), gallery_entry(&id, &[], &[]))).collect();
+    let (_fixture, workbench, cx) = workbench_on_stores("error-row", both(serve_gallery(entries), gallery()), cx);
+    search(&workbench, cx, "toml");
+    workbench.update(cx, |workbench, _| workbench.extensions_viewlet.focused = None);
+    let set = |error: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.extensions_viewlet.panes[0].stores[1].error = error.then(|| "offline".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    // The list's top edge, and where its first row is drawn.
+    let handle = workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.panes[0].scroll.0.borrow().base_handle.clone());
+    let place = || (f32::from(handle.bounds().origin.y), f32::from(handle.bounds().origin.y + handle.offset().y));
+    set(false, cx);
+    let (edge, top) = place();
+    set(true, cx);
+    assert!(place().0 > edge && place().1 > top, "a list at its top stays there");
+    set(false, cx);
+    assert_eq!(place(), (edge, top));
+
+    handle.set_offset(gpui::point(gpui::px(0.), gpui::px(-200.)));
+    set(false, cx);
+    assert_eq!(place(), (edge, top - 200.));
+    set(true, cx);
+    assert!(place().0 > edge);
+    assert_eq!(place().1, top - 200.);
+    set(false, cx);
+    assert_eq!(place(), (edge, top - 200.));
+
+    // At the top, a focused row holds the list only while it shows.
+    handle.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+    for (row, holds) in [(1, true), (29, false)] {
+        workbench.update(cx, |workbench, _| workbench.extensions_viewlet.focused = Some((0, row)));
+        set(false, cx);
+        assert_eq!(place(), (edge, top));
+        set(true, cx);
+        assert!(place().0 > edge);
+        assert_eq!(place().1, if holds { top } else { place().0 }, "focused row {row}");
+        set(false, cx);
+        assert_eq!(place(), (edge, top));
+    }
 }
 
 /// The Install of a manage menu asks the store of the row it was opened on, though another store lists the id first.

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::input_box_view::{InputId, InputLook};
-use super::extensions_view::{Pane, SEARCH_HEADER_HEIGHT};
+use super::extensions_view::{Pane, SEARCH_HEADER_HEIGHT, row_shows};
 use super::themes::ThemeType;
 use super::view_panes::{PaneContainer, ViewPane};
 use crate::extension_enablement::EnablementState;
@@ -24,7 +24,7 @@ mod tests;
 const THEME_ACTIONS_GROUP: &str = "_theme_";
 const INSTALL_ACTIONS_GROUP: &str = "0_install";
 const UPDATE_ACTIONS_GROUP: &str = "0_update";
-const ROW_HEIGHT: f32 = 72.;
+pub(super) const ROW_HEIGHT: f32 = 72.;
 
 /// An action button of a row or of the extension editor.
 pub(super) struct ButtonSpec {
@@ -184,10 +184,22 @@ impl Workbench {
                 div().flex_1().child(self.pane_message_line().child(message.clone()).children(manage.map(|link| link.ml(px(4.))))).into_any_element()
             }),
         };
-        if !pane.stores.iter().any(|paging| paging.error.is_some()) {
+        if !pane.stores.iter().any(|paging| paging.error.is_some()) && pane.errors_height.get() == 0. {
             return content;
         }
-        let mut body = div().flex_1().min_h_0().flex().flex_col();
+        // The rows of a scrolled list, or of one whose focused row shows, stay where they are when an error row comes or goes.
+        let height = pane.errors_height.clone();
+        let handle = pane.scroll.0.borrow().base_handle.clone();
+        let focused = self.extensions_viewlet.focused.filter(|(pane, _)| *pane == index).map(|(_, row)| row);
+        let mut errors = div().flex_none().on_children_prepainted(move |rows, _, _| {
+            let new: f32 = rows.iter().map(|row| f32::from(row.size.height)).sum();
+            let added = new - height.replace(new);
+            let offset = handle.offset();
+            let focus_shows = focused.is_some_and(|row| row_shows(row, -f32::from(offset.y), f32::from(handle.bounds().size.height)));
+            if added != 0. && (focus_shows || offset.y < px(0.)) {
+                handle.set_offset(gpui::point(offset.x, (offset.y - px(added)).min(px(0.))));
+            }
+        });
         for paging in pane.stores.iter().filter(|paging| paging.error.is_some()) {
             let store = &paging.store;
             let retry = {
@@ -195,9 +207,9 @@ impl Workbench {
                 self.text_link(gpui::SharedString::from(format!("retry-store-{store}")), "Retry", cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.retry_store(index, &store, cx)))
             };
             let name = self.stores.get(store).map_or(store.as_str(), |store| store.name.as_str());
-            body = body.child(self.pane_message_line().flex_none().child(format!("{name}: couldn't connect.")).child(retry.ml(px(4.))));
+            errors = errors.child(self.pane_message_line().flex_none().child(format!("{name}: couldn't connect.")).child(retry.ml(px(4.))));
         }
-        Some(body.children(content).into_any_element())
+        Some(div().flex_1().min_h_0().flex().flex_col().child(errors).children(content).into_any_element())
     }
 
     /// A line of a view's message (extensionsViews.ts `.message`).
