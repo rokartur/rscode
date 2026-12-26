@@ -934,6 +934,80 @@ impl PlatformInput {
             | PlatformInput::FileDrop(_) => None,
         }
     }
+
+    /// Scales every window-space position by `factor`. The platform reports positions in the
+    /// display's logical pixels; a window with a UI zoom factor lays out in pixels shrunk by it.
+    /// Scroll distances scale too, so content moves as far on the screen at every zoom factor, as
+    /// Chromium's `WheelEvent` divides its deltas by `devicePixelRatio`. A page step is relative to
+    /// the viewport, which is scaled already, and a pinch delta is a ratio.
+    pub(crate) fn scale_positions(self, factor: f32) -> Self {
+        if factor == 1.0 {
+            return self;
+        }
+        let point = |point: Point<Pixels>| point * factor;
+        match self {
+            PlatformInput::MouseDown(mut event) => {
+                event.position = point(event.position);
+                PlatformInput::MouseDown(event)
+            }
+            PlatformInput::MouseUp(mut event) => {
+                event.position = point(event.position);
+                PlatformInput::MouseUp(event)
+            }
+            PlatformInput::MousePressure(mut event) => {
+                event.position = point(event.position);
+                PlatformInput::MousePressure(event)
+            }
+            PlatformInput::MouseMove(mut event) => {
+                event.position = point(event.position);
+                PlatformInput::MouseMove(event)
+            }
+            PlatformInput::MouseExited(mut event) => {
+                event.position = point(event.position);
+                PlatformInput::MouseExited(event)
+            }
+            PlatformInput::Scroll(mut event) => {
+                event.position = point(event.position);
+                event.delta = match event.delta {
+                    ScrollDelta::Pixels(delta) => ScrollDelta::Pixels(point(delta)),
+                    ScrollDelta::Lines(delta) => ScrollDelta::Lines(delta * factor),
+                    ScrollDelta::Pages(delta) => ScrollDelta::Pages(delta),
+                };
+                PlatformInput::Scroll(event)
+            }
+            PlatformInput::Pinch(mut event) => {
+                event.position = point(event.position);
+                PlatformInput::Pinch(event)
+            }
+            PlatformInput::LongPress(mut event) => {
+                event.start_position = point(event.start_position);
+                event.position = point(event.position);
+                PlatformInput::LongPress(event)
+            }
+            PlatformInput::TouchDrag(mut event) => {
+                event.start_position = point(event.start_position);
+                event.position = point(event.position);
+                PlatformInput::TouchDrag(event)
+            }
+            PlatformInput::BackGesture(mut event) => {
+                event.start_position = point(event.start_position);
+                PlatformInput::BackGesture(event)
+            }
+            PlatformInput::FileDrop(event) => PlatformInput::FileDrop(match event {
+                FileDropEvent::Entered { position, paths } => FileDropEvent::Entered { position: point(position), paths },
+                FileDropEvent::Pending { position } => FileDropEvent::Pending { position: point(position) },
+                FileDropEvent::Submit { position } => FileDropEvent::Submit { position: point(position) },
+                FileDropEvent::Exited => FileDropEvent::Exited,
+                FileDropEvent::Ended => FileDropEvent::Ended,
+            }),
+            PlatformInput::Touch(mut event) => {
+                event.position = point(event.position);
+                event.predicted_position = event.predicted_position.map(point);
+                PlatformInput::Touch(event)
+            }
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]

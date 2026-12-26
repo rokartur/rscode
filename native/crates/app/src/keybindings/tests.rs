@@ -630,6 +630,15 @@ fn menu_key_equivalents_follow_the_macos_layout() {
     assert_eq!(keystroke("cmd+a"), parse_keybinding("cmd+a")[0].gpui_keystroke());
 }
 
+/// keyCodes.ts `toElectronAccelerator`: no accelerator for a numpad key.
+#[test]
+fn a_numpad_key_is_no_menu_key_equivalent() {
+    for key in ["cmd+numpad0", "cmd+numpad_add", "cmd+numpad_divide"] {
+        assert_eq!(parse_keybinding(key)[0].menu_keystroke(), None, "{key}");
+    }
+    assert_eq!(parse_keybinding("cmd+0")[0].menu_keystroke().as_deref(), Some("cmd-0"));
+}
+
 /// keybindingRepeat.test.ts: ChordRepeatContext is checked on the next key, separately from the rule's `when`.
 #[test]
 fn only_the_eight_default_group_keybindings_repeat_in_editor_context() {
@@ -656,12 +665,14 @@ fn only_the_eight_default_group_keybindings_repeat_in_editor_context() {
     assert!(super::rule_item(&rule, "ctrl+k left", false).unwrap().repeat.is_none());
 }
 
+/// windowActions.ts `ZoomInAction`, `ZoomOutAction` and `ZoomResetAction`: the primary key on every platform.
 #[test]
-fn unsupported_window_zoom_has_no_default_shortcuts() {
-    for os in [Os::Macintosh, Os::Linux, Os::Windows] {
+fn window_zoom_has_its_default_shortcuts() {
+    for (os, modifier) in [(Os::Macintosh, "cmd"), (Os::Linux, "ctrl"), (Os::Windows, "ctrl")] {
         let defaults = super::default_keybindings_in(os, &[]);
-        for command in ["workbench.action.zoomIn", "workbench.action.zoomOut", "workbench.action.zoomReset"] {
-            assert!(defaults.iter().all(|item| item.command != command), "{os:?}: {command}");
+        for (command, key) in [("workbench.action.zoomIn", "="), ("workbench.action.zoomOut", "-"), ("workbench.action.zoomReset", "numpad0")] {
+            let keybinding = parse_keybinding(&format!("{modifier}+{key}"));
+            assert!(defaults.iter().any(|item| item.command == command && item.keybinding == keybinding), "{os:?}: {command} on {modifier}+{key}");
         }
     }
 }

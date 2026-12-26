@@ -27,7 +27,7 @@ pub use linux::set_test_keyboard_window;
 #[cfg(target_os = "macos")]
 use macos::Native;
 #[cfg(target_os = "macos")]
-pub use macos::{ClipView, Retained, View, place, supported};
+pub use macos::{ClipView, Retained, View, place, supported, zoom_page};
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]

@@ -320,6 +320,8 @@ impl Workbench {
         let view = webview.filter(|_| element.is_none()).map(Webview::view);
         let placed = panel.map(|panel| panel.bounds.clone());
         let shown = element.clone();
+        #[cfg(target_os = "macos")]
+        let page = webview.filter(|_| element.is_some()).map(Webview::view);
         div()
             .flex_1()
             .min_h_0()
@@ -329,6 +331,10 @@ impl Workbench {
                     move |bounds, window, cx| {
                         if let Some(view) = &view {
                             webview::place(view, window, bounds, cx);
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Some(page) = &page {
+                            webview::zoom_page(page, window);
                         }
                         if let Some(shown) = &shown {
                             shown.set_background(background, cx);

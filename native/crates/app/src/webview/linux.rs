@@ -754,7 +754,9 @@ impl Offscreen {
             cx.stop_propagation();
             let (x, y) = gdk_scroll_delta(event.delta);
             view.sync_control(event.modifiers);
-            view.send_scroll(event.position - origin, x, y, event.modifiers);
+            // GPUI divides scroll distances by the window's zoom factor, and WebKitGTK zooms the page itself.
+            let zoom = f64::from(window.zoom_factor());
+            view.send_scroll(event.position - origin, x * zoom, y * zoom, event.modifiers);
         });
     }
 

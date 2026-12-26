@@ -60,6 +60,10 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
         return None;
     }
     let scale = window.scale_factor();
+    // The platform knows nothing of the UI zoom: what it is handed is in its
+    // own pixels, not the window's.
+    let zoom = window.zoom_factor();
+    let to_platform = |bounds: Bounds<Pixels>| bounds.map(|pixels| pixels * zoom);
     let scene = &window.rendered_frame.scene;
     let host = window.platform_window.popup_host()?;
     let mut drawn = BTreeMap::<u32, Vec<Range<usize>>>::new();
@@ -99,7 +103,7 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
         let room = if places {
             Some(super::UNCONSTRAINED)
         } else {
-            host.popup_room(at)
+            super::host_room(host, at, zoom)
         };
         stale_room |= room != Some(popup_room);
         let operations = ranges.iter().map(Range::len).sum();
@@ -165,9 +169,18 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
             &PopupFrame {
                 id,
                 parent,
-                bounds,
-                input_regions: input_regions(&window.rendered_frame, band, bounds),
-                anchored: anchored.map(|anchored| super::AnchoredPlacement { shift, ..anchored }),
+                bounds: to_platform(bounds),
+                input_regions: input_regions(&window.rendered_frame, band, bounds)
+                    .into_iter()
+                    .map(to_platform)
+                    .collect(),
+                anchored: anchored.map(|anchored| super::AnchoredPlacement {
+                    target: to_platform(anchored.target),
+                    offset: anchored.offset * zoom,
+                    shift: shift * zoom,
+                    bounds: to_platform(anchored.bounds),
+                    ..anchored
+                }),
             },
             &moved,
         );

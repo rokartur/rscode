@@ -92,19 +92,19 @@ impl Workbench {
         }
     }
 
-    fn debug_toolbar_position(&self) -> (f32, f32) {
+    fn debug_toolbar_position(&self, window: &Window) -> (f32, f32) {
         if let Some(drag) = self.debug_view.toolbar_drag {
             return drag.current;
         }
         let storage = self.profile_storage.lock().unwrap();
         let x = storage.get(POSITION_KEY).and_then(|value| value.parse::<f32>().ok()).filter(|x| !x.is_nan()).unwrap_or(0.5);
-        let y = storage.get(Y_KEY).and_then(|value| value.parse::<f32>().ok()).unwrap_or_else(|| self.debug_toolbar_y_default());
-        (x, y)
+        let y = storage.get(Y_KEY).and_then(|value| value.parse::<f32>().ok()).unwrap_or_else(|| self.debug_toolbar_y_default(window));
+        (x, y.clamp(0., self.debug_toolbar_y_max()))
     }
 
     /// debugToolBar.ts `yDefault`: layout.ts `mainContainerOffset.top`, below the banner and the title bar.
-    fn debug_toolbar_y_default(&self) -> f32 {
-        self.banner_height() + self.title_bar_height(false)
+    fn debug_toolbar_y_default(&self, window: &Window) -> f32 {
+        self.banner_height() + self.title_bar_height(false) * super::window_zoom::title_bar_counter_zoom(window)
     }
 
     /// debugToolBar.ts `yRange`: from the top to the bottom of the title bar and the editor tabs.
@@ -141,8 +141,7 @@ impl Workbench {
             };
         }
         let window_width = f32::from(window.viewport_size().width);
-        let (x, y) = self.debug_toolbar_position();
-        let y = y.clamp(0., self.debug_toolbar_y_max());
+        let (x, y) = self.debug_toolbar_position(window);
         let left = (x * window_width - width / 2.).clamp(0., (window_width - width).max(0.));
         let mut bar = div()
             .id("debug-toolbar")
@@ -164,15 +163,15 @@ impl Workbench {
                     .id("debug-toolbar-drag-area")
                     .opacity(0.5)
                     .cursor_grab()
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         // Double click on the gripper centers the toolbar again (#8250).
                         if event.click_count == 2 {
-                            workbench.store_debug_toolbar_position(0.5, workbench.debug_toolbar_y_default());
+                            workbench.store_debug_toolbar_position(0.5, workbench.debug_toolbar_y_default(window));
                             cx.notify();
                             return;
                         }
-                        let (x, y) = workbench.debug_toolbar_position();
+                        let (x, y) = workbench.debug_toolbar_position(window);
                         workbench.debug_view.toolbar_drag = Some(ToolbarDrag { origin: (f32::from(event.position.x), f32::from(event.position.y)), start: (x, y), current: (x, y) });
                     })),
             );
@@ -401,10 +400,11 @@ impl Workbench {
             return;
         }
         let window_width = f32::from(window.viewport_size().width);
+        let y_max = self.debug_toolbar_y_max();
         let drag = self.debug_view.toolbar_drag.as_mut().expect("checked above");
         let x = drag.start.0 + (f32::from(event.position.x) - drag.origin.0) / window_width;
         let y = drag.start.1 + f32::from(event.position.y) - drag.origin.1;
-        drag.current = (x.clamp(0., 1.), y.clamp(0., 28. + 35.));
+        drag.current = (x.clamp(0., 1.), y.clamp(0., y_max));
         cx.notify();
     }
 
@@ -480,6 +480,57 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.focus.session.clone()), Some("t".into()));
+    }
+
+    /// debugToolBar.ts `yDefault`: below the title bar, which keeps its size on the screen while the window is zoomed out.
+    #[gpui::test]
+    fn the_toolbar_starts_and_resets_below_a_zoomed_out_title_bar(cx: &mut TestAppContext) {
+        let (workbench, cx) = stopped(cx);
+        for _ in 0..2 {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.zoomOut", Vec::new(), window, cx)));
+        }
+        cx.run_until_parked();
+        let zoom = cx.update(|window, _| window.zoom_factor());
+        let below_title_bar = cx.debug_bounds("titlebar").unwrap().bottom();
+        assert!((f32::from(below_title_bar) * zoom - 35.).abs() < 1., "{below_title_bar:?} at {zoom}");
+        let top = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("debug-toolbar").unwrap().top();
+        assert!((top(cx) - below_title_bar).abs() < gpui::px(1.), "{:?} below {below_title_bar:?}", top(cx));
+
+        workbench.update(cx, |workbench, cx| {
+            workbench.store_debug_toolbar_position(0.2, 0.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(top(cx), gpui::px(0.));
+        let toolbar = cx.debug_bounds("debug-toolbar").unwrap();
+        let gripper = toolbar.origin + gpui::point(gpui::px(2. + super::DRAG_AREA_WIDTH / 2.), toolbar.size.height / 2.);
+        // The platform reports the press in its own pixels.
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: gripper * zoom, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
+        cx.run_until_parked();
+        assert!((top(cx) - below_title_bar).abs() < gpui::px(1.), "{:?} below {below_title_bar:?}", top(cx));
+    }
+
+    /// debugToolBar.ts `getCurrentYPosition` and `setCoordinates`: a drag starts where the toolbar shows and stays in `yRange`.
+    #[gpui::test]
+    fn a_sideways_drag_keeps_the_height_of_a_zoomed_out_toolbar(cx: &mut TestAppContext) {
+        let (workbench, cx) = stopped(cx);
+        for _ in 0..4 {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.zoomOut", Vec::new(), window, cx)));
+        }
+        cx.run_until_parked();
+        let zoom = cx.update(|window, _| window.zoom_factor());
+        let before = cx.debug_bounds("debug-toolbar").unwrap();
+        assert!((before.top() - gpui::px(70.)).abs() < gpui::px(1.), "the title bar is past the end of the range: {before:?}");
+        let gripper = before.origin + gpui::point(gpui::px(2. + super::DRAG_AREA_WIDTH / 2.), before.size.height / 2.);
+        cx.simulate_mouse_down(gripper * zoom, gpui::MouseButton::Left, gpui::Modifiers::none());
+        // The next frame listens to the drag.
+        workbench.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.simulate_mouse_move((gripper + gpui::point(gpui::px(50.), gpui::px(0.))) * zoom, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let after = cx.debug_bounds("debug-toolbar").unwrap();
+        assert!((f32::from(after.left() - before.left()) - 50.).abs() * zoom < 1., "{before:?} to {after:?}");
+        assert_eq!(after.top(), before.top());
     }
 
     /// menuEntryActionViewItem.ts `updateAltState`: Alt shows Stop's alt, Disconnect.
