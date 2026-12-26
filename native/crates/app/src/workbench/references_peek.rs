@@ -263,16 +263,28 @@ impl Workbench {
         if !preview.document().is(&scheme, &path) {
             return preview.replace_decorations(REFERENCE_DECORATION, Vec::new());
         }
-        let position = |(line, column): (usize, usize)| {
-            let line = line - 1;
-            Position::new(line, char_column(&preview.document().lines[line], column - 1))
-        };
+        // The model can be shorter than the file the provider read: edited since, or the empty one of a placeholder.
+        let position = |(line, column): (usize, usize)| preview.document().validate_position(line - 1, column - 1);
         // referencesWidget.ts `DecorationsManager.DecorationOptions`.
         let decorations = decorated.into_iter().map(|range| TextDecoration { stickiness: Stickiness::NeverGrowsWhenTypingAtEdges, ..TextDecoration::new(REFERENCE_DECORATION, position(range.start), position(range.end)) }).collect();
         let start = position(location.selection().start);
         preview.replace_decorations(REFERENCE_DECORATION, decorations);
         preview.set_selections(vec![Selection::caret(start)]);
         preview.reveal_range(start, start, VerticalReveal::Center, viewport);
+    }
+
+    /// A peek that previews the placeholder of `scheme`/`path` shows the text the file's editors have now, its ranges
+    /// decorated and revealed as when it opened: upstream a placeholder has no model, and the peek has the text already.
+    pub(super) fn show_text_in_peeks(&mut self, scheme: &str, path: &std::path::Path) {
+        let shows_placeholder = |workbench: &Self, owner| workbench.editors.peek_editor(owner).is_some_and(|editor| editor.document().is(scheme, path) && editor.document().open_error.is_some());
+        if shows_placeholder(self, PeekOwner::References)
+            && let Some(reference) = self.references_peek.widget.as_ref().and_then(|widget| widget.revealed)
+        {
+            self.show_peek_preview(reference, self.peek_body_height(PeekKind::References));
+        }
+        if shows_placeholder(self, PeekOwner::Hierarchy) {
+            self.update_hierarchy_preview();
+        }
     }
 
     fn preview_document(&self, uri: &str) -> Option<super::peek_view::PeekDocument<'_>> {

@@ -731,6 +731,54 @@ fn open_document_rejects_a_binary_file(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// textFileEditor.ts `setInput`: `vscode.open`, `vscode.openWith` with the text editor and a link show a binary file
+/// without a preview as its placeholder, as the Explorer does, never its bytes as text.
+#[gpui::test]
+fn workbench_open_shows_the_placeholder_of_a_binary_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("open-binary", cx);
+    let bytes = b"\0\0\0\x14ftypqt  \0\0\0\0qt  ";
+    for name in ["open.mov", "with.png", "link.mov"] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let active = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let document = workbench.editors.active().unwrap().document();
+            (document.name(), document.open_error.clone(), document.lines.concat())
+        })
+    };
+    let placeholder = |name: &str| (name.to_owned(), Some(crate::editor::OpenError::Binary(bytes.len() as u64)), String::new());
+    let selection = json!({ "startLineNumber": 3, "startColumn": 2 });
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.open", vec![file_uri(&dir.join("open.mov")), json!([null, { "selection": selection }])], window, cx)));
+    assert_eq!(active(cx), placeholder("open.mov"));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&file_uri(&dir.join("with.png")), Some("default"), json!({}), window, cx)));
+    assert_eq!(active(cx), placeholder("with.png"));
+    let link = crate::workbench::opener::Target::Uri(crate::uri::Uri::from_json(&file_uri(&dir.join("link.mov"))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_link(link, Default::default(), window, cx)));
+    assert_eq!(active(cx), placeholder("link.mov"));
+
+    // A file over `workbench.editorLargeFileConfirmation` (textFileEditor.ts `ensureLimits`).
+    let large = dir.join("large.txt");
+    std::fs::write(&large, vec![b'a'; 1024 * 1024 + 1]).unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editorLargeFileConfirmation": 1 }"#).unwrap();
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    });
+    open(&workbench, vec![file_uri(&large)], cx).unwrap();
+    assert_eq!(active(cx), ("large.txt".to_owned(), Some(crate::editor::OpenError::TooLarge(1024 * 1024 + 1)), String::new()));
+
+    // Its placeholder has no text for the extension host.
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[file_uri(&large), json!({}), Value::Null], window, cx));
+    assert!(answer.unwrap_err().to_string().contains("Files above 50MB"));
+
+    // A file that does not read is still an error for the caller.
+    assert!(open(&workbench, vec![file_uri(&dir.join("gone.mov"))], cx).unwrap_err().to_string().contains("Unable to read file"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `files_changed` leaves the placeholder of a binary file alone, so a file that became text is read again when an
 /// extension asks for it. Its tabs show the text without coming to the front.
 #[gpui::test]

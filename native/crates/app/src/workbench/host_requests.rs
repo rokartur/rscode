@@ -86,13 +86,7 @@ impl Workbench {
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
         let document = editor.document();
-        let clamp = |position: Position| match document.lines.get(position.line) {
-            Some(text) => Position::new(position.line, char_column(text, position.column)),
-            None => {
-                let last = document.lines.len() - 1;
-                Position::new(last, document.lines[last].chars().count())
-            }
-        };
+        let clamp = |position: Position| document.validate_position(position.line, position.column);
         for decoration in &mut decorations {
             let (start, end) = (clamp(decoration.start), clamp(decoration.end));
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
@@ -193,11 +187,13 @@ impl Workbench {
                 return Err(too_large());
             }
             self.editors.resolve_placeholder(document);
+            self.show_text_in_peeks(scheme, path);
             self.editors_changed(cx);
             cx.notify();
         }
         if let Some(model) = self.editors.model_mut(scheme, path) {
-            if model.document().too_large_for_syncing {
+            // shortcut: a placeholder of a file under the sync limit is rejected too, upgrade by reading it in the background (#1721).
+            if model.document().too_large_for_syncing || matches!(model.document().open_error, Some(OpenError::TooLarge(_))) {
                 return Err(too_large());
             }
             model.text_model_mut().add_host_reference(Instant::now());
@@ -492,8 +488,19 @@ impl Workbench {
         Ok(json!(true))
     }
 
-    /// `$tryShowTextDocument`: opens the model in the group, preview unless pinned, and returns the editor's id.
+    /// `$tryShowTextDocument`: opens the model in the group, preview unless pinned, and returns the editor's id. A file
+    /// that is binary or too large opens as its placeholder, as from the Explorer (textFileEditor.ts `setInput`).
     pub(crate) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        self.show_text_document(uri, options, true, window, cx)
+    }
+
+    /// `try_show_text_document` for the text editor under a custom text editor, whose provider edits the file's text:
+    /// a placeholder's empty model would replace it on save.
+    pub(super) fn show_custom_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        self.show_text_document(uri, options, false, window, cx)
+    }
+
+    fn show_text_document(&mut self, uri: &Value, options: &Value, placeholder: bool, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
         // A notebook cell's document shows in its notebook's editor.
         if uri["scheme"] == crate::notebook::CELL_SCHEME
             && let Some(shown) = self.show_notebook_of_cell(uri, options, window, cx)
@@ -513,6 +520,15 @@ impl Workbench {
                 self.leave_locked_group(scheme, path);
             }
         }
+        // A placeholder that is open already, in any group, becomes the file's text too.
+        let is_placeholder = |editor: &OpenEditor| matches!(editor.document().open_error, Some(OpenError::Binary(_) | OpenError::TooLarge(_))) && !editor.is_dirty();
+        if !placeholder && self.editors.all_editors().any(|editor| editor.document().is(scheme, path) && is_placeholder(editor)) {
+            if !self.editors.resolve_placeholder_from_open(scheme, path) {
+                let document = self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
+                self.editors.resolve_placeholder(document);
+            }
+            self.show_text_in_peeks(scheme, path);
+        }
         let pinned = options["pinned"] == json!(true);
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().matches_tab_resource(scheme, path)) {
             self.editors.activate(index);
@@ -527,7 +543,11 @@ impl Workbench {
             let document = self.layout_settings_document(path).map_err(|error| serialized_error(&error))?;
             self.editors.open(document, !pinned);
         } else if on_disk(scheme) {
-            let document = self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
+            let document = match placeholder.then(|| self.read_file_editor_document(scheme, path, false, false)) {
+                Some(document) if !matches!(document.open_error, Some(OpenError::NotFound | OpenError::Failed)) => document,
+                // The caller hears why a file does not read.
+                _ => self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?,
+            };
             self.editors.open(document, !pinned);
         } else {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
