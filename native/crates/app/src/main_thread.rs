@@ -60,6 +60,10 @@ pub struct WorkbenchMainThread {
 }
 
 impl MainThread for WorkbenchMainThread {
+    fn provides_text(&self, scheme: &str) -> bool {
+        self.content_providers.has(scheme)
+    }
+
     fn handle(&mut self, session: &mut Session, proxy: &'static str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>> {
         let mut args: Vec<Value> = args
             .iter()
@@ -174,7 +178,8 @@ impl MainThread for WorkbenchMainThread {
             }
             if (message.proxy, message.method) == ("workbench", "setWorkspaceFolders") {
                 if let Some(workspace) = session.workspace.as_mut() {
-                    workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).collect());
+                    let remote = session.host.is_remote();
+                    workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).filter(|folder| !remote || folder.local_path().is_none()).collect());
                 }
                 continue;
             }

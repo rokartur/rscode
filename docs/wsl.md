@@ -9,7 +9,9 @@ Use a Windows build of this branch with an installed WSL distribution and a matc
 
 **WSL: Connect to WSL** opens an empty remote window. **WSL: Reopen Folder in WSL** converts the current Windows folder using the distribution’s own drive mounts. It also recognizes `\\wsl.localhost\Ubuntu\home\user\project` and `\\wsl$\Ubuntu\home\user\project`. **WSL: Reopen Folder in Windows** returns a single folder to local mode.
 
-Remote extensions use a separate in-memory secret store. You may need to sign in again after a restart. Restarting the extension hosts replaces the WSL server and interrupts terminals running on it. Save your work first.
+Remote extensions use a separate in-memory secret store. The desktop file broker restricts remote requests to that server and its virtual file providers. Configure proxy credentials in Linux because the desktop does not supply them to the remote host. You may need to sign in again after a restart. Restarting the extension hosts replaces the WSL server and interrupts terminals running on it. Save your work first.
+
+Turning off `remote.autoForwardPorts` stops automatic forwarding of detected ports. Extensions can still explicitly request a loopback forward. They can close only their own host’s forwards. Use the Ports view to manage manually forwarded ports.
 
 From a WSL Bash terminal, run `rscode .`, `rscode --new-window .`, `rscode --wait .` or `rscode ~/projects/app`. This requires Windows interoperability and the Windows package’s `bin` directory on your WSL PATH. If another installation already supplies `rscode`, use the full path to this launcher.
 
@@ -23,7 +25,7 @@ rscode --folder-uri 'vscode-remote://wsl+Ubuntu/home/user/project'
 
 In the Windows GitHub Actions workflow, manually select the branch, leave signing off and enable **Bundle the Linux x64 WSL server in an unsigned test build**. The build checks the Linux server and packages it with the Windows desktop. Download the `win32-x64` artifact once the run succeeds. This option targets x64 WSL and is off by default.
 
-For a local build, use the same Git commit for both halves. From a Windows checkout with Docker running Linux containers, build the archive before running the normal Windows packaging step. The command below assumes the Windows release binary and extension host have already been built as in the Windows workflow.
+For a local build, use the same Git commit for both halves. Rebuild the Linux server to include support for terminals that request a strict environment. From a Windows checkout with Docker running Linux containers, build the archive before running the normal Windows packaging step. The command below assumes the Windows release binary and extension host have already been built as in the Windows workflow.
 
 ```powershell
 pwsh port/tools/build/build-reh-docker.ps1 -Arch x64 -Verify

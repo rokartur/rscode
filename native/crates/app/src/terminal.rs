@@ -113,6 +113,8 @@ pub struct ShellLaunchConfig {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: HashMap<String, String>,
+    /// `strictEnv`: the extension supplies the entire process environment.
+    pub strict_env: bool,
     pub icon: Option<String>,
     pub color: Option<String>,
     /// The extension host's id of a terminal it created (`extHostTerminalId`).

@@ -24,6 +24,10 @@ pub enum Path {
 pub type PathOf = fn(proxy: &str, method: &str) -> Option<Path>;
 
 pub trait MainThread: Send {
+    fn provides_text(&self, _scheme: &str) -> bool {
+        false
+    }
+
     /// Answers a host request, or `None` to leave it to the session. `Err` is a `SerializedError`.
     /// The handler may call the host through `session` while it works (a file system provider read).
     fn handle(&mut self, session: &mut Session, proxy: &'static str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>>;

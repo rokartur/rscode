@@ -277,7 +277,7 @@ fn run_extension_host(
         // remoteExtensionHost.ts `start`: `IRemoteExtensionHostStartParams` with the display language and resolved env.
         HostProcess::Remote(remote) => {
             let start_params = json!({ "language": exthost::language_packs::nls().language, "env": remote.extension_host_env });
-            ExtensionHost::connect_remote(exthost::RemoteHostOptions { address: remote.address.clone(), client: remote.client.clone(), start_params, inbox }, &init)?
+            ExtensionHost::connect_remote(exthost::RemoteHostOptions { authority: remote.authority.clone(), address: remote.address.clone(), client: remote.client.clone(), start_params, inbox }, &init)?
         }
         #[cfg(test)]
         HostProcess::Silent(opened) => {
@@ -288,9 +288,11 @@ fn run_extension_host(
     };
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.pid()));
     let mut session = Session::new(host);
-    let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
+    let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).filter(|folder| !session.host.is_remote() || folder.local_path().is_none()).collect();
     // The workspace's remote folders are watched once, by the workbench, which sends their changes to the host
     // (remote.rs `watch_remote_folders`), as the renderer's file service does for it.
+    // Desktop watcher notifications are local to the UI extension host.
+    let file_changes = if session.host.is_remote() { Default::default() } else { file_changes };
     session.files = Some(MainThreadFiles::new(&file_changes, &extensions, settings.clone(), waker.clone(), watch_errors).with_remote(remote_slot, Vec::new()));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));

@@ -584,7 +584,7 @@ mod tests {
         let client = Client { commit: Some("COMMIT__________________________________".into()), quality: Some("stable".into()) };
         let management = Management::connect(address, client, "ssh-remote+vsr-test", "cid").unwrap();
         let env = crate::environment::environment_data(&management, "ssh-remote+vsr-test").unwrap();
-        assert_eq!(env.os(), crate::environment::OS_LINUX);
+        assert_eq!(env.0["os"].as_u64(), Some(crate::environment::OS_LINUX));
         assert!(env.pid() > 0);
         assert!(!env.path("userHome").is_empty());
         management.close();

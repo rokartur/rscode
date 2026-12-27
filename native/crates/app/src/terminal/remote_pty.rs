@@ -67,7 +67,9 @@ impl RemotePty {
         let args = launch.args.clone();
         let cwd = remote_posix_cwd(&launch.cwd);
         let name = launch.name.clone();
-        let nonce = launch.nonce.clone();
+        let strict_env = launch.strict_env;
+        // terminalProcess.ts adds VSCODE_NONCE even without injection when a nonce is supplied.
+        let nonce = if strict_env { String::new() } else { launch.nonce.clone() };
         let env = launch.env.clone();
         let launch_arguments = launch.remote_arguments.clone();
         std::thread::Builder::new()
@@ -99,13 +101,13 @@ impl RemotePty {
                     "configuration": if launch_arguments["configuration"].is_object() { &launch_arguments["configuration"] } else { &context.configuration },
                     "resolvedVariables": {},
                     "envVariableCollections": if launch_arguments["envVariableCollections"].is_array() { launch_arguments["envVariableCollections"].clone() } else { json!([]) },
-                    "shellLaunchConfig": { "name": name, "executable": executable, "args": args, "env": env, "useShellEnvironment": true },
+                    "shellLaunchConfig": { "name": name, "executable": executable, "args": args, "env": env, "strictEnv": strict_env, "useShellEnvironment": !strict_env },
                     "workspaceId": context.workspace_id,
                     "workspaceName": context.workspace_name,
                     "workspaceFolders": context.workspace_folders,
                     "activeWorkspaceFolder": active,
                     "shouldPersistTerminal": false,
-                    "options": { "shellIntegration": { "enabled": context.shell_integration, "suggestEnabled": false, "nonce": nonce }, "windowsEnableConpty": false, "windowsUseConptyDll": false },
+                    "options": { "shellIntegration": { "enabled": context.shell_integration && !strict_env, "suggestEnabled": false, "nonce": nonce }, "windowsEnableConpty": false, "windowsUseConptyDll": false },
                     "cols": cols,
                     "rows": rows,
                     "unicodeVersion": "11",

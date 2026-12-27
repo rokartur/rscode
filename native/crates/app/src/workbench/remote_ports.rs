@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use gpui::{Context, Window};
+use remote::tunnel::TunnelSource;
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -34,9 +35,11 @@ impl Workbench {
         self.commands.register(SHOW_PORTS_COMMAND, |workbench, _, window, cx| workbench.pick_forwarded_port(false, window, cx));
     }
 
-    /// mainThreadTunnelService.ts.
+    /// mainThreadTunnelService.ts `processFindingEnabled`: remote.autoForwardPorts only controls discovery and
+    /// candidate forwarding. Explicit extension opens and `$asExternalUri` remain available on loopback.
     pub(crate) fn handle_tunnel_request(&mut self, method: &str, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let arg = |index: usize| args.get(index).cloned().unwrap_or(Value::Null);
+        let start = if self.remote.handling_local_request { self.remote.local_host_start.expect("a forwarded local request") } else { self.extension_host_starts };
         match method {
             "$openTunnel" => {
                 let options = arg(0);
@@ -44,19 +47,20 @@ impl Workbench {
                 let host = options["remoteAddress"]["host"].as_str().unwrap_or("localhost").to_owned();
                 let Some(port) = options["remoteAddress"]["port"].as_u64().and_then(|port| u16::try_from(port).ok()) else { return Outcome::Ready(Ok(Value::Null)) };
                 let local = options["localAddressPort"].as_u64().and_then(|port| u16::try_from(port).ok());
-                let result = forwarder.forward(&host, port, local).map(|tunnel| tunnel_dto(&tunnel)).map_err(|error| json!({ "message": error.to_string() }));
+                let result = forwarder.forward_from(TunnelSource::Extension(start), &host, port, local).map(|tunnel| tunnel_dto(&tunnel)).map_err(|error| json!({ "message": error.to_string() }));
                 cx.notify();
                 Outcome::Ready(result)
             }
             "$closeTunnel" => {
                 let remote = arg(0);
-                if let (Some(forwarder), Some(port)) = (self.port_forwarder(), remote["port"].as_u64()) {
-                    forwarder.close(remote["host"].as_str().unwrap_or_default(), port as u16);
+                if let (Some(forwarder), Some(host), Some(port)) = (self.port_forwarder(), remote["host"].as_str(), remote["port"].as_u64().and_then(|port| u16::try_from(port).ok()))
+                    && forwarder.close_for_host(start, host, port)
+                {
                     cx.notify();
                 }
                 Outcome::done()
             }
-            "$getTunnels" => Outcome::Ready(Ok(Value::Array(self.port_forwarder().map(|forwarder| forwarder.tunnels().iter().map(tunnel_dto).collect()).unwrap_or_default()))),
+            "$getTunnels" => Outcome::Ready(Ok(Value::Array(self.port_forwarder().map(|forwarder| forwarder.tunnels().iter().map(|tunnel| tunnel_dto(tunnel)).collect()).unwrap_or_default()))),
             "$hasTunnelProvider" => Outcome::Ready(Ok(json!(false))),
             "$onFoundNewCandidates" => {
                 self.ports_found(&arg(0), cx);
@@ -141,7 +145,7 @@ impl Workbench {
             return;
         };
         let Some(forwarder) = self.port_forwarder() else { return };
-        match forwarder.forward(host, port, None) {
+        match forwarder.forward_from(TunnelSource::User, host, port, None) {
             Ok(tunnel) => self.notify_forwarded(&tunnel, ""),
             Err(error) => self.notify_error(format!("Unable to forward {host}:{port}. {error}")),
         }
@@ -168,17 +172,16 @@ impl Workbench {
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(index) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return };
-            let Some(tunnel) = tunnels.get(index as usize).cloned() else { return };
+            let Some(tunnel) = tunnels.get(index as usize) else { return };
             let _ = this.update_in(cx, |workbench, window, cx| {
-                match close {
-                    true => {
-                        if let Some(forwarder) = workbench.port_forwarder() {
-                            forwarder.close(&tunnel.remote_host, tunnel.remote_port);
-                        }
+                let Some(forwarder) = workbench.port_forwarder() else { return };
+                if close {
+                    if forwarder.close_selected(tunnel) {
+                        cx.notify();
                     }
-                    false => drop(workbench.execute_command("vscode.open", vec![json!(format!("http://localhost:{}", tunnel.local_port))], window, cx)),
+                } else if forwarder.is_current(tunnel) {
+                    drop(workbench.execute_command("vscode.open", vec![json!(format!("http://localhost:{}", tunnel.local_port))], window, cx));
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -213,7 +216,7 @@ impl Workbench {
 
 /// remoteExplorer.ts `isCandidateRemappedTunnelLocalEndpoint`: a candidate on the remote's loopback that is the local
 /// port of a tunnel to another remote port is this window's own listener, seen by a remote on this same machine.
-fn is_tunnel_local_endpoint(host: &str, port: u16, tunnels: &[remote::tunnel::Tunnel]) -> bool {
+fn is_tunnel_local_endpoint(host: &str, port: u16, tunnels: &[std::sync::Arc<remote::tunnel::Tunnel>]) -> bool {
     // tunnel.ts `isLocalhost` and `isAllInterfaces`.
     let host = host.to_ascii_lowercase();
     let loopback = host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host.strip_prefix("127.").is_some_and(|rest| rest.split('.').count() == 3 && rest.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
@@ -231,14 +234,92 @@ fn is_local_extension_host(detail: &str) -> bool {
 mod tests {
     use super::*;
 
+    use gpui::TestAppContext;
+
+    fn forwarder() -> std::sync::Arc<remote::tunnel::PortForwarder> {
+        let address = remote::connection::AddressProvider::new(remote::connection::Address { host: "127.0.0.1".into(), port: 1, connection_token: None });
+        remote::tunnel::PortForwarder::new(address, remote::connection::Client::default())
+    }
+
+    fn ports_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
+        let root = std::path::PathBuf::from(env!("VSCODE_SRC"));
+        let themes = exthost::scan::scan_extension(&root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
+        cx.add_window_view(|_, cx| Workbench::new(theme, root, None, crate::languages::Languages::new(&[]), crate::default_settings(), host, cx))
+    }
+
+    #[gpui::test]
+    fn tunnel_rpc_can_only_close_its_own_forwards(cx: &mut TestAppContext) {
+        let (workbench, cx) = ports_window(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let ports = forwarder();
+            *workbench.remote.ports_slot.lock().unwrap() = Some(ports.clone());
+            {
+                let mut settings = workbench.settings.lock().unwrap();
+                settings.configuration.local_user.set_value("remote.autoForwardPorts", json!(false));
+                settings.configuration.layers_changed();
+            }
+            workbench.ports_found(&json!([]), cx);
+            workbench.ports_found(&json!([{ "port": 8080, "detail": "server" }]), cx);
+            assert!(ports.tunnels().is_empty());
+            let address = json!({ "host": "localhost", "port": 8080 });
+            let options = json!({ "remoteAddress": address, "localAddressPort": 0 });
+            drop(workbench.handle_tunnel_request("$openTunnel", std::slice::from_ref(&options), cx));
+            assert_eq!(ports.tunnels().len(), 1, "explicit opens do not depend on candidate discovery");
+            for invalid in [json!({ "port": 8080 }), json!({ "host": "", "port": 8080 }), json!({ "host": "localhost", "port": 73616 })] {
+                drop(workbench.handle_tunnel_request("$closeTunnel", &[invalid], cx));
+                assert_eq!(ports.tunnels().len(), 1);
+            }
+            drop(workbench.handle_tunnel_request("$closeTunnel", std::slice::from_ref(&address), cx));
+            assert!(ports.tunnels().is_empty());
+            drop(workbench.execute_command(FORWARD_COMMAND, vec![json!(8080)], window, cx));
+            drop(workbench.handle_tunnel_request("$openTunnel", &[options], cx));
+            drop(workbench.handle_tunnel_request("$closeTunnel", &[address], cx));
+            assert_eq!(ports.tunnels().len(), 1, "reusing a manual forward cannot transfer ownership");
+        });
+    }
+
+    #[gpui::test]
+    fn ports_picker_ignores_a_replacement_listener(cx: &mut TestAppContext) {
+        let (workbench, cx) = ports_window(cx);
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        workbench.update(cx, |workbench, _| {
+            let opened = opened.clone();
+            workbench.commands.register("vscode.open", move |_, _, _, _| {
+                opened.set(opened.get() + 1);
+                Outcome::done()
+            });
+        });
+        let mut ports = forwarder();
+        ports.forward("localhost", 8080, Some(0)).unwrap();
+        for (command, replace) in [(SHOW_PORTS_COMMAND, true), (CLOSE_COMMAND, true), (SHOW_PORTS_COMMAND, false), (CLOSE_COMMAND, false)] {
+            workbench.update_in(cx, |workbench, window, cx| {
+                *workbench.remote.ports_slot.lock().unwrap() = Some(ports.clone());
+                drop(workbench.execute_command(command, vec![], window, cx));
+                if replace {
+                    let local_port = ports.tunnels()[0].local_port;
+                    ports.close_all();
+                    ports = forwarder();
+                    ports.forward("localhost", 8080, Some(local_port)).unwrap();
+                    *workbench.remote.ports_slot.lock().unwrap() = Some(ports.clone());
+                }
+                drop(workbench.execute_command("quickInput.accept", vec![], window, cx));
+            });
+            cx.run_until_parked();
+            assert_eq!(opened.get(), usize::from(!replace));
+            assert_eq!(ports.tunnels().is_empty(), !replace && command == CLOSE_COMMAND);
+        }
+    }
+
     #[test]
     fn the_local_extension_hosts_ports_are_not_candidates() {
         assert!(is_local_extension_host("/opt/RSCode/bun --conditions=module-sync /opt/RSCode/resources/app/out-exthost/bootstrap-exthost.js --skipWorkspaceStorageLock"));
         assert!(!is_local_extension_host("python3 -m http.server 8765"));
     }
 
-    fn tunnel(remote_port: u16, local_port: u16) -> remote::tunnel::Tunnel {
-        remote::tunnel::Tunnel { remote_host: "localhost".into(), remote_port, local_port }
+    fn tunnel(remote_port: u16, local_port: u16) -> std::sync::Arc<remote::tunnel::Tunnel> {
+        std::sync::Arc::new(remote::tunnel::Tunnel { remote_host: "localhost".into(), remote_port, local_port })
     }
 
     /// A remote on this machine sees the local port of each tunnel as a new port: forwarding it would forward its

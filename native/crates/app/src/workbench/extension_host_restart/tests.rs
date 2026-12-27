@@ -121,6 +121,33 @@ fn a_remote_restart_stops_the_remote_session_before_the_local_resolver(cx: &mut 
     assert!(!workbench.read_with(cx, |workbench, _| workbench.extension_hosts_stopping));
 }
 
+#[gpui::test]
+fn a_remote_stop_timeout_prevents_trust_changes_and_replacement_starts(cx: &mut TestAppContext) {
+    let (workbench, cx, _host_opened, _dir) = silent_host_window(cx, "remote-timeout");
+    let (done, ended) = futures::channel::oneshot::channel();
+    let stopped = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.remote.authority = Some("wsl+Ubuntu".into());
+        workbench.lifecycle.session = Some(super::super::lifecycle::HostSession {
+            shutdown: exthost::Inbox::default().shutdown_handle(),
+            ended,
+        });
+        workbench.stop_extension_hosts("trust change", window, cx)
+    });
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+    }
+    assert_eq!(stopped.now_or_never(), Some(false));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extension_hosts_stopping));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let starts = workbench.extension_host_starts;
+        workbench.start_extension_hosts(window, cx);
+        assert_eq!(workbench.extension_host_starts, starts);
+    });
+    drop(done);
+}
+
 /// After the shared registrations are disposed, start a new local process with the remote authority before
 /// establishing the remote host so that its resolver and UI extensions can register again.
 #[gpui::test]

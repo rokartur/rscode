@@ -413,13 +413,13 @@ impl Workbench {
         self.search_editors.get_mut(&path).expect("checked above").config = config.clone();
         self.remember_search_editor_config(&config);
         let Ok(query) = self.text_query(&config) else { return };
-        let (query, remote_query) = self.split_remote_folders(query);
         let mut result = SearchResult::default();
-        let local = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
-        let (cancellation, receiver, search) = self.spawn_text_search(query, None, local, cx);
+        let open = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
+        let (query, remote_query) = self.split_remote_folders(query);
+        let (cancellation, receiver, search) = self.spawn_text_search(query, None, open.clone(), cx);
         // searchService.ts `searchWithProviders`: the remote folders are searched by the remote host's text search,
         // beside ripgrep on the local ones, as the search view does.
-        let (mut receiver, remote_done) = match self.remote_text_search(&remote_query, cx) {
+        let (mut receiver, remote_done) = match self.remote_text_search(&remote_query, open, cx) {
             Some((remote, done)) => (futures::stream::select(receiver, remote).boxed(), Some(done)),
             None => (receiver.boxed(), None),
         };

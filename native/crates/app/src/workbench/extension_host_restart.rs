@@ -119,10 +119,7 @@ impl Workbench {
                 }
                 Some(workbench.stop_extension_host(cx))
             }) {
-                Ok(Some(stopped)) => {
-                    stopped.await;
-                    true
-                }
+                Ok(Some(stopped)) => stopped.await,
                 Ok(None) | Err(_) => false,
             }
         })
@@ -130,6 +127,9 @@ impl Workbench {
 
     /// `startExtensionHosts`: a new host with the window's extensions to run.
     pub(super) fn start_extension_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.extension_hosts_stopping {
+            return;
+        }
         let extensions = self.extensions_to_run();
         self.set_running_extensions_after_restart(extensions, cx);
         self.start_extension_host(window, cx);
@@ -142,7 +142,10 @@ impl Workbench {
         self.register_word_based_provider();
     }
 
-    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        if self.extension_hosts_stopping {
+            return Task::ready(false);
+        }
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         if let Some(session) = &self.lifecycle.session {
@@ -184,7 +187,7 @@ impl Workbench {
         }
         self.trigger_folding_model_changed(cx);
         if self.remote.authority.is_none() {
-            return Task::ready(());
+            return Task::ready(true);
         }
         // Stop in reverse order (`stopAllInReverse`): keep the resolver's tunnel open until the remote
         // session has stopped. The next start resolves the authority with the new local host.
@@ -193,21 +196,29 @@ impl Workbench {
         self.extension_hosts_stopping = true;
         cx.spawn(async move |workbench, cx| {
             let executor = cx.background_executor().clone();
+            let mut ended = true;
             if let Some(session) = session {
-                session.wait_for_stop(&executor).await;
+                ended = session.wait_for_stop(&executor).await;
             }
             if let Some(local) = local {
                 local.stop_extension_host();
             }
             if let Some(session) = local_session {
-                session.wait_for_stop(&executor).await;
+                ended &= session.wait_for_stop(&executor).await;
             }
-            match workbench.update(cx, |workbench, cx| {
+            workbench.update(cx, |workbench, cx| {
                 workbench.reset_wsl_server(cx);
-                workbench.extension_hosts_stopping = false;
-            }) {
-                Ok(()) | Err(_) => {}
-            }
+                // A timed-out session may still own storage. Keep replacement starts blocked until reload.
+                if ended {
+                    workbench.extension_hosts_stopping = false;
+                } else {
+                    let message = "An extension host did not stop. Reload the window before restarting extensions.";
+                    workbench.remote.state = super::remote::ConnectionState::Disconnected;
+                    workbench.fail_pending_terminals(message);
+                    workbench.notify_error(message);
+                }
+                ended
+            }).unwrap_or(false)
         })
     }
 
@@ -323,7 +334,7 @@ impl Workbench {
         } else {
             // The old resolver owns the WSL server. Finish discarding it before connecting again.
             cx.spawn_in(window, async move |workbench, cx| {
-                stopped.await;
+                if !stopped.await { return; }
                 let _ = workbench.update_in(cx, |wb, window, cx| wb.extension_host_crashed(window, cx));
             }).detach();
         }
@@ -353,7 +364,7 @@ impl Workbench {
                     // `startExtensionHosts` stops a host that was started since, without the vetoes of the command.
                     let stopped = workbench.stop_extension_host(cx);
                     cx.spawn_in(window, async move |workbench, cx| {
-                        stopped.await;
+                        if !stopped.await { return; }
                         let _ = workbench.update_in(cx, |wb, window, cx| wb.start_extension_hosts(window, cx));
                     }).detach();
                 }

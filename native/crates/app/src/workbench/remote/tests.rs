@@ -993,6 +993,52 @@ fn a_remote_search_result_opens_with_its_selection_after_the_read(cx: &mut TestA
     });
 }
 
+/// searchService.ts `getOpenEditorResults` suppresses the provider for open models, even with no matches.
+#[gpui::test]
+fn remote_search_and_replace_use_dirty_models_instead_of_provider_ranges(cx: &mut TestAppContext) {
+    let folder = config::uri::Uri::parse("vscode-remote://wsl+Ubuntu/home/user/project").unwrap();
+    let root = std::path::PathBuf::from(folder.fs_path());
+    let (workbench, cx, host) = remote_workbench_on(Some("wsl+Ubuntu"), Some(config::workspace::Workspace::folder_uri(folder)), cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        wb.skip_dialogs = true;
+        for (name, text) in [("x.rs", "prefix needle"), ("y.rs", "removed")] {
+            let path = wb.document_path(&root.join(name));
+            let document = crate::editor::TextDocument::from_text("vscode-remote", &path, "needle", "utf8".into(), None, &wb.languages, &wb.settings.lock().unwrap());
+            wb.editors.open(document, false);
+            wb.replace_model_text("vscode-remote", &path, text.into(), false, cx);
+            assert!(wb.editors.model("vscode-remote", &path).unwrap().is_dirty());
+        }
+        drop(wb.handle_search_request("$registerTextSearchProvider", &[json!(7), json!("vscode-remote")]));
+        wb.execute_command("workbench.action.findInFiles", vec![json!({ "query": "needle", "replace": "item", "triggerSearch": true })], window, cx);
+    });
+    cx.run_until_parked();
+    let request = host.try_iter().find(|message| message.method == "$provideTextSearchResults").unwrap();
+    let range = json!({ "startLineNumber": 0, "startColumn": 0, "endLineNumber": 0, "endColumn": 6 });
+    let found = ["x.rs", "y.rs"].map(|name| json!({
+        "resource": { "scheme": "vscode-remote", "authority": "wsl+Ubuntu", "path": format!("/home/user/project/{name}") },
+        "results": [{ "previewText": "needle", "rangeLocations": [{ "preview": range, "source": range }] }]
+    }));
+    workbench.update(cx, |wb, _| drop(wb.handle_search_request("$handleTextMatch", &[json!(7), request.args[1].clone(), json!(found)])));
+    request.reply.unwrap().send(Ok(json!({}))).unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    workbench.update_in(cx, |wb, window, cx| {
+        assert_eq!(wb.search.result.count(), 1);
+        let file = &wb.search.result.files[0];
+        assert_eq!(file.path, root.join("x.rs"));
+        assert_eq!(file.matches[0].range.start_column, 7);
+        wb.execute_command("search.action.replaceAll", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |wb, _| {
+        for (name, text) in [("x.rs", "prefix item"), ("y.rs", "removed")] {
+            let model = wb.editors.model("vscode-remote", &wb.document_path(&root.join(name))).unwrap();
+            assert_eq!(model.document().lines, [text]);
+        }
+    });
+}
+
 #[gpui::test]
 fn remote_replace_reads_and_saves_through_the_provider(cx: &mut TestAppContext) {
     let folder = config::uri::Uri::parse("vscode-remote://wsl+Ubuntu/home/user/project").unwrap();

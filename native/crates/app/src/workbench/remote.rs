@@ -390,6 +390,7 @@ impl Workbench {
                     connection.management.address.resolve_failed();
                 }
                 self.remote.state = ConnectionState::Disconnected;
+                self.fail_pending_terminals(&error.message);
                 // remoteAgentService.ts `RemoteConnectionFailureNotificationContribution`, unless the resolver handled
                 // it (`RemoteAuthorityResolverError.isHandled`: `NotAvailable(message, true)`).
                 if !error.handled {
@@ -411,6 +412,7 @@ impl Workbench {
                     connection.management.address.resolve_failed();
                 }
                 self.remote.state = ConnectionState::Disconnected;
+                self.fail_pending_terminals("Managed remote connections are not supported");
                 self.notify_error(connection_error("Managed remote connections are not supported"));
                 return cx.notify();
             }
@@ -453,6 +455,7 @@ impl Workbench {
             Err(error) => {
                 self.remote.state = ConnectionState::Disconnected;
                 let message = format!("{error:#}");
+                self.fail_pending_terminals(&message);
                 eprintln!("[remote] {message}");
                 self.output.log_window(5, &format!("[remote] {message}"));
                 self.notify_error(connection_error(&message));
@@ -532,6 +535,7 @@ impl Workbench {
             ConnectionEvent::ConnectionGain { .. } => self.remote.state = ConnectionState::Connected,
             ConnectionEvent::ReconnectionPermanentFailure { message } => {
                 self.remote.state = ConnectionState::Disconnected;
+                self.fail_pending_terminals(&message);
                 // remote.contribution.ts `RemoteAgentConnectionStatusListener`: the failure dialog's Reload Window.
                 let text = localize("vs/workbench/contrib/remote/browser/remote#reconnectionPermanentFailure", "Cannot reconnect. Please reload the window.");
                 let mut notification = crate::notifications::Notification::new(crate::notifications::Severity::Error, format!("{text} ({message})"));
@@ -623,6 +627,9 @@ impl Workbench {
     /// remoteExtensionHost.ts: the window's host from now on runs on the server, with the remote extensions whose kinds
     /// pick it. The local host goes on beside it (`local_host`) for the resolver, which holds the SSH tunnel.
     fn start_remote_extension_host(&mut self, connection: &RemoteConnection, extension_host_env: serde_json::Map<String, Value>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.extension_hosts_stopping {
+            return;
+        }
         let (Some(authority), Some(local_launch)) = (self.remote.authority.clone(), self.host_launch.clone()) else { return };
         self.reconcile_local_extensions(&connection.extensions);
         let runs = self.remote_host_extensions(&connection.extensions);

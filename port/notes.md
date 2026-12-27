@@ -64,6 +64,10 @@ The resolver checks an archive against its SHA-256 sidecar and checks the extrac
 
 Restarting the WSL resolver closes the server pipe, so `reset_wsl_server` in `workbench/remote.rs` discards the old management connection and terminal backend. A remote extension host gets a fresh in-memory secret store. The broker checks the host's assigned extension IDs in `serve_remote` in `main_thread_secret_state.rs`. Remote extension credentials last for the session and do not share the desktop store.
 
+The desktop binds remote file requests to the authority selected at connection time. `remote_reply` in `main_thread_files.rs` also keeps desktop proxy credentials and direct desktop downloads local. In `remote_ports.rs`, automatic forwarding controls candidate discovery. Explicit tunnel requests bind to loopback and can only close listeners owned by that host session. The Ports picker checks the original listener before acting.
+
+The pinned `remoteTerminalChannel.ts` drops `strictEnv` on the way to `createTerminalEnvironment`. The server build applies `port/patches/reh-strict-env.patch` to its copy so a strict launch excludes inherited variables and the CLI hook.
+
 Use `bun test extensions/builtin/wsl port/tools/windows/wsl-servers.test.ts` for the resolver and packaging checks. See [the WSL guide](../docs/wsl.md) for a Windows run.
 
 ### Remote SSH

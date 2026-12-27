@@ -97,6 +97,8 @@ console.log(`build-reh: target=${os}-${arch} version=${treeVersion}.${release} q
 // gulpfile.reh.ts writes the server next to the tree (BUILD_ROOT is its parent) and reads the tree's product.json.
 mkdirSync(work, { recursive: true });
 await Bun.$`rsync -a --delete --exclude=/out --exclude=/.build/electron ${vscodeSrc}/ ${tree}/`;
+// Preserve strict extension environments across the remote terminal protocol.
+await Bun.$`patch -s -p1 -d ${tree} -i ${join(root, 'port/patches/reh-strict-env.patch')}`;
 const serverProduct = applyServerProductStamp(JSON.parse(readFileSync(join(tree, 'product.json'), 'utf8')), stamp);
 writeFileSync(join(tree, 'product.json'), JSON.stringify(serverProduct, null, '\t'));
 const packageJson = JSON.parse(readFileSync(join(tree, 'package.json'), 'utf8'));

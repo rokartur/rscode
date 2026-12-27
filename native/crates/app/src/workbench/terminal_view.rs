@@ -83,7 +83,7 @@ enum SelectionDrag {
     Canceled,
 }
 
-type PendingTerminal = Box<dyn FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+type PendingTerminal = Box<dyn FnOnce(Result<(&mut Workbench, &mut Window, &mut Context<Workbench>), &str>)>;
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
@@ -872,13 +872,31 @@ impl Workbench {
     }
 
     pub(super) fn defer_terminal(&mut self, create: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
-        self.terminal_view.pending_creates.push(Box::new(create));
+        self.defer_terminal_request(move |result| {
+            if let Ok((workbench, window, cx)) = result {
+                create(workbench, window, cx);
+            }
+        });
+    }
+
+    /// Host requests and tasks need an answer even when the server never connects.
+    pub(super) fn defer_terminal_request(&mut self, request: impl FnOnce(Result<(&mut Self, &mut Window, &mut Context<Self>), &str>) + 'static) {
+        if self.remote.state == super::remote::ConnectionState::Disconnected {
+            return request(Err("Could not fetch remote environment"));
+        }
+        self.terminal_view.pending_creates.push(Box::new(request));
+    }
+
+    pub(super) fn fail_pending_terminals(&mut self, message: &str) {
+        for request in self.terminal_view.pending_creates.drain(..) {
+            request(Err(message));
+        }
     }
 
     /// The terminals asked for before the remote connection, on the server now, with its default profile.
     pub(super) fn create_pending_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for create in std::mem::take(&mut self.terminal_view.pending_creates) {
-            create(self, window, cx);
+        for request in std::mem::take(&mut self.terminal_view.pending_creates) {
+            request(Ok((self, window, cx)));
         }
     }
 
@@ -1183,6 +1201,11 @@ impl Workbench {
     /// folder, else the home directory; one that fails to resolve is dropped (`_resolveCwd`).
     pub(super) fn terminal_initial_cwd(&self) -> PathBuf {
         if self.remote.authority.is_some() || self.remote.terminal_context.is_some() {
+            // remoteTerminalChannel.ts _createProcess passes the setting and active folder to getCwd.
+            // Omit the launch cwd so variables and relative paths resolve on the server, with its folder fallback.
+            if self.setting("terminal.integrated.cwd").as_str().is_some_and(|cwd| !cwd.is_empty()) {
+                return PathBuf::new();
+            }
             return self.remote_terminal_cwd().unwrap_or_default();
         }
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));

@@ -439,6 +439,7 @@ enum HostKind {
 
 /// A remote extension host running on the server over a `PersistentProtocol`.
 struct RemoteHost {
+    authority: String,
     protocol: remote::protocol::Protocol,
     stopping: AtomicBool,
 }
@@ -460,6 +461,8 @@ impl RemoteHost {
 
 /// A remote extension host's connection, from remoteExtensionHost.ts `RemoteExtensionHost.start`.
 pub struct RemoteHostOptions {
+    /// Bound by the desktop, never taken from an incoming RPC.
+    pub authority: String,
     /// The window's address, which a new resolve of the authority replaces before a reconnection.
     pub address: remote::connection::SharedAddress,
     pub client: remote::connection::Client,
@@ -802,7 +805,7 @@ impl ExtensionHost {
         use remote::connection::{self, ConnectionType};
         anyhow::ensure!(!options.inbox.shutdown.is_closed(), "extension host session closed");
         anyhow::ensure!(!HOSTS.0.lock().unwrap().shutting_down, "extension hosts are shutting down");
-        let RemoteHostOptions { address, client, start_params, inbox } = options;
+        let RemoteHostOptions { authority, address, client, start_params, inbox } = options;
         let current = address.current();
         let connected = connection::connect(&current, &client, ConnectionType::ExtensionHost, Some(start_params.clone()))?;
         let protocol = connected.protocol.clone();
@@ -846,7 +849,7 @@ impl ExtensionHost {
             protocol.close();
             let _ = sender.send(Incoming::Closed);
         })?;
-        let host = ExtensionHost { kind: HostKind::Remote(Arc::new(RemoteHost { protocol, stopping: AtomicBool::new(false) })), incoming };
+        let host = ExtensionHost { kind: HostKind::Remote(Arc::new(RemoteHost { authority, protocol, stopping: AtomicBool::new(false) })), incoming };
         Self::expect_one_byte(&host.incoming, MESSAGE_READY)?;
         host.send(serde_json::to_vec(init_data)?);
         Self::expect_one_byte(&host.incoming, MESSAGE_INITIALIZED)?;
@@ -916,6 +919,13 @@ impl ExtensionHost {
         match &self.kind {
             HostKind::Local(process) => process.child.lock().unwrap().child.id(),
             HostKind::Remote(_) => 0,
+        }
+    }
+
+    pub(crate) fn remote_authority(&self) -> Option<&str> {
+        match &self.kind {
+            HostKind::Remote(host) => Some(&host.authority),
+            _ => None,
         }
     }
 

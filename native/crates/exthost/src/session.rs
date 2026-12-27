@@ -648,7 +648,17 @@ impl Session {
             Incoming::Closed => return Ok(false),
             Incoming::Wake => return Ok(true),
         };
-        match rpc::decode(&bytes)? {
+        let message = rpc::decode(&bytes)?;
+        // Check the transport's identity before dispatch, including reentrant requests.
+        if let Message::Request { req, rpc_id, method, args, .. } = &message
+            && let Some(authority) = self.host.remote_authority()
+            && let Some(reply) = crate::main_thread_files::remote_reply(authority, *req, proxy_name(*rpc_id), method, args, Some(self))
+        {
+            self.host.send(rpc::encode(&Message::Acknowledged { req: *req }));
+            self.host.send(rpc::encode(&reply));
+            return Ok(true);
+        }
+        match message {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadConfiguration" && self.configuration.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadConfiguration.{method}")).or_default() += 1;

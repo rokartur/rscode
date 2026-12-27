@@ -127,7 +127,7 @@ fn record_management() -> Result<()> {
         let management = Management::connect(address, client, authority, "renderer")?;
         let data = environment_data(&management, authority)?;
         management.close();
-        ensure!(data.os() == OS_LINUX && data.pid() > 0 && !data.path("userHome").is_empty());
+        ensure!(data.0["os"].as_u64() == Some(OS_LINUX) && data.pid() > 0 && !data.path("userHome").is_empty());
         Ok(management.reconnection_token.clone())
     });
     let mut recording = capture(listener, port)?;

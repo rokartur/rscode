@@ -206,6 +206,75 @@ impl MainThreadFiles {
     }
 }
 
+/// A remote host can address its own server and the virtual providers it registered.
+fn extension_scheme(scheme: &str) -> bool {
+    !matches!(scheme, "" | "file" | "untitled" | "inmemory" | files::user_data::SCHEME | "vscode" | LAYOUT_SETTINGS_SCHEME | DEBUG_MEMORY_SCHEME | remote::fs::SCHEME)
+}
+
+fn allowed_uri(authority: &str, uri: &Value, providers: Option<&MainThreadFiles>) -> bool {
+    let scheme = uri["scheme"].as_str().unwrap_or_default();
+    if scheme == remote::fs::SCHEME {
+        return !authority.is_empty() && uri["authority"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(authority))
+            && uri["path"].as_str().is_some_and(|path| path.starts_with('/') && !path.contains('\0'));
+    }
+    extension_scheme(scheme) && providers.is_some_and(|files| files.providers.contains_key(scheme))
+}
+
+/// Check the entire edit before dispatch so a rejected target leaves all of the sources untouched.
+pub(crate) fn edits_allowed(session: &Session, dto: &Value) -> bool {
+    let Some(authority) = session.host.remote_authority() else { return true };
+    remote_edits_allowed(authority, dto, session.files.as_ref())
+}
+
+fn remote_edits_allowed(authority: &str, dto: &Value, providers: Option<&MainThreadFiles>) -> bool {
+    dto["edits"].as_array().is_some_and(|edits| edits.iter().all(|edit| {
+        ["oldResource", "newResource", "resource"].into_iter().filter_map(|name| edit.get(name)).all(|uri| allowed_uri(authority, uri, providers))
+    }))
+}
+
+/// Intercept only incoming remote RPC. The desktop and its local host still use the normal providers.
+pub(crate) fn remote_reply(authority: &str, req: u32, proxy: &str, method: &str, args: &[Arg], session: Option<&Session>) -> Option<Message> {
+    let arg = |index: usize| match args.get(index) {
+        Some(Arg::Json(value)) => value,
+        _ => &Value::Null,
+    };
+    let allowed = |uri: &Value| allowed_uri(authority, uri, session.and_then(|session| session.files.as_ref()));
+    let virtual_document = || {
+        let scheme = arg(0)["scheme"].as_str().unwrap_or_default();
+        extension_scheme(scheme) && session.and_then(|session| session.main_thread.as_ref()).is_some_and(|main| main.provides_text(scheme))
+    };
+    let permit = match (proxy, method) {
+        // The remote agent must use its own network configuration and credentials.
+        ("MainThreadWorkspace", "$lookupAuthorization" | "$lookupKerberosAuthorization" | "$resolveProxy") => return Some(Message::ReplyOk { req, value: Reply::Empty }),
+        ("MainThreadWorkspace", "$loadCertificates") => return Some(Message::ReplyOk { req, value: Reply::Json(json!([])) }),
+        ("MainThreadFileSystem" | "MainThreadFileSystemEventService", _) => match method {
+            "$stat" | "$readdir" | "$readFile" | "$writeFile" | "$mkdir" | "$delete" => allowed(arg(0)),
+            "$copy" | "$rename" => allowed(arg(0)) && allowed(arg(1)),
+            "$watch" => allowed(arg(2)),
+            "$unwatch" | "$unregisterProvider" => true,
+            "$registerFileSystemProvider" => extension_scheme(arg(1).as_str().unwrap_or_default()),
+            "$ensureActivation" => arg(0).as_str().is_some_and(|scheme| scheme == remote::fs::SCHEME || extension_scheme(scheme)),
+            "$onFileSystemChange" => arg(1).as_array().is_some_and(|items| items.iter().all(|item| allowed(&item["resource"]))),
+            _ => false,
+        },
+        ("MainThreadDocuments", "$tryOpenDocument") | ("MainThreadTextEditors", "$tryShowTextDocument") => allowed(arg(0)) || virtual_document(),
+        ("MainThreadDocuments", "$trySaveDocument") | ("MainThreadWorkspace", "$save") => allowed(arg(0)),
+        ("MainThreadDocumentContentProviders", "$registerTextContentProvider") => extension_scheme(arg(1).as_str().unwrap_or_default()),
+        ("MainThreadDocumentContentProviders", "$onVirtualDocumentChange") => virtual_document(),
+        // Local language packs are read with std::fs regardless of the supplied URI scheme.
+        ("MainThreadLocalization", "$fetchBuiltInBundleUri") => return Some(Message::ReplyOk { req, value: Reply::Empty }),
+        ("MainThreadLocalization", "$fetchBundleContents") => false,
+        // download_resource always writes a desktop path, even for a non-file target.
+        ("MainThreadDownloadService", "$download") => false,
+        ("MainThreadWorkspace", "$updateWorkspaceFolders") => arg(3).as_array().is_some_and(|folders| folders.iter().all(|folder| allowed(&folder["uri"]))),
+        ("MainThreadWorkspace", "$startFileSearch") => arg(0).is_null() || allowed(arg(0)),
+        ("MainThreadWorkspace", "$startTextSearch") => arg(1).is_null() || allowed(arg(1)),
+        ("MainThreadWorkspace", "$checkExists") => arg(0).as_array().is_none_or(|uris| uris.iter().all(allowed)),
+        _ => return None,
+    };
+    (!permit).then(|| Message::ReplyErr { req, error: Some(json!({ "$isError": true, "name": "NoPermissions (FileSystemError)", "message": "Resource outside the remote host's authority" })) })
+}
+
 /// Answers a MainThreadFileSystem or MainThreadFileSystemEventService request; calls into extension providers
 /// serve other host requests while they wait.
 pub fn serve(session: &mut Session, req: u32, method: &str, args: &[Arg]) -> Message {
@@ -702,6 +771,9 @@ impl WorkingCopyFiles for Providers<'_> {
             _ => return,
         };
         let Some(edits) = data["edit"]["edits"].as_array().filter(|edits| !edits.is_empty()) else { return };
+        if !edits_allowed(self.session, &data["edit"]) {
+            return;
+        }
         let needs_confirmation = edits.iter().any(|edit| edit["metadata"]["needsConfirmation"] == true);
         // Extension tests show no dialog and no preview.
         let mut edit = data["edit"].clone();
@@ -769,6 +841,49 @@ fn source_targets(files: &[SourceTarget]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remote_file_requests_check_both_resources_and_the_host_authority() {
+        let local = json!({ "scheme": "file", "path": "/desktop" });
+        let remote = json!({ "scheme": "vscode-remote", "authority": "wsl+Ubuntu", "path": "/project/a" });
+        let denied = |method, args: Vec<Value>| matches!(remote_reply("wsl+Ubuntu", 1, "MainThreadFileSystem", method, &args.into_iter().map(Arg::Json).collect::<Vec<_>>(), None), Some(Message::ReplyErr { .. }));
+        for method in ["$stat", "$readFile", "$writeFile", "$mkdir", "$delete", "$readdir"] {
+            assert!(denied(method, vec![local.clone()]));
+            assert!(denied(method, vec![json!({ "scheme": "vscode-remote", "authority": "wsl+Other", "path": "/a" })]));
+            assert!(!denied(method, vec![remote.clone()]));
+        }
+        for method in ["$copy", "$rename"] {
+            assert!(denied(method, vec![local.clone(), remote.clone()]));
+            assert!(denied(method, vec![remote.clone(), local.clone()]));
+            assert!(!denied(method, vec![remote.clone(), remote.clone()]));
+        }
+        for (proxy, method) in [
+            ("MainThreadDocuments", "$tryOpenDocument"),
+            ("MainThreadDocuments", "$trySaveDocument"),
+            ("MainThreadWorkspace", "$save"),
+            ("MainThreadDocumentContentProviders", "$onVirtualDocumentChange"),
+            ("MainThreadLocalization", "$fetchBundleContents"),
+        ] {
+            for uri in [&local, &json!({"scheme":"untitled", "path":"/desktop"})] {
+                assert!(matches!(remote_reply("wsl+Ubuntu", 1, proxy, method, &[Arg::Json(uri.clone())], None), Some(Message::ReplyErr { .. })));
+            }
+        }
+        assert!(remote_reply("wsl+Ubuntu", 2, "MainThreadDownloadService", "$download", &[], None).is_some());
+        assert!(remote_reply("wsl+Ubuntu", 3, "MainThreadWorkspace", "$startFileSearch", &[Arg::Json(local.clone())], None).is_some());
+        assert!(denied("$watch", vec![Value::Null, json!(1), local.clone()]));
+        assert!(denied("$registerFileSystemProvider", vec![json!(1), json!("file")]));
+        assert!(!remote_edits_allowed("wsl+Ubuntu", &json!({"edits": [{"oldResource": remote, "newResource": local}]}), None));
+        assert!(!remote_edits_allowed("wsl+Ubuntu", &json!({"edits": [{"resource": local, "textEdit": {}}]}), None));
+        assert!(remote_edits_allowed("wsl+Ubuntu", &json!({"edits": [{"resource": remote, "textEdit": {}}]}), None));
+    }
+
+    #[test]
+    fn remote_proxy_requests_do_not_reach_the_desktop_credential_broker() {
+        for method in ["$lookupAuthorization", "$lookupKerberosAuthorization", "$resolveProxy"] {
+            assert!(matches!(remote_reply("wsl+Ubuntu", 7, "MainThreadWorkspace", method, &[], None), Some(Message::ReplyOk { req: 7, value: Reply::Empty })));
+        }
+        assert!(remote_reply("wsl+Ubuntu", 7, "MainThreadWorkspace", "$requestWorkspaceTrust", &[], None).is_none());
+    }
+
     use config::registry::Registry;
 
     use super::*;

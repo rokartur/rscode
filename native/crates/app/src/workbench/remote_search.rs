@@ -4,8 +4,9 @@
 //! `searchWithProviders` over them: a session per search, its matches as they come (`$handleFileMatch`,
 //! `$handleTextMatch`), its end with the provider's answer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -323,7 +324,7 @@ impl Workbench {
 
     /// The text search of the remote folders (searchService.ts `searchWithProviders` for `vscode-remote`): the
     /// matches as the search view's `(path, results)`, and the end.
-    pub(crate) fn remote_text_search(&mut self, query: &search::query::Query, cx: &mut Context<Self>) -> Option<(UnboundedReceiver<(PathBuf, Vec<Value>)>, ProviderCompletion)> {
+    pub(crate) fn remote_text_search(&mut self, query: &search::query::Query, skip: Arc<HashSet<PathBuf>>, cx: &mut Context<Self>) -> Option<(UnboundedReceiver<(PathBuf, Vec<Value>)>, ProviderCompletion)> {
         let roots = self.remote_roots();
         let raw = raw_query(SearchKind::Text, query, &roots.iter().collect::<Vec<_>>())?;
         let Some(ProviderSearch { mut matches, done }) = self.provider_search(SearchKind::Text, remote::fs::SCHEME, raw, cx) else {
@@ -337,6 +338,10 @@ impl Workbench {
             let roots: Vec<&config::workspace::WorkspaceFolder> = roots.iter().collect();
             while let Some(file) = matches.next().await {
                 let Some(path) = match_path(&roots, &file["resource"]) else { continue };
+                // searchService.ts `textSearchSplitSyncAsync`: a model's result wins even when empty.
+                if skip.contains(&path) {
+                    continue;
+                }
                 let results = file["results"].as_array().cloned().unwrap_or_default();
                 let _ = sender.unbounded_send((path, results));
             }

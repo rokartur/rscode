@@ -73,13 +73,13 @@ pub(super) struct HostSession {
 impl HostSession {
     /// `MessageType.Terminate` gives extensions up to five seconds to deactivate. Wake the session to
     /// close it if it has not exited by then.
-    pub(super) async fn wait_for_stop(self, executor: &gpui::BackgroundExecutor) {
+    pub(super) async fn wait_for_stop(self, executor: &gpui::BackgroundExecutor) -> bool {
         match futures::future::select(self.ended, executor.timer(super::extension_locks::TERMINATION_BUDGET)).await {
-            futures::future::Either::Left(_) => {}
+            futures::future::Either::Left((result, _)) => result.is_ok(),
             futures::future::Either::Right((_, ended)) => {
                 self.shutdown.close();
                 // Closing wakes the host thread. Allow it to release storage, with a hard deadline.
-                let _ = futures::future::select(ended, executor.timer(REMOTE_DISCONNECT_BUDGET)).await;
+                matches!(futures::future::select(ended, executor.timer(REMOTE_DISCONNECT_BUDGET)).await, futures::future::Either::Left((Ok(()), _)))
             }
         }
     }

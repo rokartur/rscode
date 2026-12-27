@@ -49,7 +49,7 @@ $Dockerfile = @"
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git xz-utils tar gzip rsync python3 make g++ gcc \
+    ca-certificates curl git patch xz-utils tar gzip rsync python3 make g++ gcc \
     pkg-config libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev \
     file unzip procps bzip2 \
     && rm -rf /var/lib/apt/lists/*

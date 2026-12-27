@@ -231,7 +231,7 @@ fn named_files(value: &Value, base: &Path, files: &mut Vec<PathBuf>) {
         Value::String(text) => files.extend(relative_file(base, text)),
         Value::Array(items) => items.iter().for_each(|item| named_files(item, base, files)),
         // A command title such as `Run README.md` is text. Whitespace itself is valid in paths.
-        Value::Object(map) => map.iter().filter(|(key, _)| !matches!(key.as_str(), "title" | "label" | "description")).for_each(|(_, item)| named_files(item, base, files)),
+        Value::Object(map) => map.iter().filter(|(key, item)| !item.is_string() || !matches!(key.as_str(), "title" | "label" | "description")).for_each(|(_, item)| named_files(item, base, files)),
         _ => {}
     }
 }
@@ -422,8 +422,11 @@ mod tests {
                     "include": "./base.json", "tokenColors": "../tm/dark.tmTheme" }"#),
                 file("themes/base.json", "{}"),
                 file("tm/dark.tmTheme", "<plist/>"),
-                file("icons/theme.json", r#"{ "fonts": [{ "src": [{ "path": "./font.woff" }] }], "iconDefinitions": { "a": { "iconPath": "../../outside.svg" } } }"#),
+                file("icons/theme.json", r#"{ "fonts": [{ "src": [{ "path": "./font.woff" }] }], "iconDefinitions": { "title": { "iconPath": "./images/file.svg" }, "label": { "iconPath": "./label.svg" }, "description": { "iconPath": "./description.svg" }, "a": { "iconPath": "../../outside.svg" } } }"#),
                 file("icons/font.woff", "woff"),
+                file("icons/images/file.svg", "title"),
+                file("icons/label.svg", "label"),
+                file("icons/description.svg", "description"),
             ]
             .into(),
             reads: 0,
@@ -447,7 +450,7 @@ mod tests {
         let contributions = remote_contributions(&mut server, std::slice::from_ref(&description), std::slice::from_ref(&description), &[], &cache);
         let copy = cache.join("pub.lang-1.0.0");
         assert_eq!(contributions.running[0].location, copy);
-        for path in ["syntaxes/lang.tmLanguage.json", "language-configuration.json", "themes/dark.json", "themes/base.json", "tm/dark.tmTheme", "icons/theme.json", "icons/font.woff"] {
+        for path in ["syntaxes/lang.tmLanguage.json", "language-configuration.json", "themes/dark.json", "themes/base.json", "tm/dark.tmTheme", "icons/theme.json", "icons/font.woff", "icons/images/file.svg", "icons/label.svg", "icons/description.svg"] {
             assert!(copy.join(path).is_file(), "{path}");
         }
         assert!(!copy.join("snippets").exists());

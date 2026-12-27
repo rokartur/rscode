@@ -129,8 +129,12 @@ impl Workbench {
         } {
             let start = self.extension_host_starts;
             let (done, pending) = futures::channel::oneshot::channel();
-            self.defer_terminal(move |workbench, window, cx| {
-                if let Outcome::Ready(result) = workbench.handle_host_request_of(start, request, window, cx) {
+            self.defer_terminal_request(move |result| {
+                let outcome = match result {
+                    Ok((workbench, window, cx)) => workbench.handle_host_request_of(start, request, window, cx),
+                    Err(message) => Outcome::error(message),
+                };
+                if let Outcome::Ready(result) = outcome {
                     let _ = done.send(result);
                 }
             });
@@ -271,7 +275,8 @@ impl Workbench {
             true => self.remote_terminal_cwd().unwrap_or_default(),
             false => self.terminal_cwd_without_setting(),
         });
-        let env = if config["strictEnv"] == true {
+        let strict_env = config["strictEnv"] == true;
+        let env = if strict_env {
             launch_env.iter().filter_map(|(key, value)| Some((key.clone(), value.clone()?))).collect()
         } else {
             let mut merged = profile_env;
@@ -285,6 +290,7 @@ impl Workbench {
             args: if extension_pty { Vec::new() } else { args },
             cwd,
             env,
+            strict_env,
             icon: config["icon"]["id"].as_str().map(str::to_owned),
             color: config["color"].as_str().map(str::to_owned),
             ext_host_terminal_id: Some(ext_host_terminal_id.to_owned()),
