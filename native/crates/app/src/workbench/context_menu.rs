@@ -86,6 +86,8 @@ pub struct ContextMenu {
     pub(super) menubar: bool,
     /// menu.ts `enableMnemonics`: the items underline their mnemonics and a mnemonic key runs its item.
     pub(super) mnemonics: bool,
+    /// The webview whose right click opened the menu, by its panel's handle.
+    pub(super) webview: Option<String>,
     pub(super) focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -135,7 +137,7 @@ impl Workbench {
         }
         let mut keybindings = HashMap::new();
         self.collect_menu_keybindings(&actions, keybinding_commands, context, &mut keybindings);
-        let width = menu_width(&actions, &keybindings, window);
+        let width = menu_width(&actions, &keybindings, false, window);
         let viewport = window.viewport_size();
         let origin = layout2d(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, Size { width, height: menu_height(&actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before, horizontal);
         let focus_to_return = window.focused(cx);
@@ -178,6 +180,7 @@ impl Workbench {
             reaction_picker: false,
             menubar: false,
             mnemonics: false,
+            webview: None,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -265,7 +268,7 @@ impl Workbench {
         }
         let parent = &menu.levels[level];
         let (actions, size) = match &parent.actions[index] {
-            MenuAction::Submenu { actions, .. } => (actions.clone(), Size { width: menu_width(actions, &menu.keybindings, window), height: menu_height(actions) }),
+            MenuAction::Submenu { actions, .. } => (actions.clone(), Size { width: menu_width(actions, &menu.keybindings, false, window), height: menu_height(actions) }),
             _ => return,
         };
         let item_top: f32 = parent.actions[..index].iter().map(row_height).sum();
@@ -335,10 +338,18 @@ impl Workbench {
         root.origin = layout2d_beside(viewport, Size { width: root.width, height: menu_height(&root.actions) }, anchor_rect(anchor));
     }
 
-    /// The boxes of the open menu and its submenus, as they were laid out.
-    pub(super) fn context_menu_bounds(&self) -> Vec<Bounds<Pixels>> {
-        let levels = self.context_menu.iter().flat_map(|menu| &menu.levels);
-        levels.map(|level| Bounds { origin: level.origin, size: Size { width: px(level.width), height: px(menu_height(&level.actions)) } }).collect()
+    /// The boxes the open menu and its submenus draw in: where they were laid out, as wide as the titles they show.
+    pub(super) fn context_menu_bounds(&self, window: &Window) -> Vec<Bounds<Pixels>> {
+        let Some(menu) = &self.context_menu else { return Vec::new() };
+        let bounds = menu.levels.iter().map(|level| {
+            // `width` is the width without alt titles; while Alt shows them the menu's right edge moves.
+            let alt_growth = match menu.alt {
+                true => menu_width(&level.actions, &menu.keybindings, true, window) - menu_width(&level.actions, &menu.keybindings, false, window),
+                false => 0.,
+            };
+            Bounds { origin: level.origin, size: Size { width: px(level.width + alt_growth), height: px(menu_height(&level.actions)) } }
+        });
+        bounds.collect()
     }
 
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
@@ -663,17 +674,24 @@ impl Workbench {
 }
 
 /// The widest item's label and keybinding, each with its 2em padding, inside the items' margins and the border.
-/// Alt titles do not count: the menu grows to the right when Alt shows them, as the DOM menu does.
-fn menu_width(actions: &[MenuAction], keybindings: &HashMap<String, String>, window: &Window) -> f32 {
+/// A menu is placed without `alt`: it grows to the right when Alt shows the alt titles, as the DOM menu does. With
+/// `alt`, the width it has then.
+fn menu_width(actions: &[MenuAction], keybindings: &HashMap<String, String>, alt: bool, window: &Window) -> f32 {
     let mut content = MIN_WIDTH;
     for action in actions {
+        // As `context_menu_item` picks what an item shows.
+        let alt_command = match action {
+            MenuAction::Command { alt: Some(command), enabled: true, .. } if alt => Some(command),
+            _ => None,
+        };
         let trailing = match action {
             MenuAction::Separator => continue,
             action if opens_beside(action) => 2. * LABEL_PADDING + SUBMENU_INDICATOR_WIDTH,
-            MenuAction::Command { id, .. } => keybindings.get(id).map_or(0., |label| text_width(label, window)) + 2. * LABEL_PADDING,
+            MenuAction::Command { id, .. } => keybindings.get(alt_command.map_or(id, |(id, _)| id)).map_or(0., |label| text_width(label, window)) + 2. * LABEL_PADDING,
             MenuAction::Submenu { .. } => unreachable!("a submenu opens beside its item"),
         };
         let (MenuAction::Command { title, .. } | MenuAction::Submenu { title, .. }) = action else { continue };
+        let title = alt_command.map_or(title, |(_, title)| title);
         content = content.max(text_width(&mnemonic_menu_label(title), window) + 2. * LABEL_PADDING + trailing + 2. * ITEM_MARGIN);
     }
     content + 2.

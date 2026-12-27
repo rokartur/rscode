@@ -375,7 +375,7 @@ impl Workbench {
         // native webviews it is over, where Electron draws it over their iframes. Where GPUI draws the views it draws
         // both over them.
         let boxes: Vec<_> = match self.auxiliary_windows.active() {
-            None if !webview::DRAWN_BY_GPUI => self.context_menu_bounds().into_iter().chain(self.drawn_hover_bounds()).collect(),
+            None if !webview::DRAWN_BY_GPUI => self.context_menu_bounds(window).into_iter().chain(self.drawn_hover_bounds()).collect(),
             _ => Vec::new(),
         };
         // The boxes are the main window's; a webview in an editor window has that window's coordinates.
@@ -383,6 +383,9 @@ impl Workbench {
             true => HashSet::new(),
             false => self.webview_panels.panels.iter().map(|panel| &panel.handle).filter(|handle| self.webview_in_editor_window(handle)).cloned().collect(),
         };
+        // The webview whose menu this is hides under it even where the menu is not over it: the right click's `did-focus`
+        // comes late and is ignored, so a press in it reaches the menu's block, which closes the menu.
+        let its_menu = self.context_menu.as_ref().and_then(|menu| menu.webview.clone()).filter(|_| !webview::DRAWN_BY_GPUI);
         // The modal part covers the grid's webviews.
         let modal = self.modal_group_open().then(|| self.editors.group_tabs(crate::editor::MODAL_GROUP)).and_then(|(editors, active)| active.map(|index| &editors[index]));
         let modal = modal.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id));
@@ -402,7 +405,7 @@ impl Workbench {
             }
             // GPUI draws what it paints later over an element's view (macOS): only a native view placed over GPUI hides.
             let under_box = !elsewhere.contains(&panel.handle) && boxes.iter().any(|over| over.intersects(&panel.bounds.get()));
-            panel.covered = !panel.has_element() && (covered || under_box || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
+            panel.covered = !panel.has_element() && (covered || under_box || its_menu.as_ref() == Some(&panel.handle) || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
             match (&panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -619,7 +622,7 @@ impl Workbench {
         if let Some(tab) = event.id.strip_prefix(super::notebook_editor::WEBVIEW_ID_PREFIX) {
             return self.handle_notebook_webview_event(tab.parse().unwrap_or_default(), &event.channel, &event.data, window, cx);
         }
-        let its_menu_open = self.context_menu.is_some() && self.webview_panels.context_menu_panel.as_ref() == Some(&event.id);
+        let its_menu_open = self.context_menu.as_ref().is_some_and(|menu| menu.webview.as_ref() == Some(&event.id));
         let Some(panel) = self.webview_panel_mut(&event.id) else { return };
         let data = event.data;
         match event.channel.as_str() {
@@ -736,6 +739,9 @@ impl Workbench {
                 let anchor = Bounds::new(origin + press, gpui::Size::default());
                 self.webview_panels.context_menu_panel = Some(event.id.clone());
                 self.show_context_menu(crate::menus::MenuId::WebviewContext, &context, anchor, vec![Value::Object(arg)], window, cx);
+                if let Some(menu) = self.context_menu.as_mut() {
+                    menu.webview = Some(event.id);
+                }
             }
             "fatal-error" => eprintln!("[webview] {}: {}", event.id, data["message"].as_str().unwrap_or_default()),
             _ => {}
@@ -1395,12 +1401,26 @@ mod tests {
                 workbench.show_context_menu_actions(vec![command()], &Default::default(), Bounds::new(position, size(px(0.), px(0.))), Vec::new(), window, cx);
             });
             cx.run_until_parked();
-            let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu_bounds()[0]);
+            let menu = workbench.update_in(cx, |workbench, window, _| workbench.context_menu_bounds(window)[0]);
             (menu, covered(cx))
         };
         let (menu, hidden) = menu_at(point(px(0.), placed.center().y), cx);
         assert!(menu.right() < placed.left(), "the menu {menu:?} is left of the webview {placed:?}");
         assert!(!hidden, "a menu beside the webview leaves it");
+        // Opened with Alt held, the same menu shows its wider alt title and reaches over the webview.
+        let alt_menu = vec![MenuAction::Command { id: "port.item".into(), title: "Item".into(), enabled: true, checked: false, alt: Some(("port.alt".into(), "A long alternative title ".repeat(6))) }];
+        for (modifiers, over) in [(Modifiers::none(), false), (Modifiers::alt(), true)] {
+            cx.simulate_modifiers_change(modifiers);
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.hide_context_menu(window, cx);
+                workbench.show_context_menu_actions(alt_menu.clone(), &Default::default(), Bounds::new(point(px(0.), placed.center().y), size(px(0.), px(0.))), Vec::new(), window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(covered(cx), over && !webview::DRAWN_BY_GPUI, "alt {over}");
+        }
+        cx.simulate_modifiers_change(Modifiers::none());
+        let (_, hidden) = menu_at(point(px(0.), placed.center().y), cx);
+        assert!(!hidden);
         // A submenu that reaches over the webview hides it.
         workbench.update(cx, |workbench, _| {
             let submenu = super::super::context_menu::MenuLevel { actions: vec![command()], origin: placed.origin, width: 162., focused: None, parent: Some(0) };
@@ -1423,7 +1443,7 @@ mod tests {
                 assert!(workbench.webview_in_editor_window("h1"));
                 workbench.webview_panels.panels[0].bounds.set(placed);
                 workbench.show_context_menu_actions(vec![command()], &Default::default(), Bounds::new(placed.center(), size(px(0.), px(0.))), Vec::new(), window, cx);
-                assert!(workbench.context_menu_bounds()[0].intersects(&placed));
+                assert!(workbench.context_menu_bounds(window)[0].intersects(&placed));
                 workbench.update_webview_panels(window, cx);
                 workbench.webview_panels.panels[0].covered
             })
@@ -1504,7 +1524,23 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.handle_webview_event(WebviewEvent { id: "h1".into(), channel: "did-focus".into(), data: Value::Null, read: None }, window, cx);
             assert!(workbench.context_menu.is_some() && window.focused(cx).is_some(), "the right click's late did-focus leaves the focus in the menu");
+            // Its own menu hides the webview even beside it, so a press there reaches the menu's block.
+            workbench.context_menu.as_mut().unwrap().levels[0].origin = gpui::point(gpui::px(-1000.), gpui::px(0.));
+            workbench.update_webview_panels(window, cx);
+            assert_eq!(workbench.webview_panels.panels[0].covered, !webview::DRAWN_BY_GPUI);
         });
+
+        // Another menu later: a press in the webview it leaves visible takes the focus from it, which closes it.
+        workbench.update_in(cx, |workbench, window, cx| {
+            window.activate_window();
+            workbench.hide_context_menu(window, cx);
+            workbench.show_context_menu(MenuId::WebviewContext, &Default::default(), Bounds::default(), Vec::new(), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some() && workbench.webview_panels.context_menu_panel.is_some()));
+        workbench.update_in(cx, |workbench, window, cx| workbench.handle_webview_event(WebviewEvent { id: "h1".into(), channel: "did-focus".into(), data: Value::Null, read: None }, window, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()), "the menu closes");
     }
 
     #[gpui::test]
