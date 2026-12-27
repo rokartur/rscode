@@ -106,11 +106,7 @@ export function verifyServerProductStamp(productJson: Record<string, unknown>, e
 	}
 }
 
-export function verifyTarballLayoutEntries(
-	entries: string[],
-	serverApplicationName: string,
-	removedBuiltins: string[],
-): { topDir: string } {
+export function archiveRoot(entries: string[]) {
 	const normalized = entries
 		.map(entry => entry.trim().replace(/^\.\//, ''))
 		.filter(Boolean);
@@ -122,6 +118,16 @@ export function verifyTarballLayoutEntries(
 		throw new Error(`build-reh: archive must have a single top-level directory, found: ${[...topDirs].join(', ')}`);
 	}
 	const [topDir] = [...topDirs];
+	if (topDir === '..' || topDir.startsWith('-')) throw new Error('build-reh: invalid archive root');
+	return { topDir, normalized };
+}
+
+export function verifyTarballLayoutEntries(
+	entries: string[],
+	serverApplicationName: string,
+	removedBuiltins: string[],
+): { topDir: string } {
+	const { topDir, normalized } = archiveRoot(entries);
 	const entrySet = new Set(normalized.map(entry => entry.replace(/\/$/, '')));
 	const required = [`${topDir}/bin/${serverApplicationName}`, `${topDir}/product.json`, `${topDir}/package.json`];
 	for (const path of required) {

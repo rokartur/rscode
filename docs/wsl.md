@@ -9,7 +9,9 @@ Use a Windows build of this branch with an installed WSL distribution and a matc
 
 **WSL: Connect to WSL** opens an empty remote window. **WSL: Reopen Folder in WSL** converts the current Windows folder using the distribution’s own drive mounts. It also recognizes `\\wsl.localhost\Ubuntu\home\user\project` and `\\wsl$\Ubuntu\home\user\project`. **WSL: Reopen Folder in Windows** returns a single folder to local mode.
 
-From a WSL Bash terminal, run `rscode .` or `rscode ~/projects/app`. This requires Windows interoperability and the Windows package’s `bin` directory on your WSL PATH. If another installation already supplies `rscode`, use the full path to this launcher.
+Remote extensions use a separate in-memory secret store. You may need to sign in again after a restart. Restarting the extension hosts replaces the WSL server and interrupts terminals running on it. Save your work first.
+
+From a WSL Bash terminal, run `rscode .`, `rscode --new-window .`, `rscode --wait .` or `rscode ~/projects/app`. This requires Windows interoperability and the Windows package’s `bin` directory on your WSL PATH. If another installation already supplies `rscode`, use the full path to this launcher.
 
 From PowerShell, replace the distribution and path in this example with your own.
 
@@ -29,9 +31,11 @@ $env:RSCODE_WSL_BUNDLE_DIR = (Resolve-Path dist-release).Path
 bun port/tools/windows/package-windows
 ```
 
+For an Insiders desktop, use `pwsh port/tools/build/build-reh-docker.ps1 -Arch x64 -Quality insider -Verify` in the first step and set `$env:PRERELEASE = "1"` before packaging the desktop. Stable and Insiders archives share the same filename, so keep their output directories separate.
+
 For an existing package from the same commit, set `RSCODE_WSL_SERVER_DIR` to the absolute Windows directory containing the trusted archive and its `.sha256` sidecar before launching RSCode. Quit all RSCode windows first. This override takes priority over the bundled archive. Without either, the client looks for the archive on the matching official GitHub release. An ordinary desktop archive alone cannot supply a missing server. The official 1.151.0.6 release has no server archive.
 
-The resolver selects x64 or ARM64 from Linux `uname -m` and installs into `~/.rscode-server/bin/<commit>` once per distribution. Select the matching architecture when building locally. Use only trusted builds. The checksum and metadata checks do not authenticate the publisher.
+The resolver selects x64 or ARM64 from Linux `uname -m` and installs into `~/.rscode-server/bin/<commit>-<quality>-<release>` so stable and Insiders builds can coexist in the same distribution. Select the matching architecture when building locally. Use only trusted builds. The checksum and metadata checks do not authenticate the publisher.
 
 ## Verify on Windows
 

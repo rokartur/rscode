@@ -67,8 +67,9 @@ pub fn pick_running_location(kinds: &[Kind], installed_locally: bool, installed_
 
 /// The local host of a remote window runs the local extensions whose kinds put them on the user's machine. Before the
 /// connection the remote installation is not known: a `workspace` extension is taken to be installed there too.
-pub fn runs_on_local_host(extension: &ScannedExtension) -> bool {
-    pick_running_location(&extension_kinds(&extension.description), true, true) == Location::Local
+pub fn runs_on_local_host(extension: &ScannedExtension, installed: Option<&HashSet<String>>) -> bool {
+    let remote = installed.is_none_or(|ids| ids.contains(&extension.id.to_lowercase()));
+    pick_running_location(&extension_kinds(&extension.description), true, remote) == Location::Local
 }
 
 /// The remote extensions the remote host runs: those whose kinds pick the remote side, given the local ones.
@@ -135,7 +136,7 @@ pub struct RemoteContributions {
 pub fn merge(local: &[ScannedExtension], remote: &RemoteContributions) -> Vec<ScannedExtension> {
     let mut merged: Vec<ScannedExtension> = local
         .iter()
-        .filter(|extension| pick_running_location(&extension_kinds(&extension.description), true, remote.installed.contains(&extension.id.to_lowercase())) == Location::Local)
+        .filter(|extension| runs_on_local_host(extension, Some(&remote.installed)))
         .cloned()
         .collect();
     let ids: HashSet<String> = merged.iter().map(|extension| extension.id.to_lowercase()).collect();
@@ -152,7 +153,7 @@ pub fn contributions_cache(user_data: &Path, authority: &str) -> PathBuf {
 }
 
 /// The marker of a complete copy.
-const COMPLETE: &str = ".rscode-complete";
+const COMPLETE: &str = ".rscode-complete-v2";
 /// The extension files the readers of contributions open: grammars, language configurations, themes and their fonts,
 /// snippets, icons, walkthrough media.
 const COPIED_EXTENSIONS: [&str; 15] = ["json", "jsonc", "plist", "tmlanguage", "tmtheme", "code-snippets", "svg", "png", "jpg", "jpeg", "gif", "webp", "woff", "woff2", "ttf"];
@@ -201,11 +202,6 @@ fn relative_file(base: &Path, value: &str) -> Option<PathBuf> {
     if value.len() > 512 || value.contains("://") || value.starts_with(['$', '#', '/', '\\']) || value.contains('\\') || value.contains('\0') {
         return None;
     }
-    // Reject manifest strings that contain whitespace around unrelated text (e.g. command titles like "Run README.md"),
-    // while still allowing spaces inside valid relative paths like "./themes/My Theme.json" only when prefixed with "./" or "../".
-    if value.contains(char::is_whitespace) && !(value.starts_with("./") || value.starts_with("../")) {
-        return None;
-    }
     let path = base.join(value);
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     if !COPIED_EXTENSIONS.contains(&extension.as_str()) && extension != "md" {
@@ -234,7 +230,8 @@ fn named_files(value: &Value, base: &Path, files: &mut Vec<PathBuf>) {
     match value {
         Value::String(text) => files.extend(relative_file(base, text)),
         Value::Array(items) => items.iter().for_each(|item| named_files(item, base, files)),
-        Value::Object(map) => map.values().for_each(|item| named_files(item, base, files)),
+        // A command title such as `Run README.md` is text. Whitespace itself is valid in paths.
+        Value::Object(map) => map.iter().filter(|(key, _)| !matches!(key.as_str(), "title" | "label" | "description")).for_each(|(_, item)| named_files(item, base, files)),
         _ => {}
     }
 }
@@ -280,6 +277,7 @@ fn copy_extension(fs: &mut dyn files::FileSystem, source: &files::Resource, desc
             named_files(&json, file.parent().unwrap_or(Path::new("")), &mut queue);
         }
     }
+    std::fs::create_dir_all(target)?;
     std::fs::write(target.join(COMPLETE), b"")?;
     Ok(())
 }
@@ -352,8 +350,8 @@ mod tests {
     fn a_resolver_runs_locally_and_a_language_server_remotely() {
         let resolver = ScannedExtension { id: "jeanp413.open-remote-ssh".into(), location: PathBuf::new(), description: Arc::new(json!({ "extensionKind": ["ui"], "main": "x" })) };
         let server = ScannedExtension { id: "rust-lang.rust-analyzer".into(), location: PathBuf::new(), description: Arc::new(json!({ "main": "x" })) };
-        assert!(runs_on_local_host(&resolver));
-        assert!(!runs_on_local_host(&server));
+        assert!(runs_on_local_host(&resolver, None));
+        assert!(!runs_on_local_host(&server, None));
         let local: HashSet<String> = ["vscode.theme-defaults".to_owned()].into();
         assert!(runs_on_remote_host(&json!({ "identifier": { "value": "vscode.git" }, "main": "x" }), &local));
         assert!(!runs_on_remote_host(&json!({ "identifier": { "value": "vscode.theme-defaults" }, "contributes": {} }), &local));
@@ -466,6 +464,23 @@ mod tests {
     }
 
     #[test]
+    fn remote_command_only_extension_needs_no_files() {
+        let dir = std::env::temp_dir().join(format!("rscode-remote-no-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut server = Server { files: HashMap::new(), reads: 0 };
+        let description = json!({
+            "identifier": { "value": "pub.commands" }, "version": "1.0.0",
+            "contributes": { "commands": [{ "command": "pub.run", "title": "Run README.md" }] },
+        });
+        let extensions = std::slice::from_ref(&description);
+        let contributions = remote_contributions(&mut server, extensions, extensions, &[], &dir);
+        assert_eq!(server.reads, 0);
+        assert_eq!(contributions.running.len(), 1);
+        assert!(contributions.running[0].location.join(COMPLETE).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn disallowed_extension_folder_names_are_rejected() {
         for bad in ["", ".", "..", "../evil", "a/b", "a\\b", "C:evil", "CON", "prn", "AUX.txt", "NUL", "COM1", "lpt9.json", "foo.", "foo ", "bad\0name", "bad:name", "bad*name", "bad?name"] {
             assert!(!is_safe_folder_name(bad), "expected reject for {bad:?}");
@@ -485,7 +500,9 @@ mod tests {
         assert!(relative_file(Path::new(""), r"..\..\outside.json").is_none());
         assert!(relative_file(Path::new(""), "C:/windows/system32/evil.json").is_none());
         assert!(relative_file(Path::new(""), "./themes/한글 테마/dark theme.json").is_some());
-        assert!(relative_file(Path::new(""), "Run README.md").is_none());
+        assert_eq!(relative_file(Path::new(""), "themes/My Theme.json"), Some(PathBuf::from("themes/My Theme.json")));
+        assert_eq!(relative_file(Path::new(""), "My Theme.json"), Some(PathBuf::from("My Theme.json")));
+        assert!(relative_file(Path::new(""), "../My Theme.json").is_none());
         assert!(relative_file(Path::new(""), "./CON.json").is_none());
     }
 
@@ -509,7 +526,7 @@ mod tests {
             "identifier": { "value": "한글.확장" },
             "version": "1.0.0",
             "extensionLocation": { "scheme": "vscode-remote", "authority": "ssh-remote+h", "path": root },
-            "contributes": { "themes": [{ "path": "./themes/한글 테마/my dark.json" }] },
+            "contributes": { "themes": [{ "path": "themes/한글 테마/my dark.json" }] },
         });
         let contributions = remote_contributions(&mut server, &[evil.clone(), good.clone()], &[evil, good], &[], &cache);
         assert_eq!(contributions.running.len(), 1);

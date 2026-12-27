@@ -640,7 +640,7 @@ impl Workbench {
             ("workspaceFolderCount", json!(workspace.map_or(0, |workspace| workspace.folders.len()))),
             ("workspaceHasVirtualContent", json!(workspace.is_some_and(|workspace| workspace.has_virtual_content()))),
             ("virtualWorkspace", json!(virtual_scheme)),
-            ("remoteName", json!("")),
+            ("remoteName", json!(self.remote.authority.as_deref().map(crate::remote_authority::remote_name).unwrap_or_default())),
             ("isWorkspaceTrustEnabled", json!(self.workspace_trust.enabled)),
             ("isWorkspaceTrusted", json!(self.workspace_trust.is_trusted())),
         ]

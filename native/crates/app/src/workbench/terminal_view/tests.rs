@@ -128,6 +128,57 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     (workbench, cx)
 }
 
+#[gpui::test]
+fn reused_remote_task_launch_reads_current_settings_and_extension_collections(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update(cx, |workbench, _| {
+        let mut launch = crate::terminal::ShellLaunchConfig { is_feature_terminal: true, ..Default::default() };
+        let key = "terminal.integrated.env.linux";
+        workbench.prepare_terminal_for_backend(&mut launch, true);
+        assert!(launch.remote_arguments["configuration"][key]["TEST_VAR"].is_null());
+        workbench.settings.lock().unwrap().set_remote_user_settings(json!({ (key): { "TEST_VAR": "changed" } }).to_string());
+        let mutation = json!([["TEST_VAR", { "variable": "TEST_VAR", "value": "-suffix", "type": 2 }]]);
+        workbench.terminal_view.host.environment_collections.set("test.extension", false, Some(&mutation), &json!([]));
+        workbench.prepare_terminal_for_backend(&mut launch, true);
+        assert_eq!(launch.remote_arguments["configuration"][key]["TEST_VAR"], "changed");
+        assert_eq!(launch.remote_arguments["envVariableCollections"], json!([["test.extension", mutation, []]]));
+    });
+}
+
+#[gpui::test]
+fn remote_terminal_requests_wait_for_the_server_except_custom_ptys(cx: &mut gpui::TestAppContext) {
+    use crate::commands::Outcome;
+    use exthost::session::ForwardedRequest;
+    use serde_json::json;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.remote.authority = Some("wsl+test".to_owned());
+        assert!(workbench.terminal_initial_cwd().as_os_str().is_empty(), "default to the server home");
+        assert!(workbench.terminal_environment(&Default::default()).is_empty(), "no workstation environment");
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        workbench.run_terminal_input("example".into(), false, window, cx);
+        let request = |custom| ForwardedRequest {
+            req: 0, proxy: "MainThreadTerminalService", method: "$createTerminal".into(),
+            args: vec![json!("extension-id"), json!({ "isExtensionCustomPtyTerminal": custom, "location": 1 })],
+        };
+        let pending = workbench.handle_terminal_request(request(false), window, cx);
+        assert!(matches!(pending, Outcome::Pending(_)));
+        for method in ["$sendText", "$show", "$hide", "$dispose"] {
+            let call = ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: method.into(), args: vec![json!("extension-id"), json!("hello")] };
+            assert!(matches!(workbench.handle_terminal_request(call, window, cx), Outcome::Pending(_)));
+        }
+        assert_eq!(workbench.terminal_view.pending_creates.len(), 7);
+        assert!(workbench.terminal_view.instances.is_empty());
+        let custom = workbench.handle_terminal_request(request(true), window, cx);
+        assert!(matches!(custom, Outcome::Ready(Ok(_))));
+        assert_eq!(workbench.terminal_view.instances.len(), 1);
+        assert!(workbench.terminal_view.instances[0].launch.extension_pty);
+    });
+}
+
 /// terminalNotificationHandler.ts _sendOsc99Response: a child can query even when it never reads.
 #[cfg(unix)]
 #[gpui::test]

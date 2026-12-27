@@ -127,10 +127,11 @@ impl Workbench {
         self.record_terminal_command(id);
         let side = self.leave_side_group_for(id);
         let event = format!("onCommand:{id}");
-        let activation = self.host.activate_by_event(&event);
+        let host = self.activation_host(&event);
+        let activation = host.activate_by_event(&event);
         // `activationEventIsDone` is also true for an event no running extension declares: waiting for the host
         // there would run a key's command after the keys typed behind it.
-        let run_now = !self.host.activation_events.contains(&event) || activation.clone().now_or_never().is_some() || !self.host.installed_extensions_registered;
+        let run_now = !host.activation_events.contains(&event) || activation.clone().now_or_never().is_some() || !host.installed_extensions_registered;
         if let Some(handler) = self.commands.get(id).filter(|_| run_now) {
             let outcome = self.run_handler(id, &handler, args, window, cx);
             if let Some(side) = side {

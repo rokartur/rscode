@@ -55,10 +55,7 @@ impl Process {
     fn write(&mut self, data: Vec<u8>, source: Input) -> bool {
         match self {
             Process::Local(pty) => pty.flow.write(data, source),
-            Process::Remote(pty, _) => {
-                pty.write(&data);
-                true
-            }
+            Process::Remote(pty, flow) => pty.write(&data, source, flow),
         }
     }
 
@@ -355,7 +352,7 @@ impl TerminalInstance {
         let flow_control = FlowControl::new();
         let launch = &self.launch;
         if let Some(remote) = self.remote.clone() {
-            self.pty = Some(Process::Remote(RemotePty::spawn(remote, launch, cols, rows, sender), flow_control.clone()));
+            self.pty = Some(Process::Remote(RemotePty::spawn(remote, launch, cols, rows, sender, flow_control.clone()), flow_control.clone()));
             return Some(PtyReceiver { events: receiver, flow: flow_control });
         }
         match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, conpty_inherit_cursor, sender, flow_control.clone()) {

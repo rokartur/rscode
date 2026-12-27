@@ -55,6 +55,8 @@ impl Workbench {
     /// The resource a decoration key stands for: in a remote window the server's file at that path.
     fn decoration_uri(&self, path: &str) -> Value {
         match &self.remote.authority {
+            // uri_parts keeps a foreign authority on the key, while decoration_key strips the window's.
+            Some(_) if path.starts_with("//") => crate::editor::uri_value(remote::fs::SCHEME, Path::new(path)),
             Some(authority) => crate::editor::uri_value(remote::fs::SCHEME, Path::new(&format!("//{authority}{path}"))),
             None => crate::editor::uri_value("file", Path::new(path)),
         }

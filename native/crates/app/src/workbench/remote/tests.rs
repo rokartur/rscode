@@ -28,10 +28,12 @@ fn remote_workbench_on<'a>(authority: Option<&str>, workspace: Option<config::wo
     // A user folder of its own, so that a test can write a user setting (`window.dialogStyle`).
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let user = std::env::temp_dir().join(format!("rscode-remote-tests-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))).join("User");
+    let root = user.parent().unwrap().to_owned();
     std::fs::create_dir_all(&user).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, host_sync, cx));
-    workbench.update(cx, |workbench, _| {
+    workbench.update(cx, |workbench, cx| {
+        cx.on_release(move |_, _| { let _ = std::fs::remove_dir_all(root); }).detach();
         workbench.remote.authority = authority.map(String::from);
         workbench.update_remote_host_label();
     });
@@ -850,7 +852,67 @@ fn the_servers_settings_apply_with_its_extensions_registry(cx: &mut TestAppConte
     }
 }
 
-/// A setting written by the resolver's host is also sent to the remote host after the request is answered.
+#[gpui::test]
+fn remote_scan_starts_only_missing_workspace_first_ui_extensions_locally(cx: &mut TestAppContext) {
+    let (workbench, cx, local) = remote_workbench(Some("wsl+Ubuntu"), cx);
+    let (sender, remote) = std::sync::mpsc::channel();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let extension = |id: &str, kinds: Value| exthost::scan::ScannedExtension {
+            id: id.into(),
+            location: Path::new("/local").join(id),
+            description: std::sync::Arc::new(json!({ "extensionKind": kinds, "main": "extension.js", "activationEvents": [format!("onCommand:{id}")] })),
+        };
+        workbench.extensions = vec![
+            extension("pub.local", json!(["workspace", "ui"])),
+            extension("pub.both", json!(["workspace", "ui"])),
+            extension("pub.ui", json!(["ui"])),
+            extension("pub.workspace", json!(["workspace"])),
+        ];
+        workbench.reconcile_local_extensions(&[json!({ "identifier": { "value": "Pub.Both" } })]);
+        workbench.remote.local_host = Some(std::mem::replace(&mut workbench.host, HostSync::new(sender)));
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
+        drop(workbench.execute_command("pub.local", Vec::new(), window, cx));
+        drop(workbench.execute_command("pub.both", Vec::new(), window, cx));
+    });
+    let mut local = local.try_iter();
+    assert_eq!(local.find(|message| message.method == "startLocalExtensions").unwrap().args, [json!("pub.local")]);
+    assert!(local.any(|message| message.method == "$activateByEvent" && message.args[0] == "onCommand:pub.local"));
+    assert!(remote.try_iter().any(|message| message.method == "$activateByEvent" && message.args[0] == "onCommand:pub.both"));
+}
+
+#[gpui::test]
+fn remote_quick_inputs_scope_sessions_and_validation_to_the_creating_host(cx: &mut TestAppContext) {
+    use exthost::session::ForwardedRequest;
+    let (workbench, cx, remote) = remote_workbench(Some("wsl+Ubuntu"), cx);
+    let (sender, local) = std::sync::mpsc::channel();
+    let request = |method: &str, args| ForwardedRequest { req: 1, proxy: "MainThreadQuickOpen", method: method.into(), args };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.remote.local_host = Some(HostSync::new(sender));
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
+        let create = || request("$createOrUpdate", vec![json!({ "id": 5, "type": "quickPick", "visible": true })]);
+        drop(workbench.handle_host_request_of(1, create(), window, cx));
+        let first = workbench.quick_inputs.current().unwrap().id;
+        workbench.deliver_quick_input_event(first, crate::quick_input::Event::Accept(false), window, cx);
+        drop(workbench.handle_host_request_of(2, create(), window, cx));
+        let second = workbench.quick_inputs.current().unwrap().id;
+        assert_ne!(first, second);
+        drop(workbench.handle_host_request_of(1, request("$dispose", vec![json!(5)]), window, cx));
+        assert!(workbench.quick_inputs.get(first).is_none());
+        assert!(workbench.quick_inputs.get(second).is_some());
+        drop(workbench.handle_host_request_of(1, request("$input", vec![json!({ "value": "local" }), json!(true)]), window, cx));
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(110));
+    cx.run_until_parked();
+    let mut messages = local.try_iter();
+    assert!(messages.any(|message| message.method == "$onDidAccept" && message.args == [json!(5)]));
+    assert!(messages.any(|message| message.method == "$validateInput" && message.args == [json!("local")]));
+    assert!(!remote.try_iter().any(|message| matches!(message.method, "$onDidAccept" | "$validateInput")));
+}
+
+/// A setting written by the resolver's host is also sent to the remote host.
 #[gpui::test]
 fn a_local_host_configuration_write_notifies_both_hosts(cx: &mut TestAppContext) {
     let (workbench, cx, remote) = remote_workbench(Some("ssh-remote+test"), cx);
@@ -884,4 +946,115 @@ fn a_machine_settings_read_error_is_shown_and_the_layer_is_empty(cx: &mut TestAp
         assert_eq!(workbench.setting("editor.tabSize"), json!(4));
     });
     assert!(notifications(&workbench, cx).iter().any(|message| message.contains("Canceled")), "{:?}", notifications(&workbench, cx));
+}
+
+#[gpui::test]
+fn cancelling_remote_search_drops_the_host_request_and_ignores_late_matches(cx: &mut TestAppContext) {
+    let folder = config::uri::Uri::parse("vscode-remote://wsl+Ubuntu/home/user/project").unwrap();
+    let (workbench, cx, host) = remote_workbench_on(Some("wsl+Ubuntu"), Some(config::workspace::Workspace::folder_uri(folder)), cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        drop(wb.handle_search_request("$registerTextSearchProvider", &[json!(7), json!("vscode-remote")]));
+        wb.execute_command("workbench.action.findInFiles", vec![json!({ "query": "needle", "triggerSearch": true })], window, cx);
+    });
+    cx.run_until_parked();
+    let request = host.try_iter().find(|message| message.method == "$provideTextSearchResults").unwrap();
+    let reply = request.reply.unwrap();
+    assert!(!reply.is_canceled());
+    workbench.update_in(cx, |wb, window, cx| wb.execute_command("search.action.cancel", Vec::new(), window, cx));
+    cx.run_until_parked();
+    assert!(reply.is_canceled());
+    workbench.update(cx, |wb, _| {
+        drop(wb.handle_search_request("$handleTextMatch", &[json!(7), request.args[1].clone(), json!([{}])]));
+        assert!(wb.search.result.is_empty());
+        assert!(wb.search.cancellation.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_remote_search_result_opens_with_its_selection_after_the_read(cx: &mut TestAppContext) {
+    let folder = config::uri::Uri::parse("vscode-remote://wsl+Ubuntu/home/user/project").unwrap();
+    let path = std::path::PathBuf::from(folder.fs_path()).join("src/x.rs");
+    let (workbench, cx, host) = remote_workbench_on(Some("wsl+Ubuntu"), Some(config::workspace::Workspace::folder_uri(folder)), cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        let range = json!({ "startLineNumber": 0, "startColumn": 4, "endLineNumber": 0, "endColumn": 10 });
+        wb.search.result.add(0, &path, &[json!({ "previewText": "let needle = 1;", "rangeLocations": [{ "preview": range, "source": range }] })]);
+        wb.open_search_row(&crate::workbench::search_view::RowKey::File(path), false, true, window, cx);
+    });
+    cx.run_until_parked();
+    let read = host.try_iter().find(|message| message.method == "resolveTextContent").unwrap();
+    assert_eq!(read.args[0]["authority"], "wsl+Ubuntu");
+    read.reply.unwrap().send(Ok(json!("let needle = 1;"))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().scheme, "vscode-remote");
+        assert_eq!(editor.selection().start(), crate::editor::Position::new(0, 4));
+        assert_eq!(editor.selection().end(), crate::editor::Position::new(0, 10));
+    });
+}
+
+#[gpui::test]
+fn remote_replace_reads_and_saves_through_the_provider(cx: &mut TestAppContext) {
+    let folder = config::uri::Uri::parse("vscode-remote://wsl+Ubuntu/home/user/project").unwrap();
+    let path = std::path::PathBuf::from(folder.fs_path()).join("src/x.rs");
+    let (workbench, cx, host) = remote_workbench_on(Some("wsl+Ubuntu"), Some(config::workspace::Workspace::folder_uri(folder)), cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        wb.skip_dialogs = true;
+        drop(wb.handle_search_request("$registerTextSearchProvider", &[json!(7), json!("vscode-remote")]));
+        wb.execute_command("workbench.action.findInFiles", vec![json!({ "query": "needle", "replace": "item", "triggerSearch": true })], window, cx);
+    });
+    cx.run_until_parked();
+    let request = host.try_iter().find(|message| message.method == "$provideTextSearchResults").unwrap();
+    let range = json!({ "startLineNumber": 0, "startColumn": 4, "endLineNumber": 0, "endColumn": 10 });
+    let found = json!({ "resource": { "scheme": "vscode-remote", "authority": "wsl+Ubuntu", "path": "/home/user/project/src/x.rs" }, "results": [{ "previewText": "let needle = 1;", "rangeLocations": [{ "preview": range, "source": range }] }] });
+    workbench.update(cx, |wb, _| drop(wb.handle_search_request("$handleTextMatch", &[json!(7), request.args[1].clone(), json!([found])])));
+    request.reply.unwrap().send(Ok(json!({}))).unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    workbench.update_in(cx, |wb, window, cx| wb.execute_command("search.action.replaceAll", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let read = host.try_iter().find(|message| message.method == "resolveTextContent").unwrap();
+    assert_eq!(read.args[0]["scheme"], "vscode-remote");
+    assert_eq!(read.args[0]["authority"], "wsl+Ubuntu");
+    assert_eq!(read.args[0]["path"], "/home/user/project/src/x.rs");
+    read.reply.unwrap().send(Ok(json!(b"let needle = 1;".to_vec()))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |wb, _| {
+        assert!(wb.editors.model("file", &path).is_none());
+        let model = wb.editors.model("vscode-remote", &wb.document_path(&path)).unwrap();
+        assert_eq!(model.document().lines, ["let item = 1;"]);
+    });
+    assert!(host.try_iter().any(|m| m.files.is_some()), "the provider received the write");
+}
+
+#[gpui::test]
+fn a_remote_restart_discards_only_the_pipe_owned_wsl_server(cx: &mut TestAppContext) {
+    for (authority, replaced) in [("wsl+Ubuntu", true), ("ssh-remote+h", false)] {
+        let (workbench, cx, _host) = remote_workbench(Some(authority), cx);
+        workbench.update(cx, |wb, cx| {
+            let slot = wb.remote.fs_slot.clone();
+            wb.remote.state = ConnectionState::Connected;
+            wb.reset_wsl_server(cx);
+            assert_eq!(wb.remote.state == ConnectionState::Initializing, replaced);
+            assert_eq!(!std::sync::Arc::ptr_eq(&slot, &wb.remote.fs_slot), replaced);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_wsl_crash_finishes_discarding_the_old_server_before_restarting(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("wsl+Ubuntu"), cx);
+    let (done, ended) = futures::channel::oneshot::channel();
+    let start = workbench.update_in(cx, |wb, window, cx| {
+        let start = wb.extension_host_started(cx);
+        wb.lifecycle.session = Some(crate::workbench::lifecycle::HostSession { shutdown: exthost::Inbox::default().shutdown_handle(), ended });
+        wb.extension_host_exited(start, window, cx);
+        start
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |wb, _| wb.extension_hosts_stopping && wb.extension_host_starts == start));
+    done.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |wb, _| !wb.extension_hosts_stopping && wb.extension_host_starts == start + 1 && wb.remote.server_generation == 1));
 }

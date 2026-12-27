@@ -21,8 +21,24 @@ pub(super) enum Input {
     Reply,
 }
 
+impl Input {
+    fn cost(self, len: usize) -> usize {
+        match self {
+            Input::User => 0,
+            Input::Reply => len.max(64),
+        }
+    }
+}
+
+struct RemoteOutput {
+    backend: std::sync::Weak<remote::terminal::RemoteTerminals>,
+    id: i64,
+    consumed: usize,
+}
+
 #[derive(Default)]
 struct State {
+    remote: Option<RemoteOutput>,
     unacked: usize,
     paused: bool,
     resumes: u64,
@@ -75,10 +91,7 @@ impl FlowControl {
     }
 
     pub(super) fn write(&self, bytes: Vec<u8>, source: Input) -> bool {
-        let cost = match source {
-            Input::User => 0,
-            Input::Reply => bytes.len().max(64),
-        };
+        let cost = source.cost(bytes.len());
         let mut state = self.state.lock().unwrap();
         if cost <= REPLY_BUDGET - state.replies
             && let Some(input) = &state.input
@@ -89,6 +102,36 @@ impl FlowControl {
         } else {
             false
         }
+    }
+
+    /// Charge remote input before queuing for launch. Only completion of $input releases the charge.
+    pub(super) fn reserve_remote_input(&self, len: usize, source: Input) -> Option<usize> {
+        let cost = source.cost(len);
+        let mut state = self.state.lock().unwrap();
+        if state.closed || cost > REPLY_BUDGET - state.replies {
+            return None;
+        }
+        state.replies += cost;
+        Some(cost)
+    }
+
+    pub(super) fn finish_remote_input(&self, cost: usize) {
+        self.state.lock().unwrap().replies -= cost;
+    }
+
+    pub(super) fn remote_process(&self, backend: &Arc<remote::terminal::RemoteTerminals>, id: i64) {
+        self.state.lock().unwrap().remote = Some(RemoteOutput { backend: Arc::downgrade(backend), id, consumed: 0 });
+    }
+
+    /// The remote pty host already pauses at 100,000 UTF-16 units. Fail closed if the peer ignores
+    /// backpressure, without ever waiting for the pump on the shared management dispatcher.
+    pub(super) fn send_remote(&self, events: &UnboundedSender<PtyEvent>, packet: Vec<u8>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return false;
+        }
+        state.unacked += packet.len().max(1);
+        state.unacked <= 4 * 1024 * 1024 && events.unbounded_send(PtyEvent::Data(packet)).is_ok()
     }
 
     /// Count and enqueue under the same lock that seals the stream before Exit. Only the reader waits.
@@ -112,8 +155,32 @@ impl FlowControl {
         !state.closed
     }
 
-    pub fn ack(&self, bytes: usize) {
+    /// terminalInstance.ts acknowledges output only once parsed. The remote host counts UTF-16 units.
+    pub fn ack_packet(&self, packet: &[u8]) {
         let mut state = self.state.lock().unwrap();
+        let State { remote, unacked, .. } = &mut *state;
+        if let Some(remote) = remote {
+            *unacked = unacked.saturating_sub(packet.len().max(1));
+            remote.consumed += String::from_utf8_lossy(packet).encode_utf16().count();
+            if remote.consumed >= remote::terminal::CHAR_COUNT_ACK_SIZE {
+                let count = std::mem::take(&mut remote.consumed);
+                let (backend, id) = (remote.backend.upgrade(), remote.id);
+                drop(state);
+                if let Some(backend) = backend {
+                    backend.acknowledge(id, count);
+                }
+            }
+        } else {
+            self.ack_locked(&mut state, packet.len());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn ack(&self, bytes: usize) {
+        self.ack_locked(&mut self.state.lock().unwrap(), bytes);
+    }
+
+    fn ack_locked(&self, state: &mut State, bytes: usize) {
         state.unacked = state.unacked.saturating_sub(bytes);
         if state.paused && state.unacked < LOW_WATERMARK {
             self.changed.notify_all();
@@ -176,6 +243,38 @@ mod tests {
             receiver.recv().unwrap();
             receiver
         }
+    }
+
+    #[test]
+    fn remote_output_earns_credit_only_as_the_pump_consumes_utf16_units() {
+        let flow = FlowControl::new();
+        flow.state.lock().unwrap().remote = Some(RemoteOutput { backend: std::sync::Weak::new(), id: 42, consumed: 0 });
+        let (events, _receiver) = unbounded();
+        let packet = "😺".repeat(2000).into_bytes();
+        assert!(flow.send_remote(&events, packet.clone()));
+        assert!(flow.send_remote(&events, packet.clone()));
+        assert_eq!(flow.unacked(), 2 * packet.len());
+        flow.ack_packet(&packet);
+        assert_eq!(flow.unacked(), packet.len());
+        assert_eq!(flow.state.lock().unwrap().remote.as_ref().unwrap().consumed, 4000);
+        flow.ack_packet(&packet);
+        assert_eq!(flow.unacked(), 0);
+        assert_eq!(flow.state.lock().unwrap().remote.as_ref().unwrap().consumed, 0);
+        assert!(!flow.send_remote(&events, vec![0; 4 * 1024 * 1024 + 1]));
+    }
+
+    #[test]
+    fn remote_replies_stay_charged_through_startup_and_until_input_completes() {
+        let flow = FlowControl::new();
+        let first = flow.reserve_remote_input(1, Input::Reply).unwrap();
+        assert_eq!(first, 64);
+        let in_flight = flow.reserve_remote_input(REPLY_BUDGET - first, Input::Reply).unwrap();
+        assert_eq!(flow.reserve_remote_input(1, Input::Reply), None);
+        assert_eq!(flow.reserve_remote_input(1, Input::User), Some(0));
+        flow.finish_remote_input(first);
+        assert_eq!(flow.reserve_remote_input(65, Input::Reply), None);
+        flow.finish_remote_input(in_flight);
+        assert_eq!(flow.reserve_remote_input(REPLY_BUDGET, Input::Reply), Some(REPLY_BUDGET));
     }
 
     fn paused_reader(flow: &Arc<FlowControl>) -> mpsc::Receiver<bool> {

@@ -202,7 +202,10 @@ impl Workbench {
             if let Some(session) = local_session {
                 session.wait_for_stop(&executor).await;
             }
-            match workbench.update(cx, |workbench, _| workbench.extension_hosts_stopping = false) {
+            match workbench.update(cx, |workbench, cx| {
+                workbench.reset_wsl_server(cx);
+                workbench.extension_hosts_stopping = false;
+            }) {
                 Ok(()) | Err(_) => {}
             }
         })
@@ -311,11 +314,19 @@ impl Workbench {
         if !self.is_current_host(start) && self.remote.local_host_start != Some(start) {
             return;
         }
-        self.stop_extension_host(cx).detach();
-        if !self.extension_development {
-            return self.extension_host_crashed(window, cx);
+        let stopped = self.stop_extension_host(cx);
+        if self.extension_development {
+            stopped.detach();
+            _ = self.execute_command("workbench.action.closeWindow", vec![], window, cx);
+        } else if self.remote.authority.is_none() {
+            self.extension_host_crashed(window, cx);
+        } else {
+            // The old resolver owns the WSL server. Finish discarding it before connecting again.
+            cx.spawn_in(window, async move |workbench, cx| {
+                stopped.await;
+                let _ = workbench.update_in(cx, |wb, window, cx| wb.extension_host_crashed(window, cx));
+            }).detach();
         }
-        _ = self.execute_command("workbench.action.closeWindow", vec![], window, cx);
     }
 
     /// nativeExtensionService.ts `_onExtensionHostCrashed` once the crashed host is stopped: a new host starts, until the
@@ -340,8 +351,11 @@ impl Workbench {
                 Some(0) => drop(workbench.execute_command("extension.bisect.start", Vec::new(), window, cx)),
                 Some(1) => {
                     // `startExtensionHosts` stops a host that was started since, without the vetoes of the command.
-                    workbench.stop_extension_host(cx).detach();
-                    workbench.start_extension_hosts(window, cx);
+                    let stopped = workbench.stop_extension_host(cx);
+                    cx.spawn_in(window, async move |workbench, cx| {
+                        stopped.await;
+                        let _ = workbench.update_in(cx, |wb, window, cx| wb.start_extension_hosts(window, cx));
+                    }).detach();
                 }
                 Some(2) => cx.open_url("https://aka.ms/vscode-extension-bisect"),
                 _ => {}

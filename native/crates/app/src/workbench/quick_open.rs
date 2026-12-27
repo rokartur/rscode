@@ -411,15 +411,15 @@ impl Workbench {
         let pinned = in_background || !enable_preview_from_quick_open || !enable_preview;
         let range = self.quick_access.files.as_ref().and_then(|state| state.last_range);
         // A file of a remote folder opens through its provider, as the Explorer opens it.
-        self.open_explorer_file(path.clone(), pinned, window, cx);
-        if let Some(range) = range {
-            let path = self.document_path(&path);
-            self.select_range(&path, range, cx);
-        }
-        match in_background {
-            true => window.focus(&self.quick_inputs.focus, cx),
-            false => window.focus(&self.editor_focus, cx),
-        }
+        self.open_explorer_file_then(path, pinned, window, cx, move |workbench, path, window, cx| {
+            if let Some(range) = range {
+                workbench.select_range(&path, range, cx);
+            }
+            match in_background {
+                true => window.focus(&workbench.quick_inputs.focus, cx),
+                false => window.focus(&workbench.editor_focus, cx),
+            }
+        });
     }
 
     /// `applyTextEditorOptions`: the selection, validated against the text, then revealed in the center.

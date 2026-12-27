@@ -424,7 +424,9 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         let uri = folder_uris.remove(index);
         let authority = uri.authority.clone();
         // `isEqualAuthority`: local files beside it open in a local window, below.
-        let request = WindowRequest { workspace: Some(Workspace::folder_uri(uri)), profile: profile.clone(), remote_authority: Some(authority.clone()), ..WindowRequest::default() };
+        let remote_only = folder_uris.is_empty() && workspaces.is_empty() && folders_to_add.is_empty() && files.is_empty() && parsed.positional.is_empty();
+        let remote_files = if remote_only { std::mem::take(&mut files) } else { FilesToOpen::default() };
+        let request = WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files: remote_files, profile: profile.clone(), remote_authority: Some(authority.clone()), ..WindowRequest::default() };
         match last_active.filter(|_| !folder_in_new_window(cx)) {
             Some(handle) => {
                 let config = OpenConfig { remote_authority: Some(authority), profile: profile.clone(), ..OpenConfig::default() };
@@ -433,7 +435,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             None => open_request(request, cx),
         }
         opened_remote = true;
-        if folder_uris.is_empty() && workspaces.is_empty() && folders_to_add.is_empty() && files.is_empty() && parsed.positional.is_empty() {
+        if remote_only {
             return;
         }
     }

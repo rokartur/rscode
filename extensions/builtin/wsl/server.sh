@@ -4,9 +4,9 @@ umask 077
 user_path=$PATH
 export PATH=/usr/local/bin:/usr/bin:/bin
 action=$1
-commit=$2
+build=$2
 root=$HOME/.rscode-server
-dir=$root/bin/$commit
+dir=$root/bin/$build
 
 case "$action" in
 	probe)
@@ -32,6 +32,7 @@ case "$action" in
 		if [ "$action" = discard ]; then exit 0; fi
 		# A second window may have finished installing the same build first.
 		mv -T "$stage" "$dir" 2>/dev/null || test -x "$dir/bin/rscode-server"
+		cat "$dir/product.json"
 		;;
 	start)
 		# The token never appears in command arguments. The pipe also tracks the

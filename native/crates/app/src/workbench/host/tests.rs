@@ -424,6 +424,13 @@ fn a_remote_wait_launch_deletes_its_marker_when_the_window_closes(cx: &mut TestA
     drop(remote.update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", vec![], window, cx))));
     cx.run_until_parked();
     assert!(!marker.exists(), "closing the remote window deletes its marker");
+    std::fs::write(&marker, "").unwrap();
+    launch(&["--folder-uri", "vscode-remote://wsl+Ubuntu/home/user/project", "--new-window", "--wait", "--waitMarkerFilePath", marker.to_str().unwrap()], &dir, cx);
+    let remote = window_of(Some("wsl+Ubuntu"), cx);
+    assert!(marker.exists());
+    drop(remote.update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", vec![], window, cx))));
+    cx.run_until_parked();
+    assert!(!marker.exists(), "a remote folder owns the wait marker too");
     launch(&["--remote", "ssh-remote+test", "--reuse-window"], &dir, cx);
     assert_eq!(windows_by(cx, |workbench| workbench.remote.authority.clone()), [None], "the local window is focused, not replaced");
     std::fs::remove_dir_all(dir).unwrap();

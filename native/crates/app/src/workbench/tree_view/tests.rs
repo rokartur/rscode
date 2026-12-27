@@ -89,13 +89,15 @@ fn a_view_when_reads_the_workbench_and_trust_keys(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("rscode-tree-view-{}-when-keys-views", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let views = [("test.state", "workbenchState == empty"), ("test.trusted", "isWorkspaceTrusted"), ("test.never", "workbenchState == folder")];
+    let views = [("test.state", "workbenchState == empty"), ("test.trusted", "isWorkspaceTrusted"), ("test.never", "workbenchState == folder"), ("test.wsl", "remoteName == wsl")];
     let views: Vec<Value> = views.iter().map(|(id, when)| json!({ "id": id, "name": id, "when": when })).collect();
     let manifest = json!({ "name": "when", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" }, "contributes": { "views": { "explorer": views } } });
     std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
     let extension = scan_extension(&dir, false).unwrap();
     workbench.update(cx, |workbench, cx| workbench.set_tree_views(&[extension], cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.shown_tree_views()), vec!["test.state", "test.trusted"]);
+    workbench.update(cx, |workbench, _| workbench.remote.authority = Some("wsl+Ubuntu".into()));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.shown_tree_views()), vec!["test.state", "test.trusted", "test.wsl"]);
     // Windows cannot remove a folder while the live workbench holds a file in it.
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -445,6 +447,24 @@ fn a_remote_windows_local_host_tree_asks_the_local_host(cx: &mut TestAppContext)
     assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
     let to_remote: Vec<&str> = remote.try_iter().map(|message| message.method).filter(|method| ["$hasResolve", "$setVisible", "$getChildren"].contains(method)).collect();
     assert!(to_remote.is_empty(), "{to_remote:?}");
+}
+
+#[gpui::test]
+fn a_local_focus_command_fetches_the_remote_tree_from_its_provider(cx: &mut TestAppContext) {
+    let (workbench, cx, remote) = workbench_with("remote-focus", cx);
+    let (sender, local) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        workbench.remote.local_host = Some(HostSync::new(sender));
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
+    });
+    drop(request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}])));
+    let focus = ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$executeCommand".into(), args: vec![json!(format!("{VIEW}.focus")), json!([])] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(1, focus, window, cx)));
+    let messages = sent(&remote, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(messages.iter().any(|message| message.starts_with("$getChildren")), "{messages:?}");
+    assert!(!local.try_iter().any(|message| message.method == "$getChildren"));
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
 }
 
 /// mainThreadTreeViews.test.ts: a failed group has no children, and other groups keep their indices.

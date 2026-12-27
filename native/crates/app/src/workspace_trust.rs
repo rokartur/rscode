@@ -135,6 +135,17 @@ impl WorkspaceTrust {
         self.single_folder.then(|| folder.parent()).flatten()
     }
 
+    /// The restart prompt must only authorize the workspace the user agreed to trust.
+    pub fn targets(&self) -> &[TrustUri] {
+        &self.workspace_uris
+    }
+
+    /// Adding a local folder to the trusted list need not change the current window's trust.
+    pub fn would_trust_workspace(&self, paths: &[PathBuf]) -> bool {
+        !self.is_empty() && self.workspace_uris.iter().all(|uri| self.is_uri_trusted(uri)
+            || matches!(uri, TrustUri::File(path) if paths.iter().any(|parent| is_equal_or_parent_path(path, parent))))
+    }
+
     /// `setWorkspaceTrust`: the empty window's memento, else the trust of every workspace URI. True when the
     /// window's trust changed; trusting a window whose source is unresolved is refused, as it throws upstream.
     pub fn set_workspace_trust(&mut self, trusted: bool, workspace_storage: &mut Storage, empty_window_trusted: bool) -> Result<bool, &'static str> {

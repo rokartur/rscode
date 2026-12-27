@@ -24,14 +24,14 @@ impl Workbench {
     /// is answered with its own `HostSync` in place, so what it registers calls it back.
     pub fn handle_host_request_of(&mut self, start: u32, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.remote.local_host_start == Some(start)
-            && let Some(mut local) = self.remote.local_host.take()
+            && let Some(local) = self.remote.local_host.as_mut()
         {
-            std::mem::swap(&mut self.host, &mut local);
+            std::mem::swap(&mut self.host, local);
+            self.remote.handling_local_request = true;
             let outcome = self.handle_host_request(request, window, cx);
-            std::mem::swap(&mut self.host, &mut local);
-            self.remote.local_host = Some(local);
-            if let Some(change) = self.remote.deferred_configuration_change.take() {
-                self.host.send_configuration_change(&self.settings.lock().unwrap(), &change);
+            self.remote.handling_local_request = false;
+            if let Some(remote) = self.remote.local_host.as_mut() {
+                std::mem::swap(&mut self.host, remote);
             }
             return outcome;
         }
@@ -156,7 +156,8 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         }),
         ("MainThreadCommands", "$fireCommandActivationEvent") => (Forwarded, |workbench, request, _, _| {
             // Not awaited: drive-by activation for commands the host already knows.
-            drop(workbench.host.activate_by_event(&format!("onCommand:{}", arg(&request, 0).as_str().unwrap_or_default())));
+            let event = format!("onCommand:{}", arg(&request, 0).as_str().unwrap_or_default());
+            drop(workbench.activation_host(&event).activate_by_event(&event));
             Outcome::done()
         }),
         ("MainThreadCommands", "$executeCommand") => (Forwarded, |workbench, request, window, cx| {
@@ -164,7 +165,8 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             let args = arg(&request, 1).as_array().cloned().unwrap_or_default();
             let retry = arg(&request, 2).as_bool().unwrap_or(false);
             if retry && !args.is_empty() && workbench.commands.get(&id).is_none() {
-                return retry_after_activation(workbench.host.activate_by_event(&format!("onCommand:{id}")), cx);
+                let event = format!("onCommand:{id}");
+                return retry_after_activation(workbench.activation_host(&event).activate_by_event(&event), cx);
             }
             workbench.execute_command(&id, args, window, cx)
         }),

@@ -64,6 +64,7 @@ struct ClientState {
     pending: HashMap<i32, Callback>,
     listeners: HashMap<i32, Listener>,
     failed: Option<String>,
+    on_failure: Vec<Box<dyn FnOnce(RemoteError) + Send>>,
 }
 
 struct Inner {
@@ -199,6 +200,17 @@ impl Management {
         fail_all(&self.inner, "Connection closed");
     }
 
+    /// Notify backends waiting for subscribed events when no more can arrive, including on local close.
+    pub(crate) fn on_failure(&self, callback: impl FnOnce(RemoteError) + Send + 'static) {
+        let mut state = self.inner.state.lock().unwrap();
+        if let Some(message) = state.failed.clone() {
+            drop(state);
+            callback(RemoteError::connection(message));
+        } else {
+            state.on_failure.push(Box::new(callback));
+        }
+    }
+
     pub fn is_failed(&self) -> bool {
         self.inner.state.lock().unwrap().failed.is_some()
     }
@@ -241,8 +253,13 @@ fn fail_all(inner: &Inner, message: &str) {
     let mut state = inner.state.lock().unwrap();
     state.failed.get_or_insert_with(|| message.to_owned());
     let pending: Vec<Callback> = state.pending.drain().map(|(_, callback)| callback).collect();
-    state.listeners.clear();
+    let listeners = std::mem::take(&mut state.listeners);
+    let on_failure = std::mem::take(&mut state.on_failure);
     drop(state);
+    drop(listeners);
+    for callback in on_failure {
+        callback(RemoteError::connection(message));
+    }
     for callback in pending {
         callback(Err(RemoteError::connection(message)));
     }

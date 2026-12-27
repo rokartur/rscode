@@ -673,7 +673,12 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadSecretState" && self.secrets.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadSecretState.{method}")).or_default() += 1;
-                let (change, reply) = self.secrets.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                let secrets = self.secrets.as_mut().expect("checked by the match guard");
+                let (change, reply) = if self.host.is_remote() {
+                    secrets.serve_remote(req, &method, &args, |id| self.extensions.contains_key(&id.to_lowercase()))
+                } else {
+                    secrets.serve(req, &method, &args)
+                };
                 // secretStorageService fires onDidChangeSecret while the write is still pending.
                 if let Some(key) = change {
                     self.notify("ExtHostSecretState", "$onDidChangePassword", vec![key]);

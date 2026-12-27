@@ -76,7 +76,11 @@ impl HostSession {
     pub(super) async fn wait_for_stop(self, executor: &gpui::BackgroundExecutor) {
         match futures::future::select(self.ended, executor.timer(super::extension_locks::TERMINATION_BUDGET)).await {
             futures::future::Either::Left(_) => {}
-            futures::future::Either::Right(_) => self.shutdown.close(),
+            futures::future::Either::Right((_, ended)) => {
+                self.shutdown.close();
+                // Closing wakes the host thread. Allow it to release storage, with a hard deadline.
+                let _ = futures::future::select(ended, executor.timer(REMOTE_DISCONNECT_BUDGET)).await;
+            }
         }
     }
 }

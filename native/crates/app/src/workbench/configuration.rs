@@ -229,13 +229,6 @@ impl Workbench {
             self.host.send_configuration_change(&settings, change);
             if let Some(local) = &self.remote.local_host {
                 local.send_configuration_change(&settings, change);
-            } else if self.remote.local_host_start.is_some() {
-                // handle_host_request_of has temporarily put the local host in self.host. Send the
-                // change to the remote host once that request restores it.
-                self.remote.deferred_configuration_change = Some(match self.remote.deferred_configuration_change.take() {
-                    Some(previous) => config::model::merge_changes(&[previous, change.clone()]),
-                    None => change.clone(),
-                });
             }
         }
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.

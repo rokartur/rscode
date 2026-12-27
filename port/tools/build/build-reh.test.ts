@@ -147,3 +147,48 @@ test('writeSha256File writes standard sha256sum format alongside archive', async
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+for (const launcher of ['custom-server', 'rscode-server']) {
+	test.skipIf(process.platform === 'win32')(`restamp preserves ${launcher} and rejects changes of quality`, async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'reh-stamp-'));
+		try {
+			const archive = join(dir, 'server.tar.gz');
+			const stamp = join(import.meta.dir, 'build-reh-stamp.ts');
+			await Bun.$`mkdir -p ${dir}/server/bin ${dir}/server/extensions/git`;
+			writeFileSync(join(dir, 'server/bin', launcher), '');
+			writeFileSync(join(dir, 'server/package.json'), JSON.stringify({ version: '1.151.0' }));
+			writeFileSync(join(dir, 'server/product.json'), JSON.stringify({ quality: 'stable', release: 1, serverApplicationName: launcher }));
+			await Bun.$`tar -C ${dir} -czf ${archive} server`;
+			await Bun.$`${process.execPath} ${stamp} ${archive} deadbeef`.quiet();
+			const product = JSON.parse(await Bun.$`tar -xOzf ${archive} server/product.json`.text());
+			expect(product).toMatchObject({ commit: 'deadbeef', serverApplicationName: launcher });
+			const before = readFileSync(archive);
+			const result = await Bun.$`${process.execPath} ${stamp} ${archive} deadbeef --quality insider`.quiet().nothrow();
+			expect(result.exitCode).not.toBe(0);
+			expect(readFileSync(archive)).toEqual(before);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+test.skipIf(process.platform !== 'linux')('verification rejects a truncated ELF native module', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'reh-verify-'));
+	try {
+		const archive = join(dir, 'server.tar.gz');
+		const verify = join(import.meta.dir, 'build-reh-verify.sh');
+		await Bun.$`mkdir -p ${dir}/server/bin ${dir}/server/extensions/git`;
+		await Bun.$`ln -s ${Bun.which('node')!} ${dir}/server/node`;
+		writeFileSync(join(dir, 'server/bin/rscode-server'), '#!/bin/sh\necho --start-server\n', { mode: 0o755 });
+		writeFileSync(join(dir, 'server/product.json'), JSON.stringify({
+			commit: 'deadbeef', quality: 'stable', release: 1, serverApplicationName: 'rscode-server', serverDataFolderName: '.rscode-server',
+		}));
+		writeFileSync(join(dir, 'server/broken.node'), '\x7fELF');
+		await Bun.$`tar -C ${dir} -czf ${archive} server`;
+		const run = await Bun.$`bash ${verify} ${archive}`.quiet().nothrow();
+		expect(run.exitCode).not.toBe(0);
+		expect(run.stderr.toString()).toContain('broken.node');
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

@@ -29,6 +29,12 @@ const CONFIGURE_TRUST_COMMAND_ID: &str = "workbench.trust.configure";
 const LIST_UNSUPPORTED_EXTENSIONS_COMMAND_ID: &str = "workbench.extensions.action.listWorkspaceUnsupportedExtensions";
 const LEARN_MORE_URL: &str = "https://aka.ms/vscode-workspace-trust";
 
+enum TrustTarget {
+    Workspace,
+    Parent,
+    Folders(Vec<PathBuf>),
+}
+
 impl Workbench {
     pub(super) fn register_workspace_trust_commands(&mut self) {
         self.commands.register(CONFIGURE_TRUST_COMMAND_ID, |workbench, _, window, cx| {
@@ -212,50 +218,71 @@ impl Workbench {
 
     /// `completeWorkspaceTrustRequest(true)`; a refused trust cancels the request (`undefined`) and shows the error.
     fn complete_workspace_trust_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-        let changed = self.workspace_trust.set_workspace_trust(true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
-        match changed {
-            Ok(changed) => {
-                self.resolve_workspace_trust_requests(json!(true));
-                if changed {
-                    self.workspace_trust_changed(window, cx);
-                }
-            }
-            Err(error) => {
-                self.resolve_workspace_trust_requests(Value::Null);
-                self.notify_error(crate::nls::localize_key(Some("vs/workbench/services/workspaces/common/workspaceTrust#unresolvedWorkspaceTrustSource"), error));
-            }
-        }
+        self.change_trust(TrustTarget::Workspace, true, true, window, cx);
     }
 
     fn set_parent_folder_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-        let changed = self.workspace_trust.set_parent_folder_trust(true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
-        self.resolve_workspace_trust_requests(json!(self.workspace_trust.is_trusted()));
-        if changed {
-            self.workspace_trust_changed(window, cx);
-        }
+        self.change_trust(TrustTarget::Parent, true, true, window, cx);
     }
 
-    /// `setWorkspaceTrust` from the Workspace Trust editor's Trust and Don't Trust buttons.
     pub(super) fn set_workspace_trust(&mut self, trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-        let changed = self.workspace_trust.set_workspace_trust(trusted, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
+        self.change_trust(TrustTarget::Workspace, trusted, false, window, cx);
+    }
+
+    pub(super) fn set_trusted_folders(&mut self, paths: &[PathBuf], trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_trust(TrustTarget::Folders(paths.to_vec()), trusted, false, window, cx);
+    }
+
+    /// A remote trust change requires both hosts to restart. Keep storage, indicators and pending
+    /// request answers unchanged until the user accepts any veto and the old hosts stop.
+    fn change_trust(&mut self, target: TrustTarget, trusted: bool, request: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.remote.authority.is_some() || self.remote.local_host.is_some() || self.remote.connection.is_some();
+        let changes_trust = trusted != self.workspace_trust.is_trusted()
+            && !matches!(&target, TrustTarget::Folders(paths) if trusted && !self.workspace_trust.would_trust_workspace(paths));
+        if !remote || !changes_trust {
+            return self.commit_trust(target, trusted, request, false, window, cx);
+        }
+        let workspace = self.workspace_trust.targets().to_vec();
+        let stopped = self.stop_extension_hosts(&crate::nls::localize_key(
+            Some("vs/workbench/contrib/extensions/browser/extensionEnablementWorkspaceTrustTransitionParticipant#restartExtensionHost.reason"),
+            "Changing workspace trust",
+        ), window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let stopped = stopped.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if stopped && workbench.workspace_trust.targets() == workspace {
+                    workbench.commit_trust(target, trusted, request, true, window, cx);
+                } else if request {
+                    workbench.resolve_workspace_trust_requests(Value::Null);
+                }
+                if stopped {
+                    workbench.start_extension_hosts(window, cx);
+                }
+            });
+        }).detach();
+    }
+
+    fn commit_trust(&mut self, target: TrustTarget, trusted: bool, request: bool, stopped: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.setting("security.workspace.trust.emptyWindow") == true;
+        let changed = {
+            let mut storage = self.workspace_storage.lock().unwrap();
+            match target {
+                TrustTarget::Workspace => self.workspace_trust.set_workspace_trust(trusted, &mut storage, empty),
+                TrustTarget::Parent => Ok(self.workspace_trust.set_parent_folder_trust(trusted, &mut storage, empty)),
+                TrustTarget::Folders(paths) => {
+                    let uris: Vec<_> = paths.into_iter().map(TrustUri::File).collect();
+                    self.workspace_trust.set_uris_trust(&uris, trusted, &mut storage, empty)
+                }
+            }
+        };
+        if request {
+            self.resolve_workspace_trust_requests(if changed.is_ok() { json!(self.workspace_trust.is_trusted()) } else { Value::Null });
+        }
         match changed {
-            Ok(true) => self.workspace_trust_changed(window, cx),
-            Ok(false) => {}
+            Ok(true) => self.workspace_trust_changed(stopped, window, cx),
+            Ok(false) => cx.notify(),
             Err(error) => self.notify_error(crate::nls::localize_key(Some("vs/workbench/services/workspaces/common/workspaceTrust#unresolvedWorkspaceTrustSource"), error)),
         }
-    }
-
-    /// `setUrisTrust` from the Workspace Trust editor's trusted folders table.
-    pub(super) fn set_trusted_folders(&mut self, paths: &[PathBuf], trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-        let uris: Vec<TrustUri> = paths.iter().cloned().map(TrustUri::File).collect();
-        if self.workspace_trust.set_uris_trust(&uris, trusted, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted) == Ok(true) {
-            self.workspace_trust_changed(window, cx);
-        }
-        cx.notify();
     }
 
     fn resolve_workspace_trust_requests(&mut self, answer: Value) {
@@ -267,22 +294,16 @@ impl Workbench {
     /// extensionEnablementWorkspaceTrustTransitionParticipant.ts, then `onDidChangeTrust`: granting trust notifies the
     /// host (`$onDidGrantWorkspaceTrust`) before starting the extensions it enables (`$deltaExtensions`) so
     /// `workspace.isTrusted` is already `true` when their `activate()` runs; losing it restarts the host without them.
-    fn workspace_trust_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn workspace_trust_changed(&mut self, stopped: bool, window: &mut Window, cx: &mut Context<Self>) {
         let trusted = self.workspace_trust.is_trusted();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().update_workspace_trust(trusted);
-        // The remote host started without the server's extensions Restricted Mode turns off. Restart both hosts
-        // (extension_host_restart.rs) because the local delta below only holds this machine's extensions.
-        if trusted && (self.remote.local_host.is_some() || self.remote.connection.is_some()) {
+        if stopped {
+            // The new hosts will be initialized with the updated configuration and extension set.
+            if !trusted {
+                self.stop_rscode_components();
+            }
             self.configuration_changed(&change, before, cx);
-            self.restart_extension_host(
-                &crate::nls::localize_key(
-                    Some("vs/workbench/contrib/extensions/browser/extensionEnablementWorkspaceTrustTransitionParticipant#restartExtensionHost.reason"),
-                    "Changing workspace trust",
-                ),
-                window,
-                cx,
-            );
         } else if trusted {
             // Before the extensions trust enables: this configuration lacks their defaults, so sent after the delta it
             // would replace the one the host sends with them, and `git` would read `git.enabled` as unset.

@@ -238,7 +238,7 @@ fn run_extension_host(
             remote.extensions.iter().filter(|extension| !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured)).cloned().collect()
         }
         (Some(remote), _) => remote.extensions.clone(),
-        (None, Some(_)) => extensions.iter().filter(|extension| crate::remote_extensions::runs_on_local_host(extension)).cloned().collect(),
+        (None, Some(_)) => extensions.iter().filter(|extension| crate::remote_extensions::runs_on_local_host(extension, None)).cloned().collect(),
         (None, None) => extensions,
     };
     let user_data = launch.user_data;
@@ -297,7 +297,8 @@ fn run_extension_host(
     session.storage = Some(storage);
     session.workspace_trusted = workspace_trusted;
     // secrets.ts: without encryption the secret storage falls back to memory.
-    session.secrets = Some(match extension_tests {
+    // Remote extensions get a fresh session store. Never unlock or pass the desktop keychain to a remote host.
+    session.secrets = Some(match extension_tests || session.host.is_remote() {
         true => MainThreadSecretState::in_memory(),
         false => MainThreadSecretState::keychain().unwrap_or_else(|error| {
             eprintln!("[secrets] the Keychain is unavailable, secrets stay in memory: {error}");

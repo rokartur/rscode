@@ -158,6 +158,16 @@ impl MainThread for WorkbenchMainThread {
                 let _ = reply.send(self.extensions.run(session, job).map_err(|error| format!("{error:#}")));
                 continue;
             }
+            if (message.proxy, message.method) == ("workbench", "startLocalExtensions") {
+                // The window already included these enabled extensions in its registry. Only the
+                // local host's session needs a delta, without resetting the shared remote settings.
+                let added: Vec<_> = self.extensions.running.iter().filter(|ext| message.args.iter().any(|id| id.as_str() == Some(ext.id.as_str()))).cloned().collect();
+                let (added, _) = session.applicable_delta(&added, &[]);
+                if let Err(error) = session.delta_extensions(&added, &[]) {
+                    eprintln!("[remote] starting local extensions: {error:#}");
+                }
+                continue;
+            }
             if (message.proxy, message.method) == ("workbench", "stopExtensionHost") {
                 session.host.terminate();
                 continue;

@@ -51,6 +51,7 @@ struct State {
 enum Write_ {
     Bytes(u64, Vec<u8>),
     Socket(u64, TcpStream),
+    Drain(Sender<()>),
 }
 
 struct Inner {
@@ -130,6 +131,9 @@ impl Protocol {
     /// `beginAcceptReconnection`: the next messages go to `socket`; Regular ones wait for `end_accept_reconnection`.
     pub fn begin_accept_reconnection(&self, socket: TcpStream, initial: &[u8]) -> anyhow::Result<()> {
         let mut state = self.inner.state.lock().unwrap();
+        anyhow::ensure!(!state.disposed, "Protocol closed");
+        let shutdown = socket.try_clone()?;
+        let writer = socket.try_clone()?;
         if let Some(old) = state.socket.take() {
             let _ = old.shutdown(Shutdown::Both);
         }
@@ -137,10 +141,10 @@ impl Protocol {
         state.reconnecting = true;
         state.last_replay_request = None;
         state.last_read = Instant::now();
-        state.socket = Some(socket.try_clone()?);
+        state.socket = Some(shutdown);
         let generation = state.generation;
+        self.write(Write_::Socket(generation, writer));
         drop(state);
-        self.write(Write_::Socket(generation, socket.try_clone()?));
         spawn_reader(Arc::downgrade(&self.inner), socket, generation, initial.to_vec());
         Ok(())
     }
@@ -175,9 +179,17 @@ impl Protocol {
         let socket = state.socket.take();
         drop(state);
         self.write_frame(generation, &Frame { kind: FrameType::Disconnect, id: 0, ack: 0, data: Vec::new() });
-        // The writer drains the Disconnect frame before the socket goes: shut down after it, from the writer's queue.
+        // Local disposal wakes management and extension-host receivers. Both recognize a closed protocol.
+        let _ = self.inner.events.send(Event::SocketClosed);
         if let Some(socket) = socket {
-            self.write(Write_::Socket(u64::MAX, socket));
+            // A blocked write_all cannot drain its own queue. Allow a short graceful drain, then interrupt
+            // both socket halves independently of the writer, even after the last protocol handle is gone.
+            let (drain, drained) = channel();
+            self.write(Write_::Drain(drain));
+            std::thread::Builder::new().name("remote-close".into()).spawn(move || {
+                let _ = drained.recv_timeout(Duration::from_millis(500));
+                let _ = socket.shutdown(Shutdown::Both);
+            }).expect("spawn remote close thread");
         }
     }
 
@@ -201,7 +213,7 @@ impl Protocol {
     fn receive(inner: &Arc<Inner>, generation: u64, frame: Frame) {
         let protocol = Protocol { inner: inner.clone() };
         let mut state = inner.state.lock().unwrap();
-        if state.generation != generation {
+        if state.disposed || state.generation != generation {
             return;
         }
         state.last_read = Instant::now();
@@ -272,8 +284,9 @@ fn spawn_writer(writes: Receiver<Write_>) {
             let mut current: Option<(u64, TcpStream)> = None;
             for write in writes {
                 match write {
-                    Write_::Socket(u64::MAX, socket) => {
-                        let _ = socket.shutdown(Shutdown::Both);
+                    Write_::Drain(done) => {
+                        let _ = done.send(());
+                        break;
                     }
                     Write_::Socket(generation, socket) => {
                         let _ = socket.set_nodelay(true);
@@ -383,6 +396,32 @@ mod tests {
 
     fn recv(events: &Receiver<Event>) -> Event {
         events.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    #[test]
+    fn local_close_wakes_the_receiver_and_rejects_a_late_reconnect() {
+        let (client, _peer) = pair();
+        let (protocol, events) = Protocol::new(client, &[]).unwrap();
+        protocol.close();
+        assert_eq!(recv(&events), Event::SocketClosed);
+        let (replacement, mut peer) = pair();
+        assert!(protocol.begin_accept_reconnection(replacement, &[]).is_err());
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn local_close_interrupts_a_writer_when_the_peer_stops_reading() {
+        let (client, _peer) = pair();
+        let (protocol, _events) = Protocol::new(client, &[]).unwrap();
+        protocol.send_control(vec![0; 16 * 1024 * 1024]);
+        protocol.close();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // A disconnected writer channel means write_all returned and the writer exited.
+        while protocol.inner.writer.lock().unwrap().send(Write_::Bytes(0, Vec::new())).is_ok() {
+            assert!(Instant::now() < deadline, "writer stuck draining the socket");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Two protocols talk; the acknowledged messages leave the queue, so a reconnection replays only the rest.

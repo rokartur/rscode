@@ -433,12 +433,8 @@ impl Workbench {
             while let Some(file) = receiver.next().await {
                 found.push(file);
             }
-            let mut finished = search.await;
-            if let Some(done) = remote_done
-                && let (Ok(Ok(stats)), Ok(complete)) = (done.await, finished.as_mut())
-            {
-                complete.limit_hit |= stats["limitHit"] == true;
-            }
+            let finished = super::remote_search::complete_search(search.await, remote_done).await;
+
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let folders = workbench.search_folders();
                 for (file, results) in found {
@@ -457,11 +453,18 @@ impl Workbench {
 
     /// False when the results were dropped.
     fn search_editor_complete(&mut self, path: &Path, config: &SearchConfiguration, result: &SearchResult, finished: Result<search::text_search::Complete, String>, reset_cursor: bool, cx: &mut Context<Self>) -> bool {
-        let Ok(search::text_search::Complete { limit_hit, .. }) = finished else { return false };
         // A search editor closed or searched again meanwhile drops these results.
         if !self.search_editors.get(path).is_some_and(|editor| editor.config == *config) {
             return false;
         }
+        let limit_hit = match finished {
+            Ok(complete) => complete.limit_hit,
+            Err(error) => {
+                self.search_editors.get_mut(path).expect("checked above").cancellation = None;
+                self.notify_error(error);
+                return false;
+            }
+        };
         let workspace = self.workspace();
         let serialized = serialize_search_result_for_editor(result, limit_hit, |file| crate::quick_input::path_label(file, workspace));
         let editor = self.search_editors.get_mut(path).expect("checked above");

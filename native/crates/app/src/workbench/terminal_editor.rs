@@ -129,6 +129,9 @@ impl Workbench {
 
     /// `create_terminal_editor` started in `cwd`, or in the initial cwd without one.
     pub(super) fn create_terminal_editor_in(&mut self, profile: Option<Profile>, cwd: Option<PathBuf>, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_backend_connected() {
+            return self.defer_terminal(move |workbench, window, cx| workbench.create_terminal_editor_in(profile, cwd, target, window, cx));
+        }
         let profile = profile.unwrap_or_else(|| self.default_terminal_profile());
         let cwd = cwd.unwrap_or_else(|| self.terminal_initial_cwd());
         let launch = self.shell_launch_config(&profile, cwd);
@@ -423,7 +426,6 @@ impl Workbench {
             name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
             executable: PathBuf::from(launch["executable"].as_str()?),
             args: launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
-            env: self.terminal_environment(&Default::default()),
             cwd,
             icon: details["icon"]["id"].as_str().map(str::to_owned),
             color: details["color"].as_str().map(str::to_owned),
@@ -505,7 +507,9 @@ impl Workbench {
         }
     }
 
-    fn start_revived_terminal(&mut self, revive: TerminalRevive, location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_revived_terminal(&mut self, mut revive: TerminalRevive, location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) {
+        // A restored editor can be deserialized before its remote backend is available.
+        revive.launch.env = self.terminal_environment(&Default::default());
         self.add_terminal_with_id(revive.id, revive.launch, revive.size, location, window, cx);
         let colors = TerminalColors::new(&self.theme);
         let instance = self.terminal_view.instance_mut(revive.id).expect("the instance was just added");

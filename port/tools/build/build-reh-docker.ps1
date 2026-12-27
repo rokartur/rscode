@@ -54,10 +54,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     file unzip procps bzip2 \
     && rm -rf /var/lib/apt/lists/*
 # Node 24 LTS (matches VS Code 1.151.0 remote/package.json nativeBuild.target 24.22.3)
-RUN curl -fsSL https://nodejs.org/dist/v24.18.0/node-v24.18.0-linux-x64.tar.xz \
-    | tar -xJ -C /usr/local --strip-components=1
-# Bun 1.4.2
-RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash -s bun-v1.4.2
+# SHA-256 from https://nodejs.org/dist/v24.18.0/SHASUMS256.txt
+RUN curl -fsSL https://nodejs.org/dist/v24.18.0/node-v24.18.0-linux-x64.tar.xz -o /tmp/node.tar.xz \
+    && echo '55aa7153f9d88f28d765fcdad5ae6945b5c0f98a36881703817e4c450fa76742  /tmp/node.tar.xz' | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.xz
+# Bun 1.4.2, SHA-256 from the bun-linux-x64.zip GitHub release asset digest.
+RUN curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip -o /tmp/bun.zip \
+    && echo '36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  /tmp/bun.zip' | sha256sum -c - \
+    && unzip -p /tmp/bun.zip bun-linux-x64/bun > /usr/local/bin/bun \
+    && chmod 755 /usr/local/bin/bun \
+    && rm /tmp/bun.zip
 WORKDIR /work
 "@
 
@@ -75,16 +82,18 @@ $InnerScript = @'
 set -euo pipefail
 git config --global --add safe.directory /repo
 mkdir -p /cache/upstream /cache/target /out
-if [ ! -f /cache/upstream/package.json ]; then
+if [ ! -f /cache/upstream/package.json ] || ! git -C /cache/upstream tag --points-at HEAD | grep -Fx -- "$VSCODE_TAG" >/dev/null; then
   echo "[container] Cloning microsoft/vscode tag $VSCODE_TAG into Docker volume..."
   rm -rf /cache/upstream
   git clone --branch "$VSCODE_TAG" --depth 1 https://github.com/microsoft/vscode.git /cache/upstream
 fi
-if [ ! -d /cache/upstream/node_modules ]; then
+if [ ! -d /cache/upstream/node_modules ] || [ ! -f /cache/upstream/.git/dependencies-installed ]; then
   echo "[container] Installing root dependencies in /cache/upstream..."
   cd /cache/upstream
   VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.26.0 install --frozen-lockfile
+  touch /cache/upstream/.git/dependencies-installed
 fi
+export VERSION="$VSCODE_TAG"
 export VSCODE_SRC=/cache/upstream
 export CARGO_TARGET_DIR=/cache/target
 export OUT=/out

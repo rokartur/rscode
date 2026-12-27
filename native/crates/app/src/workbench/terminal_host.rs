@@ -120,24 +120,25 @@ impl Workbench {
 
     pub fn handle_terminal_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let arg = |index: usize| request.args.get(index).cloned().unwrap_or(Value::Null);
+        // Terminal handles are returned synchronously to extensions. Keep calls by string
+        // ID in order behind creation, even when the local host changes slots on connection.
+        if !self.terminal_backend_connected() && request.proxy == "MainThreadTerminalService" && match request.method.as_str() {
+            "$createTerminal" => arg(1)["isExtensionCustomPtyTerminal"] != true,
+            "$show" | "$hide" | "$sendText" | "$dispose" => arg(0).is_string() && self.extension_terminal_id(&arg(0)).is_none(),
+            _ => false,
+        } {
+            let start = self.extension_host_starts;
+            let (done, pending) = futures::channel::oneshot::channel();
+            self.defer_terminal(move |workbench, window, cx| {
+                if let Outcome::Ready(result) = workbench.handle_host_request_of(start, request, window, cx) {
+                    let _ = done.send(result);
+                }
+            });
+            return Outcome::Pending(pending);
+        }
         match (request.proxy, request.method.as_str()) {
             ("MainThreadTerminalService", "$createTerminal") => {
-                let config = arg(1);
-                let launch = self.extension_launch_config(arg(0).as_str().unwrap_or_default(), &config);
-                let location = &config["location"];
-                // TerminalLocation.Editor, or `{ viewColumn }` (terminalService.ts `resolveLocation`).
-                if *location == 2 || !location["viewColumn"].is_null() {
-                    let mut target = EditorTarget::Active;
-                    if let Some(group) = self.webview_target_group(&location["viewColumn"]) {
-                        self.activate_group(group);
-                        target = EditorTarget::SameGroup;
-                    }
-                    let id = self.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
-                    self.open_terminal_editor(id, target, window, cx);
-                    return Outcome::done();
-                }
-                let split_from = self.extension_terminal_parent(location);
-                self.add_terminal(launch, split_from, window, cx);
+                self.create_extension_terminal(arg(0).as_str().unwrap_or_default(), &arg(1), window, cx);
             }
             ("MainThreadTerminalService", "$show") => {
                 if let Some(id) = self.extension_terminal_id(&arg(0)) {
@@ -223,6 +224,24 @@ impl Workbench {
             _ => {}
         }
         Outcome::done()
+    }
+
+    fn create_extension_terminal(&mut self, ext_id: &str, config: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let launch = self.extension_launch_config(ext_id, config);
+        let location = &config["location"];
+        // TerminalLocation.Editor, or `{ viewColumn }` (terminalService.ts `resolveLocation`).
+        if *location == 2 || !location["viewColumn"].is_null() {
+            let mut target = EditorTarget::Active;
+            if let Some(group) = self.webview_target_group(&location["viewColumn"]) {
+                self.activate_group(group);
+                target = EditorTarget::SameGroup;
+            }
+            let id = self.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
+            self.open_terminal_editor(id, target, window, cx);
+            return;
+        }
+        let split_from = self.extension_terminal_parent(location);
+        self.add_terminal(launch, split_from, window, cx);
     }
 
     /// mainThreadTerminalService.ts `$createTerminal` with terminalProfileResolverService.ts

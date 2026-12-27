@@ -63,10 +63,12 @@ pub(crate) struct Remote {
     pub local_host_start: Option<u32>,
     /// The local session while the remote one is the window's. It keeps the resolver's tunnel alive.
     pub(super) local_session: Option<super::lifecycle::HostSession>,
-    /// Settings changes to send to the remote host when a local request returns to it.
-    pub(crate) deferred_configuration_change: Option<config::model::Change>,
+    /// During a forwarded local request, `Workbench::host` and `local_host` temporarily trade places.
+    pub(crate) handling_local_request: bool,
     /// The workbench's own watch of the remote folders (fileService.ts over the remote provider).
     watcher: Option<Arc<remote::fs::RemoteWatcher>>,
+    /// Invalidate queued events when a WSL server is replaced during a host restart.
+    server_generation: u64,
     /// tunnelService.ts: the window's forwarded ports, shared with its sessions (`$asExternalUri`).
     pub ports_slot: RemotePortsSlot,
     /// The ports `$onFoundNewCandidates` reported first, which are not forwarded on their own.
@@ -84,6 +86,18 @@ pub(crate) struct Remote {
     formatters_loaded: bool,
     /// terminalProfileService.ts `availableProfiles` of a remote window: the server's, with its default shell.
     pub terminal_profiles: Option<RemoteTerminalProfiles>,
+}
+
+impl Remote {
+    /// mainThreadTreeViews.ts and mainThreadQuickOpen.ts keep their creating host's proxy even
+    /// when a different host causes the event (for example by focusing the view).
+    pub(crate) fn provider_host<'a>(&'a self, current: &'a crate::host_sync::HostSync, local: bool) -> &'a crate::host_sync::HostSync {
+        if local != self.handling_local_request {
+            self.local_host.as_ref().unwrap_or(current)
+        } else {
+            current
+        }
+    }
 }
 
 /// The server's terminal profiles (`$getProfiles`) and default shell (`$getDefaultSystemShell`).
@@ -215,6 +229,7 @@ impl Workbench {
     /// over `terminal.integrated.profiles.<server os>`, off the window's thread; the remote host hears of the default.
     pub(super) fn refresh_remote_terminal_profiles(&mut self, cx: &mut Context<Self>) {
         let Some(context) = self.remote.terminal_context.clone() else { return };
+        let generation = self.remote.server_generation;
         let profiles = self.setting(&self.terminal_profile_setting("profiles"));
         let default_profile = self.setting(&self.terminal_profile_setting("defaultProfile"));
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -229,6 +244,7 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let Ok(result) = receiver.await else { return };
             let _ = this.update(cx, |workbench, cx| match result {
+                _ if workbench.remote.server_generation != generation => {}
                 Ok((detected, system_shell)) => {
                     let profiles = detected.iter().filter_map(remote_profile).collect();
                     workbench.remote.terminal_profiles = Some(RemoteTerminalProfiles { profiles, system_shell });
@@ -321,9 +337,8 @@ impl Workbench {
         }
     }
 
-    /// workbench/common/contextkeys.ts `RemoteNameContext` and remoteIndicator.ts `remoteConnectionState`.
+    /// remoteIndicator.ts `remoteConnectionState` and port forwarding keys.
     pub(super) fn remote_context(&self, context: &mut crate::contextkey::KeyContext) {
-        context.insert("remoteName".into(), json!(self.remote.authority.as_deref().map(remote_name).unwrap_or_default()));
         // `RawContextKey('remoteConnectionState', '')`: empty in a local window.
         let state = match (&self.remote.authority, self.remote.state) {
             (None, _) => "",
@@ -400,8 +415,8 @@ impl Workbench {
                 return cx.notify();
             }
         };
-        // Only the extension hosts restart. The management connection, terminal backend and watches belong
-        // to the window; reconnect by the address from the replacement resolver if its tunnel has moved.
+        // SSH can move its tunnel while retaining the server. A WSL resolver restart
+        // has already discarded its pipe-owned server in reset_wsl_server.
         let extension_host_env = resolved.extension_host_env;
         if let Some(connection) = self.remote.connection.clone() {
             connection.management.address.set(address);
@@ -456,10 +471,15 @@ impl Workbench {
         self.apply_remote_settings(&connection.extensions, &connection.machine_settings, cx);
         // remoteAgentService.ts `onDidStateChange`, on the window's thread.
         let (events, mut received) = futures::channel::mpsc::unbounded();
+        let generation = self.remote.server_generation;
         connection.management.on_event(move |event| drop(events.unbounded_send(event.clone())));
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = received.next().await {
-                if this.update_in(cx, |workbench, _, cx| workbench.remote_connection_event(event, cx)).is_err() {
+                if this.update_in(cx, |workbench, _, cx| {
+                    if generation == workbench.remote.server_generation {
+                        workbench.remote_connection_event(event, cx);
+                    }
+                }).is_err() {
                     return;
                 }
             }
@@ -471,7 +491,11 @@ impl Workbench {
         connection.management.address.on_reconnecting(move || drop(requests.unbounded_send(())));
         cx.spawn_in(window, async move |this, cx| {
             while requested.next().await.is_some() {
-                if this.update(cx, |workbench, cx| workbench.resolve_authority_again(cx)).is_err() {
+                if this.update(cx, |workbench, cx| {
+                    if generation == workbench.remote.server_generation {
+                        workbench.resolve_authority_again(cx);
+                    }
+                }).is_err() {
                     return;
                 }
             }
@@ -574,9 +598,11 @@ impl Workbench {
             watcher.watch(folder, true, &excludes);
         }
         self.remote.watcher = Some(watcher);
+        let generation = self.remote.server_generation;
         cx.spawn_in(window, async move |this, cx| {
             while let Some(batch) = changes.next().await {
                 let updated = this.update(cx, |workbench, cx| {
+                    if workbench.remote.server_generation != generation { return; }
                     for (resource, _) in &batch {
                         workbench.provider_files_changed(&resource.scheme, Some(&resource.path), cx);
                     }
@@ -598,6 +624,7 @@ impl Workbench {
     /// pick it. The local host goes on beside it (`local_host`) for the resolver, which holds the SSH tunnel.
     fn start_remote_extension_host(&mut self, connection: &RemoteConnection, extension_host_env: serde_json::Map<String, Value>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(authority), Some(local_launch)) = (self.remote.authority.clone(), self.host_launch.clone()) else { return };
+        self.reconcile_local_extensions(&connection.extensions);
         let runs = self.remote_host_extensions(&connection.extensions);
         eprintln!("[remote] the remote extension host runs {} of the server's {} extensions", runs.len(), connection.extensions.len());
         let launch = crate::extension_host_start::HostLaunch {
@@ -626,6 +653,30 @@ impl Workbench {
         // mainThreadTunnelService.ts: the remote host looks for ports that processes listen on
         // (`remote.autoForwardPortsSource` `process`).
         self.host.send("ExtHostTunnelService", "$registerCandidateFinder", vec![json!(self.setting("remote.autoForwardPorts") != false)]);
+    }
+
+    /// NativeExtensionHostKindPicker: the resolver is already running. Once the server scan
+    /// is known, add the workspace-first extensions that can fall back to this machine.
+    fn reconcile_local_extensions(&mut self, extensions: &[Value]) {
+        use crate::remote_extensions::{identifier, runs_on_local_host};
+        let installed = extensions.iter().map(|ext| identifier(ext).to_lowercase()).collect();
+        let local: Vec<_> = self.local_running_extensions().iter().filter(|ext| runs_on_local_host(ext, Some(&installed))).cloned().collect();
+        let added: Vec<Value> = local.iter().filter(|ext| !runs_on_local_host(ext, None)).map(|ext| json!(ext.id)).collect();
+        self.host.set_running_extensions(&local);
+        if !added.is_empty() {
+            self.host.send("workbench", "startLocalExtensions", added);
+        }
+    }
+
+    /// Lazy command and view activation must precede registration on the host that runs the extension.
+    pub(crate) fn activation_host(&mut self, event: &str) -> &mut crate::host_sync::HostSync {
+        if let Some(other) = self.remote.local_host.as_mut() {
+            let local = if self.remote.handling_local_request { &self.host } else { &*other };
+            if local.activation_events.contains(event) != self.remote.handling_local_request {
+                return other;
+            }
+        }
+        &mut self.host
     }
 
     /// The server's extensions that run on the remote host.
@@ -709,6 +760,30 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// The WSL resolver owns the lifetime of its server through stdin. Once that resolver
+    /// stops, neither the management session nor its provider handles can be resumed.
+    pub(super) fn reset_wsl_server(&mut self, cx: &mut Context<Self>) {
+        if self.remote.authority.as_deref().map(remote_name) != Some("wsl") {
+            return;
+        }
+        self.remote.server_generation += 1;
+        self.remote.state = ConnectionState::Initializing;
+        self.remote.initial_candidates = None;
+        self.remote_search.reset();
+        self.reset_remote_terminal_backend();
+        self.file_system_providers.remove(remote::fs::SCHEME);
+        let connection = self.remote.connection.take();
+        let watcher = self.remote.watcher.take();
+        let fs = std::mem::take(&mut self.remote.fs_slot);
+        let ports = std::mem::take(&mut self.remote.ports_slot);
+        cx.background_spawn(async move {
+            if let Some(connection) = connection {
+                connection.management.close();
+            }
+            drop((watcher, fs, ports));
+        }).detach();
     }
 
     /// Closes the window's remote connection and local session off the main thread so quit can wait with a bounded timeout.
@@ -994,9 +1069,14 @@ fn connection_error(error: &str) -> String {
 fn connect_blocking(address: remote::connection::Address, client: remote::connection::Client, authority: &str, language: &str) -> anyhow::Result<RemoteConnection> {
     let client_id = remote::connection::generate_uuid()?;
     let management = remote::management::Management::connect(address, client.clone(), authority, &client_id)?;
-    let environment = remote::environment::environment_data(&management, authority)?;
-    remote::environment::when_extensions_ready(&management)?;
-    let extensions = remote::environment::scan_extensions(&management, language, &[])?;
+    // Until RemoteConnection owns the socket, a failed handshake must close it here.
+    let initialize = || -> anyhow::Result<_> {
+        let environment = remote::environment::environment_data(&management, authority)?;
+        remote::environment::when_extensions_ready(&management)?;
+        let extensions = remote::environment::scan_extensions(&management, language, &[])?;
+        Ok((environment, extensions))
+    };
+    let (environment, extensions) = initialize().inspect_err(|_| management.close())?;
     let mut fs = remote::fs::RemoteFileSystem::new(management.clone(), environment.os() == remote::environment::OS_LINUX);
     let deadline = std::time::Instant::now() + MACHINE_SETTINGS_DEADLINE;
     let machine_settings = read_machine_settings(&mut fs, &remote::fs::resource(environment.uri("settingsPath")), &|| std::time::Instant::now() >= deadline);

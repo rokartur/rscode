@@ -62,7 +62,7 @@ function shell(distro, script, ...args) {
 function checkProduct(product) {
 	const { commit, version, release, quality } = product;
 	if (!/^[0-9a-f]{40}$/.test(commit) || !/^\d+\.\d+\.\d+(-insider)?$/.test(version) ||
-		!Number.isSafeInteger(release) || !['stable', 'insider'].includes(quality)) {
+		!Number.isSafeInteger(release) || release < 0 || !['stable', 'insider'].includes(quality)) {
 		throw Error('WSL requires a packaged RSCode desktop with a build commit.');
 	}
 }
@@ -172,18 +172,20 @@ class Wsl {
 	}
 
 	async resolve(name, product, localDir) {
-		const existing = this.connections.get(name);
+		checkProduct(product);
+		const build = [product.commit, product.quality, product.release].join('-');
+		const key = name + '/' + build;
+		const existing = this.connections.get(key);
 		if (existing) return existing.ready;
-		const session = {};
-		this.connections.set(name, session);
-		const forget = () => { if (this.connections.get(name) === session) this.connections.delete(name); };
+		const session = { build, active: () => this.connections.get(key) === session };
+		this.connections.set(key, session);
+		const forget = () => { if (session.active()) this.connections.delete(key); };
 		session.ready = this.connect(name, product, localDir, session, forget).catch(error => { forget(); throw error; });
 		return session.ready;
 	}
 
 	async connect(name, product, localDir, session, forget) {
-		checkProduct(product);
-		const command = (action, ...args) => shell(name, server, action, product.commit, ...args);
+		const command = (action, ...args) => shell(name, server, action, session.build, ...args);
 		const probe = (await exec(this.start, command('probe'))).toString();
 		const info = buildInfo(product, probe.split('\n')[0].trim());
 		const installed = probe.slice(probe.indexOf('\n') + 1).trim();
@@ -200,14 +202,14 @@ class Wsl {
 				await exec(this.start, command('discard', stage));
 				throw error;
 			}
-			await exec(this.start, command('publish', stage));
+			checkServer((await exec(this.start, command('publish', stage))).toString(), product);
 		}
-		if (this.connections.get(name) !== session) throw Error('WSL connection cancelled.');
+		if (!session.active()) throw Error('WSL connection cancelled.');
 		session.child = this.start(command('start'));
 		const endpoint = await launch(session.child, forget);
 		try {
 			await waitForForwarding(endpoint.port, product.commit);
-			if (this.connections.get(name) !== session) throw Error('WSL server stopped during startup.');
+			if (!session.active()) throw Error('WSL server stopped during startup.');
 			return endpoint;
 		} catch (error) {
 			session.child.stdin.end();

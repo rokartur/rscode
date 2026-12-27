@@ -143,14 +143,6 @@ pub(super) fn static_id(id: &str) -> &'static str {
 }
 
 /// viewsExtensionPoint.ts: the tree and webview views of every container, in extension order.
-/// The extension host a tree's provider lives in: the window's, or a remote window's local host.
-fn tree_host<'a>(host: &'a crate::host_sync::HostSync, local_host: &'a Option<crate::host_sync::HostSync>, local_host_provider: bool) -> &'a crate::host_sync::HostSync {
-    match local_host {
-        Some(local) if local_host_provider => local,
-        _ => host,
-    }
-}
-
 pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ContributedView> {
     let mut known_containers: HashSet<String> = ["explorer", "debug", "scm", "remote"].map(String::from).into();
     known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
@@ -314,7 +306,7 @@ impl Workbench {
                 tree.has_provider = true;
                 // Before the remote host starts the window's host is the local one; after, a local host's request is
                 // handled with the local host in `self.host` (`handle_host_request_of`).
-                tree.local_host_provider = self.remote.local_host_start.is_none() || self.remote.local_host.is_none();
+                tree.local_host_provider = self.remote.local_host_start.is_none() || self.remote.handling_local_request;
                 tree.show_collapse_all = arg(1)["showCollapseAll"] == true;
                 let collapse_all = format!("workbench.actions.treeView.{id}.collapseAll");
                 if tree.show_collapse_all && self.commands.get(&collapse_all).is_none() {
@@ -443,7 +435,7 @@ impl Workbench {
         for handle in handles {
             let Some(item) = tree.items.get(handle).filter(|item| item.collapsible != Collapsible::None) else { continue };
             if tree.expanded.insert(item.handle.clone()) {
-                tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).send("ExtHostTreeViews", "$setExpanded", vec![json!(id), json!(handle), json!(true)]);
+                self.remote.provider_host(&self.host, tree.local_host_provider).send("ExtHostTreeViews", "$setExpanded", vec![json!(id), json!(handle), json!(true)]);
             }
             if !tree.children.contains_key(handle) {
                 missing.push(handle.clone());
@@ -462,7 +454,7 @@ impl Workbench {
             tree.selection = vec![handle.to_owned()];
         }
         tree.focus = Some(handle.to_owned());
-        tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!(tree.selection), json!(handle)]);
+        self.remote.provider_host(&self.host, tree.local_host_provider).send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!(tree.selection), json!(handle)]);
         if focus && let Some(focus) = self.tree_views.focus.get(id) {
             window.focus(&focus.clone(), cx);
         }
@@ -480,7 +472,7 @@ impl Workbench {
             tree.fetch_failed.remove(key);
         }
         tree.fetching.extend(keys.iter().cloned());
-        let reply = tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).call("ExtHostTreeViews", "$getChildren", vec![json!(id), json!(parents)]);
+        let reply = self.remote.provider_host(&self.host, tree.local_host_provider).call("ExtHostTreeViews", "$getChildren", vec![json!(id), json!(parents)]);
         cx.spawn(async move |workbench, cx| {
             let groups = match reply.await {
                 Ok(Ok(Value::Array(groups))) => Some(groups),
@@ -597,7 +589,8 @@ impl Workbench {
                 if let Some(tree) = self.tree_views.trees.get_mut(id) {
                     tree.fetch_failed.clear();
                 }
-                drop(self.host.activate_by_event(&format!("onView:{id}")));
+                let event = format!("onView:{id}");
+                drop(self.activation_host(&event).activate_by_event(&event));
                 // treeView.ts: the shown tree runs the refreshes `elementsToRefresh` held while it was hidden, which
                 // `fetch_missing_children` below fetches.
                 let waiting = self.tree_views.trees.get_mut(id).map(|tree| std::mem::take(&mut tree.to_refresh)).unwrap_or_default();
@@ -606,7 +599,7 @@ impl Workbench {
                 self.tree_views.visible.remove(id);
             }
             if let Some(tree) = self.tree_views.trees.get(id).filter(|tree| tree.has_provider) {
-                tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).send("ExtHostTreeViews", "$setVisible", vec![json!(id), json!(visible)]);
+                self.remote.provider_host(&self.host, tree.local_host_provider).send("ExtHostTreeViews", "$setVisible", vec![json!(id), json!(visible)]);
             }
         }
         self.fetch_missing_children(cx);
@@ -893,7 +886,7 @@ impl Workbench {
         let tree = self.tree_views.trees.get_mut(id).expect("a drawn row's tree");
         tree.selection = vec![handle.to_owned()];
         tree.focus = Some(handle.to_owned());
-        tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!([handle]), json!(handle)]);
+        self.remote.provider_host(&self.host, tree.local_host_provider).send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!([handle]), json!(handle)]);
         cx.notify();
     }
 
@@ -908,7 +901,7 @@ impl Workbench {
     /// views.ts `ResolvableTreeItem.resolve`: the host's tooltip and command fill in the ones the item lacks.
     fn resolve_tree_item(&mut self, id: &'static str, handle: &str, cx: &mut Context<Self>) -> Task<()> {
         let local = self.tree_views.trees.get(id).is_some_and(|tree| tree.local_host_provider);
-        let reply = tree_host(&self.host, &self.remote.local_host, local).call_cancellable("ExtHostTreeViews", "$resolve", vec![json!(id), json!(handle)]);
+        let reply = self.remote.provider_host(&self.host, local).call_cancellable("ExtHostTreeViews", "$resolve", vec![json!(id), json!(handle)]);
         let handle = handle.to_owned();
         cx.spawn(async move |workbench, cx| {
             let Ok(Ok(resolved)) = reply.await else { return };
@@ -1001,7 +994,7 @@ impl Workbench {
     fn send_checkbox_states(&self, id: &str, handles: &[String]) {
         let tree = &self.tree_views.trees[id];
         let updates: Vec<Value> = handles.iter().map(|handle| json!({ "treeItemHandle": handle, "newState": tree.items[handle].checked() == Some(true) })).collect();
-        tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).send("ExtHostTreeViews", "$changeCheckboxState", vec![json!(id), json!(updates)]);
+        self.remote.provider_host(&self.host, tree.local_host_provider).send("ExtHostTreeViews", "$changeCheckboxState", vec![json!(id), json!(updates)]);
     }
 
     /// `onDragStart`: the selection when it holds the item, else the item, from a view whose extension handles drags
@@ -1026,13 +1019,13 @@ impl Workbench {
         if let Some(previous) = self.tree_views.drag_operations.insert(dragged.view, dragged.uuid.clone()) {
             self.tree_views.drag_transfers.remove(&previous);
             let local = self.tree_views.trees.get(dragged.view).is_some_and(|tree| tree.local_host_provider);
-            tree_host(&self.host, &self.remote.local_host, local).send("ExtHostTreeViews", "$releaseDragOperation", vec![json!(previous)]);
+            self.remote.provider_host(&self.host, local).send("ExtHostTreeViews", "$releaseDragOperation", vec![json!(previous)]);
         }
         if !self.tree_views.trees.get(dragged.view).and_then(|tree| tree.drag_and_drop.as_ref()).is_some_and(|controller| controller.has_handle_drag) {
             return;
         }
         let local = self.tree_views.trees.get(dragged.view).is_some_and(|tree| tree.local_host_provider);
-        let reply = tree_host(&self.host, &self.remote.local_host, local).call_cancellable("ExtHostTreeViews", "$handleDrag", vec![json!(dragged.view), json!(dragged.handles), json!(dragged.uuid)]);
+        let reply = self.remote.provider_host(&self.host, local).call_cancellable("ExtHostTreeViews", "$handleDrag", vec![json!(dragged.view), json!(dragged.handles), json!(dragged.uuid)]);
         let transfer = cx.background_executor().spawn(async move { reply.await.ok().and_then(Result::ok).unwrap_or_default() }).shared();
         self.tree_views.drag_transfers.insert(dragged.uuid.clone(), transfer);
     }
@@ -1069,7 +1062,7 @@ impl Workbench {
             let args = vec![json!(id), json!(request), json!({ "items": items }), json!(target), json!({ "isCancellationRequested": false }), json!(uuid), json!(source_view), json!(source_handles)];
             let _ = workbench.update(cx, |workbench, _| {
                 let local = workbench.tree_views.trees.get(id).is_some_and(|tree| tree.local_host_provider);
-                tree_host(&workbench.host, &workbench.remote.local_host, local).send("ExtHostTreeViews", "$handleDrop", args);
+                workbench.remote.provider_host(&workbench.host, local).send("ExtHostTreeViews", "$handleDrop", args);
             });
         })
         .detach();
@@ -1081,7 +1074,7 @@ impl Workbench {
         if expanded {
             tree.expanded.insert(handle.to_owned());
         }
-        tree_host(&self.host, &self.remote.local_host, tree.local_host_provider).send("ExtHostTreeViews", "$setExpanded", vec![json!(id), json!(handle), json!(expanded)]);
+        self.remote.provider_host(&self.host, tree.local_host_provider).send("ExtHostTreeViews", "$setExpanded", vec![json!(id), json!(handle), json!(expanded)]);
         self.fetch_missing_children(cx);
         cx.notify();
     }

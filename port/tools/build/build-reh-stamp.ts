@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Fast commit restamper for an existing REH .tar.gz archive.
-// Updates <top>/product.json's "commit" (and optionally "quality"/"release") without rebuilding gulp/native modules,
+// Updates <top>/product.json's "commit" (and optionally "release") without rebuilding gulp/native modules,
 // verifies the tarball layout contract, and rewrites <archive>.sha256.
 //   bun port/tools/build/build-reh-stamp.ts <archive.tar.gz> <commit-sha> [--quality stable|insider] [--release <n>]
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
 	applyServerProductStamp,
+	archiveRoot,
 	readRemovedBuiltins,
 	validateCommit,
 	validateQuality,
@@ -49,17 +50,26 @@ const removedBuiltins = readRemovedBuiltins(root);
 const work = mkdtempSync(join(tmpdir(), 'build-reh-stamp-'));
 try {
 	const entries = (await Bun.$`tar -tzf ${archivePath}`.text()).split('\n').filter(Boolean);
-	const initialAppName = 'rscode-server';
-	const { topDir } = verifyTarballLayoutEntries(entries, initialAppName, removedBuiltins);
+	const { topDir } = archiveRoot(entries);
 
 	await Bun.$`tar -xzf ${archivePath} -C ${work}`;
 	const productPath = join(work, topDir, 'product.json');
 	const current = JSON.parse(readFileSync(productPath, 'utf8'));
+	const serverApplicationName = current.serverApplicationName ?? 'rscode-server';
+	verifyTarballLayoutEntries(entries, serverApplicationName, removedBuiltins);
+	const quality = validateQuality(current.quality, false);
+	if (qualityOverride !== undefined && validateQuality(qualityOverride, false) !== quality) {
+		throw new Error('build-reh-stamp: changing quality requires rebuilding the server');
+	}
+	const { version } = JSON.parse(readFileSync(join(work, topDir, 'package.json'), 'utf8'));
+	if (typeof version !== 'string' || version.endsWith('-insider') !== (quality === 'insider')) {
+		throw new Error('build-reh-stamp: package.json version does not match the server quality');
+	}
 	const stamp = {
 		commit,
-		quality: validateQuality(qualityOverride ?? current.quality, false),
+		quality,
 		release: releaseOverride ?? Number(current.release),
-		serverApplicationName: String(current.serverApplicationName ?? initialAppName),
+		serverApplicationName,
 		serverDataFolderName: String(current.serverDataFolderName ?? '.rscode-server'),
 	};
 	const updated = applyServerProductStamp(current, stamp);

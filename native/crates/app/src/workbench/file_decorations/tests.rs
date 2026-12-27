@@ -207,6 +207,14 @@ fn a_remote_windows_decorations_are_asked_for_and_kept_as_the_servers_files(cx: 
     let letter = |path: &str, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.file_decoration(Path::new(path), false).and_then(|decoration| decoration.letter));
     assert_eq!(letter("/r/a.ts", cx).as_deref(), Some("M"), "the Explorer row of the same file");
     assert_eq!(letter("//ssh-remote+test/r/a.ts", cx).as_deref(), Some("M"));
+
+    workbench.update(cx, |workbench, cx| {
+        drop(workbench.file_decoration(Path::new("//ssh-remote+other/r/a.ts"), false));
+        workbench.send_decoration_requests(cx.entity_id(), cx);
+    });
+    let request = receiver.try_iter().find(|message| message.method == "$provideDecorations").expect("foreign authority");
+    let uri = &request.args[1][0]["uri"];
+    assert_eq!((&uri["scheme"], &uri["authority"], &uri["path"]), (&json!("vscode-remote"), &json!("ssh-remote+other"), &json!("/r/a.ts")));
 }
 
 #[test]

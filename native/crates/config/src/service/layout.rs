@@ -59,7 +59,7 @@ pub fn layout_id(path: &str) -> Option<&str> {
 
 /// configuration.ts `getValueWithoutLayout`: the value of the most specific scope but the layout, or the default.
 pub fn value_without_layout(inspected: &Inspected) -> Option<Value> {
-    [&inspected.workspace_folder.value, &inspected.workspace.value, &inspected.user_local.value, &inspected.application.value, &inspected.default_value].into_iter().find_map(Clone::clone)
+    [&inspected.workspace_folder.value, &inspected.workspace.value, &inspected.user_remote.value, &inspected.user_local.value, &inspected.application.value, &inspected.default_value].into_iter().find_map(Clone::clone)
 }
 
 /// layoutSettingsFileSystemProvider.ts ITrackedSettingsFile. Repeated reads

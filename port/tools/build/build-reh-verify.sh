@@ -82,10 +82,9 @@ LDD_FAIL=0
 check_ldd() {
   local target="$1"
   local out
-  out="$(ldd "$target" 2>&1 || true)"
-  if printf '%s\n' "$out" | grep -q 'not found'; then
-    echo "[fail] missing shared library in $target:" >&2
-    printf '%s\n' "$out" | grep 'not found' >&2
+  if ! out="$(LC_ALL=C ldd "$target" 2>&1)" || [[ "$out" == *"not found"* || "$out" == *"not a dynamic executable"* ]]; then
+    echo "[fail] ldd could not verify $target:" >&2
+    printf '%s\n' "$out" >&2
     LDD_FAIL=1
   fi
 }

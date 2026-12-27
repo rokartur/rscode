@@ -114,8 +114,10 @@ const listener = require('node:http').createServer((req, res) => {
 });
 listener.listen(0, '127.0.0.1', () => console.log('Extension host agent listening on ' + listener.address().port));
 `);
-		const file = join(home, buildInfo(product, process.arch === 'arm64' ? 'aarch64' : 'x86_64').file);
-		function pack(p: any) {
+		const archive = (build: typeof product) => join(home, buildInfo(build, process.arch === 'arm64' ? 'aarch64' : 'x86_64').file);
+		const file = archive(product);
+		function pack(p: typeof product) {
+			const file = archive(p);
 			writeFileSync(join(server, 'product.json'), JSON.stringify(p));
 			execFileSync('tar', ['-czf', file, '-C', home, 'server']);
 			writeFileSync(file + '.sha256', createHash('sha256').update(readFileSync(file)).digest('hex'));
@@ -136,6 +138,12 @@ listener.listen(0, '127.0.0.1', () => console.log('Extension host agent listenin
 		await Promise.all([...active].map(child => new Promise(resolve => child.once('close', resolve))));
 		expect(readdirSync(join(home, '.rscode-server'))).toEqual(['bin']);
 		expect((await resolve()).token).not.toBe(first.token);
+		for (const build of [{ ...product, quality: 'insider', version: '1.151.0-insider' }, { ...product, release: 7 }]) {
+			pack(build);
+			const other = await wsl.resolve('Ubuntu', build, home);
+			expect(other.token).not.toBe(first.token);
+		}
+		expect(readdirSync(join(home, '.rscode-server/bin')).length).toBe(3);
 	} finally {
 		wsl.dispose();
 		await Promise.all([...active].map(child => new Promise(resolve => child.once('close', resolve))));

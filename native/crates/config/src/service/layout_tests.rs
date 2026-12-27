@@ -149,6 +149,22 @@ fn changes_without_a_scope_of_a_setting_a_layout_can_define_are_written_to_the_a
 }
 
 #[test]
+fn named_layout_writes_compare_against_the_remote_user_value_before_the_local_one() {
+    let mut fixture = fixture("remote-derived");
+    fixture.settings.update_value(LAYOUT_SETTING, Some(&json!("local")), Target::User, None, &[]).unwrap();
+    fixture.settings.set_remote();
+    fixture.settings.set_remote_user_settings(json!({ LAYOUT_SETTING: "remote" }).to_string());
+    fixture.add_layout("debug", &json!({ LAYOUT_SETTING: "layout" }).to_string());
+    fixture.activate(Some("debug"));
+    fixture.settings.update_value_derived(LAYOUT_SETTING, Some(&json!("local"))).unwrap();
+    assert_eq!(fixture.value(LAYOUT_SETTING), json!("local"));
+    assert_eq!(fixture.stored("debug"), json!({ LAYOUT_SETTING: "local" }));
+    fixture.settings.update_value_derived(LAYOUT_SETTING, Some(&json!("remote"))).unwrap();
+    assert_eq!(fixture.stored("debug"), json!({}));
+    assert_eq!(fixture.value(LAYOUT_SETTING), json!("remote"));
+}
+
+#[test]
 fn layout_settings_cannot_be_changed_while_no_named_layout_is_active() {
     let mut fixture = fixture("none-active");
     let error = fixture.settings.update_value(LAYOUT_SETTING, Some(&json!("layoutValue")), Target::Layout, None, &[]).unwrap_err();

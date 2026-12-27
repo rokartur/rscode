@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc::UnboundedSender;
-use remote::terminal::{CHAR_COUNT_ACK_SIZE, ProcessEvent, RemoteTerminals};
+use remote::terminal::{ProcessEvent, RemoteTerminals};
+use super::flow_control::{FlowControl, Input};
 use serde_json::{Value, json};
 
 use super::ShellLaunchConfig;
@@ -29,7 +30,10 @@ pub struct RemoteTerminalContext {
 #[derive(Default)]
 struct State {
     id: Option<i64>,
+    started: bool,
+    disposed: bool,
     pending_input: String,
+    pending_cost: usize,
     pending_resize: Option<(u16, u16)>,
     exited: bool,
 }
@@ -42,19 +46,21 @@ pub struct RemotePty {
 /// Keeps remote POSIX cwd strings formatted with forward slashes and free of Windows drive prefixes.
 fn remote_posix_cwd(cwd: &std::path::Path) -> String {
     let raw = cwd.to_string_lossy();
-    let normalized = raw.replace('\\', "/");
-    // Strip an accidental Windows drive prefix (e.g. `C:/home/user`) only if it starts with a single ASCII letter + `:/`.
-    let bytes = normalized.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        return normalized[2..].to_owned();
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\') {
+        return raw[2..].replace('\\', "/");
     }
-    normalized
+    // A rooted Windows path can lack a drive. Backslashes inside POSIX paths are literal.
+    if raw.starts_with('\\') {
+        return raw.replace('\\', "/");
+    }
+    raw.into_owned()
 }
 
 impl RemotePty {
     /// remoteTerminalBackend.ts `createProcess` then `RemotePty.start`. An empty executable is the server's default
     /// shell (terminalProfileResolverService.ts `getDefaultShell` of the remote OS).
-    pub fn spawn(context: Arc<RemoteTerminalContext>, launch: &ShellLaunchConfig, cols: u16, rows: u16, events: UnboundedSender<PtyEvent>) -> RemotePty {
+    pub fn spawn(context: Arc<RemoteTerminalContext>, launch: &ShellLaunchConfig, cols: u16, rows: u16, events: UnboundedSender<PtyEvent>, flow: Arc<FlowControl>) -> RemotePty {
         let state = Arc::new(Mutex::new(State::default()));
         let pty = RemotePty { context: context.clone(), state: state.clone() };
         let executable = launch.executable.to_string_lossy().into_owned();
@@ -68,6 +74,12 @@ impl RemotePty {
             .name("remote-pty".into())
             .spawn(move || {
                 let failed = |message: String| {
+                    let mut state = state.lock().unwrap();
+                    if state.exited || state.disposed {
+                        return;
+                    }
+                    state.exited = true;
+                    drop(state);
                     let _ = events.unbounded_send(PtyEvent::Data(format!("\x1b[31m{message}\x1b[0m\r\n").into_bytes()));
                     let _ = events.unbounded_send(PtyEvent::Exit(Some(1)));
                 };
@@ -79,6 +91,9 @@ impl RemotePty {
                     },
                     false => executable,
                 };
+                if state.lock().unwrap().disposed {
+                    return;
+                }
                 let active = context.workspace_folders.first().cloned().unwrap_or(Value::Null);
                 let arguments = json!({
                     "configuration": if launch_arguments["configuration"].is_object() { &launch_arguments["configuration"] } else { &context.configuration },
@@ -104,36 +119,52 @@ impl RemotePty {
                     Ok(id) => id,
                     Err(error) => return failed(format!("The terminal process failed to launch: {error}")),
                 };
-                // remoteTerminalBackend.ts `RemotePty.handleData`: every CharCountAckSize characters are acknowledged.
-                let unacknowledged = Mutex::new(0usize);
-                let ack_terminals = terminals.clone();
+                // Publish the id before $start so disposal can interrupt even a stalled startup.
+                let mut startup = state.lock().unwrap();
+                if startup.disposed {
+                    drop(startup);
+                    terminals.shutdown(id, true);
+                    return;
+                }
+                startup.id = Some(id);
+                flow.remote_process(terminals, id);
+                let output = flow.clone();
+                let backend = Arc::downgrade(terminals);
                 let listener_events = events.clone();
-                let exited_state = state.clone();
+                let listener_state = state.clone();
                 terminals.listen(id, move |event| match event {
                     ProcessEvent::Data(data) => {
-                        let mut count = unacknowledged.lock().unwrap();
-                        *count += data.encode_utf16().count();
-                        if *count >= CHAR_COUNT_ACK_SIZE {
-                            ack_terminals.acknowledge(id, *count);
-                            *count = 0;
+                        if !output.send_remote(&listener_events, data.into_bytes()) {
+                            listener_state.lock().unwrap().exited = true;
+                            let _ = listener_events.unbounded_send(PtyEvent::Exit(Some(1)));
+                            if let Some(backend) = backend.upgrade() {
+                                backend.shutdown(id, true);
+                            }
                         }
-                        let _ = listener_events.unbounded_send(PtyEvent::Data(data.into_bytes()));
                     }
                     ProcessEvent::Ready { pid, .. } => drop(listener_events.unbounded_send(PtyEvent::Ready(pid as i32))),
                     ProcessEvent::Exit(code) => {
-                        exited_state.lock().unwrap().exited = true;
+                        listener_state.lock().unwrap().exited = true;
                         let _ = listener_events.unbounded_send(PtyEvent::Exit(code));
                     }
+                    ProcessEvent::Disconnected(_) => {
+                        listener_state.lock().unwrap().exited = true;
+                        let _ = listener_events.unbounded_send(PtyEvent::Exit(Some(1)));
+                    }
                 });
-                match terminals.start(id) {
+                match terminals.start(id, || drop(startup)) {
                     Ok(None) => {}
                     Ok(Some(message)) => return failed(message),
                     Err(error) => return failed(format!("The terminal process failed to launch: {error}")),
                 }
                 let mut state = state.lock().unwrap();
-                state.id = Some(id);
+                if state.disposed || state.exited {
+                    return;
+                }
+                state.started = true;
                 if !state.pending_input.is_empty() {
-                    terminals.input(id, &std::mem::take(&mut state.pending_input));
+                    let cost = std::mem::take(&mut state.pending_cost);
+                    terminals.input(id, std::mem::take(&mut state.pending_input), move || flow.finish_remote_input(cost));
                 }
                 if let Some((cols, rows)) = state.pending_resize.take() {
                     terminals.resize(id, cols, rows);
@@ -143,18 +174,27 @@ impl RemotePty {
         pty
     }
 
-    pub fn write(&mut self, data: &[u8]) {
-        let text = String::from_utf8_lossy(data);
+    pub(super) fn write(&mut self, data: &[u8], source: Input, flow: &Arc<FlowControl>) -> bool {
         let mut state = self.state.lock().unwrap();
-        match state.id {
-            Some(id) => self.context.terminals.input(id, &text),
-            None => state.pending_input.push_str(&text),
+        if state.disposed || state.exited {
+            return false;
         }
+        let text = String::from_utf8_lossy(data);
+        let Some(cost) = flow.reserve_remote_input(text.len(), source) else { return false };
+        if let Some(id) = state.id.filter(|_| state.started) {
+            drop(state);
+            let flow = flow.clone();
+            self.context.terminals.input(id, text.into_owned(), move || flow.finish_remote_input(cost));
+        } else {
+            state.pending_input.push_str(&text);
+            state.pending_cost += cost;
+        }
+        true
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
         let mut state = self.state.lock().unwrap();
-        match state.id {
+        match state.id.filter(|_| state.started) {
             Some(id) => self.context.terminals.resize(id, cols, rows),
             None => state.pending_resize = Some((cols, rows)),
         }
@@ -175,8 +215,12 @@ impl RemotePty {
 
 impl Drop for RemotePty {
     fn drop(&mut self) {
-        let state = self.state.lock().unwrap();
-        if let (Some(id), false) = (state.id, state.exited) {
+        let shutdown = {
+            let mut state = self.state.lock().unwrap();
+            state.disposed = true;
+            state.id.filter(|_| !state.exited)
+        };
+        if let Some(id) = shutdown {
             self.context.terminals.shutdown(id, true);
         }
     }
@@ -192,6 +236,8 @@ mod tests {
         assert_eq!(remote_posix_cwd(Path::new("/home/rscode/workspace/sample-project")), "/home/rscode/workspace/sample-project");
         assert_eq!(remote_posix_cwd(Path::new(r"\home\rscode\workspace\한글 테스트 폴더")), "/home/rscode/workspace/한글 테스트 폴더");
         assert_eq!(remote_posix_cwd(Path::new("C:/home/rscode/workspace")), "/home/rscode/workspace");
+        assert_eq!(remote_posix_cwd(Path::new(r"/home/user/a\b")), r"/home/user/a\b");
+        assert_eq!(remote_posix_cwd(Path::new(r"relative\name")), r"relative\name");
         assert_eq!(remote_posix_cwd(Path::new("")), "");
     }
 }

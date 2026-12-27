@@ -26,10 +26,33 @@ pub(crate) struct RemoteSearch {
     next_session: u64,
 }
 
+impl RemoteSearch {
+    pub(super) fn reset(&mut self) {
+        // A late completion from the old host must not remove a new host's search.
+        self.sessions.clear();
+        self.file_providers.clear();
+        self.text_providers.clear();
+    }
+}
+
 /// What a provider search hands back: its matches as they come, and its end (`ISearchCompleteStats`).
 pub(crate) struct ProviderSearch {
     pub matches: UnboundedReceiver<Value>,
-    pub done: oneshot::Receiver<Result<Value, Value>>,
+    /// The consumer owns this receiver until completion. Dropping it cancels the host RPC.
+    pub done: ProviderCompletion,
+}
+
+type ProviderCompletion = oneshot::Receiver<Result<Value, Value>>;
+
+/// searchService.ts `searchWithProviders`: failure of either provider fails the search.
+pub(super) async fn complete_search(local: Result<search::text_search::Complete, String>, remote: Option<ProviderCompletion>) -> Result<search::text_search::Complete, String> {
+    let mut complete = local?;
+    if let Some(done) = remote {
+        let stats = done.await.map_err(|_| "Remote search disconnected".to_owned())?
+            .map_err(|error| error["message"].as_str().or_else(|| error.as_str()).map(str::to_owned).unwrap_or_else(|| error.to_string()))?;
+        complete.limit_hit |= stats["limitHit"] == true;
+    }
+    Ok(complete)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,13 +115,21 @@ impl Workbench {
             SearchKind::Text => "$provideTextSearchResults",
         };
         let reply = self.host.call_cancellable("ExtHostSearch", method, vec![json!(handle), json!(session), raw_query]);
-        let (finished, done) = oneshot::channel();
+        let (mut finished, done) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
-            let result = reply.await.unwrap_or_else(|_| Err(json!({ "message": "Canceled" })));
-            // The matches the host sent before its answer are forwarded requests the window handles in turn.
-            cx.background_executor().timer(Duration::from_millis(100)).await;
+            // Race the consumer's lifetime against both the RPC and the drain of forwarded matches.
+            // Dropping call_cancellable's receiver sends cancellation to the host.
+            let executor = cx.background_executor().clone();
+            let drain = async move {
+                let result = reply.await.unwrap_or_else(|_| Err(json!({ "message": "Remote search disconnected" })));
+                executor.timer(Duration::from_millis(100)).await;
+                result
+            };
+            let result = futures::future::select(Box::pin(drain), finished.cancellation()).await;
             let _ = workbench.update(cx, |workbench, _| workbench.remote_search.sessions.remove(&session));
-            let _ = finished.send(result);
+            if let futures::future::Either::Left((result, _)) = result {
+                let _ = finished.send(result);
+            }
         })
         .detach();
         Some(ProviderSearch { matches, done })
@@ -106,9 +137,16 @@ impl Workbench {
 }
 
 /// A `UriComponents` of the remote folder `root`.
-fn folder_uri(root: &config::workspace::WorkspaceFolder) -> Value {
-    let uri = root.uri();
-    json!({ "$mid": 1, "scheme": uri.scheme, "authority": uri.authority, "path": uri.path })
+fn folder_uri(root: &config::workspace::WorkspaceFolder, folder: &Path) -> Option<Value> {
+    let mut uri = root.uri().clone();
+    for part in folder.strip_prefix(root.fs_path()).ok()?.components() {
+        let std::path::Component::Normal(name) = part else { return None };
+        if !uri.path.ends_with('/') {
+            uri.path.push('/');
+        }
+        uri.path.push_str(name.to_str()?);
+    }
+    Some(json!({ "$mid": 1, "scheme": uri.scheme, "authority": uri.authority, "path": uri.path }))
 }
 
 /// `IRawFileQuery` / `IRawTextQuery` of `query` restricted to the folders of `roots` it searches: their uris for the
@@ -118,8 +156,8 @@ pub(crate) fn raw_query(kind: SearchKind, query: &search::query::Query, roots: &
         .folder_queries
         .iter()
         .filter_map(|folder_query| {
-            let root = roots.iter().find(|root| root.fs_path() == folder_query.folder.as_path())?;
-            let mut value = json!({ "folder": folder_uri(root), "disregardIgnoreFiles": folder_query.disregard_ignore_files, "disregardGlobalIgnoreFiles": folder_query.disregard_global_ignore_files, "disregardParentIgnoreFiles": folder_query.disregard_parent_ignore_files, "ignoreSymlinks": folder_query.ignore_symlinks });
+            let root = roots.iter().filter(|root| folder_query.folder.starts_with(root.fs_path())).max_by_key(|root| root.fs_path().components().count())?;
+            let mut value = json!({ "folder": folder_uri(root, &folder_query.folder)?, "disregardIgnoreFiles": folder_query.disregard_ignore_files, "disregardGlobalIgnoreFiles": folder_query.disregard_global_ignore_files, "disregardParentIgnoreFiles": folder_query.disregard_parent_ignore_files, "ignoreSymlinks": folder_query.ignore_symlinks });
             if let Some(name) = &folder_query.folder_name {
                 value["folderName"] = json!(name);
             }
@@ -172,15 +210,20 @@ pub(crate) fn raw_query(kind: SearchKind, query: &search::query::Query, roots: &
 /// The local path the window keys a match of a remote folder by: the folder's `fs_path` joined with the path below it.
 pub(crate) fn match_path(roots: &[&config::workspace::WorkspaceFolder], resource: &Value) -> Option<PathBuf> {
     let path = resource["path"].as_str()?;
-    let root = roots.iter().filter(|root| root.uri().authority == resource["authority"].as_str().unwrap_or_default()).find(|root| {
+    let scheme = resource["scheme"].as_str()?;
+    let authority = resource["authority"].as_str()?;
+    let root = roots.iter().filter(|root| root.uri().scheme == scheme && root.uri().authority == authority).find(|root| {
         let base = root.uri().path.trim_end_matches('/');
         path == base || path.starts_with(&format!("{base}/"))
     })?;
     let relative = path.strip_prefix(root.uri().path.trim_end_matches('/')).unwrap_or_default().trim_start_matches('/');
-    Some(match relative.is_empty() {
-        true => root.fs_path().to_path_buf(),
-        false => Path::new(root.fs_path()).join(relative),
-    })
+    // A provider must never turn a match into a path outside the workspace, including
+    // through a drive prefix or rooted backslash on a Windows client.
+    if (cfg!(windows) && relative.contains('\\')) || Path::new(relative).components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let path = root.fs_path().join(relative);
+    path.starts_with(root.fs_path()).then_some(path)
 }
 
 #[cfg(test)]
@@ -188,11 +231,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_search_preserves_the_selected_subdirectory_and_authority() {
+        let folder = config::workspace::WorkspaceFolder::new(config::uri::Uri::parse("vscode-remote://wsl+Ubuntu/home/user/project").unwrap(), "project".into());
+        let sub = folder.fs_path().join("src").join("lib");
+        let query = search::query::file_query(&[sub], &json!({}), &|_, _| Value::Null);
+        let raw = raw_query(SearchKind::File, &query, &[&folder]).unwrap();
+        let uri = &raw["folderQueries"][0]["folder"];
+        assert_eq!(uri["authority"], "wsl+Ubuntu");
+        assert_eq!(uri["path"], "/home/user/project/src/lib");
+    }
+
+    #[test]
+    fn remote_search_errors_and_limits_reach_the_combined_result() {
+        for result in [Ok(json!({"limitHit": true})), Err(json!({"message": "denied"}))] {
+            let (sender, done) = oneshot::channel();
+            sender.send(result.clone()).unwrap();
+            let complete = futures::executor::block_on(complete_search(Ok(Default::default()), Some(done)));
+            match result {
+                Ok(_) => assert!(complete.unwrap().limit_hit),
+                Err(_) => assert_eq!(complete.err().as_deref(), Some("denied")),
+            }
+        }
+    }
+
+    #[test]
     fn a_remote_match_is_keyed_below_its_folder() {
         let folder = config::workspace::WorkspaceFolder::new(config::uri::Uri::parse("vscode-remote://ssh-remote+h/home/a/p").unwrap(), "p".into());
         let roots = [&folder];
         assert_eq!(match_path(&roots, &json!({ "scheme": "vscode-remote", "authority": "ssh-remote+h", "path": "/home/a/p/src/x.rs" })), Some(folder.fs_path().join("src/x.rs")));
         assert_eq!(match_path(&roots, &json!({ "scheme": "vscode-remote", "authority": "ssh-remote+h", "path": "/home/a/q/x.rs" })), None);
+        for (scheme, authority, path) in [
+            ("file", "ssh-remote+h", "/home/a/p/src/x.rs"),
+            ("vscode-remote", "wsl+Ubuntu", "/home/a/p/src/x.rs"),
+            ("vscode-remote", "ssh-remote+h", "/home/a/p/../x.rs"),
+            #[cfg(windows)]
+            ("vscode-remote", "ssh-remote+h", r"/home/a/p/C:\outside"),
+            #[cfg(windows)]
+            ("vscode-remote", "ssh-remote+h", r"/home/a/p/\outside"),
+        ] {
+            assert_eq!(match_path(&roots, &json!({ "scheme": scheme, "authority": authority, "path": path })), None);
+        }
     }
 }
 
@@ -245,10 +323,14 @@ impl Workbench {
 
     /// The text search of the remote folders (searchService.ts `searchWithProviders` for `vscode-remote`): the
     /// matches as the search view's `(path, results)`, and the end.
-    pub(crate) fn remote_text_search(&mut self, query: &search::query::Query, cx: &mut Context<Self>) -> Option<(UnboundedReceiver<(PathBuf, Vec<Value>)>, oneshot::Receiver<Result<Value, Value>>)> {
+    pub(crate) fn remote_text_search(&mut self, query: &search::query::Query, cx: &mut Context<Self>) -> Option<(UnboundedReceiver<(PathBuf, Vec<Value>)>, ProviderCompletion)> {
         let roots = self.remote_roots();
         let raw = raw_query(SearchKind::Text, query, &roots.iter().collect::<Vec<_>>())?;
-        let ProviderSearch { mut matches, done } = self.provider_search(SearchKind::Text, remote::fs::SCHEME, raw, cx)?;
+        let Some(ProviderSearch { mut matches, done }) = self.provider_search(SearchKind::Text, remote::fs::SCHEME, raw, cx) else {
+            let (sender, done) = oneshot::channel();
+            let _ = sender.send(Err(json!({ "message": "Remote search provider unavailable" })));
+            return Some((unbounded().1, done));
+        };
         let (sender, receiver) = unbounded();
         cx.background_spawn(async move {
             use futures::StreamExt;

@@ -725,6 +725,9 @@ impl Workbench {
             return;
         };
         let custom = execution["customExecution"] == "customExecution";
+        if !custom && !self.terminal_backend_connected() {
+            return self.defer_terminal(move |workbench, window, cx| workbench.launch_task(task, requested, start_id, reply, window, cx));
+        }
         // `resolveVariablesFromSet`: the command, args and options of a shell or process task.
         let execution = match custom {
             true => execution,

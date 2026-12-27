@@ -24,9 +24,10 @@ pub enum ProcessEvent {
     Data(String),
     /// `onProcessExit`.
     Exit(Option<i32>),
+    Disconnected(RemoteError),
 }
 
-type Listener = Box<dyn Fn(ProcessEvent) + Send>;
+type Listener = Arc<dyn Fn(ProcessEvent) + Send + Sync>;
 
 /// `IRequestResolveVariablesEvent`: the server's pty host asks the windows to resolve the variables of terminal
 /// profile paths (terminalProfiles.ts `getValidatedProfile`, `RequestStore` with a 15 s timeout).
@@ -42,18 +43,24 @@ type Resolver = Box<dyn Fn(ResolveVariablesRequest) + Send>;
 /// The window's terminal backend on the server: its event listens, shared by every remote terminal.
 pub struct RemoteTerminals {
     management: Management,
+    starting: Mutex<HashMap<i64, i32>>,
     listeners: Arc<Mutex<HashMap<i64, Listener>>>,
-    /// Events of processes whose listener is not registered yet (created a moment ago).
-    early: Arc<Mutex<HashMap<i64, Vec<ProcessEvent>>>>,
     resolver: Arc<Mutex<Option<Resolver>>>,
     _subscriptions: Vec<Subscription>,
 }
 
-fn dispatch(listeners: &Mutex<HashMap<i64, Listener>>, early: &Mutex<HashMap<i64, Vec<ProcessEvent>>>, id: i64, event: ProcessEvent) {
-    let listeners = listeners.lock().unwrap();
-    match listeners.get(&id) {
-        Some(listener) => listener(event),
-        None => early.lock().unwrap().entry(id).or_default().push(event),
+fn dispatch(listeners: &Mutex<HashMap<i64, Listener>>, id: i64, event: ProcessEvent) {
+    // ptyService.ts PersistentTerminalProcess starts (or replays) only on $start, after listen.
+    // Ignore late events for disposed terminals and events from other windows.
+    let listener = {
+        let mut listeners = listeners.lock().unwrap();
+        match event {
+            ProcessEvent::Exit(_) => listeners.remove(&id),
+            _ => listeners.get(&id).cloned(),
+        }
+    };
+    if let Some(listener) = listener {
+        listener(event);
     }
 }
 
@@ -68,14 +75,22 @@ fn accept_resolved_variables(management: &Management, id: i64, resolved: Vec<Str
 impl RemoteTerminals {
     pub fn new(management: Management) -> Arc<Self> {
         let listeners: Arc<Mutex<HashMap<i64, Listener>>> = Arc::default();
-        let early: Arc<Mutex<HashMap<i64, Vec<ProcessEvent>>>> = Arc::default();
+        let waiting = Arc::downgrade(&listeners);
+        management.on_failure(move |error| {
+            if let Some(listeners) = waiting.upgrade() {
+                let pending = std::mem::take(&mut *listeners.lock().unwrap());
+                for listener in pending.into_values() {
+                    listener(ProcessEvent::Disconnected(error.clone()));
+                }
+            }
+        });
         let listen = |event: &str, parse: fn(&Value) -> Option<ProcessEvent>| {
-            let (listeners, early) = (listeners.clone(), early.clone());
+            let listeners = listeners.clone();
             management.listen(CHANNEL, event, IpcValue::Undefined, move |value| {
                 let value = value.into_json();
                 let Some(id) = value["id"].as_i64() else { return };
                 if let Some(event) = parse(&value["event"]) {
-                    dispatch(&listeners, &early, id, event);
+                    dispatch(&listeners, id, event);
                 }
             })
         };
@@ -108,12 +123,17 @@ impl RemoteTerminals {
                 Some(ProcessEvent::Data(data))
             }),
         ];
-        Arc::new(RemoteTerminals { management, listeners, early, resolver, _subscriptions: subscriptions })
+        Arc::new(RemoteTerminals { management, starting: Mutex::default(), listeners, resolver, _subscriptions: subscriptions })
     }
 
     /// The window's answer to the pty host's variable requests; it calls `accept_resolved_variables`.
     pub fn on_resolve_variables(&self, resolver: impl Fn(ResolveVariablesRequest) + Send + 'static) {
         *self.resolver.lock().unwrap() = Some(Box::new(resolver));
+    }
+
+    /// Release the window's variable request sender when its backend is replaced.
+    pub fn clear_variable_resolver(&self) {
+        drop(self.resolver.lock().unwrap().take());
     }
 
     /// `$acceptPtyHostResolvedVariables(requestId, resolved)`.
@@ -153,23 +173,39 @@ impl RemoteTerminals {
         result["persistentTerminalId"].as_i64().ok_or_else(|| RemoteError { name: "Error".into(), message: "The server created no terminal".into() })
     }
 
-    /// Delivers `id`'s events to `listener`, those that came already first.
-    pub fn listen(&self, id: i64, listener: impl Fn(ProcessEvent) + Send + 'static) {
-        let mut listeners = self.listeners.lock().unwrap();
-        for event in self.early.lock().unwrap().remove(&id).unwrap_or_default() {
-            listener(event);
+    /// Register before starting the process, including before a replay.
+    pub fn listen(&self, id: i64, listener: impl Fn(ProcessEvent) + Send + Sync + 'static) {
+        self.listeners.lock().unwrap().insert(id, Arc::new(listener));
+    }
+
+    /// Release the caller's startup guard once $start is queued. A concurrent disposal must queue
+    /// $shutdown after $start, without waiting for a potentially stalled response.
+    pub fn start(&self, id: i64, queued: impl FnOnce()) -> Result<Option<String>, RemoteError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let request = self.management.call_with(CHANNEL, "$start", IpcValue::Array(vec![IpcValue::Int(id as i32)]), move |result| {
+            let _ = sender.send(result);
+        });
+        self.starting.lock().unwrap().insert(id, request);
+        queued();
+        let result = receiver.recv().unwrap_or_else(|_| Err(RemoteError { name: "Error".into(), message: "Remote terminal closed".into() }))
+            .map(|value| value.into_json()["message"].as_str().map(str::to_owned));
+        // A launch error means there may never be an exit event to release the listener.
+        let active = self.starting.lock().unwrap().remove(&id).is_some();
+        if active && !matches!(result, Ok(None)) {
+            self.shutdown(id, true);
         }
-        listeners.insert(id, Box::new(listener));
+        result
     }
 
-    /// `$start(id)`: a launch error (`ITerminalLaunchError`) or nothing.
-    pub fn start(&self, id: i64) -> Result<Option<String>, RemoteError> {
-        let result = self.call("$start", vec![IpcValue::Int(id as i32)])?;
-        Ok(result["message"].as_str().map(str::to_owned))
-    }
-
-    pub fn input(&self, id: i64, data: &str) {
-        self.notify("$input", vec![IpcValue::Int(id as i32), IpcValue::String(data.to_owned())]);
+    /// Keep the input's reply reservation until the server has processed the request.
+    pub fn input(&self, id: i64, data: String, complete: impl FnOnce() + Send + 'static) {
+        let args = IpcValue::Array(vec![IpcValue::Int(id as i32), IpcValue::String(data)]);
+        self.management.call_with(CHANNEL, "$input", args, move |result| {
+            complete();
+            if let Err(error) = result {
+                eprintln!("[remote terminal] {error}");
+            }
+        });
     }
 
     pub fn resize(&self, id: i64, cols: u16, rows: u16) {
@@ -187,6 +223,11 @@ impl RemoteTerminals {
     /// `$shutdown(id, immediate)`.
     pub fn shutdown(&self, id: i64, immediate: bool) {
         self.listeners.lock().unwrap().remove(&id);
+        let starting = self.starting.lock().unwrap().remove(&id);
+        if let Some(request) = starting {
+            // Wake the startup worker even if the server never answers $start.
+            self.management.cancel(request);
+        }
         self.notify("$shutdown", vec![IpcValue::Int(id as i32), IpcValue::Json(json!(immediate))]);
     }
 
@@ -224,21 +265,23 @@ impl RemoteTerminals {
         let (sender, receiver) = std::sync::mpsc::channel();
         let output = Arc::new(Mutex::new(String::new()));
         let collected = output.clone();
-        let terminals = self.clone();
+        let terminals = Arc::downgrade(self);
         self.listen(id, move |event| match event {
             ProcessEvent::Data(data) => {
-                terminals.acknowledge(id, data.encode_utf16().count());
+                if let Some(terminals) = terminals.upgrade() {
+                    terminals.acknowledge(id, data.encode_utf16().count());
+                }
                 collected.lock().unwrap().push_str(&data);
             }
-            ProcessEvent::Exit(code) => drop(sender.send(code)),
+            ProcessEvent::Exit(code) => drop(sender.send(Ok(code))),
+            ProcessEvent::Disconnected(error) => drop(sender.send(Err(error))),
             ProcessEvent::Ready { .. } => {}
         });
-        if let Some(message) = self.start(id)? {
+        if let Some(message) = self.start(id, || {})? {
             return Err(RemoteError { name: "Error".into(), message });
         }
-        let code = receiver.recv().unwrap_or(None);
-        self.listeners.lock().unwrap().remove(&id);
-        let output = output.lock().unwrap().clone();
+        let code = receiver.recv().map_err(|_| RemoteError { name: "Error".into(), message: "Remote terminal closed".into() })??;
+        let output = std::mem::take(&mut *output.lock().unwrap());
         Ok((code, output))
     }
 }
@@ -281,6 +324,81 @@ mod tests {
                 Ok(message) if matches(&message) => return message,
                 _ => {}
             }
+        }
+    }
+
+    #[test]
+    fn remote_disposal_can_shutdown_after_start_is_queued_before_the_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), connection_token: Some("test-token".into()) };
+        let server = std::thread::spawn(move || {
+            let (protocol, events) = accept(&listener);
+            let start = next(&events, |message| message.int(0) == Some(ipc::REQUEST_PROMISE));
+            assert_eq!(start.string(3), Some("$start"));
+            let cancel = next(&events, |message| message.int(0) == Some(ipc::REQUEST_PROMISE_CANCEL));
+            assert_eq!(cancel.int(1), start.int(1));
+            let stop = next(&events, |message| message.int(0) == Some(ipc::REQUEST_PROMISE));
+            assert_eq!(stop.string(3), Some("$shutdown"));
+            let request = stop.int(1).unwrap();
+            assert_eq!(stop.body.into_json(), json!([7, true]));
+            protocol.send(ipc::message(vec![IpcValue::Int(ipc::RESPONSE_PROMISE_SUCCESS), IpcValue::Int(request)], &IpcValue::Undefined));
+            protocol.close();
+        });
+        let management = Management::connect(address, Client::default(), "wsl+test", "client").unwrap();
+        let terminals = RemoteTerminals::new(management.clone());
+        terminals.listen(7, |_| {});
+        assert_eq!(terminals.start(7, || terminals.shutdown(7, true)).unwrap_err().name, "Canceled");
+        assert!(terminals.starting.lock().unwrap().is_empty());
+        assert!(terminals.listeners.lock().unwrap().is_empty());
+        server.join().unwrap();
+        management.close();
+    }
+
+    /// Run a hidden terminal through the real IPC client. Once $start succeeds there is no outstanding
+    /// call to fail, so only disposing the listener can release the worker on disconnect.
+    #[test]
+    fn remote_run_releases_listeners_after_exit_launch_errors_and_disconnect() {
+        for outcome in ["exit", "launch error", "rpc error", "disconnect"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), connection_token: Some("test-token".into()) };
+            let server = std::thread::spawn(move || {
+                let (protocol, events) = accept(&listener);
+                let exit = next(&events, |message| message.string(3) == Some("$onProcessExitEvent"));
+                let create = next(&events, |message| message.string(3) == Some("$createProcess"));
+                let reply = |kind, id, value| protocol.send(ipc::message(vec![IpcValue::Int(kind), IpcValue::Int(id)], &IpcValue::Json(value)));
+                reply(ipc::RESPONSE_PROMISE_SUCCESS, create.int(1).unwrap(), json!({ "persistentTerminalId": 7 }));
+                let start = next(&events, |message| message.string(3) == Some("$start"));
+                let id = start.int(1).unwrap();
+                match outcome {
+                    "launch error" => reply(ipc::RESPONSE_PROMISE_SUCCESS, id, json!({ "message": outcome })),
+                    "rpc error" => reply(ipc::RESPONSE_PROMISE_ERROR, id, json!({ "message": outcome })),
+                    _ => reply(ipc::RESPONSE_PROMISE_SUCCESS, id, Value::Null),
+                }
+                if outcome == "exit" {
+                    reply(ipc::RESPONSE_EVENT_FIRE, exit.int(1).unwrap(), json!({ "id": 7, "event": 42 }));
+                }
+                if outcome == "disconnect" {
+                    protocol.close();
+                } else {
+                    // Keep the connection open until the caller checks listener cleanup.
+                    while !matches!(events.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Disconnect | Event::SocketClosed) {}
+                    protocol.close();
+                }
+            });
+            let management = Management::connect(address, Client::default(), "wsl+test", "client").unwrap();
+            let terminals = RemoteTerminals::new(management.clone());
+            let (sender, result) = channel();
+            let worker = terminals.clone();
+            std::thread::spawn(move || drop(sender.send(worker.run("sh", &[], None, "workspace"))));
+            let result = result.recv_timeout(Duration::from_secs(5)).expect("hidden terminal completed");
+            match outcome {
+                "exit" => assert_eq!(result.unwrap(), (Some(42), String::new())),
+                "disconnect" => assert!(result.is_err()),
+                _ => assert_eq!(result.unwrap_err().message, outcome),
+            }
+            assert!(terminals.listeners.lock().unwrap().is_empty(), "{outcome}");
+            management.close();
+            server.join().unwrap();
         }
     }
 

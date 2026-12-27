@@ -18,12 +18,12 @@ type Reply = Option<oneshot::Sender<Result<Value, Value>>>;
 
 /// Who a quick input reports to.
 pub enum Owner {
-    /// A `QuickPick` or `InputBox` an extension created, by its session id.
-    Session(i64),
+    /// A `QuickPick` or `InputBox` an extension created, by its host start and session id.
+    Session { start: u32, session: i64 },
     /// `showQuickPick`: the `$show` request answered with the picked handles; `instance` matches `$setItems`.
-    Pick { instance: i64, req: u32, reply: Reply },
+    Pick { start: u32, instance: i64, req: u32, reply: Reply },
     /// `showInputBox`: the `$input` request answered with the accepted value.
-    Input { req: u32, reply: Reply, validate: bool, validated: Option<(String, Value)> },
+    Input { start: u32, req: u32, reply: Reply, validate: bool, validated: Option<(String, Value)> },
     /// The workbench's quick access picker, with what accepting each item does.
     QuickAccess(Vec<crate::workbench::quick_access::Accept>),
     /// The `workbench.action.selectTheme` picker.
@@ -97,14 +97,30 @@ pub enum Owner {
 }
 
 impl Workbench {
+    // Each host has its own session, instance and request id space. A host start follows the
+    // local host across connection and never addresses a replacement after a restart.
+    fn quick_input_start(&self) -> u32 {
+        if self.remote.handling_local_request {
+            self.remote.local_host_start.expect("a forwarded local request")
+        } else {
+            self.extension_host_starts
+        }
+    }
+
+    fn quick_input_host(&self, start: u32) -> Option<&crate::host_sync::HostSync> {
+        let local = self.remote.local_host_start == Some(start);
+        (local || self.is_current_host(start)).then(|| self.remote.provider_host(&self.host, local))
+    }
+
     pub fn handle_quick_open_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let start = self.quick_input_start();
         let arg = |index: usize| request.args.get(index).cloned().unwrap_or(Value::Null);
         match request.method.as_str() {
             "$show" => return self.show_pick(arg(0).as_i64().unwrap_or_default(), &arg(1), request.req, window, cx),
             "$setItems" => {
                 let instance = arg(0).as_i64().unwrap_or_default();
                 let items: Vec<_> = arg(1).as_array().into_iter().flatten().map(|item| quick_input::entry_from_transfer(item, self.workspace())).collect();
-                if let Some(input) = self.quick_inputs.find_mut(|owner| matches!(owner, Owner::Pick { instance: pick, .. } if *pick == instance)) {
+                if let Some(input) = self.quick_inputs.find_mut(|owner| matches!(owner, Owner::Pick { start: host, instance: pick, .. } if *host == start && *pick == instance)) {
                     // pick(): the items arrive, the progress stops, and checked items start selected.
                     input.busy = false;
                     input.set_items(items);
@@ -113,7 +129,7 @@ impl Workbench {
             }
             "$setError" => {
                 let instance = arg(0).as_i64().unwrap_or_default();
-                if let Some(id) = self.quick_inputs.find_id(|owner| matches!(owner, Owner::Pick { instance: pick, .. } if *pick == instance)) {
+                if let Some(id) = self.quick_inputs.find_id(|owner| matches!(owner, Owner::Pick { start: host, instance: pick, .. } if *host == start && *pick == instance)) {
                     if let Some(Owner::Pick { reply, .. }) = self.quick_inputs.owner_mut(id) {
                         resolve(reply, Err(arg(1)));
                     }
@@ -124,14 +140,14 @@ impl Workbench {
             "$createOrUpdate" => self.create_or_update_quick_input(&arg(0), window, cx),
             "$dispose" => {
                 let session = arg(0).as_i64().unwrap_or_default();
-                if let Some(id) = self.quick_inputs.find_id(|owner| matches!(owner, Owner::Session(s) if *s == session)) {
+                if let Some(id) = self.quick_inputs.find_id(|owner| matches!(owner, Owner::Session { start: host, session: s } if *host == start && *s == session)) {
                     self.dispose_quick_input(id, window, cx);
                 }
             }
             "$cancel" => {
                 // The host cancelled the token of a `$show` or `$input` request: its quick input hides.
                 let req = request.req;
-                if let Some(id) = self.quick_inputs.find_id(|owner| matches!(owner, Owner::Pick { req: r, .. } | Owner::Input { req: r, .. } if *r == req)) {
+                if let Some(id) = self.quick_inputs.find_id(|owner| matches!(owner, Owner::Pick { start: host, req: r, .. } | Owner::Input { start: host, req: r, .. } if *host == start && *r == req)) {
                     self.hide_quick_input_by_id(id, window, cx);
                 }
             }
@@ -153,7 +169,7 @@ impl Workbench {
         input.match_on_description = options["matchOnDescription"].as_bool().unwrap_or(false);
         input.match_on_detail = options["matchOnDetail"].as_bool().unwrap_or(false);
         input.busy = true;
-        let id = self.quick_inputs.add(input, Owner::Pick { instance, req, reply: Some(sender) });
+        let id = self.quick_inputs.add(input, Owner::Pick { start: self.quick_input_start(), instance, req, reply: Some(sender) });
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
         Outcome::Pending(receiver)
@@ -170,7 +186,7 @@ impl Workbench {
         input.placeholder = options["placeHolder"].as_str().map(str::to_owned);
         input.password = options["password"].as_bool().unwrap_or(false);
         input.ignore_focus_out = options["ignoreFocusOut"].as_bool().unwrap_or(false);
-        let id = self.quick_inputs.add(input, Owner::Input { req, reply: Some(sender), validate, validated: None });
+        let id = self.quick_inputs.add(input, Owner::Input { start: self.quick_input_start(), req, reply: Some(sender), validate, validated: None });
         self.show_quick_input(id, window, cx);
         if validate {
             let value = self.quick_inputs.get(id).map(|input| input.input_box.value.clone()).unwrap_or_default();
@@ -182,12 +198,13 @@ impl Workbench {
 
     /// `$createOrUpdate`: applies the properties in the order the host sent them.
     fn create_or_update_quick_input(&mut self, params: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.quick_input_start();
         let session = params["id"].as_i64().unwrap_or_default();
-        let id = match self.quick_inputs.find_id(|owner| matches!(owner, Owner::Session(s) if *s == session)) {
+        let id = match self.quick_inputs.find_id(|owner| matches!(owner, Owner::Session { start: host, session: s } if *host == start && *s == session)) {
             Some(id) => id,
             None => {
                 let kind = if params["type"] == "quickPick" { Kind::QuickPick } else { Kind::InputBox };
-                self.quick_inputs.add(QuickInput::new(0, kind), Owner::Session(session))
+                self.quick_inputs.add(QuickInput::new(0, kind), Owner::Session { start, session })
             }
         };
         let workspace = self.workspace().cloned();
@@ -239,7 +256,8 @@ impl Workbench {
     pub fn deliver_quick_input_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.quick_inputs.owner(id) else { return };
         match owner {
-            Owner::Session(session) => {
+            Owner::Session { start, session } => {
+                let Some(host) = self.quick_input_host(*start) else { return };
                 let session = json!(session);
                 let (method, args) = match event {
                     Event::ChangeActive(handles) => ("$onDidChangeActive", vec![session, json!(handles)]),
@@ -251,7 +269,7 @@ impl Workbench {
                     Event::TriggerItemButton(item, button, checked) => ("$onDidTriggerItemButton", vec![session, json!(item), json!(button), json!(checked)]),
                     Event::Custom => return,
                 };
-                self.host.send("ExtHostQuickOpen", method, args);
+                host.send("ExtHostQuickOpen", method, args);
             }
             Owner::Pick { .. } => self.pick_event(id, event, window, cx),
             Owner::Input { .. } => self.input_event(id, event, window, cx),
@@ -308,7 +326,7 @@ impl Workbench {
     pub fn ask_input(&mut self, input: QuickInput, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Value, Value>> {
         let (sender, receiver) = oneshot::channel();
         // No host request: an id `$cancel` never names.
-        let id = self.quick_inputs.add(input, Owner::Input { req: u32::MAX, reply: Some(sender), validate: false, validated: None });
+        let id = self.quick_inputs.add(input, Owner::Input { start: self.quick_input_start(), req: u32::MAX, reply: Some(sender), validate: false, validated: None });
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
         receiver
@@ -346,8 +364,11 @@ impl Workbench {
             Event::ChangeSelection(handles) if !can_select_many => handles.first().map(|handle| json!(handle)),
             Event::ChangeActive(handles) => {
                 // onDidFocus
-                if let Some(handle) = handles.first() {
-                    self.host.send("ExtHostQuickOpen", "$onItemSelected", vec![json!(handle)]);
+                if let Some(handle) = handles.first()
+                    && let Some(Owner::Pick { start, .. }) = self.quick_inputs.owner(id)
+                    && let Some(host) = self.quick_input_host(*start)
+                {
+                    host.send("ExtHostQuickOpen", "$onItemSelected", vec![json!(handle)]);
                 }
                 None
             }
@@ -399,8 +420,12 @@ impl Workbench {
         let delay = if accept { Duration::ZERO } else { Duration::from_millis(100) };
         cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
-            let current = |workbench: &mut Workbench| workbench.quick_inputs.get(id).is_some_and(|input| input.input_box.value == value);
-            let Ok(Some(answer)) = workbench.update(cx, |workbench, _| current(workbench).then(|| workbench.host.call("ExtHostQuickOpen", "$validateInput", vec![json!(value)]))) else { return };
+            let current = |workbench: &Workbench| workbench.quick_inputs.get(id).is_some_and(|input| input.input_box.value == value);
+            let Ok(Some(answer)) = workbench.update(cx, |workbench, _| {
+                let Owner::Input { start, .. } = workbench.quick_inputs.owner(id)? else { return None };
+                let host = workbench.quick_input_host(*start)?;
+                current(workbench).then(|| host.call("ExtHostQuickOpen", "$validateInput", vec![json!(value)]))
+            }) else { return };
             let result = answer.await.ok().and_then(Result::ok).unwrap_or(Value::Null);
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 if !current(workbench) {
