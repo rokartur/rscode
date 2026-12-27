@@ -1191,6 +1191,11 @@ impl OpenEditor {
         }
     }
 
+    /// Whether another editor of the shared model edited it since this editor last synced its view state.
+    pub fn needs_model_sync(&self) -> bool {
+        self.seen_version != self.model.borrow().version_id
+    }
+
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do
     /// (`_onModelContentChanged`), or clamp to the text when the log no longer reaches back. The folding regions
     /// move with the edits and wait for the update Delayer (`folding_stale`); without the log they are computed again.
