@@ -34,6 +34,8 @@ mod windows;
 use windows::Native;
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
+#[cfg(target_os = "linux")]
+pub use linux::set_popup_theme;
 
 thread_local! {
     /// Set during `did-keydown` dispatch. A forwarded key cannot repeat a chord or go back to the page on Linux.
@@ -640,6 +642,11 @@ fn font_ligatures(value: &Value) -> String {
     }
 }
 
+/// Styles the views' own popups after the workbench's theme (linux.rs). A native view's tooltip and `<select>` list
+/// here are the OS's (WKWebView, WebView2), as a browser's are.
+#[cfg(not(target_os = "linux"))]
+pub fn set_popup_theme(_theme: &Theme) {}
+
 /// color.ts `Color.Format.CSS.format`: `#rrggbb` when opaque, else `rgba(…)` with the alpha to 2 decimals.
 pub fn css_color(color: gpui::Rgba) -> String {
     let byte = |value: f32| (value * 255.).round() as u8;
@@ -709,6 +716,7 @@ const SIZES: [(&str, &str); 49] = [
 /// Extension messages travel as extHostWebviewMessaging.ts serializes them: JSON text with
 /// `$$vscode_array_buffer_reference$$` objects, the ArrayBuffers beside it as base64. `edit_context.js` adds the
 /// EditContext WebKit lacks to the extension frames, and Chromium's `isComposing` on an IME commit's keydown.
+/// `highlight_style.js` keeps CSS custom highlights from slowing WebKit's paints down.
 const BRIDGE_SCRIPT: &str = concat!(
     r#"(() => {
   const native = window.webkit.messageHandlers.vscodeWebviewHost;
@@ -776,7 +784,8 @@ const BRIDGE_SCRIPT: &str = concat!(
   };
 })();
 "#,
-    include_str!("webview/edit_context.js")
+    include_str!("webview/edit_context.js"),
+    include_str!("webview/highlight_style.js")
 );
 
 /// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
