@@ -103,6 +103,50 @@ fn granting_workspace_trust_notifies_the_host_before_delta_extensions_adds_untru
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Granting trust enables extensions in both hosts. Stop both because their registrations are shared.
+#[gpui::test]
+fn trusting_a_remote_window_restarts_both_hosts(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (local_sender, local) = std::sync::mpsc::channel();
+    let (remote_sender, remote) = std::sync::mpsc::channel();
+    let untrusting = ScannedExtension { id: "port.untrusting".into(), location: PathBuf::from("/extensions/untrusting"), description: json!({ "main": "./extension.js" }).into() };
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(local_sender), cx);
+        workbench.extensions_viewlet.builtins = vec![untrusting.clone()];
+        workbench.workspace_trust = trust_on(&workbench, Arc::new(Mutex::new(storage::Storage::in_memory())), None);
+        workbench.remote.authority = Some("ssh-remote+test".into());
+        let local_host = std::mem::replace(&mut workbench.host, HostSync::new(remote_sender));
+        workbench.remote.local_host = Some(local_host);
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
+        workbench
+    });
+    let register = |id: &str| exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!(id)] };
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(matches!(workbench.handle_host_request_of(1, register("local.command"), window, cx), Outcome::Ready(Ok(_))));
+        assert!(matches!(workbench.handle_host_request_of(2, register("remote.command"), window, cx), Outcome::Ready(Ok(_))));
+        assert!(workbench.commands.get("local.command").is_some());
+        assert!(workbench.commands.get("remote.command").is_some());
+        workbench.set_workspace_trust(true, window, cx);
+    });
+    cx.run_until_parked();
+    let sent: Vec<_> = remote.try_iter().collect();
+    assert!(sent.iter().all(|message| message.extensions.is_none()), "no delta of this machine's extensions");
+    let methods: Vec<&str> = sent.iter().map(|message| message.method).collect();
+    assert!(methods.contains(&"stopExtensionHost"), "{methods:?}");
+    assert!(local.try_iter().any(|message| message.method == "stopExtensionHost"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.commands.get("local.command").is_none());
+        assert!(workbench.commands.get("remote.command").is_none());
+        assert!(workbench.remote.local_host.is_none());
+        for start in [1, 2] {
+            assert!(matches!(workbench.handle_host_request_of(start, register("stale.command"), window, cx), Outcome::Ready(Err(_))));
+        }
+        assert!(workbench.commands.get("stale.command").is_none());
+    });
+}
+
 /// A window on `folder` with workspace trust on and one stored entry, the shared storage and what the host is sent.
 fn trust_window<'a>(folder: &str, stored: Value, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, Arc<Mutex<storage::Storage>>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -119,6 +163,55 @@ fn trust_window<'a>(folder: &str, stored: Value, cx: &'a mut TestAppContext) -> 
         workbench
     });
     (workbench, cx, shared, messages)
+}
+
+#[gpui::test]
+fn cancelling_a_remote_trust_restart_leaves_the_workspace_restricted(cx: &mut TestAppContext) {
+    let (workbench, cx, shared, messages) = trust_window("vscode-remote://wsl+Ubuntu/home/user/project", json!({ "scheme": "file", "path": "/other" }), cx);
+    let before = shared.lock().unwrap().get(STORAGE_KEY).map(str::to_owned);
+    let (sender, mut answer) = futures::channel::oneshot::channel();
+    let dir = std::env::temp_dir().join(format!("rscode-trust-veto-{}", std::process::id()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.remote.authority = Some("wsl+Ubuntu".into());
+        // The resolver is still starting. Only the authority is known.
+        workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+        workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+        workbench.workspace_trust.requests.push(sender);
+        workbench.complete_workspace_trust_request(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), None);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+    assert_eq!(shared.lock().unwrap().get(STORAGE_KEY), before.as_deref());
+    assert!(!messages.try_iter().any(|m| matches!(m.method, "stopExtensionHost" | "$onDidGrantWorkspaceTrust")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn cancelling_a_remote_trust_revocation_keeps_the_running_hosts_trusted(cx: &mut TestAppContext) {
+    let uri = json!({ "scheme": "vscode-remote", "authority": "wsl+Ubuntu", "path": "/home/user/project" });
+    let (workbench, cx, shared, _) = trust_window("vscode-remote://wsl+Ubuntu/home/user/project", uri, cx);
+    let before = shared.lock().unwrap().get(STORAGE_KEY).map(str::to_owned);
+    let dir = std::env::temp_dir().join(format!("rscode-revoke-veto-{}", std::process::id()));
+    workbench.update_in(cx, |wb, window, cx| {
+        assert!(wb.workspace_trust.is_trusted());
+        wb.settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+        wb.remote.authority = Some("wsl+Ubuntu".into());
+        wb.remote.local_host = Some(HostSync::new(std::sync::mpsc::channel().0));
+        wb.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+        wb.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+        wb.set_workspace_trust(false, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |wb, cx| wb.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |wb, _| wb.workspace_trust.is_trusted() && wb.remote.local_host.is_some()));
+    assert_eq!(shared.lock().unwrap().get(STORAGE_KEY), before.as_deref());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]

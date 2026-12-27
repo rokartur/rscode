@@ -128,6 +128,186 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     (workbench, cx)
 }
 
+/// A loopback peer for the server's remoteterminal channel. Keep each $createProcess pending
+/// until teardown so these tests can inspect launches without starting a shell.
+struct TerminalServer {
+    management: remote::management::Management,
+    protocol: remote::protocol::Protocol,
+    events: std::sync::mpsc::Receiver<remote::protocol::Event>,
+}
+
+impl TerminalServer {
+    fn connect(workbench: &mut Workbench) -> Self {
+        use remote::connection::{Address, Client};
+        use remote::ipc::{self, IpcValue};
+        use remote::protocol::{Event, Protocol};
+        use serde_json::json;
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), connection_token: Some("test".into()) };
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            for line in BufReader::new(&socket).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            socket.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n").unwrap();
+            let (protocol, events) = Protocol::new(socket, &[]).unwrap();
+            for reply in [json!({ "type": "sign", "data": "test" }), json!({ "type": "ok" })] {
+                assert!(matches!(events.recv().unwrap(), Event::Control(_)));
+                protocol.send_control(reply.to_string().into_bytes());
+            }
+            protocol.send(ipc::message(vec![IpcValue::Int(ipc::RESPONSE_INITIALIZE)], &IpcValue::Undefined));
+            (protocol, events)
+        });
+        let management = remote::management::Management::connect(address, Client::default(), "wsl+test", "client").unwrap();
+        let (protocol, events) = server.join().unwrap();
+        let uri = config::uri::Uri::parse("vscode-remote://wsl+test/project").unwrap();
+        workbench.folder = Some(crate::explorer::FileTree::new(config::workspace::Workspace::folder_uri(uri.clone()), workbench.settings.clone()));
+        workbench.remote.authority = Some(uri.authority.clone());
+        workbench.remote.terminal_context = Some(std::sync::Arc::new(crate::terminal::remote_pty::RemoteTerminalContext {
+            terminals: remote::terminal::RemoteTerminals::new(management.clone()),
+            os: remote::environment::OS_LINUX,
+            workspace_id: uri.authority.clone(),
+            workspace_name: "project".into(),
+            workspace_folders: vec![json!({ "uri": uri.to_json(), "name": "project", "index": 0 })],
+            configuration: json!({}),
+            shell_integration: true,
+        }));
+        Self { management, protocol, events }
+    }
+
+    fn next_launch(&self) -> serde_json::Value {
+        loop {
+            let remote::protocol::Event::Message(data) = self.events.recv_timeout(std::time::Duration::from_secs(5)).unwrap() else { continue };
+            let Ok(request) = remote::ipc::Incoming::parse(&data) else { continue };
+            if request.int(0) == Some(remote::ipc::REQUEST_PROMISE) {
+                assert_eq!(request.string(3), Some("$createProcess"));
+                return request.body.into_json();
+            }
+        }
+    }
+}
+
+impl Drop for TerminalServer {
+    fn drop(&mut self) {
+        self.management.close();
+        self.protocol.close();
+    }
+}
+
+#[gpui::test]
+fn reused_remote_task_launch_reads_current_settings_and_extension_collections(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let server = TerminalServer::connect(workbench);
+        let launch = || crate::terminal::ShellLaunchConfig { executable: "/bin/sh".into(), is_feature_terminal: true, ..Default::default() };
+        let key = "terminal.integrated.env.linux";
+        let id = workbench.add_terminal(launch(), None, window, cx);
+        assert!(server.next_launch()["configuration"][key]["TEST_VAR"].is_null());
+        workbench.settings.lock().unwrap().set_remote_user_settings(json!({ (key): { "TEST_VAR": "changed" } }).to_string());
+        let mutation = json!([["TEST_VAR", { "variable": "TEST_VAR", "value": "-suffix", "type": 2 }]]);
+        workbench.terminal_view.host.environment_collections.set("test.extension", false, Some(&mutation), &json!([]));
+        workbench.reuse_terminal(id, launch(), "", window, cx);
+        let arguments = &workbench.terminal_view.instance(id).unwrap().launch.remote_arguments;
+        assert_eq!(arguments["configuration"][key]["TEST_VAR"], "changed");
+        assert_eq!(arguments["envVariableCollections"], json!([["test.extension", mutation, []]]));
+        let sent = server.next_launch();
+        assert_eq!(sent["configuration"], arguments["configuration"]);
+        assert_eq!(sent["envVariableCollections"], arguments["envVariableCollections"]);
+    });
+}
+
+#[gpui::test]
+fn remote_launch_leaves_configured_cwd_resolution_to_the_server_and_preserves_explicit_cwd(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let server = TerminalServer::connect(workbench);
+        assert_eq!(workbench.terminal_initial_cwd(), Path::new("/project"));
+        let mut profile = workbench.default_terminal_profile();
+        profile.path = "/bin/sh".into();
+        for cwd in ["/tmp", "src", "${env:HOME}/src"] {
+            workbench.settings.lock().unwrap().set_remote_user_settings(json!({ "terminal.integrated.cwd": cwd }).to_string());
+            workbench.create_terminal_with_cwd(Some(profile.clone()), false, None, window, cx);
+            let arguments = server.next_launch();
+            assert_eq!(arguments["configuration"]["terminal.integrated.cwd"], cwd);
+            assert!(arguments["shellLaunchConfig"].get("cwd").is_none());
+            assert_eq!(arguments["activeWorkspaceFolder"]["uri"]["path"], "/project");
+        }
+        workbench.create_terminal_with_cwd(Some(profile), false, Some("/explicit".into()), window, cx);
+        assert_eq!(server.next_launch()["shellLaunchConfig"]["cwd"], "/explicit");
+    });
+}
+
+#[gpui::test]
+fn remote_extension_terminal_forwards_strict_env_without_shell_inheritance(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let server = TerminalServer::connect(workbench);
+        let request = exthost::session::ForwardedRequest {
+            req: 0, proxy: "MainThreadTerminalService", method: "$createTerminal".into(),
+            args: vec![json!("strict"), json!({ "shellPath": "/usr/bin/env", "strictEnv": true, "env": { "ONLY": "yes", "REMOVE": null } })],
+        };
+        assert!(matches!(workbench.handle_terminal_request(request, window, cx), crate::commands::Outcome::Ready(Ok(_))));
+        let arguments = server.next_launch();
+        let launch = &arguments["shellLaunchConfig"];
+        assert_eq!(launch["strictEnv"], true);
+        assert_eq!(launch["useShellEnvironment"], false);
+        assert_eq!(launch["env"], json!({ "ONLY": "yes" }));
+        assert_eq!(arguments["options"]["shellIntegration"]["enabled"], false);
+        assert_eq!(arguments["options"]["shellIntegration"]["nonce"], "");
+    });
+}
+
+#[gpui::test]
+fn remote_terminal_requests_wait_for_the_server_except_custom_ptys(cx: &mut gpui::TestAppContext) {
+    use crate::commands::Outcome;
+    use exthost::session::ForwardedRequest;
+    use serde_json::json;
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.remote.authority = Some("wsl+test".to_owned());
+        assert!(workbench.terminal_initial_cwd().as_os_str().is_empty(), "default to the server home");
+        assert!(workbench.terminal_environment(&Default::default()).is_empty(), "no workstation environment");
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        workbench.run_terminal_input("example".into(), false, window, cx);
+        let request = |custom| ForwardedRequest {
+            req: 0, proxy: "MainThreadTerminalService", method: "$createTerminal".into(),
+            args: vec![json!("extension-id"), json!({ "isExtensionCustomPtyTerminal": custom, "location": 1 })],
+        };
+        let Outcome::Pending(mut pending) = workbench.handle_terminal_request(request(false), window, cx) else { panic!("expected a deferred launch") };
+        for method in ["$sendText", "$show", "$hide", "$dispose"] {
+            let call = ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: method.into(), args: vec![json!("extension-id"), json!("hello")] };
+            assert!(matches!(workbench.handle_terminal_request(call, window, cx), Outcome::Pending(_)));
+        }
+        let task = crate::tasks::configuration::Task { execution: Some(json!({ "process": "/bin/sh" })), ..Default::default() };
+        let mut exit = workbench.run_task(task, window, cx);
+        assert_eq!(workbench.terminal_view.pending_creates.len(), 8);
+        assert!(workbench.terminal_view.instances.is_empty());
+        workbench.remote.state = crate::workbench::remote::ConnectionState::Disconnected;
+        workbench.fail_pending_terminals("connection refused");
+        assert_eq!(pending.try_recv().unwrap(), Some(Err(crate::commands::error_value("connection refused"))));
+        assert_eq!(exit.try_recv().unwrap(), Some(None));
+        assert!(workbench.terminal_view.pending_creates.is_empty());
+        let Outcome::Pending(mut late) = workbench.handle_terminal_request(request(false), window, cx) else { panic!("expected a launch reply") };
+        assert!(matches!(late.try_recv(), Ok(Some(Err(_)))));
+        assert!(workbench.terminal_view.pending_creates.is_empty());
+        let custom = workbench.handle_terminal_request(request(true), window, cx);
+        assert!(matches!(custom, Outcome::Ready(Ok(_))));
+        assert_eq!(workbench.terminal_view.instances.len(), 1);
+        assert!(workbench.terminal_view.instances[0].launch.extension_pty);
+    });
+}
+
 /// terminalNotificationHandler.ts _sendOsc99Response: a child can query even when it never reads.
 #[cfg(unix)]
 #[gpui::test]

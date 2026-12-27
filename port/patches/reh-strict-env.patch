@@ -1,0 +1,19 @@
+--- a/src/vs/platform/terminal/common/terminal.ts
++++ b/src/vs/platform/terminal/common/terminal.ts
+@@ -753,2 +753,3 @@
+-	env?: ITerminalEnvironment;
+-	useShellEnvironment?: boolean;
++	env?: ITerminalEnvironment;
++	strictEnv?: boolean;
++	useShellEnvironment?: boolean;
+--- a/src/vs/server/node/remoteTerminalChannel.ts
++++ b/src/vs/server/node/remoteTerminalChannel.ts
+@@ -203,1 +203,2 @@
+-			env: args.shellLaunchConfig.env,
++			env: args.shellLaunchConfig.env,
++			strictEnv: args.shellLaunchConfig.strictEnv,
+@@ -268,1 +269,3 @@
+-		env.VSCODE_IPC_HOOK_CLI = ipcHandlePath;
++		if (!shellLaunchConfig.strictEnv) {
++			env.VSCODE_IPC_HOOK_CLI = ipcHandlePath;
++		}

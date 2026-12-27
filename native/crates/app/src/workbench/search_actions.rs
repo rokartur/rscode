@@ -1,6 +1,8 @@
 //! The Search view's commands, context keys and search run (searchView.ts, searchWidget.ts, searchActions*.ts,
 //! replaceService.ts).
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -509,7 +511,9 @@ impl Workbench {
     }
 
     pub(super) fn search_folders(&self) -> Vec<PathBuf> {
-        self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()
+        // A remote folder's matches are keyed below its `fs_path` (remote_search.rs `match_path`).
+        let folder_path = |folder: &config::workspace::WorkspaceFolder| folder.local_path().map(Path::to_path_buf).or_else(|| (folder.uri().scheme == remote::fs::SCHEME).then(|| folder.fs_path().to_path_buf()));
+        self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(folder_path).collect()
     }
 
     fn open_search_view(&mut self, cx: &mut Context<Self>) {
@@ -858,7 +862,7 @@ impl Workbench {
         self.search.collapsed.clear();
         self.search.warnings.clear();
         let mut result = SearchResult::default();
-        let local = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
+        let open = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
         self.search.result = result;
         self.search.pattern = query.content_pattern.clone();
         self.update_result_count_message();
@@ -867,7 +871,13 @@ impl Workbench {
         let files = self.search.last.take().filter(|_| typed).and_then(|last| last.files_for(&query, &watches));
         self.search.last = Some(LastSearch { query: query.clone(), watches, files: None });
         let narrowed = files.is_some();
-        let (cancellation, mut receiver, search) = self.spawn_text_search(query, files, local, cx);
+        let (query, remote_query) = self.split_remote_folders(query);
+        let (cancellation, receiver, search) = self.spawn_text_search(query, files, open.clone(), cx);
+        // The remote folders are searched by the remote host's text search, beside ripgrep on the local ones.
+        let (mut receiver, remote_done) = match self.remote_text_search(&remote_query, open, cx) {
+            Some((remote, done)) => (futures::stream::select(receiver, remote).boxed(), Some(done)),
+            None => (receiver.boxed(), None),
+        };
         self.search.cancellation = Some(cancellation.clone());
         let slow = cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(SLOW_SEARCH).await;
@@ -880,7 +890,7 @@ impl Workbench {
         self.search.run = Some(cx.spawn_in(window, async move |workbench, cx| {
             while let Some(first) = receiver.next().await {
                 let mut batch = vec![first];
-                while let Ok(next) = receiver.try_recv() {
+                while let Some(Some(next)) = futures::FutureExt::now_or_never(receiver.next()) {
                     batch.push(next);
                 }
                 let updated = workbench.update(cx, |workbench, cx| {
@@ -896,7 +906,8 @@ impl Workbench {
                     return;
                 }
             }
-            let finished = search.await;
+            let finished = super::remote_search::complete_search(search.await, remote_done).await;
+
             drop(slow);
             let _ = workbench.update(cx, |workbench, cx| workbench.search_complete(finished, &cancellation, &include, &exclude, cx));
             if !narrowed {
@@ -920,7 +931,18 @@ impl Workbench {
     }
 
     fn search_watches(&self, query: &search::query::Query) -> Option<Vec<FolderWatch>> {
+        // Only the local search reports a complete file set for narrowing the next query.
+        if self.remote_roots().iter().any(|root| query.folder_queries.iter().any(|folder| folder.folder.starts_with(root.fs_path()))) {
+            return None;
+        }
         search_watches(query, self.text_files.watcher.as_ref()?)
+    }
+
+    /// The query's local folders, and the query of its remote folders, which the remote host searches.
+    pub(super) fn split_remote_folders(&self, query: search::query::Query) -> (search::query::Query, search::query::Query) {
+        let remote_roots: Vec<PathBuf> = self.remote_roots().iter().map(|root| root.fs_path().to_path_buf()).collect();
+        let (remote, local): (Vec<_>, Vec<_>) = query.folder_queries.iter().cloned().partition(|folder_query| remote_roots.iter().any(|root| folder_query.folder.starts_with(root)));
+        (search::query::Query { folder_queries: local, ..query.clone() }, search::query::Query { folder_queries: remote, ..query })
     }
 
     /// `queryBuilder.text` over the workspace folders, restricted to the open editors when asked, and `validateQuery`:
@@ -948,17 +970,23 @@ impl Workbench {
         let setting = move |folder: &Path, key: &str| settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null);
         let mut query = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting)?;
         if config.only_open_editors {
-            let open_editors: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()).collect();
+            let open_editors: Vec<PathBuf> = self.editors.all_tabs().filter_map(|editor| {
+                let document = editor.document();
+                if document.scheme == "untitled" { return None; }
+                self.search_model_path(&document.scheme, &document.path).map(Cow::into_owned)
+            }).collect();
             search_paths::restrict_to_open_editors(&mut query, &open_editors, &workspace);
         }
         // searchService.ts `searchWithProviders` groups folder queries by scheme and runs each through its scheme's
         // provider: ripgrep is the `file` one, so a folder of another scheme (resolved above by its `fs_path`, as
         // `./name` names it) is not searched on disk.
-        let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.fs_path()).collect();
+        // The remote folders stay: `split_remote_folders` hands them to the remote host's search.
+        let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none() && folder.uri().scheme != remote::fs::SCHEME).map(|folder| folder.fs_path()).collect();
         query.folder_queries.retain(|folder_query| !other_schemes.contains(&folder_query.folder.as_path()));
+        let remote_roots: Vec<PathBuf> = self.remote_roots().iter().map(|root| root.fs_path().to_path_buf()).collect();
         let mut first_missing = None;
         query.folder_queries.retain(|folder_query| {
-            if folder_query.folder.exists() {
+            if remote_roots.iter().any(|root| folder_query.folder.starts_with(root)) || folder_query.folder.exists() {
                 return true;
             }
             first_missing.get_or_insert_with(|| folder_query.folder.clone());
@@ -970,35 +998,56 @@ impl Workbench {
         Ok(query)
     }
 
+    /// Use the same workspace key for model and provider results. Only accept a remote resource
+    /// if a replace on that key would address this model, including its authority and query.
+    fn search_model_path<'a>(&self, scheme: &str, path: &'a Path) -> Option<Cow<'a, Path>> {
+        match scheme {
+            "file" | "untitled" if self.folder.as_ref().is_none_or(|tree| tree.is_local(path)) => Some(Cow::Borrowed(path)),
+            remote::fs::SCHEME => {
+                let uri = crate::editor::uri_value(scheme, path);
+                let roots = self.workspace()?.folders.iter().collect::<Vec<_>>();
+                let key = super::remote_search::match_path(&roots, &uri)?;
+                let resource = self.search_resource(&key);
+                let (target_scheme, target_path) = super::host_requests::uri_parts(&resource).ok()?;
+                (target_scheme == scheme && target_path == path).then_some(Cow::Owned(key))
+            }
+            _ => None,
+        }
+    }
+
     /// `getOpenEditorResults`: an open editor's model answers for its file, with or without matches; returns the
     /// paths the text search skips.
-    pub(super) fn add_open_editor_matches(&self, query: &search::query::Query, only_open_editors: bool, result: &mut SearchResult) -> Vec<PathBuf> {
+    pub(super) fn add_open_editor_matches(&self, query: &search::query::Query, only_open_editors: bool, result: &mut SearchResult) -> Arc<HashSet<PathBuf>> {
         let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone())).collect();
         let content_pattern = query.content_pattern.as_ref().expect("a text query has a content pattern");
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &content_pattern.pattern, is_regex: content_pattern.is_reg_exp, match_case: content_pattern.is_case_sensitive, word_separators: content_pattern.is_word_match.then_some(word_separators.as_str()) };
-        let mut local = Vec::new();
-        for editor in &self.editors.editors {
-            let document = &editor.document();
-            if !matches!(document.scheme.as_str(), "file" | "untitled") || !search::query::path_included_in_query(query, &document.path) {
+        let mut open = HashSet::new();
+        // An unsaved remote model may also be held without a tab, e.g. by a workspace edit.
+        let dirty = self.editors.models.iter().filter(|editor| editor.document().scheme == remote::fs::SCHEME && editor.is_dirty());
+        for editor in self.editors.all_tabs().chain(dirty) {
+            let document = editor.document();
+            let Some(key) = self.search_model_path(&document.scheme, &document.path) else { continue };
+            let path: &Path = key.as_ref();
+            if open.contains(path) || !search::query::path_included_in_query(query, path) {
                 continue;
             }
-            let in_folder = workspace_folders.iter().any(|(folder, _)| document.path.starts_with(folder)) || query.folder_queries.iter().any(|folder_query| document.path.starts_with(&folder_query.folder));
+            let in_folder = workspace_folders.iter().any(|(folder, _)| path.starts_with(folder)) || query.folder_queries.iter().any(|folder_query| path.starts_with(&folder_query.folder));
             if only_open_editors || document.scheme == "untitled" || in_folder || !query.using_search_paths {
-                local.push(document.path.clone());
-                let folder = search_folder_index(&workspace_folders, &document.path);
-                result.set_model_matches(folder, &document.path, &document.lines, &params);
-                if let Some(file) = result.files.iter_mut().find(|file| file.path == document.path) {
+                let folder = search_folder_index(&workspace_folders, path);
+                result.set_model_matches(folder, path, &document.lines, &params);
+                if let Some(file) = result.files.iter_mut().find(|file| file.path == path) {
                     file.add_model_context(&document.lines, query.surrounding_context);
                 }
+                open.insert(key.into_owned());
             }
         }
-        local
+        Arc::new(open)
     }
 
     /// Runs the text search on a background thread, narrowed to `files`; the files it finds, except `skip`, arrive on
     /// the receiver.
-    pub(super) fn spawn_text_search(&self, query: search::query::Query, files: Option<Vec<Vec<String>>>, skip: Vec<PathBuf>, cx: &mut Context<Self>) -> (Arc<Cancellation>, UnboundedReceiver<(PathBuf, Vec<Value>)>, Task<Result<search::text_search::Complete, String>>) {
+    pub(super) fn spawn_text_search(&self, query: search::query::Query, files: Option<Vec<Vec<String>>>, skip: Arc<HashSet<PathBuf>>, cx: &mut Context<Self>) -> (Arc<Cancellation>, UnboundedReceiver<(PathBuf, Vec<Value>)>, Task<Result<search::text_search::Complete, String>>) {
         let rg = search::ripgrep::rg_path(&self.app_root);
         let cancellation = Arc::new(Cancellation::default());
         let (sender, receiver) = futures::channel::mpsc::unbounded::<(PathBuf, Vec<Value>)>();
@@ -1007,7 +1056,7 @@ impl Workbench {
             match query.folder_queries.is_empty() {
                 true => Ok(Default::default()),
                 false => search::text_search::search(&query, &rg, &search_cancellation, files.as_deref(), &mut |path, results| {
-                    if !skip.iter().any(|known| known == path) {
+                    if !skip.contains(path) {
                         let _ = sender.unbounded_send((path.to_path_buf(), results));
                     }
                 }),
@@ -1075,11 +1124,12 @@ impl Workbench {
 
     /// `cancelSearch`: a running search stops, or the check that can start an ended one again; its results stay.
     fn cancel_search(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(cancellation) = self.search.cancellation.as_ref() else {
-            self.search.run = None;
-            return;
-        };
+        // Dropping the consumer also cancels a pending remote provider, even before its first match.
+        self.search.run = None;
+        let Some(cancellation) = self.search.cancellation.take() else { return };
         cancellation.cancel();
+        let config = self.search.configuration();
+        self.search_complete(Ok(Default::default()), &cancellation, config.files_to_include.trim(), config.files_to_exclude.trim(), cx);
         if focus {
             self.focus_search_widget(true, false, window, cx);
         }
@@ -1114,12 +1164,15 @@ impl Workbench {
     /// Returns whether it had results, which the Search view shows.
     pub(super) fn search_model_changed(&mut self, scheme: &str, path: &Path) -> bool {
         let Some(pattern) = self.search.pattern.as_ref() else { return false };
-        let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
+        let Some(key) = self.search_model_path(scheme, path) else { return false };
+        let Some(file) = self.search.result.files.iter().find(|file| file.path == *key) else { return false };
+        if self.search_resource(&key)["scheme"] != scheme { return false; }
         let Some(model) = self.editors.model(scheme, path) else { return false };
+        let path = file.path.clone();
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &pattern.pattern, is_regex: pattern.is_reg_exp, match_case: pattern.is_case_sensitive, word_separators: pattern.is_word_match.then_some(word_separators.as_str()) };
         let folder = file.folder;
-        self.search.result.set_model_matches(folder, path, &model.document().lines, &params);
+        self.search.result.set_model_matches(folder, &path, &model.document().lines, &params);
         self.update_result_count_message();
         true
     }
@@ -1259,24 +1312,45 @@ impl Workbench {
             return self.open_replace_preview(&path, preserve_focus, pinned, window, cx);
         }
         let range = found.range;
-        self.open_file(path.clone(), pinned, window, cx);
-        let Some(editor) = self.editors.active().filter(|editor| editor.document().path == path) else { return };
-        let document = editor.document();
-        let lines = &document.lines;
-        let column = |line: usize, utf16: usize| lines.get(line).map_or(utf16, |text| char_column(text, utf16)) + 1;
-        let text_range = TextRange { start_line_number: range.start_line + 1, start_column: column(range.start_line, range.start_column), end_line_number: range.end_line + 1, end_column: column(range.end_line, range.end_column) };
-        drop(document);
-        self.select_range(&path, text_range, cx);
-        match preserve_focus {
-            true => window.focus(&self.search.focus.clone(), cx),
-            false => window.focus(&self.editor_focus.clone(), cx),
+        // A match in a remote folder opens through its provider, as the Explorer opens it.
+        self.open_explorer_file_then(path, pinned, window, cx, move |workbench, path, window, cx| {
+            let Some(editor) = workbench.editors.active().filter(|editor| editor.document().path == path) else { return };
+            let document = editor.document();
+            let lines = &document.lines;
+            let column = |line: usize, utf16: usize| lines.get(line).map_or(utf16, |text| char_column(text, utf16)) + 1;
+            let text_range = TextRange { start_line_number: range.start_line + 1, start_column: column(range.start_line, range.start_column), end_line_number: range.end_line + 1, end_column: column(range.end_line, range.end_column) };
+            drop(document);
+            workbench.select_range(&path, text_range, cx);
+            match preserve_focus {
+                true => window.focus(&workbench.search.focus.clone(), cx),
+                false => window.focus(&workbench.editor_focus.clone(), cx),
+            }
+        });
+    }
+
+    /// A result uses the Explorer path for display and the provider URI for model operations.
+    fn search_resource(&self, path: &Path) -> Value {
+        if let Some(resource) = self.folder.as_ref().and_then(|tree| tree.provider_resource(path)) {
+            return json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path, "query": resource.query });
         }
+        let scheme = if self.editors.model("untitled", path).is_some() { "untitled" } else { "file" };
+        crate::editor::uri_value(scheme, path)
     }
 
     /// replaceService.ts `openReplacePreview`: the file against its replace preview, in the diff editor.
     fn open_replace_preview(&mut self, path: &Path, preserve_focus: bool, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let file_uri = crate::editor::uri_value("file", path);
-        if self.editors.model("file", path).is_none()
+        let file_uri = self.search_resource(path);
+        if self.needs_host_text(&file_uri) {
+            let path = path.to_path_buf();
+            self.with_host_text(file_uri.clone(), window, cx, move |workbench, window, cx| {
+                if !workbench.needs_host_text(&file_uri) && workbench.search_resource(&path) == file_uri {
+                    workbench.open_replace_preview(&path, preserve_focus, pinned, window, cx);
+                }
+            });
+            return;
+        }
+        let Ok((scheme, model_path)) = super::host_requests::uri_parts(&file_uri) else { return };
+        if self.editors.model(scheme, &model_path).is_none()
             && let Err(error) = self.try_open_document(&file_uri, &Value::Null, &Value::Null, false, cx)
         {
             return eprintln!("replace preview of {}: {error}", path.display());
@@ -1304,11 +1378,16 @@ impl Workbench {
     fn write_replace_preview(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let Some(pattern) = self.search.replace_pattern() else { return false };
         let Some(file_match) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
-        let Some(source) = self.editors.model("file", path) else { return false };
+        let uri = self.search_resource(path);
+        let Ok((scheme, model_path)) = super::host_requests::uri_parts(&uri) else { return false };
+        let Some(source) = self.editors.model(scheme, &model_path) else { return false };
         let (mut lines, language_id) = (source.document().lines.clone(), source.document().language_id.clone());
         for found in file_match.matches.iter().rev() {
             let range = found.range;
             let byte = |line: &str, utf16: usize| line.char_indices().nth(char_column(line, utf16)).map_or(line.len(), |(index, _)| index);
+            if range.start_line > range.end_line || range.end_line >= lines.len() {
+                return false;
+            }
             let prefix = &lines[range.start_line][..byte(&lines[range.start_line], range.start_column)];
             let suffix = &lines[range.end_line][byte(&lines[range.end_line], range.end_column)..];
             let replaced = format!("{prefix}{}{suffix}", found.replace_string(&pattern, self.search.preserve_case));
@@ -1356,16 +1435,24 @@ impl Workbench {
     /// the file or folder (`ReplaceAction`, `ReplaceAllAction`, `ReplaceAllInFolderAction`). The focus moves to the row
     /// that takes its place.
     pub(super) fn search_row_action(&mut self, key: &RowKey, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.search_row_targets(key);
+        if action == RowAction::Replace && self.search.replace_active {
+            let row = key.clone();
+            return self.with_replace_models(targets, window, cx, move |workbench, targets, window, cx| workbench.apply_row_action(&row, action, targets, window, cx));
+        }
+        self.apply_row_action(key, action, targets, window, cx);
+    }
+
+    fn apply_row_action(&mut self, key: &RowKey, action: RowAction, targets: Vec<(usize, Option<usize>)>, window: &mut Window, cx: &mut Context<Self>) {
         let folders = self.search_folders();
         let position = self.search.rows(&folders, Some(&self.collapse_results())).iter().position(|row| row.key == *key);
-        let targets = self.search_row_targets(key);
         match action {
             RowAction::Dismiss => self.dismiss_search_targets(&targets, cx),
             RowAction::Replace => {
                 if !self.search.replace_active {
                     return;
                 }
-                self.replace_search_targets(&targets, cx);
+                if !self.replace_search_targets(&targets, cx) { return; }
                 // A file or folder replaced leaves the results; a replaced match follows its model.
                 if !matches!(key, RowKey::Match(..)) {
                     self.dismiss_search_targets(&targets, cx);
@@ -1391,15 +1478,54 @@ impl Workbench {
         self.update_replace_previews(cx);
     }
 
+    /// Resolve missing provider models before the bulk edit. Never replay indexes against a
+    /// different result set or a different authority if the search changed during the reads.
+    fn with_replace_models(&mut self, targets: Vec<(usize, Option<usize>)>, window: &mut Window, cx: &mut Context<Self>, resume: impl FnOnce(&mut Self, Vec<(usize, Option<usize>)>, &mut Window, &mut Context<Self>) + 'static) {
+        let missing: Vec<_> = targets.iter().filter_map(|&(index, _)| {
+            let path = &self.search.result.files[index].path;
+            let uri = self.search_resource(path);
+            self.needs_host_text(&uri).then(|| (path.clone(), uri))
+        }).collect();
+        if missing.is_empty() { return resume(self, targets, window, cx); }
+        let files = self.search.result.files.clone();
+        let replace = self.search.value(SearchField::Replace).to_owned();
+        let config = self.search.configuration();
+        cx.spawn_in(window, async move |workbench, cx| {
+            for (_, uri) in &missing {
+                let Ok(read) = workbench.update(cx, |wb, _| wb.host.call("workbench", "resolveTextContent", vec![uri.clone()])) else { return };
+                let content = read.await;
+                let Ok(true) = workbench.update(cx, |wb, cx| {
+                    let resolved = match content {
+                        Ok(Ok(content)) => wb.try_open_text_document(uri, &Value::Null, &content, false, cx),
+                        Ok(Err(error)) => Err(error),
+                        Err(_) => Err(json!({"message": "Remote search disconnected"})),
+                    };
+                    if let Err(error) = resolved {
+                        wb.notify_error(error["message"].as_str().unwrap_or("Unable to read file for Replace").to_owned());
+                        return false;
+                    }
+                    true
+                }) else { return };
+            }
+            let _ = workbench.update_in(cx, |wb, window, cx| {
+                if wb.search.replace_active && wb.search.configuration() == config && wb.search.value(SearchField::Replace) == replace
+                    && wb.search.result.files == files && missing.iter().all(|(path, uri)| wb.search_resource(path) == *uri && !wb.needs_host_text(uri)) {
+                    resume(wb, targets, window, cx);
+                }
+            });
+        }).detach();
+    }
+
     /// `ReplaceService.replace`: one bulk edit of the matches' replace strings, then every edited model saves.
-    fn replace_search_targets(&mut self, targets: &[(usize, Option<usize>)], cx: &mut Context<Self>) {
-        let Some(pattern) = self.search.replace_pattern() else { return };
+    fn replace_search_targets(&mut self, targets: &[(usize, Option<usize>)], cx: &mut Context<Self>) -> bool {
+        let Some(pattern) = self.search.replace_pattern() else { return false };
         let mut edits = Vec::new();
         let mut paths = Vec::new();
         for &(file, index) in targets {
             let file_match = &self.search.result.files[file];
-            let scheme = if self.editors.model("untitled", &file_match.path).is_some() { "untitled" } else { "file" };
-            paths.push((scheme, file_match.path.clone()));
+            let uri = self.search_resource(&file_match.path);
+            let Ok((scheme, path)) = super::host_requests::uri_parts(&uri) else { return false };
+            paths.push((scheme.to_owned(), path));
             let indexes: Vec<usize> = match index {
                 Some(index) => vec![index],
                 None => (0..file_match.matches.len()).collect(),
@@ -1408,7 +1534,7 @@ impl Workbench {
                 let found = &file_match.matches[index];
                 let range = &found.range;
                 edits.push(json!({
-                    "resource": { "scheme": scheme, "path": file_match.path.to_string_lossy() },
+                    "resource": uri,
                     "textEdit": {
                         "range": { "startLineNumber": range.start_line + 1, "startColumn": range.start_column + 1, "endLineNumber": range.end_line + 1, "endColumn": range.end_column + 1 },
                         "text": found.replace_string(&pattern, self.search.preserve_case),
@@ -1417,12 +1543,13 @@ impl Workbench {
             }
         }
         if let Err(error) = self.apply_workspace_text_edits(&Value::Array(edits), &Value::Null, files::operations::new_undo_group(), None, cx) {
-            eprintln!("search replace: {error}");
-            return;
+            self.notify_error(error["message"].as_str().unwrap_or("Replace failed").to_owned());
+            return false;
         }
         for (scheme, path) in paths {
-            drop(self.save_model(scheme.to_string(), path, SaveReason::Explicit, cx));
+            drop(self.save_model(scheme, path, SaveReason::Explicit, cx));
         }
+        true
     }
 
     /// `replaceAll`: confirmed, every match is replaced, the results go and the message tells what was replaced.
@@ -1449,13 +1576,16 @@ impl Workbench {
                 });
                 return;
             }
-            let _ = workbench.update(cx, |workbench, cx| {
-                let targets: Vec<(usize, Option<usize>)> = (0..workbench.search.result.files.len()).map(|file| (file, None)).collect();
-                workbench.replace_search_targets(&targets, cx);
-                workbench.search.result = Default::default();
-                workbench.search.focus_and_select(None);
-                workbench.search.message = Some(vec![MessagePart::Text(after_replace_all_message(occurrences, files, &replace_value))]);
-                cx.notify();
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let targets: Vec<_> = (0..workbench.search.result.files.len()).map(|file| (file, None)).collect();
+                let finish = move |workbench: &mut Self, targets: &[(usize, Option<usize>)], cx: &mut Context<Self>| {
+                    if !workbench.replace_search_targets(targets, cx) { return; }
+                    workbench.search.result = Default::default();
+                    workbench.search.focus_and_select(None);
+                    workbench.search.message = Some(vec![MessagePart::Text(after_replace_all_message(occurrences, files, &replace_value))]);
+                    cx.notify();
+                };
+                workbench.with_replace_models(targets, window, cx, move |wb, targets, _, cx| finish(wb, &targets, cx));
             });
         })
         .detach();

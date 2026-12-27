@@ -32,6 +32,8 @@ pub use conpty::Pty;
 
 pub enum PtyEvent {
     Data(Vec<u8>),
+    /// A remote process's pid, which the server reports once it started (`onProcessReady`).
+    Ready(i32),
     /// The process exited, with its exit code; `None` when a signal ended it.
     Exit(Option<i32>),
 }
@@ -216,7 +218,7 @@ impl Pty {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn foreground_process_name(cmdline: &[u8]) -> Option<String> {
     // node-pty pty.cc `pty_getproc` returns NULL for both EOF and a leading NUL.
     let name = cmdline.split(|byte| *byte == 0).next().filter(|name| !name.is_empty())?;
@@ -328,7 +330,14 @@ fn args_to_command_line(file: &str, args: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::args_to_command_line;
+    use super::{args_to_command_line, foreground_process_name};
+
+    #[test]
+    fn an_empty_foreground_cmdline_has_no_process_name() {
+        assert_eq!(foreground_process_name(b"/usr/bin/bash\0-l\0").as_deref(), Some("/usr/bin/bash"));
+        assert_eq!(foreground_process_name(b""), None);
+        assert_eq!(foreground_process_name(b"\0-l\0"), None);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -89,13 +89,15 @@ fn a_view_when_reads_the_workbench_and_trust_keys(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("rscode-tree-view-{}-when-keys-views", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let views = [("test.state", "workbenchState == empty"), ("test.trusted", "isWorkspaceTrusted"), ("test.never", "workbenchState == folder")];
+    let views = [("test.state", "workbenchState == empty"), ("test.trusted", "isWorkspaceTrusted"), ("test.never", "workbenchState == folder"), ("test.wsl", "remoteName == wsl")];
     let views: Vec<Value> = views.iter().map(|(id, when)| json!({ "id": id, "name": id, "when": when })).collect();
     let manifest = json!({ "name": "when", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" }, "contributes": { "views": { "explorer": views } } });
     std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
     let extension = scan_extension(&dir, false).unwrap();
     workbench.update(cx, |workbench, cx| workbench.set_tree_views(&[extension], cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.shown_tree_views()), vec!["test.state", "test.trusted"]);
+    workbench.update(cx, |workbench, _| workbench.remote.authority = Some("wsl+Ubuntu".into()));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.shown_tree_views()), vec!["test.state", "test.trusted", "test.wsl"]);
     // Windows cannot remove a folder while the live workbench holds a file in it.
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -420,6 +422,49 @@ fn a_refresh_that_arrives_while_the_tree_is_hidden_is_fetched_when_it_shows(cx: 
     assert!(messages.contains(&format!("$getChildren([\"{VIEW}\",null])")), "the waiting refresh is fetched when the tree shows: {messages:?}");
     assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
     assert!(workbench.read_with(cx, |workbench, _| workbench.tree_views.trees[VIEW].has_roots), "the tree has items, so the welcome content gives way");
+}
+
+/// mainThreadTreeViews.ts is one per extension host: in a remote window the local host's tree (an SSH resolver's
+/// targets in the Remote Explorer) asks the local host for its children, not the window's remote host, which has no
+/// such tree (`NoTreeViewError`).
+#[gpui::test]
+fn a_remote_windows_local_host_tree_asks_the_local_host(cx: &mut TestAppContext) {
+    let (workbench, cx, local) = workbench_with("local-host", cx);
+    let (sender, remote) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        let local_host = std::mem::replace(&mut workbench.host, HostSync::new(sender));
+        workbench.remote.local_host = Some(local_host);
+        workbench.remote.local_host_start = Some(7);
+    });
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadTreeViews", method: "$registerTreeViewDataProvider".into(), args: vec![json!(VIEW), json!({})] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(7, register, window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    let messages = sent(&local, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(messages.contains(&format!("$hasResolve([\"{VIEW}\"])")), "{messages:?}");
+    assert!(messages.contains(&format!("$setVisible([\"{VIEW}\",true])")), "{messages:?}");
+    assert!(messages.contains(&format!("$getChildren([\"{VIEW}\",null])")), "{messages:?}");
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
+    let to_remote: Vec<&str> = remote.try_iter().map(|message| message.method).filter(|method| ["$hasResolve", "$setVisible", "$getChildren"].contains(method)).collect();
+    assert!(to_remote.is_empty(), "{to_remote:?}");
+}
+
+#[gpui::test]
+fn a_local_focus_command_fetches_the_remote_tree_from_its_provider(cx: &mut TestAppContext) {
+    let (workbench, cx, remote) = workbench_with("remote-focus", cx);
+    let (sender, local) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        workbench.remote.local_host = Some(HostSync::new(sender));
+        workbench.remote.local_host_start = Some(1);
+        workbench.extension_host_starts = 2;
+    });
+    drop(request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}])));
+    let focus = ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$executeCommand".into(), args: vec![json!(format!("{VIEW}.focus")), json!([])] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request_of(1, focus, window, cx)));
+    let messages = sent(&remote, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(messages.iter().any(|message| message.starts_with("$getChildren")), "{messages:?}");
+    assert!(!local.try_iter().any(|message| message.method == "$getChildren"));
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0)]);
 }
 
 /// mainThreadTreeViews.test.ts: a failed group has no children, and other groups keep their indices.

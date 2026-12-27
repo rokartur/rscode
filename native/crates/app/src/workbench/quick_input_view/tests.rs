@@ -179,7 +179,7 @@ fn keep_scroll_position_keeps_the_list_where_it_is(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let items: Vec<Entry> = (0..1000).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() })).collect();
     let id = workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         let input = workbench.quick_inputs.get_mut(id).unwrap();
         input.set_items(items.clone());
@@ -234,7 +234,7 @@ fn the_close_animation_ends_after_150ms_and_reopening_discards_it(cx: &mut TestA
     let theme = load_theme(&[themes], "Default High Contrast").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let id = workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         workbench.hide_quick_input_by_id(id, window, cx);
         id
@@ -271,7 +271,7 @@ fn a_hovered_row_index_past_a_narrowed_list_draws(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let item = |handle: i64| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() });
     workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         workbench.quick_inputs.get_mut(id).unwrap().set_items((0..8).map(item).collect());
         workbench.quick_inputs.hovered = Some(7);
@@ -303,7 +303,7 @@ fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestApp
     });
     let items = vec![Entry::Item(Item { handle: 0, label: "Toggle Tab Key Moves Focus".into(), description: Some("ignored".into()), tooltip: Some("Moves focus around the workbench.".into()), ..Item::default() })];
     workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         workbench.quick_inputs.get_mut(id).unwrap().set_items(items);
     });
@@ -325,7 +325,7 @@ fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestApp
     assert_eq!(shown(cx), None, "the hover goes with the quick input");
 
     workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         workbench.quick_inputs.get_mut(id).unwrap().set_items(vec![Entry::Item(Item { handle: 1, label: "main.rs".into(), description: Some("Moves focus around the workbench.".into()), ..Item::default() })]);
     });
@@ -358,7 +358,7 @@ fn space_checks_the_focused_item_once_an_arrow_key_moved_into_the_list(cx: &mut 
     let id = workbench.update_in(cx, |workbench, window, cx| {
         let mut pick = QuickInput::new(0, Kind::QuickPick);
         pick.can_select_many = true;
-        let id = workbench.quick_inputs.add(pick, Owner::Session(1));
+        let id = workbench.quick_inputs.add(pick, Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         workbench.quick_inputs.get_mut(id).unwrap().set_items(items);
         id
@@ -425,7 +425,7 @@ fn a_row_hover_draws_the_quick_input_without_notifying_the_workbench(cx: &mut Te
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let item = |handle: i64| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() });
     workbench.update_in(cx, |workbench, window, cx| {
-        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session { start: workbench.extension_host_starts, session: 1 });
         workbench.show_quick_input(id, window, cx);
         workbench.quick_inputs.get_mut(id).unwrap().set_items((0..3).map(item).collect());
         cx.notify();

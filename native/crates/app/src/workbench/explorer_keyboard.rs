@@ -210,9 +210,30 @@ impl Workbench {
 
     /// `open_file` of an Explorer item: one under a root of another scheme opens by its URI, through its provider.
     pub(super) fn open_explorer_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(resource) = self.folder.as_ref().and_then(|tree| tree.provider_resource(&path)) else { return self.open_file(path, pinned, window, cx) };
+        drop(self.open_explorer_item(path, pinned, window, cx));
+    }
+
+    /// Search and Quick Open apply their selection only once the provider has loaded the editor.
+    pub(super) fn open_explorer_file_then(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static) {
+        let document = self.document_path(&path);
+        match self.open_explorer_item(path, pinned, window, cx) {
+            Outcome::Ready(Ok(_)) => then(self, document, window, cx),
+            Outcome::Ready(Err(_)) => {}
+            Outcome::Pending(opened) => cx.spawn_in(window, async move |workbench, cx| {
+                if let Ok(Ok(_)) = opened.await {
+                    let _ = workbench.update_in(cx, |workbench, window, cx| then(workbench, document, window, cx));
+                }
+            }).detach(),
+        }
+    }
+
+    fn open_explorer_item(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some(resource) = self.folder.as_ref().and_then(|tree| tree.provider_resource(&path)) else {
+            self.open_file(path, pinned, window, cx);
+            return Outcome::done();
+        };
         let uri = json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path });
-        drop(self.open_with_resolver(&uri, None, json!({ "pinned": pinned, "preserveFocus": !pinned }), window, cx));
+        self.open_with_resolver(&uri, None, json!({ "pinned": pinned, "preserveFocus": !pinned }), window, cx)
     }
 
     /// listCommands.ts `list.showHover`: the focused row's path hover, placed by the row as it is drawn.

@@ -721,7 +721,8 @@ impl Workbench {
     }
 
     /// The extension points the workbench reads, after `_doHandleExtensionPoints` with the running extensions.
-    pub(super) fn set_running_extensions(&mut self, mut running: Vec<ScannedExtension>, cx: &mut Context<Self>) {
+    pub(super) fn set_running_extensions(&mut self, running: Vec<ScannedExtension>, cx: &mut Context<Self>) {
+        let mut running = self.with_remote_extensions(running);
         exthost::zed_manifest::resolve_language_ids(&mut running, &[]);
         self.languages = crate::languages::Languages::new(&running);
         if self.extensions.iter().chain(&running).any(|extension| extension.description.get(exthost::zed_manifest::MANIFEST_KEY).is_some()) {
@@ -751,6 +752,9 @@ impl Workbench {
         self.set_running_rscode_extensions(&running);
         self.set_running_zed_extensions(&running);
         self.extensions = running;
+        self.refresh_remote_indicator_flag();
+        // labelService.ts `resourceLabelFormattersExtPoint.setHandler`: the contributed formatters changed.
+        self.update_remote_host_label();
         // workbenchThemeService.ts: a theme registry change restores the themes the settings name, which an install may have brought.
         let previous_theme = self.theme.settings_id.clone();
         self.restore_color_theme(cx);

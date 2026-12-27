@@ -71,6 +71,16 @@ impl MainThreadSecretState {
         MainThreadSecretState { secrets: Secrets::Memory(BTreeMap::new()) }
     }
 
+    /// A remote session owns only ephemeral secrets for its assigned extensions. Check the
+    /// current registry on every request, including after extension additions or removals.
+    pub(crate) fn serve_remote(&mut self, req: u32, method: &str, args: &[Arg], assigned: impl FnOnce(&str) -> bool) -> (Option<Value>, Message) {
+        if !matches!(self.secrets, Secrets::Memory(_)) || !matches!(args.first(), Some(Arg::Json(Value::String(id))) if !id.is_empty() && assigned(id)) {
+            let error = json!({ "$isError": true, "name": "Error", "message": "Secret access denied for this remote session", "stack": "" });
+            return (None, Message::ReplyErr { req, error: Some(error) });
+        }
+        self.serve(req, method, args)
+    }
+
     /// Request `req` from the host: the `$onDidChangePassword` argument to send first if a secret changed,
     /// and the reply. A Keychain failure rejects with its message.
     pub fn serve(&mut self, req: u32, method: &str, args: &[Arg]) -> (Option<Value>, Message) {
@@ -243,6 +253,21 @@ mod tests {
             (change, Message::ReplyOk { value: Reply::Json(value), .. }) => (change, value),
             (_, reply) => panic!("{method} failed: {reply:?}"),
         }
+    }
+
+    #[test]
+    fn remote_secret_requests_are_scoped_to_the_session_and_its_extensions() {
+        let mut desktop = MainThreadSecretState::in_memory();
+        call(&mut desktop, "$setPassword", &["pub.ext", "key", "desktop"]);
+        let mut remote = MainThreadSecretState::in_memory();
+        let args = ["pub.ext", "key", "remote"].map(|value| Arg::Json(json!(value)));
+        for method in ["$getKeys", "$getPassword", "$setPassword", "$deletePassword"] {
+            assert!(matches!(remote.serve_remote(1, method, &args, |_| false), (None, Message::ReplyErr { .. })));
+        }
+        assert!(matches!(remote.serve_remote(1, "$getPassword", &args, |_| true).1, Message::ReplyOk { value: Reply::Empty, .. }));
+        assert!(remote.serve_remote(1, "$setPassword", &args, |id| id == "pub.ext").0.is_some());
+        assert_eq!(call(&mut remote, "$getPassword", &["pub.ext", "key"]).1, json!("remote"));
+        assert_eq!(call(&mut desktop, "$getPassword", &["pub.ext", "key"]).1, json!("desktop"));
     }
 
     fn check_flow(state: &mut MainThreadSecretState) {

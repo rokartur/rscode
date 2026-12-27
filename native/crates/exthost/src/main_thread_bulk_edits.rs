@@ -33,6 +33,14 @@ pub fn serve(session: &mut Session, req: u32, method: &str, args: &[Arg]) -> Mes
         }
         _ => Value::Null,
     };
+    let allowed = if method == "$tryApplyWorkspaceEditSequence" {
+        dto.as_array().is_some_and(|steps| steps.iter().all(|step| crate::main_thread_files::edits_allowed(session, &step["edit"])))
+    } else {
+        crate::main_thread_files::edits_allowed(session, &dto)
+    };
+    if !allowed {
+        return Message::ReplyOk { req, value: Reply::Json(json!(false)) };
+    }
     if method == "$tryApplyWorkspaceEditSequence" {
         let applied = match apply_sequence(&mut Providers { session }, &dto) {
             Ok(applied) => applied,
@@ -84,6 +92,9 @@ pub(crate) fn preview(session: &mut Session, dto: &Value) -> Value {
 /// the running group of `undo_redo_group_id` or a new one. The file edits' undo goes on the workbench undo stack.
 /// `stops` apply only when the whole edit is one run of text edits.
 pub(crate) fn apply(fs: &mut Providers, dto: &Value, undo_redo_group_id: Option<u64>, stops: UndoStops) -> files::Result<()> {
+    if !crate::main_thread_files::edits_allowed(fs.session, dto) {
+        return Err(files::provider_error(files::NO_PERMISSIONS, "Workspace edit outside remote authority"));
+    }
     let undo_group = undo_redo_group_id.unwrap_or_else(operations::new_undo_group);
     let edits = dto["edits"].as_array().map(Vec::as_slice).unwrap_or_default();
     let groups: Vec<&[Value]> = edits.chunk_by(|a, b| kind(a) == kind(b)).collect();

@@ -55,9 +55,15 @@ pub struct WorkbenchMainThread {
     pub waiting: Vec<PendingCall>,
     pub content_providers: ContentProviders,
     pub extensions: WindowExtensions,
+    /// A remote window's forwarded ports, for `$asExternalUri` of a localhost uri.
+    pub remote_ports: crate::workbench::RemotePortsSlot,
 }
 
 impl MainThread for WorkbenchMainThread {
+    fn provides_text(&self, scheme: &str) -> bool {
+        self.content_providers.has(scheme)
+    }
+
     fn handle(&mut self, session: &mut Session, proxy: &'static str, method: &str, args: &[Arg]) -> Option<Result<Reply, Value>> {
         let mut args: Vec<Value> = args
             .iter()
@@ -80,7 +86,7 @@ impl MainThread for WorkbenchMainThread {
                 self.content_providers.unregister(&args[0]);
                 return Some(Ok(Reply::Empty));
             }
-            ("MainThreadWindow", "$asExternalUri") => return Some(as_external_uri(session, &args[0])),
+            ("MainThreadWindow", "$asExternalUri") => return Some(as_external_uri(session, &args[0], &self.remote_ports)),
             // Recorded for Developer: Startup Performance; the session still handles them.
             ("MainThreadExtensionService", "$setPerformanceMarks") => {
                 crate::perf::set_ext_host_marks(&args[0]);
@@ -156,13 +162,24 @@ impl MainThread for WorkbenchMainThread {
                 let _ = reply.send(self.extensions.run(session, job).map_err(|error| format!("{error:#}")));
                 continue;
             }
+            if (message.proxy, message.method) == ("workbench", "startLocalExtensions") {
+                // The window already included these enabled extensions in its registry. Only the
+                // local host's session needs a delta, without resetting the shared remote settings.
+                let added: Vec<_> = self.extensions.running.iter().filter(|ext| message.args.iter().any(|id| id.as_str() == Some(ext.id.as_str()))).cloned().collect();
+                let (added, _) = session.applicable_delta(&added, &[]);
+                if let Err(error) = session.delta_extensions(&added, &[]) {
+                    eprintln!("[remote] starting local extensions: {error:#}");
+                }
+                continue;
+            }
             if (message.proxy, message.method) == ("workbench", "stopExtensionHost") {
                 session.host.terminate();
                 continue;
             }
             if (message.proxy, message.method) == ("workbench", "setWorkspaceFolders") {
                 if let Some(workspace) = session.workspace.as_mut() {
-                    workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).collect());
+                    let remote = session.host.is_remote();
+                    workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).filter(|folder| !remote || folder.local_path().is_none()).collect());
                 }
                 continue;
             }
@@ -330,8 +347,26 @@ fn participate_in_save(session: &mut Session, uri: &Value) {
 
 /// window.ts `resolveExternalUri` without tunnels: a resource a file system provider serves becomes an app uri that
 /// opens it; nothing else resolves, and extHost.api.impl.ts then keeps an http or https uri as it is.
-fn as_external_uri(session: &mut Session, uri: &Value) -> Result<Reply, Value> {
-    let uri = Uri::from_json(uri).map_err(|error| serialized_error(&error))?;
+fn as_external_uri(session: &mut Session, uri: &Value, remote_ports: &crate::workbench::RemotePortsSlot) -> Result<Reply, Value> {
+    let parsed = Uri::from_json(uri).map_err(|error| serialized_error(&error))?;
+    // openerService.ts `resolveExternalUri` over tunnelService.ts: a web uri stays as it is, except a localhost one of
+    // a remote window, which goes to its forwarded port (`extractLocalHostUriMetaDataForPortMapping`).
+    if parsed.scheme == "http" || parsed.scheme == "https" {
+        let (host, port) = parsed.authority.rsplit_once(':').map_or((parsed.authority.as_str(), None), |(host, port)| (host, port.parse::<u16>().ok()));
+        let forwarder = remote_ports.lock().unwrap().clone();
+        if let (Some(forwarder), Some(port), true) = (forwarder, port, matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]")) {
+            match forwarder.forward("localhost", port, None) {
+                Ok(tunnel) => {
+                    let mut forwarded = uri.clone();
+                    forwarded["authority"] = json!(format!("localhost:{}", tunnel.local_port));
+                    return Ok(Reply::Json(forwarded));
+                }
+                Err(error) => eprintln!("[remote] forwarding port {port}: {error}"),
+            }
+        }
+        return Ok(Reply::Json(uri.clone()));
+    }
+    let uri = parsed;
     if (Providers { session }).capabilities(&uri.scheme).is_none() {
         return Err(serialized_error(&format!("Could not resolve external URI: {}", uri.to_string(false))));
     }

@@ -164,8 +164,8 @@ function Page() {
           </p>
           <p>
             Same look, keyboard, mouse, settings and extension API, checked part by part against the
-            upstream source: 419 of 442 covered parts match VS Code 1:1. AI features, Microsoft
-            services, telemetry and remote are left out on purpose.
+            upstream source: 419 of 446 covered parts match VS Code 1:1. AI features, Microsoft
+            services and telemetry are left out on purpose. Remote SSH is experimental on this branch.
           </p>
           <p>
             Not a fork: the repository holds the port only, and VS Code is a plain checkout of its

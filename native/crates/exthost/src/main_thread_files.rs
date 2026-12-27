@@ -33,6 +33,10 @@ pub const DEBUG_MEMORY_SCHEME: &str = "vscode-debug-memory";
 /// The correlated session, if any, the scheme the changes are reported under, and the disk changes.
 type Events = (Option<u64>, &'static str, Vec<Change>);
 
+/// The `vscode-remote` file system of a remote window once its connection is up (remoteFileSystemProviderClient.ts),
+/// shared by the window's sessions; empty before the connection and in a local window.
+pub type RemoteSlot = Arc<Mutex<Option<remote::fs::RemoteFileSystem>>>;
+
 #[derive(Clone, Copy)]
 struct ExtensionProvider {
     handle: u64,
@@ -68,6 +72,15 @@ pub struct MainThreadFiles {
     settings: Arc<Mutex<Settings>>,
     /// The workbench's fileService.ts `onDidWatchError`, which every watcher here reports to.
     on_error: OnError,
+    /// The remote file system, and the remote folders of the workspace with their `files.watcherExclude` patterns,
+    /// watched on the server once the connection is up.
+    remote: RemoteSlot,
+    remote_folders: Vec<(Resource, Vec<String>)>,
+    remote_watcher: Option<Arc<remote::fs::RemoteWatcher>>,
+    /// Watch session -> the remote watch's request.
+    remote_watches: HashMap<u64, i32>,
+    remote_sender: WakingSender<Vec<(Resource, u8)>>,
+    remote_receiver: Receiver<Vec<(Resource, u8)>>,
 }
 
 impl MainThreadFiles {
@@ -75,6 +88,8 @@ impl MainThreadFiles {
     /// workbench's workspace watcher publishes), forwarded as `$onFileEvent`; the session watches only
     /// what extensions ask for besides.
     pub fn new(workspace_changes: &FileChanges, extensions: &[ScannedExtension], settings: Arc<Mutex<Settings>>, waker: Waker, on_error: OnError) -> Self {
+        let (remote_sender, remote_receiver) = channel();
+        let remote_sender = WakingSender::new(remote_sender, waker.clone());
         let (sender, receiver) = channel();
         let sender = WakingSender::new(sender, waker);
         let workspace_sender = sender.clone();
@@ -117,12 +132,46 @@ impl MainThreadFiles {
             activated_schemes: HashSet::new(),
             settings,
             on_error,
+            remote: RemoteSlot::default(),
+            remote_folders: Vec::new(),
+            remote_watcher: None,
+            remote_watches: HashMap::new(),
+            remote_sender,
+            remote_receiver,
         }
+    }
+
+    /// The window's remote file system and the workspace's remote folders to watch on it.
+    pub fn with_remote(mut self, remote: RemoteSlot, folders: Vec<(Resource, Vec<String>)>) -> Self {
+        self.remote = remote;
+        self.remote_folders = folders;
+        self
+    }
+
+    /// The remote file system once the connection is up; the first look after it watches the remote folders.
+    fn remote_watcher(&mut self) -> Option<Arc<remote::fs::RemoteWatcher>> {
+        if self.remote_watcher.is_none() {
+            let fs = self.remote.lock().unwrap().clone()?;
+            let sender = self.remote_sender.clone();
+            let watcher = remote::fs::RemoteWatcher::new(fs, move |changes| {
+                let _ = sender.send(changes);
+            });
+            for (folder, excludes) in &self.remote_folders {
+                watcher.watch(folder, true, excludes);
+            }
+            self.remote_watcher = Some(watcher);
+        }
+        self.remote_watcher.clone()
     }
 
     /// The `$onFileEvent` arguments of the disk changes seen since the last call.
     pub fn take_events(&mut self) -> Vec<Value> {
         let mut events = Vec::new();
+        drop(self.remote_watcher());
+        while let Ok(changes) = self.remote_receiver.try_recv() {
+            let uris = |kind: u8| changes.iter().filter(|(_, change)| *change == kind).map(|(resource, _)| uri(resource)).collect::<Vec<_>>();
+            events.push(json!({ "created": uris(remote::fs::CHANGE_ADDED), "changed": uris(remote::fs::CHANGE_UPDATED), "deleted": uris(remote::fs::CHANGE_DELETED) }));
+        }
         let mut coverage_changed = false;
         while let Ok((session, scheme, changes)) = self.receiver.try_recv() {
             if changes.is_empty() {
@@ -155,6 +204,75 @@ impl MainThreadFiles {
         }
         events
     }
+}
+
+/// A remote host can address its own server and the virtual providers it registered.
+fn extension_scheme(scheme: &str) -> bool {
+    !matches!(scheme, "" | "file" | "untitled" | "inmemory" | files::user_data::SCHEME | "vscode" | LAYOUT_SETTINGS_SCHEME | DEBUG_MEMORY_SCHEME | remote::fs::SCHEME)
+}
+
+fn allowed_uri(authority: &str, uri: &Value, providers: Option<&MainThreadFiles>) -> bool {
+    let scheme = uri["scheme"].as_str().unwrap_or_default();
+    if scheme == remote::fs::SCHEME {
+        return !authority.is_empty() && uri["authority"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(authority))
+            && uri["path"].as_str().is_some_and(|path| path.starts_with('/') && !path.contains('\0'));
+    }
+    extension_scheme(scheme) && providers.is_some_and(|files| files.providers.contains_key(scheme))
+}
+
+/// Check the entire edit before dispatch so a rejected target leaves all of the sources untouched.
+pub(crate) fn edits_allowed(session: &Session, dto: &Value) -> bool {
+    let Some(authority) = session.host.remote_authority() else { return true };
+    remote_edits_allowed(authority, dto, session.files.as_ref())
+}
+
+fn remote_edits_allowed(authority: &str, dto: &Value, providers: Option<&MainThreadFiles>) -> bool {
+    dto["edits"].as_array().is_some_and(|edits| edits.iter().all(|edit| {
+        ["oldResource", "newResource", "resource"].into_iter().filter_map(|name| edit.get(name)).all(|uri| allowed_uri(authority, uri, providers))
+    }))
+}
+
+/// Intercept only incoming remote RPC. The desktop and its local host still use the normal providers.
+pub(crate) fn remote_reply(authority: &str, req: u32, proxy: &str, method: &str, args: &[Arg], session: Option<&Session>) -> Option<Message> {
+    let arg = |index: usize| match args.get(index) {
+        Some(Arg::Json(value)) => value,
+        _ => &Value::Null,
+    };
+    let allowed = |uri: &Value| allowed_uri(authority, uri, session.and_then(|session| session.files.as_ref()));
+    let virtual_document = || {
+        let scheme = arg(0)["scheme"].as_str().unwrap_or_default();
+        extension_scheme(scheme) && session.and_then(|session| session.main_thread.as_ref()).is_some_and(|main| main.provides_text(scheme))
+    };
+    let permit = match (proxy, method) {
+        // The remote agent must use its own network configuration and credentials.
+        ("MainThreadWorkspace", "$lookupAuthorization" | "$lookupKerberosAuthorization" | "$resolveProxy") => return Some(Message::ReplyOk { req, value: Reply::Empty }),
+        ("MainThreadWorkspace", "$loadCertificates") => return Some(Message::ReplyOk { req, value: Reply::Json(json!([])) }),
+        ("MainThreadFileSystem" | "MainThreadFileSystemEventService", _) => match method {
+            "$stat" | "$readdir" | "$readFile" | "$writeFile" | "$mkdir" | "$delete" => allowed(arg(0)),
+            "$copy" | "$rename" => allowed(arg(0)) && allowed(arg(1)),
+            "$watch" => allowed(arg(2)),
+            "$unwatch" | "$unregisterProvider" => true,
+            "$registerFileSystemProvider" => extension_scheme(arg(1).as_str().unwrap_or_default()),
+            "$ensureActivation" => arg(0).as_str().is_some_and(|scheme| scheme == remote::fs::SCHEME || extension_scheme(scheme)),
+            "$onFileSystemChange" => arg(1).as_array().is_some_and(|items| items.iter().all(|item| allowed(&item["resource"]))),
+            _ => false,
+        },
+        ("MainThreadDocuments", "$tryOpenDocument") | ("MainThreadTextEditors", "$tryShowTextDocument") => allowed(arg(0)) || virtual_document(),
+        ("MainThreadDocuments", "$trySaveDocument") | ("MainThreadWorkspace", "$save") => allowed(arg(0)),
+        ("MainThreadDocumentContentProviders", "$registerTextContentProvider") => extension_scheme(arg(1).as_str().unwrap_or_default()),
+        ("MainThreadDocumentContentProviders", "$onVirtualDocumentChange") => virtual_document(),
+        // Local language packs are read with std::fs regardless of the supplied URI scheme.
+        ("MainThreadLocalization", "$fetchBuiltInBundleUri") => return Some(Message::ReplyOk { req, value: Reply::Empty }),
+        ("MainThreadLocalization", "$fetchBundleContents") => false,
+        // download_resource always writes a desktop path, even for a non-file target.
+        ("MainThreadDownloadService", "$download") => false,
+        ("MainThreadWorkspace", "$updateWorkspaceFolders") => arg(3).as_array().is_some_and(|folders| folders.iter().all(|folder| allowed(&folder["uri"]))),
+        ("MainThreadWorkspace", "$startFileSearch") => arg(0).is_null() || allowed(arg(0)),
+        ("MainThreadWorkspace", "$startTextSearch") => arg(1).is_null() || allowed(arg(1)),
+        ("MainThreadWorkspace", "$checkExists") => arg(0).as_array().is_none_or(|uris| uris.iter().all(allowed)),
+        _ => return None,
+    };
+    (!permit).then(|| Message::ReplyErr { req, error: Some(json!({ "$isError": true, "name": "NoPermissions (FileSystemError)", "message": "Resource outside the remote host's authority" })) })
 }
 
 /// Answers a MainThreadFileSystem or MainThreadFileSystemEventService request; calls into extension providers
@@ -252,6 +370,11 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
             }
             main_thread.reused.remove(&watch_session);
             main_thread.correlated.remove(&watch_session);
+            if let Some(request) = main_thread.remote_watches.remove(&watch_session)
+                && let Some(watcher) = main_thread.remote_watcher.clone()
+            {
+                watcher.unwatch(request);
+            }
             if let Some(handle) = main_thread.provider_watches.remove(&watch_session) {
                 fs.session.notify("ExtHostFileSystem", "$unwatch", vec![json!(handle), json!(watch_session)]);
             }
@@ -281,6 +404,16 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
     let recursive = options["recursive"] == true && !files::stat(fs, &resource).is_ok_and(|stat| stat.file_type & files::DIRECTORY == 0);
     // settingsFilesystemProvider.ts `watch` is `Disposable.None`.
     if resource.scheme == "vscode" {
+        return;
+    }
+    // RemoteFileSystemProviderClient.watch: a watch of the server's session; its changes come uncorrelated.
+    if resource.scheme == remote::fs::SCHEME {
+        let excludes: Vec<String> = options["excludes"].as_array().into_iter().flatten().filter_map(|pattern| pattern.as_str().map(str::to_owned)).collect();
+        let main_thread = files(fs.session);
+        if let Some(watcher) = main_thread.remote_watcher() {
+            let request = watcher.watch(&resource, recursive, &excludes);
+            main_thread.remote_watches.insert(watch_session, request);
+        }
         return;
     }
     if resource.scheme != "file" && resource.scheme != files::user_data::SCHEME {
@@ -345,6 +478,16 @@ pub struct Providers<'a> {
 }
 
 impl Providers<'_> {
+    /// The remote window's `vscode-remote` provider for `scheme`: `None` for another scheme, an error before the
+    /// connection is up.
+    fn remote_fs(&mut self, scheme: &str) -> Option<files::Result<remote::fs::RemoteFileSystem>> {
+        if scheme != remote::fs::SCHEME {
+            return None;
+        }
+        let fs = files(self.session).remote.lock().unwrap().clone();
+        Some(fs.ok_or_else(|| files::provider_error(files::UNAVAILABLE, "The remote connection is not ready")))
+    }
+
     /// `RemoteFileSystemProvider`: forwards the call with the provider's handle; the host's `FileSystemError` keeps its
     /// name (`EntryNotFound (FileSystemError)`).
     fn remote(&mut self, method: &str, resource: &Resource, mut args: Vec<Arg>) -> files::Result<Reply> {
@@ -412,6 +555,7 @@ impl FileSystem for Providers<'_> {
             "vscode" => Some(settings_file_system::CAPABILITIES),
             LAYOUT_SETTINGS_SCHEME => Some(LAYOUT_CAPABILITIES),
             DEBUG_MEMORY_SCHEME => Some(files::PATH_CASE_SENSITIVE | files::FILE_OPEN_READ_WRITE_CLOSE),
+            remote::fs::SCHEME => main_thread.remote.lock().unwrap().as_ref().map(remote::fs::RemoteFileSystem::capabilities_bits),
             _ => main_thread.providers.get(scheme).map(|provider| provider.capabilities),
         };
         let main_thread = files(self.session);
@@ -427,6 +571,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn stat(&mut self, resource: &Resource) -> files::Result<Stat> {
+        if let Some(fs) = self.remote_fs(&resource.scheme) {
+            return fs?.stat(resource);
+        }
         if resource.scheme == "file" {
             return Disk.stat(resource);
         }
@@ -455,6 +602,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn read_dir(&mut self, resource: &Resource) -> files::Result<Vec<(String, u32)>> {
+        if let Some(fs) = self.remote_fs(&resource.scheme) {
+            return fs?.read_dir(resource);
+        }
         if resource.scheme == "file" {
             return Disk.read_dir(resource);
         }
@@ -476,6 +626,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
+        if let Some(fs) = self.remote_fs(&resource.scheme) {
+            return fs?.read_file(resource, cancelled);
+        }
         if resource.scheme == "file" {
             return Disk.read_file(resource, cancelled);
         }
@@ -504,6 +657,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> files::Result<()> {
+        if let Some(fs) = self.remote_fs(&resource.scheme) {
+            return fs?.write_file(resource, content, create, overwrite);
+        }
         if resource.scheme == "file" {
             return Disk.write_file(resource, content, create, overwrite);
         }
@@ -524,6 +680,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn mkdir(&mut self, resource: &Resource) -> files::Result<()> {
+        if let Some(fs) = self.remote_fs(&resource.scheme) {
+            return fs?.mkdir(resource);
+        }
         if resource.scheme == "file" {
             return Disk.mkdir(resource);
         }
@@ -540,6 +699,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> files::Result<()> {
+        if let Some(fs) = self.remote_fs(&resource.scheme) {
+            return fs?.delete(resource, recursive, use_trash);
+        }
         if resource.scheme == "file" {
             return Disk.delete(resource, recursive, use_trash);
         }
@@ -556,6 +718,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn rename(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> files::Result<()> {
+        if let Some(fs) = self.remote_fs(&from.scheme) {
+            return fs?.rename(from, to, overwrite);
+        }
         if from.scheme == "file" {
             return Disk.rename(from, to, overwrite);
         }
@@ -572,6 +737,9 @@ impl FileSystem for Providers<'_> {
     }
 
     fn copy(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> files::Result<()> {
+        if let Some(fs) = self.remote_fs(&from.scheme) {
+            return fs?.copy(from, to, overwrite);
+        }
         if from.scheme == "file" {
             return Disk.copy(from, to, overwrite);
         }
@@ -603,6 +771,9 @@ impl WorkingCopyFiles for Providers<'_> {
             _ => return,
         };
         let Some(edits) = data["edit"]["edits"].as_array().filter(|edits| !edits.is_empty()) else { return };
+        if !edits_allowed(self.session, &data["edit"]) {
+            return;
+        }
         let needs_confirmation = edits.iter().any(|edit| edit["metadata"]["needsConfirmation"] == true);
         // Extension tests show no dialog and no preview.
         let mut edit = data["edit"].clone();
@@ -670,6 +841,49 @@ fn source_targets(files: &[SourceTarget]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remote_file_requests_check_both_resources_and_the_host_authority() {
+        let local = json!({ "scheme": "file", "path": "/desktop" });
+        let remote = json!({ "scheme": "vscode-remote", "authority": "wsl+Ubuntu", "path": "/project/a" });
+        let denied = |method, args: Vec<Value>| matches!(remote_reply("wsl+Ubuntu", 1, "MainThreadFileSystem", method, &args.into_iter().map(Arg::Json).collect::<Vec<_>>(), None), Some(Message::ReplyErr { .. }));
+        for method in ["$stat", "$readFile", "$writeFile", "$mkdir", "$delete", "$readdir"] {
+            assert!(denied(method, vec![local.clone()]));
+            assert!(denied(method, vec![json!({ "scheme": "vscode-remote", "authority": "wsl+Other", "path": "/a" })]));
+            assert!(!denied(method, vec![remote.clone()]));
+        }
+        for method in ["$copy", "$rename"] {
+            assert!(denied(method, vec![local.clone(), remote.clone()]));
+            assert!(denied(method, vec![remote.clone(), local.clone()]));
+            assert!(!denied(method, vec![remote.clone(), remote.clone()]));
+        }
+        for (proxy, method) in [
+            ("MainThreadDocuments", "$tryOpenDocument"),
+            ("MainThreadDocuments", "$trySaveDocument"),
+            ("MainThreadWorkspace", "$save"),
+            ("MainThreadDocumentContentProviders", "$onVirtualDocumentChange"),
+            ("MainThreadLocalization", "$fetchBundleContents"),
+        ] {
+            for uri in [&local, &json!({"scheme":"untitled", "path":"/desktop"})] {
+                assert!(matches!(remote_reply("wsl+Ubuntu", 1, proxy, method, &[Arg::Json(uri.clone())], None), Some(Message::ReplyErr { .. })));
+            }
+        }
+        assert!(remote_reply("wsl+Ubuntu", 2, "MainThreadDownloadService", "$download", &[], None).is_some());
+        assert!(remote_reply("wsl+Ubuntu", 3, "MainThreadWorkspace", "$startFileSearch", &[Arg::Json(local.clone())], None).is_some());
+        assert!(denied("$watch", vec![Value::Null, json!(1), local.clone()]));
+        assert!(denied("$registerFileSystemProvider", vec![json!(1), json!("file")]));
+        assert!(!remote_edits_allowed("wsl+Ubuntu", &json!({"edits": [{"oldResource": remote, "newResource": local}]}), None));
+        assert!(!remote_edits_allowed("wsl+Ubuntu", &json!({"edits": [{"resource": local, "textEdit": {}}]}), None));
+        assert!(remote_edits_allowed("wsl+Ubuntu", &json!({"edits": [{"resource": remote, "textEdit": {}}]}), None));
+    }
+
+    #[test]
+    fn remote_proxy_requests_do_not_reach_the_desktop_credential_broker() {
+        for method in ["$lookupAuthorization", "$lookupKerberosAuthorization", "$resolveProxy"] {
+            assert!(matches!(remote_reply("wsl+Ubuntu", 7, "MainThreadWorkspace", method, &[], None), Some(Message::ReplyOk { req: 7, value: Reply::Empty })));
+        }
+        assert!(remote_reply("wsl+Ubuntu", 7, "MainThreadWorkspace", "$requestWorkspaceTrust", &[], None).is_none());
+    }
+
     use config::registry::Registry;
 
     use super::*;

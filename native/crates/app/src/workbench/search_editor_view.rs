@@ -414,8 +414,15 @@ impl Workbench {
         self.remember_search_editor_config(&config);
         let Ok(query) = self.text_query(&config) else { return };
         let mut result = SearchResult::default();
-        let local = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
-        let (cancellation, mut receiver, search) = self.spawn_text_search(query, None, local, cx);
+        let open = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
+        let (query, remote_query) = self.split_remote_folders(query);
+        let (cancellation, receiver, search) = self.spawn_text_search(query, None, open.clone(), cx);
+        // searchService.ts `searchWithProviders`: the remote folders are searched by the remote host's text search,
+        // beside ripgrep on the local ones, as the search view does.
+        let (mut receiver, remote_done) = match self.remote_text_search(&remote_query, open, cx) {
+            Some((remote, done)) => (futures::stream::select(receiver, remote).boxed(), Some(done)),
+            None => (receiver.boxed(), None),
+        };
         let editor = self.search_editors.get_mut(&path).expect("searched while open");
         if let Some(previous) = editor.cancellation.replace(cancellation) {
             previous.cancel();
@@ -426,7 +433,8 @@ impl Workbench {
             while let Some(file) = receiver.next().await {
                 found.push(file);
             }
-            let finished = search.await;
+            let finished = super::remote_search::complete_search(search.await, remote_done).await;
+
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let folders = workbench.search_folders();
                 for (file, results) in found {
@@ -445,11 +453,18 @@ impl Workbench {
 
     /// False when the results were dropped.
     fn search_editor_complete(&mut self, path: &Path, config: &SearchConfiguration, result: &SearchResult, finished: Result<search::text_search::Complete, String>, reset_cursor: bool, cx: &mut Context<Self>) -> bool {
-        let Ok(search::text_search::Complete { limit_hit, .. }) = finished else { return false };
         // A search editor closed or searched again meanwhile drops these results.
         if !self.search_editors.get(path).is_some_and(|editor| editor.config == *config) {
             return false;
         }
+        let limit_hit = match finished {
+            Ok(complete) => complete.limit_hit,
+            Err(error) => {
+                self.search_editors.get_mut(path).expect("checked above").cancellation = None;
+                self.notify_error(error);
+                return false;
+            }
+        };
         let workspace = self.workspace();
         let serialized = serialize_search_result_for_editor(result, limit_hit, |file| crate::quick_input::path_label(file, workspace));
         let editor = self.search_editors.get_mut(path).expect("checked above");

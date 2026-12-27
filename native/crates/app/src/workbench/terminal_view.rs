@@ -83,6 +83,8 @@ enum SelectionDrag {
     Canceled,
 }
 
+type PendingTerminal = Box<dyn FnOnce(Result<(&mut Workbench, &mut Window, &mut Context<Workbench>), &str>)>;
+
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -131,6 +133,8 @@ pub struct TerminalView {
     pub(super) zoom_remainder: f32,
     /// Set once a terminal was created: `terminalHasBeenCreated`.
     has_been_created: bool,
+    /// Resolve profiles, cwd and environment only when the requested backend is available.
+    pending_creates: Vec<PendingTerminal>,
     pub(super) find: super::terminal_find::TerminalFind,
     /// What the extension host was told (mainThreadTerminalService.ts): the active terminal and the events it asked for.
     pub(super) host: HostTerminals,
@@ -293,6 +297,7 @@ impl TerminalView {
             zoom_remainder: 0.,
             find: super::terminal_find::TerminalFind::new(cx),
             has_been_created: false,
+            pending_creates: Vec::new(),
             host: HostTerminals::default(),
             suggest: Default::default(),
             history: Default::default(),
@@ -803,8 +808,9 @@ impl Workbench {
             title: "Terminal",
             open: Workbench::open_terminal_view,
             render: |workbench, window, cx| {
-                // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one.
-                if workbench.terminal_view.groups.is_empty() {
+                // terminalView.ts `_initializeTerminal`: the view made visible without terminals creates one, once
+                // the terminal service is connected (a remote window's revived terminals come first).
+                if workbench.terminal_view.groups.is_empty() && workbench.terminal_backend_connected() && workbench.terminal_view.pending_creates.is_empty() {
                     workbench.create_terminal(None, false, window, cx);
                 }
                 workbench.terminal_view.drawn_in = Some(window.current_view());
@@ -845,6 +851,53 @@ impl Workbench {
     /// (`terminal.integrated.splitCwd` inherited).
     pub(super) fn create_terminal(&mut self, profile: Option<Profile>, split: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.create_terminal_with_cwd(profile, split, None, window, cx);
+    }
+
+    /// terminalService.ts `connectionState` `Connected`: a remote window's terminal backend is the server's pty host,
+    /// there once the window is connected; a local window's is always there.
+    pub(super) fn terminal_backend_connected(&self) -> bool {
+        self.remote.authority.is_none() || self.remote.terminal_context.is_some()
+    }
+
+    /// A replacement server owns a new pty host. Closing the old management connection sends
+    /// Disconnected to each active process, so the ordinary exit pump can finish tasks and editors.
+    pub(super) fn reset_remote_terminal_backend(&mut self) {
+        self.remote.terminal_profiles = None;
+        if let Some(context) = self.remote.terminal_context.take() {
+            context.terminals.clear_variable_resolver();
+        }
+        for instance in &mut self.terminal_view.instances {
+            instance.remote = None;
+        }
+    }
+
+    pub(super) fn defer_terminal(&mut self, create: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        self.defer_terminal_request(move |result| {
+            if let Ok((workbench, window, cx)) = result {
+                create(workbench, window, cx);
+            }
+        });
+    }
+
+    /// Host requests and tasks need an answer even when the server never connects.
+    pub(super) fn defer_terminal_request(&mut self, request: impl FnOnce(Result<(&mut Self, &mut Window, &mut Context<Self>), &str>) + 'static) {
+        if self.remote.state == super::remote::ConnectionState::Disconnected {
+            return request(Err("Could not fetch remote environment"));
+        }
+        self.terminal_view.pending_creates.push(Box::new(request));
+    }
+
+    pub(super) fn fail_pending_terminals(&mut self, message: &str) {
+        for request in self.terminal_view.pending_creates.drain(..) {
+            request(Err(message));
+        }
+    }
+
+    /// The terminals asked for before the remote connection, on the server now, with its default profile.
+    pub(super) fn create_pending_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for request in std::mem::take(&mut self.terminal_view.pending_creates) {
+            request(Ok((self, window, cx)));
+        }
     }
 
     /// `createTerminal({ config: { cwd } })` of externalTerminal.contribution.ts `openInIntegratedTerminal`.
@@ -916,6 +969,10 @@ impl Workbench {
     }
 
     fn create_terminal_with_cwd(&mut self, profile: Option<Profile>, split: bool, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_backend_connected() {
+            self.defer_terminal(move |workbench, window, cx| workbench.create_terminal_with_cwd(profile, split, cwd, window, cx));
+            return;
+        }
         if profile.is_none()
             && let Some(contributed) = self.contributed_default_profile()
         {
@@ -929,6 +986,7 @@ impl Workbench {
             Some(id) if self.setting("terminal.integrated.splitCwd") == "inherited" => self.terminal_view.instance(id).and_then(|parent| parent.cwd.clone()),
             _ => None,
         };
+        // remoteTerminalBackend.ts: a remote window's terminal starts in its remote folder, else the server's home.
         let cwd = cwd.or(parent_cwd.map(PathBuf::from)).unwrap_or_else(|| self.terminal_initial_cwd());
         let launch = self.shell_launch_config(&profile, cwd);
         self.add_terminal(launch, parent, window, cx);
@@ -950,9 +1008,13 @@ impl Workbench {
     }
 
     pub(super) fn add_terminal_with_id(&mut self, id: u32, mut launch: ShellLaunchConfig, (cols, rows): (u16, u16), location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) {
-        self.prepare_terminal_launch(&mut launch);
+        if !launch.extension_pty && !self.terminal_backend_connected() {
+            return self.defer_terminal(move |workbench, window, cx| workbench.add_terminal_with_id(id, launch, (cols, rows), location, window, cx));
+        }
+        let remote = self.remote.terminal_context.clone().filter(|_| !launch.extension_pty);
+        self.prepare_terminal_for_backend(&mut launch, remote.is_some());
         let hidden = launch.hide_from_user;
-        let (mut instance, receiver) = TerminalInstance::new(id, launch, cols, rows, self.terminal_config());
+        let (mut instance, receiver) = TerminalInstance::new_on(id, launch, cols, rows, self.terminal_config(), remote);
         if let Some(message) = instance.spawn_error.clone() {
             let colors = TerminalColors::new(&self.theme);
             instance.write_message(&message, &colors);
@@ -988,15 +1050,26 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Read the current environment settings and extension collections for every launch, including task reuse.
+    fn prepare_terminal_for_backend(&self, launch: &mut ShellLaunchConfig, remote: bool) {
+        if remote {
+            self.prepare_remote_terminal_launch(launch);
+        } else {
+            self.prepare_terminal_launch(launch);
+        }
+    }
+
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
     pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_view.cancel_smooth_scroll(id);
         self.clear_terminal_notifications(id, window, cx);
-        self.prepare_terminal_launch(&mut launch);
+        let remote = self.remote.terminal_context.clone().filter(|_| !launch.extension_pty);
+        self.prepare_terminal_for_backend(&mut launch, remote.is_some());
         self.terminal_view.sync_output_timers.remove(&id);
         let colors = TerminalColors::new(&self.theme);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         instance.scroll(Scroll::Bottom);
+        instance.remote = remote;
         let receiver = instance.reuse(launch, initial_text, &colors);
         if let Some(message) = instance.spawn_error.clone() {
             instance.write_message(&message, &colors);
@@ -1015,12 +1088,28 @@ impl Workbench {
     /// `getDefaultProfile` over the detected and configured profiles.
     pub(super) fn default_terminal_profile(&self) -> Profile {
         let profiles = self.terminal_profiles();
-        let default_name = self.setting(&profiles::setting("defaultProfile"));
+        let default_name = self.setting(&self.terminal_profile_setting("defaultProfile"));
+        // remoteTerminalBackend.ts: the server's profiles and shell; before the server named them, its default shell
+        // (an empty path).
+        if self.remote.terminal_context.is_some() {
+            let Some(remote) = &self.remote.terminal_profiles else {
+                return Profile { name: String::new(), path: PathBuf::new(), args: Vec::new(), env: HashMap::new(), icon: None, color: None, override_name: false, auto_detected: false, is_from_path: false };
+            };
+            let mut profile = profiles::default_profile(&profiles, default_name.as_str(), &remote.system_shell);
+            // `_getUnresolvedFallbackDefaultProfile`: only macOS launches a login shell by default.
+            if profile.name == "Generated" && self.remote.terminal_context.as_ref().is_some_and(|context| context.os != remote::environment::OS_MACINTOSH) {
+                profile.args.clear();
+            }
+            return profile;
+        }
         let env: HashMap<String, String> = std::env::vars().collect();
         profiles::default_profile(&profiles, default_name.as_str(), &profiles::system_shell(&env))
     }
 
     fn terminal_profiles(&self) -> Vec<Profile> {
+        if self.remote.terminal_context.is_some() {
+            return self.remote.terminal_profiles.as_ref().map(|remote| remote.profiles.clone()).unwrap_or_default();
+        }
         let configured = self.setting(&profiles::setting("profiles"));
         if cfg!(windows) {
             let wsl = if self.setting("terminal.integrated.useWslProfiles") == false { Vec::new() } else { profiles::wsl_distros() };
@@ -1034,7 +1123,7 @@ impl Workbench {
     /// (`hasValidTerminalIcon`), without the titles `terminal.integrated.profiles.osx` sets to null or a profile of
     /// the user's takes.
     pub(super) fn contributed_terminal_profiles(&self) -> Vec<ContributedProfile> {
-        let configured = self.setting(&profiles::setting("profiles"));
+        let configured = self.setting(&self.terminal_profile_setting("profiles"));
         let available = self.terminal_profiles();
         let mut contributed = Vec::new();
         for extension in &self.extensions {
@@ -1057,7 +1146,7 @@ impl Workbench {
 
     /// `getContributedDefaultProfile`: the contributed profile `terminal.integrated.defaultProfile.osx` names.
     fn contributed_default_profile(&self) -> Option<ContributedProfile> {
-        let default_name = self.setting(&profiles::setting("defaultProfile"));
+        let default_name = self.setting(&self.terminal_profile_setting("defaultProfile"));
         self.contributed_terminal_profiles().into_iter().find(|profile| default_name == profile.title.as_str())
     }
 
@@ -1111,6 +1200,14 @@ impl Workbench {
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the
     /// folder, else the home directory; one that fails to resolve is dropped (`_resolveCwd`).
     pub(super) fn terminal_initial_cwd(&self) -> PathBuf {
+        if self.remote.authority.is_some() || self.remote.terminal_context.is_some() {
+            // remoteTerminalChannel.ts _createProcess passes the setting and active folder to getCwd.
+            // Omit the launch cwd so variables and relative paths resolve on the server, with its folder fallback.
+            if self.setting("terminal.integrated.cwd").as_str().is_some_and(|cwd| !cwd.is_empty()) {
+                return PathBuf::new();
+            }
+            return self.remote_terminal_cwd().unwrap_or_default();
+        }
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
         let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
         let configured = self.setting("terminal.integrated.cwd").as_str().filter(|cwd| !cwd.is_empty()).map(str::to_owned);
@@ -1145,6 +1242,9 @@ impl Workbench {
 
     /// `createTerminalEnvironment` with `terminal.integrated.env.osx`, then the launch's own variables.
     pub(super) fn terminal_environment(&self, launch_env: &HashMap<String, Option<String>>) -> HashMap<String, String> {
+        if self.remote.authority.is_some() || self.remote.terminal_context.is_some() {
+            return Self::remote_terminal_environment(launch_env);
+        }
         let configured_env: HashMap<String, Option<String>> = match self.setting(&profiles::setting("env")) {
             Value::Object(map) => map.into_iter().map(|(key, value)| (key, value.as_str().map(str::to_owned))).collect(),
             _ => HashMap::new(),
@@ -1195,11 +1295,18 @@ impl Workbench {
             match event {
                 PtyEvent::Data(bytes) => {
                     let applied = self.apply_terminal_data(id, &bytes, &colors, &auto_replies, window, cx);
-                    flow_control.ack(bytes.len());
+                    flow_control.ack_packet(&bytes);
                     redraw_all |= applied.redraw_all;
                     render_hold_released |= applied.render_hold_released;
                     if applied.input_changed {
                         self.sync_terminal_suggest(id, window, cx);
+                    }
+                }
+                // A remote process's pid comes once the server started it.
+                PtyEvent::Ready(pid) => {
+                    if let Some(instance) = self.terminal_view.instance_mut(id) {
+                        instance.pid = Some(pid);
+                        self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
                     }
                 }
                 PtyEvent::Exit(code) => {
@@ -1445,7 +1552,7 @@ impl Workbench {
     /// ones, each list with the profile `terminal.integrated.defaultProfile.osx` names first (`getDefaultProfileName`),
     /// then by name.
     fn show_terminal_profiles(&mut self, set_default: bool, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let default_name = self.setting(&profiles::setting("defaultProfile")).as_str().unwrap_or_default().to_owned();
+        let default_name = self.setting(&self.terminal_profile_setting("defaultProfile")).as_str().unwrap_or_default().to_owned();
         let (detected, configured): (Vec<Profile>, Vec<Profile>) = self.terminal_profiles().into_iter().partition(|profile| profile.auto_detected);
         let sort = |mut picks: Vec<ProfilePick>| {
             picks.sort_by(|a, b| (b.name() == default_name).cmp(&(a.name() == default_name)).then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase())));
@@ -1548,7 +1655,7 @@ impl Workbench {
                 let picked = selected.map(|handle| profiles[handle as usize].clone());
                 self.hide_quick_input_by_id(id, window, cx);
                 match (picked, set_default) {
-                    (Some(pick), true) => self.update_setting(&profiles::setting("defaultProfile"), json!(pick.name())),
+                    (Some(pick), true) => self.update_setting(&self.terminal_profile_setting("defaultProfile"), json!(pick.name())),
                     (Some(ProfilePick::Shell(profile)), false) if in_editor => self.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx),
                     (Some(ProfilePick::Shell(profile)), false) => self.create_terminal(Some(profile), false, window, cx),
                     // TerminalLocation.Editor or .Panel
@@ -1591,7 +1698,7 @@ impl Workbench {
                     config["env"] = json!(profile.env);
                 }
                 self.hide_quick_input_by_id(id, window, cx);
-                let key = &profiles::setting("profiles");
+                let key = &self.terminal_profile_setting("profiles");
                 let mut settings = self.settings.lock().unwrap();
                 let mut profiles = settings.configuration.inspect(key, &Overrides::default()).user_local.value.filter(Value::is_object).unwrap_or_else(|| json!({}));
                 profiles[name.as_str()] = config;
@@ -1627,7 +1734,7 @@ impl Workbench {
 
     /// `onDidTriggerItemButton` of the profile picker: name a copy of the profile in the user's profiles.
     fn show_terminal_profile_name(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let configured = self.setting(&profiles::setting("profiles"));
+        let configured = self.setting(&self.terminal_profile_setting("profiles"));
         let existing: Vec<String> = configured.as_object().map(|profiles| profiles.keys().cloned().collect()).unwrap_or_default();
         let mut input = QuickInput::new(0, Kind::InputBox);
         input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalProfileQuickpick#enterTerminalProfileName"), "Enter terminal profile name").into_owned());
@@ -2104,14 +2211,7 @@ impl Workbench {
         }) else {
             return;
         };
-        let id = self.active_or_create_terminal(window, cx);
-        let instance = self.terminal_view.instance_mut(id).expect("just made active");
-        let text = match instance.term.mode().contains(ghostty_vt::TermMode::BRACKETED_PASTE) {
-            true => format!("\x1b[200~{text}\x1b[201~"),
-            false => text,
-        };
-        instance.send_text(&text, true);
-        self.open_panel_view(TERMINAL_VIEW_ID, cx);
+        self.run_terminal_input(text, false, window, cx);
     }
 
     /// terminal.clipboard.contribution.ts `paste`: the clipboard's text, else the path of the first resource copied to
@@ -2192,10 +2292,23 @@ impl Workbench {
         if !on_disk {
             return self.notify_warning(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.runActiveFile.noFile"), "Only files on disk can be run in the terminal"));
         }
+        self.run_terminal_input(path, true, window, cx);
+    }
+
+    fn run_terminal_input(&mut self, text: String, is_path: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_view.active_instance_id().is_none() && !self.terminal_backend_connected() {
+            return self.defer_terminal(move |workbench, window, cx| workbench.run_terminal_input(text, is_path, window, cx));
+        }
         let id = self.active_or_create_terminal(window, cx);
         let instance = self.terminal_view.instance_mut(id).expect("just made active");
-        let path = instance.prepare_path_for_shell(&path);
-        instance.send_text(&path, true);
+        let text = if is_path {
+            instance.prepare_path_for_shell(&text)
+        } else if instance.term.mode().contains(ghostty_vt::TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{text}\x1b[201~")
+        } else {
+            text
+        };
+        instance.send_text(&text, true);
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
     }
 

@@ -101,6 +101,8 @@ mod walkthroughs;
 mod policy;
 mod quick_input;
 mod recently_opened;
+mod remote_authority;
+mod remote_extensions;
 mod references_model;
 mod search_editor;
 mod scm;
@@ -277,7 +279,6 @@ fn main() -> anyhow::Result<()> {
         }
         Err(error) => anyhow::bail!(error),
     };
-    let positional = &parsed.positional;
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
     let command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
@@ -309,14 +310,14 @@ fn main() -> anyhow::Result<()> {
         false => Arc::new(Mutex::new(open_shared_storage(parsed.non_empty_string("shared-data-dir").map(PathBuf::from).or_else(|| portable.map(|portable| portable.join("shared-data"))))?)),
     };
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
-    // app.ts: a start with a forced profile opens only its new empty window.
-    let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let mut startup: Vec<_> = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() }).collect();
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
+    let restores = restores_last_session(&startup[0]);
+    route_startup_windows(&mut startup, &parsed);
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
@@ -328,7 +329,7 @@ fn main() -> anyhow::Result<()> {
     // CFBundleDocumentTypes the files and folders opened from Finder or dropped on the Dock as `file://` urls.
     let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
     application.on_open_urls(move |opened| drop(url_sender.unbounded_send(opened)));
-    let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
+    let no_cli_paths = !has_cli_paths(&parsed);
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
@@ -351,7 +352,9 @@ fn main() -> anyhow::Result<()> {
         for ui in restored.iter_mut().filter_map(|window| window.ui.as_mut()) {
             ui.minimized &= exact_restore.is_some();
         }
-        reuse_startup_backup(&app.user_data, &mut startup[0], &mut restored);
+        if let Some(request) = startup.iter_mut().find(|request| !request.files.is_empty()) {
+            reuse_startup_backup(&app.user_data, request, &mut restored);
+        }
         let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
         cx.spawn(async move |cx| {
             let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
@@ -442,6 +445,8 @@ pub(crate) struct WindowRequest {
     /// The title bar style of a window that loads again (`load_in_window`): the frame it was created with, though
     /// `window.titleBarStyle` changed meanwhile (title_bar_style.rs).
     pub native_title_bar: Option<bool>,
+    /// environmentService.ts `remoteAuthority`: the window resolves it through its local extension host.
+    pub remote_authority: Option<String>,
 }
 
 /// windowsMainService.ts `open`: focus the window with files after opening the other workspaces.
@@ -467,7 +472,7 @@ fn open_startup_windows<T>(requests: impl Iterator<Item = WindowRequest>, mut op
             }
         }
     }
-    // Only the first request can have files. A lone successful window already has focus.
+    // A lone successful window already has focus.
     (opened, files_window.filter(|_| opened > 1))
 }
 
@@ -569,6 +574,9 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
+    if workbench::lifecycle::is_quitting(cx) {
+        anyhow::bail!("The application is quitting");
+    }
     let (prepared, ui) = prepare_window(request, cx)?;
     let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
@@ -634,6 +642,7 @@ struct PreparedWindow {
     empty_window: Option<String>,
     cli_profile: CliProfile,
     native_title_bar: Option<bool>,
+    remote_authority: Option<String>,
     args: Vec<String>,
     runtime: Runtime,
     user_data: PathBuf,
@@ -663,7 +672,7 @@ struct PreparedWindow {
 /// settings, trust and theme; the request goes into the recently opened. With the size, place and mode of a restored
 /// window.
 fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(PreparedWindow, Option<windows_state::UiState>)> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry, native_title_bar } = request;
+    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry, native_title_bar, remote_authority } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -736,6 +745,10 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         let described: Vec<(&str, &serde_json::Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), user_data_profile::user_files(&profile.current, &default_profile), workspace.clone());
         settings.set_policy_values(policy::read_native_policies(&settings.registry, policy::BUNDLE_IDENTIFIER));
+        // configurationService.ts `getLocalUserConfigurationScopes`: a remote window's machine settings are the server's.
+        if remote_authority.is_some() {
+            settings.set_remote();
+        }
         settings
     };
     perf::mark("code/willInitWorkspaceService");
@@ -762,7 +775,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     if !workspace_trust.is_trusted() {
         let configured = setting("extensions.supportUntrustedWorkspaces").unwrap_or_default();
         let count = extensions.len();
-        extensions.retain(|extension| !workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
+        extensions.retain(|extension| remote_extensions::is_resolver_for(extension, remote_authority.as_deref()) || !workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
         if extensions.len() != count {
             exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
             settings = load_settings(&extensions);
@@ -803,6 +816,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         empty_window,
         cli_profile,
         native_title_bar,
+        remote_authority,
         args,
         runtime,
         user_data,
@@ -881,6 +895,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         empty_window,
         cli_profile,
         native_title_bar,
+        remote_authority,
         args,
         runtime,
         user_data,
@@ -926,9 +941,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.refresh_keyboard_mapper();
     workbench.extensions_viewlet.disabled_in_env = disabled_in_env.clone();
     workbench.extensions_viewlet.disable_all_in_env = disable_all_in_env;
-    workbench.extension_development = development.is_some();
-    workbench.development = development.clone();
-    workbench.extension_host_debug = host_debug.clone();
+    workbench.set_request_identity(development.clone(), host_debug.clone(), remote_authority.clone());
     workbench.proposed_api = proposed_api.clone();
     workbench.cli_profile = cli_profile.clone();
     let defaults = keybindings::default_keybindings(&extensions);
@@ -958,6 +971,8 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.host.set_running_extensions(&extensions);
     workbench.set_running_rscode_extensions(&extensions);
     workbench.extensions = extensions.clone();
+    workbench.refresh_remote_indicator_flag();
+    workbench.update_remote_host_label();
     workbench.start_tasks();
     if let Some(folder) = &export_default_keybindings {
         match workbench.export_default_keybindings(folder) {
@@ -1019,6 +1034,14 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
             if activated.await.is_err() {
                 return;
             }
+            // A remote window is captured once its connection is up or failed, and its remote host started.
+            for _ in 0..600 {
+                let waiting = workbench.update(cx, |workbench, _| workbench.remote_starting()).unwrap_or(false);
+                if !waiting {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
             // Captured once eager extensions are up, so the frame shows the workbench as the host left it.
             cx.background_executor().timer(Duration::from_millis(500)).await;
             if !screenshot_keys.is_empty() {
@@ -1030,6 +1053,31 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
                 .ok();
             }
             for step in screenshot_input.split(';').filter(|step| !step.trim().is_empty()) {
+                // `command ID`: runs a command, as the palette does.
+                if let Some(command) = step.trim_start().strip_prefix("command ") {
+                    // `command ID [ARG]`: the argument as JSON, else as a string.
+                    let (id, arg) = command.trim().split_once(' ').map_or((command.trim(), None), |(id, arg)| (id, Some(arg.trim())));
+                    let args: Vec<serde_json::Value> = arg.map(|arg| serde_json::from_str(arg).unwrap_or_else(|_| serde_json::Value::String(arg.to_owned()))).into_iter().collect();
+                    let id = id.to_owned();
+                    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, args, window, cx))).ok();
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    continue;
+                }
+                // `type TEXT`: each character as a key with its text, as typing it does.
+                if let Some(text) = step.trim_start().strip_prefix("type ") {
+                    for char in text.chars() {
+                        let keystroke = Keystroke { modifiers: gpui::Modifiers::default(), key: char.to_string(), key_char: Some(char.to_string()) };
+                        let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false });
+                        cx.update(|window, cx| window.dispatch_event(event, cx)).ok();
+                    }
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    continue;
+                }
+                // `wait MS`: time for what a step started (a remote read, a provider) to land.
+                if let Some(millis) = step.trim().strip_prefix("wait ").and_then(|millis| millis.trim().parse::<u64>().ok()) {
+                    cx.background_executor().timer(Duration::from_millis(millis)).await;
+                    continue;
+                }
                 let input = screenshot_step(step).with_context(|| format!("--screenshot-input step {step:?}"));
                 let dispatched = input.and_then(|input| cx.update(|window, cx| window.dispatch_event(input, cx)));
                 if let Err(error) = dispatched {
@@ -1108,7 +1156,8 @@ fn parse_keystroke(source: &str) -> Result<Keystroke, gpui::InvalidKeystrokeErro
     Keystroke::parse_with_os(source, host_os())
 }
 
-/// A step of `--screenshot-input`: `right X Y` (a right click), `move X Y` or `key KEYSTROKE`, in window points.
+/// A step of `--screenshot-input`: `right X Y` (a right click), `down X Y` and `up X Y` (the left button), `move X Y` or
+/// `key KEYSTROKE`, in window points; `wait MS` pauses.
 fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
     let parts: Vec<&str> = step.split_whitespace().collect();
     let position = || -> anyhow::Result<gpui::Point<gpui::Pixels>> { Ok(point(px(parts.get(1).context("no x")?.parse()?), px(parts.get(2).context("no y")?.parse()?))) };
@@ -1116,6 +1165,8 @@ fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
     Ok(match parts[0] {
         "right" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: position()?, modifiers, click_count: 1, first_mouse: false }),
         "move" => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: position()?, pressed_button: None, modifiers }),
+        "down" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: position()?, modifiers, click_count: 1, first_mouse: false }),
+        "up" => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: position()?, modifiers, click_count: 1 }),
         "key" => gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: parse_keystroke(parts.get(1).context("no key")?)?, is_held: false, prefer_character_input: false }),
         other => anyhow::bail!("unknown step {other}"),
     })
@@ -1223,6 +1274,21 @@ fn startup_settings_match_the_default_profile() {
 
 /// windowsMainService.ts `getPathsToOpen` at startup: the last session's windows open for a start without paths, and
 /// next to the command line's paths or the documents Finder hands the app with `window.restoreWindows` `preserve`.
+/// app.ts `openFirstWindow`: a start with a forced profile opens only its new empty window. A remote one restores as a
+/// local one does (windowsMainService.ts `getPathsToOpen`): `--remote` alone reopens the last session, opening its
+/// remote empty window only when nothing comes back, and remote uris are paths, beside which `preserve` restores.
+fn restores_last_session(startup: &WindowRequest) -> bool {
+    !(startup.development.is_some() || startup.profile.is_forced() || startup.screenshot.is_some() || startup.export_default_keybindings.is_some() || startup.open_url.is_some())
+}
+
+/// app.ts `openFirstWindow`: positional args, `--folder-uri`, or handled `--file-uri` (currently `vscode-remote://`).
+/// Unhandled local `--file-uri` does not suppress restoring the last session.
+pub(crate) fn has_cli_paths(parsed: &argv::ParsedArgs) -> bool {
+    !parsed.positional.is_empty()
+        || parsed.values.contains_key("folder-uri")
+        || parsed.strings("file-uri").into_iter().any(|uri| remote_authority::authority_of_uri(uri).is_some())
+}
+
 fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool) -> Vec<windows_state::WindowState> {
     let user_settings = startup_settings(user_data);
     let setting = user_settings.get_value(Some("window.restoreWindows"));
@@ -1244,7 +1310,7 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
 /// backup. If a backup is not in the saved window list, let the new window recover it as usual.
 fn reuse_startup_backup(user_data: &Path, startup: &mut WindowRequest, restored: &mut Vec<windows_state::WindowState>) {
     let owner = |backup: String| restored.iter().position(|window| {
-        window.workspace.is_none() && window.folder.is_none()
+        window.workspace.is_none() && window.folder.is_none() && window.remote_authority == startup.remote_authority
             && window.backup_path.as_deref().and_then(Path::file_name).is_some_and(|name| name == backup.as_str())
     });
     if startup.workspace.is_none()
@@ -1264,7 +1330,7 @@ fn reuse_startup_backup(user_data: &Path, startup: &mut WindowRequest, restored:
 /// (`resolveOpenable`), with its empty window backup folder and its state.
 fn restored_request(window: windows_state::WindowState) -> WindowRequest {
     let workspace = window.workspace.map(Workspace::open).or_else(|| window.folder.map(Workspace::open_uri));
-    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }
+    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, remote_authority: window.remote_authority, ..WindowRequest::default() }
 }
 
 #[test]
@@ -1327,6 +1393,121 @@ fn a_file_startup_reuses_only_the_window_that_owns_its_backup() {
     assert_eq!((startup.backup_folder, startup.ui, startup.files), (recovered.backup_path, shown, files));
     assert_eq!(restored, [old]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsMainService.ts `getPathsToOpen`: a remote start restores as a local one does. `--remote` alone reopens the
+/// last session; remote uris are paths, beside which only `preserve` brings the session back.
+#[test]
+fn a_remote_start_restores_the_last_session_as_a_local_one() {
+    let user_data = std::env::temp_dir().join(format!("rscode-remote-restore-{}", std::process::id()));
+    let user_data = PathBuf::from(uri::Uri::file(&user_data.to_string_lossy()).fs_path());
+    let _ = std::fs::remove_dir_all(&user_data);
+    std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
+    std::fs::create_dir_all(user_data.join("folder")).unwrap();
+    let folder = windows_state::WindowState { folder: Some(uri::Uri::file(&user_data.join("folder").to_string_lossy())), ..Default::default() };
+    windows_state::save(&user_data, Some(&folder), &[], None);
+    let restored = |setting: &str, args: &[&str]| {
+        std::fs::write(user_data.join("User/settings.json"), format!(r#"{{ "window.restoreWindows": "{setting}" }}"#)).unwrap();
+        let parsed = argv::parse_and_validate(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap().0;
+        let startup = WindowRequest { remote_authority: remote_authority::of_command_line(&parsed), ..WindowRequest::default() };
+        assert!(startup.remote_authority.is_some());
+        match restores_last_session(&startup) {
+            true => last_session_windows(&user_data, has_cli_paths(&parsed), false),
+            false => Vec::new(),
+        }
+    };
+    assert_eq!(restored("all", &["--remote", "ssh-remote+test"]), [folder.clone()], "`--remote` alone is a start without paths");
+    for uri in ["--folder-uri", "--file-uri"] {
+        assert_eq!(restored("preserve", &[uri, "vscode-remote://ssh-remote+test/home/test"]), [folder.clone()], "{uri}: `preserve` restores beside it");
+        assert_eq!(restored("all", &[uri, "vscode-remote://ssh-remote+test/home/test"]), [], "{uri} is a path");
+    }
+    let local_file_uri = argv::parse_and_validate(&["--file-uri".to_owned(), "file:///tmp/a.txt".to_owned()]).unwrap().0;
+    assert!(!has_cli_paths(&local_file_uri), "unhandled local --file-uri must not suppress session restore");
+    let remote_file_uri = argv::parse_and_validate(&["--file-uri".to_owned(), "vscode-remote://ssh-remote+test/home/a.txt".to_owned()]).unwrap().0;
+    assert!(has_cli_paths(&remote_file_uri), "handled remote --file-uri counts as a CLI path");
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+/// windowsMainService.ts `doOpen` (`isEqualAuthority`): route each deduplicated folder to its
+/// own authority. A remote folder already in the list needs no extra empty remote window.
+fn route_startup_windows(requests: &mut Vec<WindowRequest>, parsed: &argv::ParsedArgs) {
+    let mut remote = remote_authority::of_command_line(parsed);
+    let mut separate = None;
+    for request in requests.iter_mut() {
+        let Some(folder) = request.workspace.as_ref().filter(|workspace| workspace.file.is_none()).and_then(|workspace| workspace.folders.first()) else { continue };
+        request.remote_authority = remote_authority::folder_uri_authority(folder.uri(), parsed);
+        if folder.uri().scheme == remote_authority::REMOTE_SCHEME {
+            if request.remote_authority == remote {
+                remote = None;
+            }
+            // Only the first request can have local files. Keep them and their wait marker together.
+            if !request.files.is_empty() {
+                separate = Some(WindowRequest { workspace: request.workspace.take(), remote_authority: request.remote_authority.take(), profile: request.profile.clone(), ..WindowRequest::default() });
+            }
+        }
+    }
+    if let Some(remote) = remote {
+        let first = &mut requests[0];
+        if first.workspace.is_none() && first.files.is_empty() {
+            first.remote_authority = Some(remote);
+        } else {
+            separate = Some(WindowRequest { remote_authority: Some(remote), profile: first.profile.clone(), ..WindowRequest::default() });
+        }
+    }
+    if let Some(request) = separate {
+        requests.insert(0, request);
+    }
+}
+
+#[test]
+fn a_local_folder_beside_two_remote_folders_opens_each_authority_once() {
+    let args = ["--folder-uri", "file:///tmp", "--folder-uri", "vscode-remote://ssh-remote+one/home/project", "--folder-uri", "vscode-remote://ssh-remote+two/home/project"];
+    let parsed = argv::parse_and_validate(&args.map(String::from)).unwrap().0;
+    let command_line = workbench::command_line::CommandLine::from_args(&parsed, &std::env::temp_dir());
+    let mut requests: Vec<_> = startup_requests(command_line, WindowRequest::default()).collect();
+    route_startup_windows(&mut requests, &parsed);
+    assert!(requests.iter().all(|request| request.workspace.is_some()));
+    assert_eq!(requests.iter().map(|request| request.remote_authority.as_deref()).collect::<Vec<_>>(), [None, Some("ssh-remote+one"), Some("ssh-remote+two")]);
+}
+
+/// A first launch with a remote uri and a local file opens the remote window and a local one with the file.
+#[test]
+fn a_local_file_beside_a_remote_uri_opens_in_a_local_window() {
+    let dir = std::env::temp_dir().join(format!("rscode-startup-beside-remote-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "").unwrap();
+    let startup = |args: &[&str]| {
+        let parsed = argv::parse_and_validate(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap().0;
+        let command_line = workbench::command_line::CommandLine::from_args(&parsed, &dir);
+        let mut requests: Vec<_> = startup_requests(command_line, WindowRequest::default()).collect();
+        route_startup_windows(&mut requests, &parsed);
+        let last = requests.pop().unwrap();
+        (requests.pop(), last)
+    };
+    let (remote, local) = startup(&["--folder-uri", "vscode-remote://ssh-remote+test/home/test", "a.txt"]);
+    let remote = remote.expect("the remote uri's window");
+    assert_eq!((remote.remote_authority.as_deref(), remote.files.is_empty(), remote.workspace.is_some()), (Some("ssh-remote+test"), true, true), "the remote folder opens in its window");
+    assert_eq!((local.remote_authority, local.files.open.len(), local.workspace.is_none()), (None, 1, true));
+    let (remote, alone) = startup(&["--remote", "ssh-remote+test", "a.txt"]);
+    assert!(remote.is_none(), "`--remote` makes the paths remote: one window");
+    assert_eq!((alone.remote_authority.as_deref(), alone.files.is_empty()), (Some("ssh-remote+test"), true));
+    // `resolveOpenable`: a `file` folder uri opens locally and alone, a virtual one on `--remote`'s authority.
+    let (remote, local) = startup(&["--remote", "ssh-remote+test", "--folder-uri", "file:///tmp"]);
+    assert_eq!((remote.is_none(), local.remote_authority, local.workspace.is_some()), (true, None, true));
+    let (remote, virtual_folder) = startup(&["--remote", "ssh-remote+test", "--folder-uri", "memfs:/a"]);
+    assert_eq!((remote.is_none(), virtual_folder.remote_authority.as_deref(), virtual_folder.workspace.is_some()), (true, Some("ssh-remote+test"), true));
+    let (remote, virtual_folder) = startup(&["--remote", "ssh-remote+test", "--folder-uri", "memfs:/a", "a.txt"]);
+    assert_eq!(remote.and_then(|remote| remote.remote_authority).as_deref(), Some("ssh-remote+test"), "the positional path's window");
+    assert_eq!(virtual_folder.remote_authority.as_deref(), Some("ssh-remote+test"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsStateHandler.ts `restoreWindowState`: a restored empty remote window opens on its authority again.
+#[test]
+fn a_restored_remote_window_opens_its_authority() {
+    let window = windows_state::WindowState { backup_path: Some(PathBuf::from("/Backups/1")), remote_authority: Some("ssh-remote+test".into()), ..Default::default() };
+    let request = restored_request(window);
+    assert_eq!((request.backup_folder, request.remote_authority), (Some(PathBuf::from("/Backups/1")), Some("ssh-remote+test".into())));
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.

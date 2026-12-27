@@ -718,12 +718,12 @@ fn a_raster_container_icon_is_read_off_the_main_thread_when_it_registers(cx: &mu
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, cx| {
         workbench.set_tree_views(std::slice::from_ref(&scanned), cx);
-        let icon = &workbench.tree_views.containers[0].icon;
+        let icon = &workbench.tree_views.containers.iter().find(|container| container.id.ends_with("gradleContainerView")).expect("the contributed container").icon;
         assert!(matches!(icon, ContainerIcon::Raster(path, None) if *path == extension.join("icon.png")), "not read while registering");
     });
     cx.run_until_parked();
     let expected = super::raster_icon_svg(&extension.join("icon.png")).unwrap();
-    workbench.read_with(cx, |workbench, _| match &workbench.tree_views.containers[0].icon {
+    workbench.read_with(cx, |workbench, _| match &workbench.tree_views.containers.iter().find(|container| container.id.ends_with("gradleContainerView")).expect("the contributed container").icon {
         ContainerIcon::Raster(_, Some(svg)) => assert_eq!(svg, &expected),
         _ => panic!("the icon's SVG is kept once read"),
     });
@@ -752,7 +752,7 @@ fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut
     cx.update(|window, cx| drop(window.draw(cx)));
     assert!(cx.debug_bounds("codicon-sample-logo").is_some(), "the Activity Bar draws the contributed icon");
     workbench.update(cx, |workbench, cx| {
-        let ContainerIcon::Codicon(name) = &workbench.tree_views.containers[0].icon else { panic!("expected a theme icon") };
+        let ContainerIcon::Codicon(name) = &workbench.tree_views.containers.iter().find(|container| container.id.ends_with("sample")).expect("the contributed container").icon else { panic!("expected a theme icon") };
         assert!(std::str::from_utf8(&workbench.icon_glyph(&[name], 16.).unwrap()).unwrap().contains("<path"));
         let super::IconSvg::Data(Some(svg)) = workbench.container_drag_icon(name) else { panic!("missing drag image") };
         assert!(Arc::ptr_eq(&svg, &workbench.icon_glyph(&[name], 24.).unwrap()));

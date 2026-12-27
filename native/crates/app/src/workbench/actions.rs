@@ -184,15 +184,34 @@ impl Workbench {
     /// mainThreadWorkspace.ts `$saveAll`: the dirty editors, untitled ones only with `include_untitled`; true once
     /// every one is saved.
     pub(crate) fn save_all(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Outcome {
-        let saves = self.save_all_editors(include_untitled, cx);
+        // A remote extension's saveAll must not write unrelated desktop models or associated untitled files.
+        let remote = self.remote.local_host.is_some() && !self.remote.handling_local_request;
+        let saves = self.save_editors_for_host(include_untitled, remote, cx);
         when_saved(saves, Value::Bool, cx)
     }
 
     /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
-        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
+        self.save_editors_for_host(include_untitled, false, cx)
+    }
+
+    fn save_editors_for_host(&mut self, include_untitled: bool, remote: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
+        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| {
+            let document = self.group_editors(group)[index].document();
+            if remote {
+                return document.scheme == remote::fs::SCHEME && document.uri()["authority"].as_str() == self.remote.authority.as_deref();
+            }
+            include_untitled || document.scheme != "untitled"
+        }).collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
-        saves.extend(self.save_dirty_notebooks(cx));
+        if remote {
+            let notebooks: Vec<_> = self.host.notebooks.models.iter().filter(|model| {
+                model.dirty && model.uri["scheme"] == remote::fs::SCHEME && model.uri["authority"].as_str() == self.remote.authority.as_deref()
+            }).map(|model| model.uri_string()).collect();
+            saves.extend(notebooks.iter().map(|key| self.save_notebook(key, cx)));
+        } else {
+            saves.extend(self.save_dirty_notebooks(cx));
+        }
         saves
     }
 

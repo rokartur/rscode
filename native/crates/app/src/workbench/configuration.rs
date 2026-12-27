@@ -144,6 +144,9 @@ impl Workbench {
     /// their `onFileSystem` extensions activated (fileService.ts `activateProvider`). They activate from here, since
     /// a file job on the host thread holds the workbench's answers an activation can wait on.
     pub(crate) fn extension_host_activated(&mut self, start: u32, cx: &mut Context<Self>) {
+        if !self.is_current_host(start) {
+            return;
+        }
         let schemes: BTreeSet<String> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.uri().scheme.clone()).collect();
         let activations: Vec<_> = schemes.iter().map(|scheme| self.host.activate_by_event(&format!("onFileSystem:{scheme}"))).collect();
         cx.spawn(async move |workbench, cx| {
@@ -221,7 +224,13 @@ impl Workbench {
 
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
-        self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
+        {
+            let settings = self.settings.lock().unwrap();
+            self.host.send_configuration_change(&settings, change);
+            if let Some(local) = &self.remote.local_host {
+                local.send_configuration_change(&settings, change);
+            }
+        }
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
             tree.invalidate_rows();
@@ -264,6 +273,10 @@ impl Workbench {
         // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
         if affects(change, "workbench.editor.labelFormat") {
             self.editor_groups.tab_descriptions.borrow_mut().clear();
+        }
+        // terminalProfileService.ts: the profile settings of the server's OS detect its profiles again.
+        if self.remote.terminal_context.is_some() && ["profiles", "defaultProfile", "automationProfile"].iter().any(|name| affects(change, &self.terminal_profile_setting(name))) {
+            self.refresh_remote_terminal_profiles(cx);
         }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
