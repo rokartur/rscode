@@ -133,10 +133,18 @@ impl<'a> KeyEvent<'a> {
         if let Some(character) = self.keystroke.key_char.as_deref().and_then(single) {
             return Some(character);
         }
+        if key == "space" {
+            return Some(' ');
+        }
+        // Without a text-suppressing modifier (Ctrl, Alt, Meta), a key with no `key_char`
+        // (such as an XKB dead key whose `key` came from `guess_ascii`) types no character.
+        let m = &self.keystroke.modifiers;
+        if !m.control && !m.alt && !m.platform {
+            return None;
+        }
         match single(key) {
-            Some(character) if self.keystroke.modifiers.shift && character.is_ascii_lowercase() => Some(character.to_ascii_uppercase()),
-            Some(character) if self.keystroke.modifiers.shift => Some(keys::shifted(character)),
-            None if key == "space" => Some(' '),
+            Some(character) if m.shift && character.is_ascii_lowercase() => Some(character.to_ascii_uppercase()),
+            Some(character) if m.shift => Some(keys::shifted(character)),
             character => character,
         }
     }

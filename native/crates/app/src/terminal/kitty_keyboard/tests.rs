@@ -65,3 +65,23 @@ fn a_key_without_a_native_event_is_read_from_the_keystroke() {
     assert_eq!(sent("ctrl-shift-2", 1).as_deref(), Some("\x1b[50;6u"));
     assert_eq!(sent("shift", 1), None);
 }
+
+#[test]
+fn dead_key_without_key_char_sends_nothing_while_modified_and_composed_keys_still_send() {
+    // rscode#1887: on Linux br-abnt2, dead_acute has key="[" from guess_ascii and key_char=None.
+    let dead_acute = Keystroke { modifiers: Modifiers::none(), key: "[".into(), key_char: None };
+    let dead_grave = Keystroke { modifiers: Modifiers::shift(), key: "{".into(), key_char: None };
+    for flags in [1, 3, 5, 8, 31] {
+        assert_eq!(KeyEvent::new(&dead_acute, false, false).evaluate(flags, false), None, "dead_acute press flags {flags}");
+        assert_eq!(KeyEvent::new(&dead_acute, false, true).evaluate(flags, false), None, "dead_acute release flags {flags}");
+        assert_eq!(KeyEvent::new(&dead_grave, true, false).evaluate(flags, false), None, "dead_grave press flags {flags}");
+    }
+    let ctrl_bracket = Keystroke { modifiers: Modifiers::control(), key: "[".into(), key_char: None };
+    let alt_bracket = Keystroke { modifiers: Modifiers::alt(), key: "[".into(), key_char: None };
+    assert_eq!(KeyEvent::new(&ctrl_bracket, false, false).evaluate(1, false).as_deref(), Some("\x1b[91;5u"));
+    assert_eq!(KeyEvent::new(&alt_bracket, false, false).evaluate(1, false).as_deref(), Some("\x1b[91;3u"));
+    let composed = Keystroke { modifiers: Modifiers::none(), key: "aacute".into(), key_char: Some("á".into()) };
+    assert_eq!(KeyEvent::new(&composed, false, false).evaluate(1, false).as_deref(), Some("á"));
+    assert_eq!(KeyEvent::new(&composed, false, false).evaluate(8, false).as_deref(), Some("\x1b[225u"));
+    assert_eq!(KeyEvent::new(&composed, false, false).evaluate(31, false).as_deref(), Some("\x1b[225;;225u"));
+}
