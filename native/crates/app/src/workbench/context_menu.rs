@@ -335,6 +335,12 @@ impl Workbench {
         root.origin = layout2d_beside(viewport, Size { width: root.width, height: menu_height(&root.actions) }, anchor_rect(anchor));
     }
 
+    /// The boxes of the open menu and its submenus, as they were laid out.
+    pub(super) fn context_menu_bounds(&self) -> Vec<Bounds<Pixels>> {
+        let levels = self.context_menu.iter().flat_map(|menu| &menu.levels);
+        levels.map(|level| Bounds { origin: level.origin, size: Size { width: px(level.width), height: px(menu_height(&level.actions)) } }).collect()
+    }
+
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
     pub(super) fn hide_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else { return };
