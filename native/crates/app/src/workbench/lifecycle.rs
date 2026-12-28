@@ -49,6 +49,12 @@ pub enum ConfirmResult {
     Cancel,
 }
 
+/// The windows state is saved while the app runs: not until the start opened its windows, nor once it quits.
+#[derive(Default)]
+struct SavesWhileRunning(bool);
+
+impl gpui::Global for SavesWhileRunning {}
+
 impl Workbench {
     /// The names of the modified working copies (`workingCopyService.modifiedWorkingCopies`): dirty editors, then
     /// dirty notebooks, whose tabs are not dirty editors.
@@ -86,6 +92,15 @@ impl Workbench {
     /// The window's close button asks the lifecycle first, as Electron's `close` event does in windowImpl.ts.
     pub fn watch_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(LastClosedWindow(None));
+        // windowsStateHandler.ts `registerListeners`: saved on `browser-window-blur` too (vscode#87171), and here once
+        // a workbench has loaded. Deferred: a save inside the window's update would leave the window out.
+        cx.defer(save_running_windows_state);
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() {
+                cx.defer(save_running_windows_state);
+            }
+        })
+        .detach();
         let workbench = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = workbench.update(cx, |workbench, cx| {
@@ -105,12 +120,13 @@ impl Workbench {
                 cx.set_global(LastClosedWindow(Some(state)));
 
                 // The app can quit from the Dock with no workbench left to save its state.
-                save_windows_state(cx);
+                save_windows_state(cx, true);
             }
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             window.remove_window();
+            cx.defer(save_running_windows_state);
         });
     }
 
@@ -227,7 +243,9 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     futures::future::join_all(drains).await;
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {
-        save_windows_state(cx);
+        save_windows_state(cx, true);
+        // The windows going away must not shorten what was just saved.
+        cx.set_global(SavesWhileRunning(false));
         for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
             let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
         }
@@ -241,15 +259,29 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
 pub(crate) fn watch_macos_quit(cx: &App) {
     cx.on_app_quit(|cx| {
         if cx.windows().into_iter().any(|handle| handle.downcast::<Workbench>().is_some()) {
-            save_windows_state(cx);
+            save_windows_state(cx, true);
+            cx.set_global(SavesWhileRunning(false));
         }
         async {}
     }).detach();
 }
 
+/// The start has opened its windows: the windows state now follows them.
+pub(crate) fn start_saving_windows_state(cx: &mut App) {
+    cx.set_global(SavesWhileRunning(true));
+    cx.defer(save_running_windows_state);
+}
+
+fn save_running_windows_state(cx: &mut App) {
+    if cx.try_global::<SavesWhileRunning>().is_some_and(|saves| saves.0) {
+        save_windows_state(cx, false);
+    }
+}
+
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
-/// windows when there are two or more.
-fn save_windows_state(cx: &mut App) {
+/// windows when there are two or more. `shutting_down` is `onWillShutdown`, which also writes the exact restore; a
+/// save while running with no window to remember leaves the stored state.
+fn save_windows_state(cx: &mut App, shutting_down: bool) {
     let Some(app) = cx.try_global::<crate::AppState>() else { return };
     let user_data = app.user_data.clone();
     let mut last_active = cx.try_global::<LastClosedWindow>().and_then(|closed| closed.0.clone());
@@ -279,7 +311,10 @@ fn save_windows_state(cx: &mut App) {
     if opened.len() < 2 {
         opened.clear();
     }
-    windows_state::save(&user_data, last_active.as_ref(), &opened, exact);
+    if !shutting_down && last_active.is_none() {
+        return;
+    }
+    windows_state::save(&user_data, last_active.as_ref(), &opened, exact.filter(|_| shutting_down));
 }
 
 /// The `onBeforeShutdown` participants in order; true when one vetoes.
