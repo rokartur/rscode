@@ -462,6 +462,14 @@ impl TerminalView {
     }
 }
 
+/// terminalConfigurationService.ts `getFont`: zero selects the platform default, not the minimum.
+fn terminal_line_height(value: Option<f64>) -> f32 {
+    match value {
+        Some(height) if height != 0. && (height as f32).is_finite() => (height as f32).max(1.),
+        _ => config::registry::DEFAULT_TERMINAL_LINE_HEIGHT as f32,
+    }
+}
+
 /// The id prefixes of the dropdown's profile items, followed by the profile's index: each runs its own action.
 const PROFILE_CREATE_ITEM: &str = "workbench.action.terminal.newWithProfile/";
 const PROFILE_SPLIT_ITEM: &str = "workbench.action.terminal.split/";
@@ -2451,7 +2459,7 @@ impl Workbench {
         };
         let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
-        let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
+        let line_height = terminal_line_height(self.setting("terminal.integrated.lineHeight").as_f64());
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
         let weight = |key: &str, fallback: FontWeight| match self.setting(key) {
             Value::String(name) if name == "normal" => FontWeight::NORMAL,

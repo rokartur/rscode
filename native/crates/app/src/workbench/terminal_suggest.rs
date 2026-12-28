@@ -562,7 +562,7 @@ impl Workbench {
         }
         let id = suggest.instance?;
         let bounds = *self.terminal_view.pane_bounds.get(&id)?;
-        let metrics = self.terminal_view.metrics.clone()?;
+        let metrics = self.terminal_view.metrics.as_ref()?;
         let instance = self.terminal_view.instance(id)?;
         let cursor = instance.term.cursor().point;
         let row = cursor.line.0 + instance.term.display_offset() as i32;
@@ -570,8 +570,7 @@ impl Workbench {
         let cursor_left = f32::from(origin.x) + cursor.column.0 as f32 * metrics.cell_width;
         let cursor_top = f32::from(origin.y) + row as f32 * metrics.cell_height;
         // `_getFontInfo`: the line height times the font size, at least `GOLDEN_LINE_HEIGHT_RATIO` (1.5 on macOS) of it.
-        let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
-        let item_height = (line_height * metrics.font_size).round().max(1.5 * metrics.font_size).clamp(8., 1000.);
+        let item_height = (metrics.line_height * metrics.font_size).round().max(1.5 * metrics.font_size).clamp(8., 1000.);
         let show_status_bar = self.setting("terminal.integrated.suggest.showStatusBar") == true;
         let state = suggest.state;
         let message = matches!(state, State::Loading | State::Empty);
