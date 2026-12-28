@@ -261,6 +261,51 @@ pub const CATEGORIES: [&str; 20] = [
 /// renderer), in registration order.
 pub const FEATURES: [&str; 14] = ["activationEvents", "authentication", "commands", "configuration", "customEditors", "debuggers", "grammars", "iconThemes", "jsonValidation", "keybindings", "languages", "productIconThemes", "themes", "views"];
 
+/// extensionQuery.ts `Query.suggestions`, with the gallery manifest's Featured and Category filters and its Install
+/// Count and Weighted Rating sorts, which the port's Filter and Sort By menus offer; without the `mcp` and
+/// `agentPlugins` commands of the removed AI features (port/notes.md).
+pub fn suggestions(query: &str) -> Vec<String> {
+    const COMMANDS: [&str; 20] = [
+        "installed", "updates", "enabled", "disabled", "builtin", "contribute", "featured", "popular", "recommended", "recentlyPublished", "workspaceUnsupported", "deprecated", "sort", "category", "tag", "ext", "id", "outdated", "recentlyUpdated", "restartRequired",
+    ];
+    let sorts = ["installs", "rating", "name", "publishedDate", "updateDate"].map(str::to_owned);
+    let categories = CATEGORIES.map(|category| format!("\"{}\"", category.to_lowercase()));
+    let subcommands = |command: &str| -> Option<Vec<String>> {
+        match command {
+            "sort" => Some(sorts.to_vec()),
+            "category" => Some(categories.to_vec()),
+            "tag" | "ext" | "id" => Some(vec![String::new()]),
+            "contribute" => Some(FEATURES.map(str::to_owned).to_vec()),
+            _ => None,
+        }
+    };
+    let has_sort = sorts.iter().any(|sort| query.contains(&format!("@sort:{sort}")));
+    let has_category = categories.iter().any(|category| query.contains(&format!("@category:{category}")));
+    COMMANDS
+        .into_iter()
+        .flat_map(|command| {
+            if (has_sort && command == "sort") || (has_category && command == "category") {
+                return Vec::new();
+            }
+            match subcommands(command) {
+                Some(subcommands) => subcommands.into_iter().map(|subcommand| format!("@{command}:{subcommand}{}", if subcommand.is_empty() { "" } else { " " })).collect(),
+                None if query.contains(&format!("@{command}")) => Vec::new(),
+                None => vec![format!("@{command} ")],
+            }
+        })
+        .collect()
+}
+
+/// extensionsViewlet.ts `sortKey` of its search box: commands, then `ext:`, `id:` and `tag:`, then `sort:`, then the rest.
+pub fn suggestion_sort_key(item: &str) -> &'static str {
+    match () {
+        _ if !item.contains(':') => "a",
+        _ if ["ext:", "id:", "tag:"].iter().any(|prefix| item.contains(prefix)) => "b",
+        _ if item.contains("sort:") => "c",
+        _ => "d",
+    }
+}
+
 /// `NONE_CATEGORY`.
 const NONE_CATEGORY: &str = "none";
 

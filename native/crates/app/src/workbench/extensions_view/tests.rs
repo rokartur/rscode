@@ -226,3 +226,40 @@ fn the_command_line_flags_disable_extensions_at_startup() {
     assert_eq!(disabled(&["test.builtin".to_owned()], false), ["test.builtin"], "--disable-extension names a built-in extension too");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// extensionsViewlet.ts's `SuggestEnabledInput`: a typed `@` opens the filter suggestions, commands first, and Enter
+/// puts the selected one in place of the typed word.
+#[gpui::test]
+fn typed_at_opens_the_search_suggestions_and_enter_inserts_the_selected_one(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![serde_json::json!("")], window, cx)));
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.extensions_viewlet.search_focus.clone(), cx));
+    cx.run_until_parked();
+    let search = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.search.value.clone());
+    let items = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.suggest.as_ref().map(|suggest| suggest.labels()));
+    cx.simulate_input("js ");
+    assert_eq!(items(&workbench, cx), None, "only a trigger character opens the widget");
+    cx.simulate_input("@");
+    let labels = items(&workbench, cx).expect("a typed @ opens the widget");
+    assert_eq!(labels[0], "@builtin ", "the commands come first, by label");
+    for char in ["s", "o", "r", "t", ":", "i", "n"] {
+        cx.simulate_input(char);
+    }
+    assert_eq!(items(&workbench, cx).expect("the widget follows the word")[0], "@sort:installs ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(search(&workbench, cx), "js @sort:installs ");
+    assert_eq!(items(&workbench, cx), None, "accepting does not reopen the widget");
+    cx.simulate_input("@");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(items(&workbench, cx), None);
+    assert_eq!(search(&workbench, cx), "js @sort:installs @", "escape closes the widget before it clears the search");
+}
