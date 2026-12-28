@@ -44,6 +44,7 @@ use crate::theme::Theme;
 pub type View = Rc<Offscreen>;
 
 mod clipboard;
+mod pointer_lock;
 mod pump;
 
 thread_local! {
@@ -262,6 +263,8 @@ pub fn pump_gtk(cx: &mut App) {
                     dispatched = true;
                 }
                 cx.update(upload_painted);
+                cx.update(pointer_lock::release_in_inactive_window);
+                pointer_lock::send_moved();
                 if clipboard::bridged() {
                     cx.update(clipboard::sync);
                 }
@@ -371,6 +374,10 @@ struct OffscreenState {
     /// The view's origin on the screen, in GDK pixels, for the root coordinates of its pointer events
     /// (`set_root_coords`), and the place it was read for (`read_root_origin`); `None` without an anchor.
     root_origin: Option<(RootPlace, (f64, f64))>,
+    /// When the last press or key reached the page, which may take the pointer for a while after (`pointer_lock.rs`).
+    gesture: Option<std::time::Instant>,
+    /// The page's lock on the pointer (`pointer_lock.rs`).
+    pointer_lock: Option<pointer_lock::Lock>,
 }
 
 /// Where a view sits for X: GPUI's window origin (it changes when the window moves), GPUI's X window and the anchor's
@@ -421,6 +428,9 @@ impl OffscreenState {
 
 impl Drop for Offscreen {
     fn drop(&mut self) {
+        if let Some(lock) = self.state.get_mut().pointer_lock.take() {
+            pointer_lock::ungrab(&lock);
+        }
         if let Some((texture, _)) = self.state.get_mut().texture.take() {
             texture.remove();
         }
@@ -840,6 +850,8 @@ impl Offscreen {
     }
 
     fn release_keyboard(self: &Rc<Self>) {
+        // A frame that loses the focus loses its pointer lock, as in a browser.
+        self.unlock_pointer(true);
         // Keys typed for the page before it gave the keyboard up are still its own.
         self.release_held_keys();
         if self.state.borrow().keyboard {
@@ -883,6 +895,9 @@ impl Offscreen {
     fn send_pointer(&self, pointer: GdkPointer, position: gpui::Point<Pixels>) {
         let GdkPointer { kind, button, state } = pointer;
         let Some(target) = self.web.window() else { return };
+        if kind == gdk::ffi::GDK_BUTTON_PRESS {
+            self.user_gesture();
+        }
         let zoom = self.state.borrow().zoom;
         let (x, y) = (f64::from(f32::from(position.x)) * zoom, f64::from(f32::from(position.y)) * zoom);
         // SAFETY: a new event of `kind`, whose union member matches it; the event owns the window reference it is
@@ -1024,6 +1039,14 @@ impl Offscreen {
     fn deliver(self: &Rc<Self>, keystroke: &Keystroke) -> bool {
         if !takes_key(keystroke, self.web.window().is_some()) {
             return false;
+        }
+        // Esc ends a pointer lock, as a browser's does, and reaches the page too. It is no gesture to lock again with: a
+        // page that took the pointer back on Esc would keep it from the user.
+        if keystroke.key == "escape" && keystroke.modifiers == gpui::Modifiers::default() {
+            self.unlock_pointer(true);
+            self.state.borrow_mut().gesture = None;
+        } else {
+            self.user_gesture();
         }
         let now = self.order.borrow_mut().key(keystroke.clone());
         self.send_keys(now);
@@ -1443,6 +1466,7 @@ impl Native {
         content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
         content.register_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
         content.add_script(&UserScript::for_world(press_order::PRESS_SCRIPT, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, press_order::PRESS_WORLD, &[], &[]));
+        pointer_lock::install(&content);
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         // The host of the committed page: `uri()` names a requested page from the start of its load, while the old document
@@ -1457,6 +1481,7 @@ impl Native {
                 }
             }
         });
+        let pointer_lock_committed = committed.clone();
         content.connect_script_message_received(Some(MESSAGE_HANDLER), move |_, result| {
             // Only the host page talks to the workbench, not a site the top frame navigated to, as windows.rs checks the source.
             // shortcut: WebKitGTK 2.x gives no sender frame, so a cross-origin subframe of the host page is not told apart; check the frame once the API has it.
@@ -1470,7 +1495,9 @@ impl Native {
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
         load_with_http_rules(&web, &content, url);
         pump::nudge_pump();
-        Native { view: Offscreen::new(web), content, proxy }
+        let view = Offscreen::new(web);
+        pointer_lock::follow(&view, &content, pointer_lock_committed);
+        Native { view, content, proxy }
     }
 
     pub(super) fn view(&self) -> View {
@@ -2118,6 +2145,147 @@ mod tests {
         };
         assert_eq!(root, (f64::from(origin_x) + 10., f64::from(origin_y) + 20.));
         assert_eq!(requests, 0, "X requests for one event's root coordinates");
+    }
+
+    /// An extension frame written as index.html writes it (DOMParser, then `document.write` into a sandboxed frame of
+    /// the host's origin): a canvas that locks the pointer on a press, and reports what it gets. The top document's
+    /// own button asks WebKit's lock, which the view refuses (WebKit's grab would end the process, `pointer_lock.rs`).
+    const POINTER_LOCK_PAGE: &str = r#"<body style="margin:0">
+<iframe id="frame" sandbox="allow-same-origin allow-scripts allow-pointer-lock" style="display:block;border:0;width:300px;height:200px"></iframe>
+<button id="top" style="display:block;width:300px;height:60px">top</button>
+<script>
+const post = text => window.webkit.messageHandlers.test.postMessage(text);
+document.getElementById('top').addEventListener('mousedown', event => event.target.requestPointerLock());
+document.addEventListener('pointerlockerror', () => post('top error'));
+const content = `<body style="margin:0"><canvas id="canvas" style="display:block;width:300px;height:200px"></canvas><script>
+const post = text => window.top.webkit.messageHandlers.test.postMessage(text);
+canvas.addEventListener('mousedown', () => canvas.requestPointerLock().then(() => post('resolved'), error => post('rejected ' + error.name)));
+document.addEventListener('pointerlockchange', () => post('change ' + (document.pointerLockElement ? document.pointerLockElement.id : null)));
+document.addEventListener('pointerlockerror', () => post('error'));
+canvas.addEventListener('mousemove', event => { if (document.pointerLockElement) post('move ' + event.movementX + ' ' + event.movementY) });
+post('ready');
+<\/script>`;
+const parsed = new DOMParser().parseFromString(content, 'text/html');
+const frame = document.getElementById('frame').contentDocument;
+frame.open();
+frame.write('<!DOCTYPE html>\n' + parsed.documentElement.outerHTML);
+frame.close();
+</script>"#;
+
+    /// A page's `requestPointerLock()` from a click took the whole app down (BadWindow from WebKit's grab of an
+    /// offscreen view). Now the frame gets the lock, the motion X makes while it holds the pointer (XTest's relative
+    /// motion) as `movementX`/`movementY`, each once, and Esc gives the pointer back; WebKit's own lock is refused.
+    #[test]
+    fn a_frame_locks_the_pointer_and_reads_its_relative_motion() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+
+        use gtk::prelude::*;
+        use gtk::{gdk, glib};
+        use webkit2gtk::{UserContentManagerExt, WebViewExt};
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        use x11rb::protocol::xtest::ConnectionExt as _;
+
+        if !in_gtk_child("a_frame_locks_the_pointer_and_reads_its_relative_motion") {
+            return;
+        }
+        let posted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let content = webkit2gtk::UserContentManager::new();
+        content.register_script_message_handler("test");
+        content.connect_script_message_received(Some("test"), {
+            let posted = posted.clone();
+            move |_, result| posted.borrow_mut().push(result.js_value().map(|value| value.to_string()).unwrap_or_default())
+        });
+        super::pointer_lock::install(&content);
+        let view = super::Offscreen::new(webkit2gtk::WebView::builder().user_content_manager(&content).build());
+        super::pointer_lock::follow(&view, &content, Rc::new(Cell::new(true)));
+        // GPUI's window, mapped: X confines a grab to a viewable window only.
+        let gpui_window = gtk::Window::new(gtk::WindowType::Toplevel);
+        gpui_window.set_default_size(400, 300);
+        gpui_window.show_all();
+        let parent = gpui_window.window().unwrap().downcast::<gdkx11::X11Window>().unwrap().xid();
+        let (connection, _) = x11rb::xcb_ffi::XCBConnection::connect(None).unwrap();
+        let display = gdk::Display::default().unwrap().downcast::<gdkx11::X11Display>().unwrap();
+        let anchor = super::Anchor::new(&display, parent, std::ptr::NonNull::new(connection.get_raw_xcb_connection()).unwrap(), (20, 10)).unwrap();
+        view.set_embedder(Some(&anchor));
+        {
+            let mut state = view.state.borrow_mut();
+            state.anchor = Some(anchor);
+            state.shown = gpui::Bounds::new(gpui::point(gpui::DevicePixels(0), gpui::DevicePixels(0)), gpui::size(gpui::DevicePixels(300), gpui::DevicePixels(260)));
+        }
+        view.web.set_size_request(300, 260);
+        view.window.resize(300, 260);
+        view.read_root_origin((gpui::point(gpui::px(0.), gpui::px(0.)), parent, (20, 10)));
+        view.web.load_html(POINTER_LOCK_PAGE, Some("https://pointer-lock.test/"));
+        let pump_until = |what: &str, done: &dyn Fn(&[String]) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(&posted.borrow()) {
+                assert!(Instant::now() < deadline, "{what}: the page posted {:?}", posted.borrow());
+                while glib::MainContext::default().iteration(false) {}
+                super::pointer_lock::send_moved();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let has = |text: &'static str| move |posted: &[String]| posted.iter().any(|line| line == text);
+        pump_until("the frame's script", &has("ready"));
+        // A press of the real pointer: X has it where the press is, as the lock reads it.
+        let press = |at: (f32, f32)| {
+            connection.warp_pointer(x11rb::NONE, parent as u32, 0, 0, 0, 0, 20 + at.0 as i16, 10 + at.1 as i16).unwrap();
+            connection.get_input_focus().unwrap().reply().unwrap();
+            let at = gpui::point(gpui::px(at.0), gpui::px(at.1));
+            view.take_keyboard();
+            view.send_pointer(super::gdk_pointer(super::Pointer::Down { button: MouseButton::Left }, Modifiers::default()), at);
+            view.send_pointer(super::gdk_pointer(super::Pointer::Up { button: MouseButton::Left }, Modifiers::default()), at);
+        };
+
+        press((150., 230.));
+        pump_until("WebKit's own lock refused", &has("top error"));
+        assert!(!view.has_pointer_lock());
+
+        press((100., 80.));
+        pump_until("the frame's lock", &|posted| posted.iter().any(|line| line == "change canvas") && posted.iter().any(|line| line == "resolved"));
+        assert!(view.has_pointer_lock());
+        // The pointer is held in the middle of the view, which sits at (20, 10) in its window.
+        let held = connection.query_pointer(parent as u32).unwrap().reply().unwrap();
+        assert_eq!((held.win_x, held.win_y), (170, 140), "where the lock holds the pointer");
+
+        // Motion X queues faster than GTK reads it, far enough out that the pointer is warped back to the middle, then a
+        // little more: the page gets all of it once, and nothing for the warp.
+        let move_by = |motions: &[(i16, i16)]| {
+            for &(x, y) in motions {
+                connection.xtest_fake_input(x11rb::protocol::xproto::MOTION_NOTIFY_EVENT, 1, x11rb::CURRENT_TIME, x11rb::NONE, x, y, 0).unwrap();
+            }
+            connection.flush().unwrap();
+        };
+        let moved = |posted: &[String]| {
+            let moves = posted.iter().filter_map(|line| line.strip_prefix("move ")).map(|movement| movement.split_once(' ').map(|(x, y)| (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap())).unwrap());
+            moves.fold((0., 0.), |sum, (x, y)| (sum.0 + x, sum.1 + y))
+        };
+        move_by(&[(20, 0); 8]);
+        move_by(&[(0, -7)]);
+        pump_until("the locked motion", &|posted| moved(posted) == (160., -7.));
+        let settle = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < settle {
+            while glib::MainContext::default().iteration(false) {}
+            super::pointer_lock::send_moved();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(moved(&posted.borrow()), (160., -7.), "the warp added motion");
+        let held = connection.query_pointer(parent as u32).unwrap().reply().unwrap();
+        // Back near the middle (the last motion may come after the warp), not 160 to its right.
+        assert!((held.win_x - 170).abs() <= 75 && (held.win_y - 140).abs() <= 65, "the pointer far out is warped back to the middle: {:?}", (held.win_x, held.win_y));
+        move_by(&[(-5, 3)]);
+        pump_until("motion after the warp", &|posted| moved(posted) == (155., -4.));
+
+        view.deliver(&keystroke(Modifiers::default(), "escape"));
+        pump_until("Esc ends the lock", &has("change null"));
+        assert!(!view.has_pointer_lock());
+        let back = connection.query_pointer(parent as u32).unwrap().reply().unwrap();
+        assert_eq!((back.win_x, back.win_y), (120, 90), "the pointer goes back where the lock began");
+        let grab = connection.grab_pointer(false, parent as u32, x11rb::protocol::xproto::EventMask::POINTER_MOTION, x11rb::protocol::xproto::GrabMode::ASYNC, x11rb::protocol::xproto::GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME).unwrap().reply().unwrap();
+        assert_eq!(grab.status, x11rb::protocol::xproto::GrabStatus::SUCCESS, "the view let the pointer go");
     }
 
     /// A notebook's view moves in its window on every frame of a scroll: its root origin follows without a round trip to
