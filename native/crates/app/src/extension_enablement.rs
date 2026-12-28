@@ -9,9 +9,18 @@ use storage::Storage;
 pub const DISABLED_EXTENSIONS_STORAGE_PATH: &str = "extensionsIdentifiers/disabled";
 pub const ENABLED_EXTENSIONS_STORAGE_PATH: &str = "extensionsIdentifiers/enabled";
 
+/// `AllowedExtensionsService` of a process: everything allowed until the settings are read, with product.json
+/// `extensionPublisherOrgs`, the publishers `extensions.allowed` names by their display name.
+pub fn allowed_extensions() -> exthost::allowed_extensions::AllowedExtensions {
+    let orgs: Vec<String> = crate::product::get("extensionPublisherOrgs").as_array().into_iter().flatten().filter_map(|org| org.as_str().map(str::to_owned)).collect();
+    exthost::allowed_extensions::AllowedExtensions::new(None, &orgs)
+}
+
 /// `EnablementState`, the states the port can reach.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EnablementState {
+    /// `extensions.allowed` leaves the extension out.
+    DisabledByAllowlist,
     DisabledByEnvironment,
     EnabledByEnvironment,
     DisabledByInvalidExtension,
@@ -56,6 +65,9 @@ pub struct EnablementInput<'a> {
     /// The extension under development (`--extensionDevelopmentPath`).
     pub enabled_in_env: bool,
     pub is_valid: bool,
+    /// `extension.type === ExtensionType.User && allowedExtensionsService.isAllowed(extension) !== true`: a user
+    /// extension `extensions.allowed` leaves out. Never a built-in one nor the one under development.
+    pub disallowed: bool,
     /// `getExtensionVirtualWorkspaceSupportType`.
     pub virtual_workspace_support: VirtualWorkspaceSupport,
 }
@@ -111,8 +123,8 @@ impl Enablement<'_> {
         identifiers(self.profile, DISABLED_EXTENSIONS_STORAGE_PATH).iter().any(|e| e.same(identifier))
     }
 
-    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist, trust,
-    /// extension kind and sessions window states the port has no source for.
+    /// `_computeEnablementState` for `extensions[index]`, without malicious, trust, extension kind and sessions
+    /// window states the port has no source for.
     pub fn state(&self, extensions: &[EnablementInput], index: usize) -> EnablementState {
         self.compute(extensions, index, &mut Vec::new())
     }
@@ -121,6 +133,9 @@ impl Enablement<'_> {
         let extension = &extensions[index];
         let user_state = self.user_state(&extension.identifier);
         let enabled = user_state.is_enabled();
+        if enabled && extension.disallowed {
+            return EnablementState::DisabledByAllowlist;
+        }
         if enabled && !extension.is_valid {
             return EnablementState::DisabledByInvalidExtension;
         }
@@ -162,6 +177,7 @@ impl Enablement<'_> {
             return Some(crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionEnablementService#cannot change enablement environment", "Cannot change enablement of {0} extension because it is enabled in environment", &[&name]));
         }
         match self.state(extensions, index) {
+            EnablementState::DisabledByAllowlist => Some(crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionEnablementService#cannot change disallowed extension enablement", "Cannot change enablement of {0} extension because it is disallowed", &[&name])),
             EnablementState::DisabledByEnvironment => Some(crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionEnablementService#cannot change disablement environment", "Cannot change enablement of {0} extension because it is disabled in environment", &[&name])),
             EnablementState::DisabledByInvalidExtension => Some(crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionEnablementService#cannot change invalid extension enablement", "Cannot change enablement of {0} extension because of it is invalid", &[&name])),
             EnablementState::DisabledByVirtualWorkspace => Some(crate::nls::localize_args("vs/workbench/services/extensionManagement/browser/extensionEnablementService#cannot change enablement virtual workspace", "Cannot change enablement of {0} extension because it does not support virtual workspaces", &[&name])),

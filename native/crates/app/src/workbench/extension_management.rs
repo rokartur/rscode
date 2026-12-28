@@ -120,6 +120,10 @@ impl Workbench {
                 // A VSIX without a readable manifest fails in its own install job, with its error.
                 let Ok(manifest) = exthost::extension_management::vsix_manifest(vsix) else { continue };
                 let id = exthost::extension_management::gallery_extension_id(&manifest);
+                // A VSIX the allowed list refuses fails in its own install job, and brings nothing along.
+                if stores.allowed().is_allowed(&exthost::allowed_extensions::Candidate { id: &id, version: manifest["version"].as_str(), target_platform: Some(exthost::stores::UNDEFINED), ..Default::default() }).is_err() {
+                    continue;
+                }
                 let dependencies = crate::cli_process::string_list(&manifest["extensionDependencies"]);
                 let pack = crate::cli_process::string_list(&manifest["extensionPack"]);
                 let others = match stores.dependencies_and_packs(None, &id, &dependencies, &pack, &installed, false) {
@@ -163,7 +167,7 @@ impl Workbench {
 
     /// The stores of `extensions.stores`; an entry they leave out is a warning in settings.json.
     pub(super) fn configured_stores(&self) -> Stores {
-        Stores::from_configuration(&self.settings.lock().unwrap().configuration, &crate::VERSION).0
+        Stores::from_configuration(&self.settings.lock().unwrap().configuration, &crate::VERSION).0.with_allowed(self.extensions_viewlet.allowed.clone())
     }
 
     /// `extensions.stores` changed: the stores follow, an update found in a store that is gone or disabled is dropped,
@@ -319,8 +323,13 @@ impl Workbench {
                             return Outcome::Ready(Err(serialized_error(error)));
                         }
                     }
-                    // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher.
-                    workbench.trust_publishers(&[publisher]);
+                    // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher, unless
+                    // `isPublisherTrusted` already holds, which an extension the allowed list names makes true: the
+                    // list is no consent that outlives it.
+                    let by_list = jobs.last().is_some_and(|job| matches!(job, Job::InstallGallery(_, extension) if super::trusted_publishers::trusted_by_list(&workbench.extensions_viewlet.allowed, extension)));
+                    if !by_list {
+                        workbench.trust_publishers(&[publisher]);
+                    }
                     workbench.run_extension_jobs(jobs, None, cx, |error| error)
                 }),
                 Err(error) => workbench.update(cx, |workbench, cx| {
@@ -852,6 +861,12 @@ fn install_error(error: &anyhow::Error) -> String {
         Some(InstallError::NoRelease(name)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundReleaseExtension", "Can't install release version of '{0}' extension because it has no release version.", &[name]),
         Some(InstallError::Incompatible(id, version)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundCompatibleDependency", "Can't install '{0}' extension because it is not compatible with the current version of {1} (version {2}).", &[id, exthost::product_name(), version]),
         Some(InstallError::Signature(code)) => crate::nls::localize_args("vs/platform/extensionManagement/node/extensionManagementService#signature verification failed", "Signature verification failed with '{0}' error.", &[code]),
+        // abstractExtensionManagementService.ts `canInstall` and extensionManagementService.ts `install(vsix)`.
+        Some(InstallError::NotAllowed(reason)) => {
+            let (key, english) = reason.text();
+            let reason = crate::nls::localize_args(&format!("vs/platform/extensionManagement/common/allowedExtensionsService#{key}"), english, &reason.arguments());
+            crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#not allowed to install", exthost::allowed_extensions::CANNOT_INSTALL, &[&reason])
+        }
         None => format!("{error:#}"),
     }
 }

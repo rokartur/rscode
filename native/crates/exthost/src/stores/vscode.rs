@@ -9,6 +9,7 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, target_platform_label};
+use crate::allowed_extensions::{AllowedExtensions, Candidate};
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
 use crate::scan::ScannedExtension;
@@ -124,6 +125,8 @@ pub enum InstallError {
     NoRelease(String),
     Incompatible(String, String),
     Signature(&'static str),
+    /// `canInstall`: `extensions.allowed` leaves the extension out.
+    NotAllowed(crate::allowed_extensions::NotAllowed),
 }
 
 impl std::error::Error for InstallError {}
@@ -138,6 +141,7 @@ impl std::fmt::Display for InstallError {
             Self::NoRelease(name) => write!(f, "Can't install release version of '{name}' extension because it has no release version."),
             Self::Incompatible(id, version) => write!(f, "Can't install '{id}' extension because it is not compatible with the current version of {} (version {version}).", crate::product_name()),
             Self::Signature(code) => write!(f, "Signature verification failed with '{code}' error."),
+            Self::NotAllowed(reason) => f.write_str(&crate::allowed_extensions::CANNOT_INSTALL.replace("{0}", &reason.to_string())),
         }
     }
 }
@@ -147,11 +151,18 @@ impl std::fmt::Display for InstallError {
 pub struct Gallery {
     store: Store,
     product_version: String,
+    /// `extensions.allowed`; everything is allowed until `with_allowed`.
+    allowed: AllowedExtensions,
 }
 
 impl Gallery {
     pub fn new(store: &Store, product_version: &str) -> Self {
-        Gallery { store: store.clone(), product_version: product_version.into() }
+        Gallery { store: store.clone(), product_version: product_version.into(), allowed: AllowedExtensions::default() }
+    }
+
+    pub fn with_allowed(mut self, allowed: AllowedExtensions) -> Self {
+        self.allowed = allowed;
+        self
     }
 
     /// `resolveMarketplaceHeaders` without the telemetry ids.
@@ -246,9 +257,13 @@ impl Gallery {
         let kind = if include_pre_release { VersionKind::Latest } else { VersionKind::Release };
         if is_version_kind(extension.is_pre_release_version, &extension.version, &kind)
             && is_target_platform_compatible(extension.target_platform, &extension.all_target_platforms, CURRENT_TARGET_PLATFORM)
+            && self.allowed.gallery(extension).is_ok()
             && is_engine_valid(&extension.engine, &self.product_version, None)
         {
             return Ok(Some(extension.clone()));
+        }
+        if self.allowed.extension(&extension.id, Some(&extension.publisher_display_name)).is_err() {
+            return Ok(None);
         }
         let criteria = ExtensionsCriteria { target_platform: CURRENT_TARGET_PLATFORM, compatible: true, include_pre_release: &|_| include_pre_release, versions: &[] };
         let mut query = Query::new(1).with_filter(filter::EXTENSION_ID, std::slice::from_ref(&extension.uuid));
@@ -285,12 +300,13 @@ impl Gallery {
             return Ok(Vec::new());
         }
         let criteria = VersionCriteria { target_platform: CURRENT_TARGET_PLATFORM, compatible: true, version: if include_pre_release { VersionKind::Latest } else { VersionKind::Release } };
+        let subject = Subject { id: &raw_id(&raw), publisher_display_name: publisher_display_name(&raw) };
         let mut versions = Vec::new();
         for mut version in raw["versions"].as_array().cloned().unwrap_or_default() {
             if property(&version, "Microsoft.VisualStudio.Code.Engine").is_none_or(str::is_empty) {
                 self.set_engine_if_not_exists(id, &mut version);
             }
-            if self.is_valid_version(&version, &criteria, &all_target_platforms) {
+            if self.is_valid_version(&subject, &version, &criteria, &all_target_platforms) {
                 versions.push(version);
             }
         }
@@ -365,6 +381,10 @@ impl Gallery {
         if extension.blocked {
             bail!(InstallError::Blocked);
         }
+        // `canInstall`: the extension whatever its version; `compatible_version` then picks a version the list allows.
+        if let Err(reason) = self.allowed.extension(&extension.id, Some(&extension.publisher_display_name)) {
+            bail!(InstallError::NotAllowed(reason));
+        }
         let all = &extension.all_target_platforms;
         if !all.iter().any(|platform| is_target_platform_compatible(platform, all, CURRENT_TARGET_PLATFORM)) {
             bail!(InstallError::Platform(extension.id, target_platform_label(CURRENT_TARGET_PLATFORM)));
@@ -396,6 +416,7 @@ impl Gallery {
         if !extension.blocked
             && is_version_kind(extension.is_pre_release_version, &extension.version, &kind)
             && is_target_platform_compatible(extension.target_platform, &extension.all_target_platforms, CURRENT_TARGET_PLATFORM)
+            && self.allowed.gallery(extension).is_ok()
             && is_engine_valid(&extension.engine, &self.product_version, None)
         {
             return Ok(Some(extension.clone()));
@@ -443,6 +464,11 @@ impl Gallery {
             if criteria.compatible && is_not_web_extension_in_web_target_platform(&all_target_platforms, criteria.target_platform) {
                 continue;
             }
+            let publisher_display_name = publisher_display_name(&raw).to_owned();
+            // "Skip looking for all versions if the extension is not allowed."
+            if criteria.compatible && self.allowed.extension(&id, Some(&publisher_display_name)).is_err() {
+                continue;
+            }
             let version = match criteria.versions.iter().find(|info| info.id.eq_ignore_ascii_case(&id)).and_then(|info| info.version.clone()) {
                 Some(version) => VersionKind::Exact(version),
                 None if include_pre_release => VersionKind::Latest,
@@ -454,7 +480,7 @@ impl Gallery {
                 Value::Array(versions) => versions,
                 _ => Vec::new(),
             };
-            let chosen = self.valid_version(&id, &mut versions, &version_criteria, &all_target_platforms);
+            let chosen = self.valid_version(&Subject { id: &id, publisher_display_name: &publisher_display_name }, &mut versions, &version_criteria, &all_target_platforms);
             raw["versions"] = Value::Array(versions.clone());
             let extension = chosen.map(|version| self.to_extension(&raw, &versions[version], &all_target_platforms));
             if has_all_versions {
@@ -541,17 +567,19 @@ impl Gallery {
         let all_target_platforms = all_target_platforms(&raw);
         let mut latest = filter_latest_extension_versions_for_target_platform(versions, target_platform, &all_target_platforms);
         let id = raw_id(&raw);
+        let publisher_display_name = publisher_display_name(&raw).to_owned();
+        let subject = Subject { id: &id, publisher_display_name: &publisher_display_name };
         let criteria = |version| VersionCriteria { target_platform, compatible, version };
         let requested = if info.pre_release { VersionKind::Prerelease } else { VersionKind::Release };
-        let found = self.valid_version(&id, &mut latest, &criteria(requested), &all_target_platforms);
+        let found = self.valid_version(&subject, &mut latest, &criteria(requested), &all_target_platforms);
         let chosen = if !info.pre_release {
             found
         } else {
-            let release = self.valid_version(&id, &mut latest, &criteria(VersionKind::Release), &all_target_platforms);
+            let release = self.valid_version(&subject, &mut latest, &criteria(VersionKind::Release), &all_target_platforms);
             match (found, release) {
                 (Some(pre_release), Some(release)) => Some(if version_gt(&latest[release], &latest[pre_release]) { release } else { pre_release }),
                 (pre_release, Some(release)) if compatible => {
-                    let any = self.valid_version(&id, &mut latest, &VersionCriteria { compatible: false, ..criteria(VersionKind::Prerelease) }, &all_target_platforms);
+                    let any = self.valid_version(&subject, &mut latest, &VersionCriteria { compatible: false, ..criteria(VersionKind::Prerelease) }, &all_target_platforms);
                     match any {
                         Some(any) if !version_gt(&latest[release], &latest[any]) => pre_release,
                         _ => Some(release),
@@ -571,16 +599,16 @@ impl Gallery {
     }
 
     /// `getValidRawGalleryExtensionVersion`: the index of the first version that `isValidVersion` accepts.
-    fn valid_version(&self, id: &str, versions: &mut [Value], criteria: &VersionCriteria, all_target_platforms: &[&'static str]) -> Option<usize> {
+    fn valid_version(&self, subject: &Subject, versions: &mut [Value], criteria: &VersionCriteria, all_target_platforms: &[&'static str]) -> Option<usize> {
         sort_extension_versions(versions, criteria.target_platform);
         if criteria.compatible && is_not_web_extension_in_web_target_platform(all_target_platforms, criteria.target_platform) {
             return None;
         }
         for (index, version) in versions.iter_mut().enumerate() {
             if criteria.compatible && property(version, "Microsoft.VisualStudio.Code.Engine").is_none_or(str::is_empty) {
-                self.set_engine_if_not_exists(id, version);
+                self.set_engine_if_not_exists(subject.id, version);
             }
-            if self.is_valid_version(version, criteria, all_target_platforms) {
+            if self.is_valid_version(subject, version, criteria, all_target_platforms) {
                 return Some(index);
             }
             if let VersionKind::Exact(exact) = &criteria.version
@@ -595,8 +623,8 @@ impl Gallery {
         versions.iter().position(|version| !is_blocked(version))
     }
 
-    /// `isValidVersion` without `extensionProperties` (product.json has none) and without `extensions.allowed`.
-    fn is_valid_version(&self, version: &Value, criteria: &VersionCriteria, all_target_platforms: &[&'static str]) -> bool {
+    /// `isValidVersion` without `extensionProperties` (product.json has none).
+    fn is_valid_version(&self, subject: &Subject, version: &Value, criteria: &VersionCriteria, all_target_platforms: &[&'static str]) -> bool {
         if is_blocked(version) {
             return false;
         }
@@ -607,6 +635,16 @@ impl Gallery {
             return false;
         }
         if criteria.compatible {
+            let asked = Candidate {
+                id: subject.id,
+                publisher_display_name: Some(subject.publisher_display_name),
+                version: Some(version["version"].as_str().unwrap_or_default()),
+                pre_release: is_pre_release_version(version),
+                target_platform: Some(target_platform_of(version)),
+            };
+            if self.allowed.is_allowed(&asked).is_err() {
+                return false;
+            }
             let engine = property(version, "Microsoft.VisualStudio.Code.Engine").unwrap_or_default();
             if engine.is_empty() || !is_engine_valid(engine, &self.product_version, None) {
                 return false;
@@ -776,6 +814,17 @@ pub(super) fn take_query_filters(text: &str) -> (String, Vec<(u8, Option<String>
         filters.push((filter_type, Some(value)));
     }
     (rest.join(" "), filters)
+}
+
+/// The extension a version belongs to, as `isValidVersion` asks the allowed list about it.
+struct Subject<'a> {
+    id: &'a str,
+    publisher_display_name: &'a str,
+}
+
+/// `rawGalleryExtension.publisher.displayName`.
+fn publisher_display_name(raw: &Value) -> &str {
+    raw["publisher"]["displayName"].as_str().unwrap_or_default()
 }
 
 fn raw_id(raw: &Value) -> String {

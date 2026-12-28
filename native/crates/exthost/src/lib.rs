@@ -2,6 +2,7 @@
 //! speaks `PersistentProtocol` over a Unix socket (a named pipe on Windows), and runs the Ready / init data / Initialized handshake.
 
 pub mod activation_events;
+pub mod allowed_extensions;
 pub mod console;
 pub mod extension_development;
 pub mod extension_management;

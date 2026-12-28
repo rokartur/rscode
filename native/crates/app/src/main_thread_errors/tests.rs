@@ -202,6 +202,27 @@ fn a_dependency_restricted_mode_disables_offers_to_manage_trust(cx: &mut TestApp
     );
 }
 
+/// `_computeEnablementState` gives `DisabledByAllowlist` before the trust state: a dependency `extensions.allowed`
+/// leaves out is "disabled", with no action since its enablement cannot change, also in Restricted Mode.
+#[gpui::test]
+fn a_dependency_the_allowed_list_disables_is_not_blamed_on_restricted_mode(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = open(cx, "disallowed");
+    workbench.update(cx, |workbench, _| {
+        let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: std::path::Path::new("") };
+        workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }).into() });
+        workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep", "main": "./dep.js" }).into() });
+        workbench.extensions_viewlet.allowed.set(Some(&json!({ "other": true })));
+    });
+    let failed = json!([{ "value": "pub.ext" }, { "$isError": true, "message": "missing" }, { "dependency": "pub.dep" }]);
+    observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed);
+    let notification = workbench.read_with(cx, |workbench, _| {
+        let item = workbench.notifications.model.items.first().unwrap();
+        (item.message.raw.clone(), item.primary.len())
+    });
+    assert_eq!(notification, ("Cannot activate the 'My Ext' extension because it depends on the 'The Dep' extension which is disabled.".into(), 0));
+}
+
 #[gpui::test]
 fn created_loggers_write_through_their_level(cx: &mut TestAppContext) {
     let (workbench, cx, log) = open(cx, "logger");

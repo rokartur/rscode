@@ -286,6 +286,9 @@ impl Workbench {
         if affects(change, exthost::stores::SETTING) || affects(change, exthost::stores::SERVICE_URL_SETTING) {
             self.stores_changed(cx);
         }
+        if affects(change, exthost::allowed_extensions::SETTING) {
+            self.allowed_extensions_changed(cx);
+        }
         if affects(change, "workbench.reduceMotion") {
             self.restyle_webviews();
         }
