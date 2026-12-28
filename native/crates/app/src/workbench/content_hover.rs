@@ -1076,11 +1076,11 @@ fn is_valid_hover(hover: &Value) -> bool {
 /// decorations are `showIfCollapsed`, so they take an anchor one column beyond either end.
 /// contentHoverRendered.ts `hoverPartsCount`: the parts, and the status bar a marker part brings.
 /// The targets of the links of a markdown part's non-empty contents, in the order they draw.
-pub(super) fn markdown_link_targets(contents: &[Value]) -> Vec<String> {
+pub(super) fn markdown_link_targets(contents: &[Value]) -> Vec<Arc<str>> {
     let mut targets = Vec::new();
     for content in contents.iter().filter(|content| !crate::markdown::is_empty(content)) {
         let mut blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(content));
-        targets.extend(super::hover::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)));
+        targets.extend(super::hover::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()));
     }
     targets
 }

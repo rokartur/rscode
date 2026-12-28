@@ -1016,10 +1016,10 @@ fn wrapped_lines(text: &str, window: &Window) -> usize {
 }
 
 /// The hrefs of the hover's markdown links, in tab order.
-fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
+fn hover_link_hrefs(shown: &ShownHover) -> Vec<std::sync::Arc<str>> {
     let HoverContent::Markdown(markdown) = &shown.target.content else { return Vec::new() };
     let mut blocks = markdown_blocks(markdown);
-    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)).collect()
+    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect()
 }
 
 /// The hover's `IMarkdownString`s: the one, or the non-empty sections of an array.
@@ -1073,24 +1073,27 @@ pub(super) fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
     let mut links: Vec<Vec<&mut Span>> = Vec::new();
     for block in blocks {
         match block {
-            Block::Paragraph(inline) | Block::Heading(_, inline) => {
-                let mut spans: Vec<&mut Span> = inline.spans.iter_mut().chain(inline.icon_links.iter_mut().map(|(_, span)| span)).filter(|span| span.link.is_some()).collect();
-                // Links are numbered in document order; an icon's span goes with the text of its link.
-                spans.sort_by_key(|span| span.link_index);
-                for span in spans {
-                    let continues = links.last().is_some_and(|link| link[0].link_index == span.link_index);
-                    match links.last_mut().filter(|_| continues) {
-                        Some(link) => link.push(span),
-                        None => links.push(vec![span]),
-                    }
-                }
-            }
+            Block::Paragraph(inline) | Block::Heading(_, inline) => inline_link_spans(inline, &mut links),
             Block::List { items, .. } => items.iter_mut().for_each(|item| links.extend(link_spans(item))),
             Block::Quote(blocks) => links.extend(link_spans(blocks)),
+            Block::Table(rows) => rows.iter_mut().flatten().for_each(|cell| inline_link_spans(&mut cell.inline, &mut links)),
             Block::Code { .. } | Block::Rule => {}
         }
     }
     links
+}
+
+fn inline_link_spans<'a>(inline: &'a mut crate::markdown::Inline, links: &mut Vec<Vec<&'a mut Span>>) {
+    let mut spans: Vec<&mut Span> = inline.spans.iter_mut().chain(inline.icon_links.iter_mut().map(|(_, span)| span)).filter(|span| span.link.is_some()).collect();
+    // Links are numbered in document order; an icon's span goes with the text of its link.
+    spans.sort_by_key(|span| span.link_index);
+    for span in spans {
+        let continues = links.last().is_some_and(|link| link[0].link_index == span.link_index);
+        match links.last_mut().filter(|_| continues) {
+            Some(link) => link.push(span),
+            None => links.push(vec![span]),
+        }
+    }
 }
 
 /// hoverWidget.ts `addFocusTrap`: Tab goes from the container through the links and from the last link (the after

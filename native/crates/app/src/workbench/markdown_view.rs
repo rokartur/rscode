@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::editor_view::font_info::EditorFont;
 use super::text_selection::{TextSurface, text_rows};
-use crate::markdown::{Block, HtmlStyle, Inline};
+use crate::markdown::{Block, CellAlign, HtmlStyle, Inline, TableCell};
 
 const UI_FONT: &str = ".SystemUIFont";
 const EDITOR_FONT: &str = "Menlo";
@@ -106,7 +106,14 @@ impl Workbench {
                 color.a *= 0.5;
                 div().mb(px(-4.)).mx(px(-8.)).h(px(1.)).bg(color)
             }
+            Block::Table(rows) => self.markdown_table(id, rows, style, cx),
         }
+    }
+
+    /// The browser's table, which hoverWidget.css leaves unstyled: columns as wide as their widest cell, cells 2px
+    /// apart (`border-spacing: 2px`) with 1px of padding, `th` bold and centered, `align` placing a cell's text.
+    fn markdown_table(&self, id: &str, rows: &[Vec<TableCell>], style: MarkdownStyle, cx: &mut Context<Self>) -> Div {
+        table_grid(rows, |row, column, cell| div().child(self.markdown_inline(&format!("{id}-{row}-{column}"), &cell.inline, style, cx))).line_height(px(style.line_height))
     }
 
     /// `tokenizeToString` of the code in the language its alias names, else the model's, in the editor's font
@@ -231,7 +238,7 @@ impl Workbench {
     /// references paragraph at scm.css' sizes, 12px `git-branch` and 14px `tag`, `target` and `cloud`.
     /// shortcut: the span's `title` (the full name of a cut label) shows no tooltip.
     fn markdown_box(&self, id: &str, inline: &Inline, range: Range<usize>, html: &HtmlStyle, style: MarkdownStyle, cx: &mut Context<Self>) -> Div {
-        let resolve = |color: &Option<String>| color.as_deref().and_then(|color| self.css_value_color(color));
+        let resolve = |color: &Option<std::sync::Arc<str>>| color.as_deref().and_then(|color| self.css_value_color(color));
         let foreground = resolve(&html.color).unwrap_or(style.foreground);
         let icon_size = |icon: &str| match icon {
             "git-branch" if inline.labels => 12.,
@@ -420,6 +427,35 @@ impl Workbench {
         }
         cx.open_url(target);
     }
+}
+
+/// The browser's default table: columns as wide as their widest cell, cells 2px apart (`border-spacing: 2px`) with 1px
+/// of padding, nothing where a row has fewer cells than the widest, each line of a cell's text at its `align` (`th`
+/// centered without one). `cell` draws one cell's content from its row and column.
+pub(super) fn table_grid(rows: &[Vec<TableCell>], mut cell: impl FnMut(usize, usize, &TableCell) -> Div) -> Div {
+    // taffy's `MAX_GRID_TRACKS`: more rows go on in a grid below, and more columns in one beside.
+    const TRACKS: usize = 10_000;
+    let mut table = div().flex().flex_col().items_start().gap(px(2.));
+    for (part, part_rows) in rows.chunks(TRACKS).enumerate() {
+        let columns = part_rows.iter().map(Vec::len).max().unwrap_or(0);
+        let mut grids: Vec<_> = (0..columns).step_by(TRACKS).map(|first| div().flex_none().grid().grid_cols_max_content((columns - first).min(TRACKS) as u16).gap(px(2.))).collect();
+        // Each cell at its own row and column: a short row leaves its missing cells empty without an element for each.
+        // Row by row over all the grids, since `cell` registers the selectable texts in the order it is called.
+        for (row, cells) in part_rows.iter().enumerate() {
+            for (column, content) in cells.iter().enumerate() {
+                let cell = cell(part * TRACKS + row, column, content).flex().items_center().p(px(1.)).row_start(row as i16 + 1).col_start((column % TRACKS) as i16 + 1);
+                // The box of the text in the cell, then the lines in that box.
+                let cell = match content.align.or(content.header.then_some(CellAlign::Center)) {
+                    Some(CellAlign::Center) => cell.justify_center().text_center(),
+                    Some(CellAlign::Right) => cell.justify_end().text_right(),
+                    Some(CellAlign::Left) | None => cell,
+                };
+                grids[column / TRACKS].extend([cell.into_any_element()]);
+            }
+        }
+        table = table.child(div().flex().gap(px(2.)).children(grids));
+    }
+    table
 }
 
 /// The ranges of `inline` in a `<span>` with a background, one per span (`Span::html_box`), with the style of its first
