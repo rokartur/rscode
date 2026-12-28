@@ -377,6 +377,8 @@ fn main() -> anyhow::Result<()> {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
         }
+        // Only now, so that a start that dies on the way keeps the last session's list.
+        workbench::start_saving_windows_state(cx);
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
         if let Some(message) = shell_env_error
             && let Some(handle) = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>())
