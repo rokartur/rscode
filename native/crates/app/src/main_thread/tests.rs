@@ -128,3 +128,54 @@ fn command_activation_waits_for_the_forwarded_registration() {
     reply.send(result).unwrap();
     assert_eq!(activation.try_recv().unwrap(), Some(Ok(json!(null))));
 }
+
+#[test]
+fn the_workbench_saves_user_data_files_itself() {
+    use exthost::main_thread::MainThread;
+    use exthost::main_thread_files::MainThreadFiles;
+    use files::watcher::FileChanges;
+    use std::sync::{Arc, Mutex};
+
+    let root = std::env::temp_dir();
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), root.join("User"), None)));
+    let inbox = Inbox::default();
+    let waker = inbox.waker();
+    let (host, _peer) = ExtensionHost::silent(inbox);
+    let mut session = Session::new(host);
+    session.files = Some(MainThreadFiles::new(&FileChanges::default(), &[], settings, waker, Arc::new(|_| {})));
+    let (requests, mut asked) = futures::channel::mpsc::unbounded();
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(root, "1.151.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    let mut main_thread = WorkbenchMainThread { events: futures::channel::mpsc::unbounded().0, requests, messages: std::sync::mpsc::channel().1, waiting: Vec::new(), content_providers: Default::default(), extensions };
+    let uri = |scheme: &str, query: &str| json!({ "scheme": scheme, "path": "/c:/data/User/settings.json", "query": query });
+
+    let next_request = |asked: &mut futures::channel::mpsc::UnboundedReceiver<super::HostRequest>| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(request) = asked.try_recv() {
+                return request;
+            }
+            assert!(Instant::now() < deadline, "the session thread never asked the workbench");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let handle = std::thread::spawn(move || {
+        let disk = main_thread.handle(&mut session, "MainThreadDocuments", "$trySaveDocument", &[Arg::Json(uri("vscode-userdata", ""))]);
+        let query = main_thread.handle(&mut session, "MainThreadDocuments", "$trySaveDocument", &[Arg::Json(uri("vscode-userdata", "v=1"))]);
+        (disk, query)
+    });
+
+    for expected in [("MainThreadDocuments", "$trySaveDocument"), ("workbench", "providerSaveText")] {
+        let dirty = next_request(&mut asked);
+        assert_eq!((dirty.proxy, dirty.method.as_str()), ("workbench", "isDirty"));
+        dirty.reply.send(Ok(json!(false))).unwrap();
+
+        let save = next_request(&mut asked);
+        assert_eq!((save.proxy, save.method.as_str()), expected);
+        save.reply.send(Ok(json!(true))).unwrap();
+    }
+
+    let (disk, query) = handle.join().unwrap();
+    assert_eq!(disk, Some(Ok(Reply::Json(json!(true)))));
+    assert_eq!(query, Some(Ok(Reply::Json(json!(true)))));
+}

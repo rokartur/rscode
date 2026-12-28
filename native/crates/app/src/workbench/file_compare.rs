@@ -102,7 +102,7 @@ impl Workbench {
     pub(super) fn resource_for_command(&self, args: &[Value], window: &Window) -> Option<Side> {
         if let Some(uri) = args.first().filter(|uri| uri["path"].is_string()) {
             let scheme = uri["scheme"].as_str().unwrap_or("file");
-            return Some(Side { scheme: scheme.into(), path: PathBuf::from(crate::uri::json_fs_path(uri)) });
+            return Some(Side { scheme: scheme.into(), path: crate::editor::disk_path(uri) });
         }
         if self.explorer.focus.is_focused(window)
             && let Some(focused) = self.folder.as_ref().and_then(|tree| tree.focused.clone())

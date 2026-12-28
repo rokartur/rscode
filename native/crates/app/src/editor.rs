@@ -213,16 +213,18 @@ impl TextDocument {
         self.scheme == scheme && self.path == path
     }
 
-    /// For a Windows file tab, URI.toString folds the UNC host but preserves the share and file path.
+    /// For a Windows disk tab, URI.toString folds the UNC host but preserves the share and file path.
     pub fn matches_tab_resource(&self, scheme: &str, path: &Path) -> bool {
-        self.is(scheme, path) || cfg!(windows) && scheme == "file" && self.scheme == scheme
+        self.is(scheme, path) || cfg!(windows) && on_disk(scheme) && self.scheme == scheme
             && matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::UNC(..)))
             && self.uri_string() == uri_string(scheme, path)
     }
 
     /// uriIdentityService.ts `extUri.isEqual` for the disk, which has no PathCaseSensitive: a path in any case.
     pub fn is_on_disk(&self, scheme: &str, path: &Path) -> bool {
-        self.scheme == scheme && on_disk(scheme) && self.path.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+        // As paths, `/` and `\` are the same separator on Windows.
+        let lowercase = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        self.scheme == scheme && on_disk(scheme) && lowercase(&self.path) == lowercase(path)
     }
 
     pub fn name(&self) -> String {
@@ -236,11 +238,35 @@ pub fn on_disk(scheme: &str) -> bool {
     matches!(scheme, "file" | files::user_data::SCHEME)
 }
 
+/// A disk path's URI on Windows: `URI.file`, under `vscode-userdata` for user data (fileUserDataProvider.ts
+/// `toUserDataResource`). `None` for other schemes and systems, whose paths are URI paths already, for a path
+/// `URI.file` rejects and for a relative user data folder, which a URI would move to the root of the drive.
+fn windows_disk_uri(scheme: &str, path: &Path) -> Option<crate::uri::Uri> {
+    if !cfg!(windows) || !on_disk(scheme) || (scheme != "file" && !path.has_root()) {
+        return None;
+    }
+    let (path, query) = split_query(scheme, path);
+    let uri = crate::uri::Uri::try_file(&path.to_string_lossy()).ok()?;
+    Some(crate::uri::Uri { scheme: scheme.to_owned(), query: query.to_owned(), ..uri })
+}
+
+/// The `fsPath` of a resource: a user data URI's is its `file` URI's (fileUserDataProvider.ts `toFileSystemResource`),
+/// which keeps a UNC host. Outside Windows it is the path `uri_parts` gives, also below a folder named `/d:`.
+pub fn disk_path(uri: &serde_json::Value) -> PathBuf {
+    let part = |key: &str| uri[key].as_str().unwrap_or_default();
+    if !cfg!(windows) && part("scheme") == files::user_data::SCHEME {
+        let (authority, path) = (part("authority"), part("path"));
+        return PathBuf::from(if authority.is_empty() { path.to_owned() } else { format!("//{authority}{path}") });
+    }
+    let scheme = if on_disk(part("scheme")) { "file" } else { part("scheme") };
+    PathBuf::from(crate::uri::fs_path(scheme, part("authority"), part("path")))
+}
+
 /// The `UriComponents` of a model's scheme and path, as the extension host revives them.
 pub fn uri_value(scheme: &str, path: &Path) -> serde_json::Value {
     // Elsewhere a `//host` start stays in the path (a_non_file_uri_keeps_its_authority).
-    if scheme == "file" && cfg!(windows) {
-        return crate::uri::Uri::file(&path.to_string_lossy()).to_json();
+    if let Some(uri) = windows_disk_uri(scheme, path) {
+        return uri.to_json();
     }
     let (path, fragment) = split_fragment(scheme, path);
     let (path, query) = split_query(scheme, path);
@@ -256,8 +282,7 @@ pub fn uri_value(scheme: &str, path: &Path) -> serde_json::Value {
 /// A non-file URI's query is kept after a `?` in its model's path (host_requests.rs `uri_parts`), so models of
 /// one path with different queries (git's `ref`) stay apart: the path without it and the query.
 pub fn split_query<'a>(scheme: &str, path: &'a Path) -> (&'a Path, &'a str) {
-    let text = path.to_str().unwrap_or_default();
-    match text.split_once('?').filter(|_| scheme != "file") {
+    match (scheme != "file").then(|| path.to_str()?.split_once('?')).flatten() {
         Some((path, query)) => (Path::new(path), query),
         None => (path, ""),
     }
@@ -338,9 +363,14 @@ pub(crate) fn split_lines(text: &str) -> (Vec<String>, Option<&'static str>) {
 /// `guessIndentation` (indentationGuesser.ts), over UTF-16 code units as upstream counts them.
 /// `URI.toString()`: `file:///a%20b` for a file, `scheme:/path` for a URI without authority.
 pub fn uri_string(scheme: &str, path: &Path) -> String {
-    if scheme == "file" && cfg!(windows) {
-        return crate::uri::Uri::file(&path.to_string_lossy()).to_string(false);
+    if let Some(uri) = windows_disk_uri(scheme, path) {
+        return uri.to_string(false);
     }
+    raw_uri_string(scheme, path)
+}
+
+/// The URI string of a path taken as the URI's own path.
+pub fn raw_uri_string(scheme: &str, path: &Path) -> String {
     let mut uri = match scheme {
         "file" => String::from("file://"),
         scheme => format!("{scheme}:"),
@@ -2267,6 +2297,36 @@ mod tests {
         assert_eq!(eol("", "shellscript"), "\n");
         assert_eq!(eol("a\nb", "plaintext"), "\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_disk_path_matches_in_any_spelling() {
+        let settings = Settings::load(config::registry::Registry::core(), std::env::temp_dir().join("code-gpui-no-user"), None);
+        let scheme = files::user_data::SCHEME;
+        let document = TextDocument::from_bytes(scheme, Path::new("C:/data/User/settings.json"), b"", None, &Languages::new(&[]), &settings);
+        assert!(document.is_on_disk(scheme, Path::new("c:/Data/user/settings.json")));
+        assert_eq!(document.is_on_disk(scheme, Path::new(r"c:\data\User\settings.json")), cfg!(windows));
+        assert!(!document.is_on_disk("file", &document.path));
+        assert!(!document.is_on_disk(scheme, Path::new("C:/data/User/tasks.json")));
+    }
+
+    #[test]
+    fn a_user_data_uri_keeps_its_disk_path() {
+        for (path, windows) in [("/d:/User/settings.json", r"d:\User\settings.json"), ("//tmp/data/User/settings.json", r"\\tmp\data\User\settings.json")] {
+            let uri = uri_value(files::user_data::SCHEME, Path::new(path));
+            assert_eq!(disk_path(&uri), Path::new(if cfg!(windows) { windows } else { path }));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_unc_tab_matches_in_any_host_case() {
+        let settings = Settings::load(config::registry::Registry::core(), std::env::temp_dir().join("code-gpui-no-user"), None);
+        for scheme in ["file", files::user_data::SCHEME] {
+            let document = TextDocument::from_bytes(scheme, Path::new(r"\\SERVER\share\User\settings.json"), b"", None, &Languages::new(&[]), &settings);
+            assert!(document.matches_tab_resource(scheme, Path::new(r"\\server\share\User\settings.json")), "{scheme}");
+            assert!(!document.matches_tab_resource(scheme, Path::new(r"\\other\share\User\settings.json")), "{scheme}");
+        }
     }
 
     #[test]

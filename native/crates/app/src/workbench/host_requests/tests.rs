@@ -31,6 +31,37 @@ fn file_uri(path: &Path) -> Value {
     crate::editor::uri_value("file", path)
 }
 
+#[test]
+fn a_user_data_path_without_a_file_uri_keeps_its_spelling() {
+    let scheme = files::user_data::SCHEME;
+    let relative = Path::new("data").join("User").join("settings.json");
+    assert_eq!(super::uri_parts(&crate::editor::uri_value(scheme, &relative)), Ok((scheme, relative.clone())));
+    // `URI.file` throws for four leading slashes.
+    crate::editor::uri_string(scheme, Path::new("////server/share/User/settings.json"));
+}
+
+/// The JSON extension matches a user data URI's path against `/User/settings.json`.
+#[cfg(windows)]
+#[test]
+fn a_user_data_uri_has_the_path_of_its_file_uri() {
+    use crate::editor::{uri_string, uri_value};
+    let scheme = files::user_data::SCHEME;
+    for (disk, authority, path, text) in [
+        (r"C:\Users\a b\User\settings.json", "", "/C:/Users/a b/User/settings.json", "vscode-userdata:/c%3A/Users/a%20b/User/settings.json"),
+        (r"\\server\share\User\settings.json", "server", "/share/User/settings.json", "vscode-userdata://server/share/User/settings.json"),
+    ] {
+        let uri = uri_value(scheme, Path::new(disk));
+        assert_eq!((&uri["scheme"], &uri["authority"], &uri["path"]), (&json!(scheme), &json!(authority), &json!(path)));
+        assert_eq!(uri_string(scheme, Path::new(disk)), text);
+        assert_eq!(super::uri_parts(&uri), Ok((scheme, PathBuf::from(disk))));
+        let with_query = PathBuf::from(format!("{disk}?v=1"));
+        assert_eq!(super::uri_parts(&uri_value(scheme, &with_query)), Ok((scheme, with_query.clone())));
+        assert_eq!(uri_string(scheme, &with_query), format!("{text}?v%3D1"));
+        assert_eq!(crate::editor::disk_path(&uri), Path::new(disk));
+        assert_eq!(crate::local_history::parse_resource(text), Some((scheme.to_owned(), PathBuf::from(disk))));
+    }
+}
+
 #[cfg(windows)]
 #[gpui::test]
 fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(cx: &mut TestAppContext) {

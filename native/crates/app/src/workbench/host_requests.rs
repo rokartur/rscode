@@ -211,7 +211,7 @@ impl Workbench {
         let document = match (scheme, provider_content) {
             (config::service::layout::LAYOUT_SETTINGS_SCHEME, _) => self.layout_settings_document(path).map_err(|error| serialized_error(&error))?,
             // The disk branch keeps the stat for the save conflict check, but only when it reads the provider's file: a
-            // `vscode-userdata` path keeps its query, and on Windows its `/C:/...` form (`uri_parts`).
+            // `vscode-userdata` path keeps its query (`uri_parts`).
             (scheme, Value::Array(_)) if !on_disk(scheme) || Path::new(&crate::uri::fs_path("file", uri["authority"].as_str().unwrap_or_default(), uri["path"].as_str().unwrap_or_default())) != path => {
                 let bytes: Vec<u8> = serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs");
                 if accept_text_only && encoding::detect(&bytes).seems_binary {
@@ -861,7 +861,8 @@ pub(crate) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
     match (scheme, authority) {
         ("", _) => Err(serialized_error("Invalid uri. Scheme and authority or path must be set.")),
         ("file", _) | (_, "") if path.is_empty() => Err(serialized_error("Invalid uri. Scheme and authority or path must be set.")),
-        ("file", _) if cfg!(windows) => Ok((scheme, PathBuf::from(crate::uri::fs_path(scheme, authority, path)))),
+        // fileUserDataProvider.ts `toFileSystemResource`: a user data URI names the disk path of its `file` URI.
+        _ if cfg!(windows) && crate::editor::on_disk(scheme) => Ok((scheme, PathBuf::from(format!("{}{query}", crate::uri::fs_path("file", authority, path))))),
         ("file", _) | (_, "") => Ok((scheme, PathBuf::from(format!("{path}{query}")))),
         _ => Ok((scheme, PathBuf::from(format!("//{authority}{path}{query}")))),
     }

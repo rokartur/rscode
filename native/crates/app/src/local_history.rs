@@ -21,8 +21,10 @@ use icu_datetime::options::TimePrecision;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::editor::uri_string;
+use crate::editor::{raw_uri_string, uri_string};
 use crate::editor_history;
+use crate::uri::Uri;
+use crate::workbench::host_requests::uri_parts;
 
 const ENTRIES_FILE: &str = "entries.json";
 
@@ -87,6 +89,22 @@ pub fn limits(settings: &Settings, file: &Path) -> Option<Limits> {
     let overrides = Overrides { resource: Some(file), ..Overrides::default() };
     let value = |key: &str| settings.get_value(Some(key), &overrides).unwrap_or(Value::Null);
     Some(Limits { merge_window: value("workbench.localHistory.mergeWindow").as_f64()?, max_entries: value("workbench.localHistory.maxFileEntries").as_f64()? as usize })
+}
+
+/// The string that names a file's history folder: its URI. A user data file keeps the URI of its path as the settings
+/// spell it, which on Windows is not the URI the extension host gets, so the entries of every release share one folder.
+pub fn resource_key(history_home: &Path, scheme: &str, path: &Path) -> String {
+    if scheme != files::user_data::SCHEME {
+        return uri_string(scheme, path);
+    }
+    // On Windows a path from a URI has another drive letter or UNC host case and other separators than `user_home`.
+    // A listing's path in another case has a folder of its own.
+    let user_home = history_home.parent().unwrap_or(history_home);
+    let spelled = user_home.join(path.components().skip(user_home.components().count()).collect::<PathBuf>());
+    match uri_string(scheme, &spelled) == uri_string(scheme, path) {
+        true => raw_uri_string(scheme, &spelled),
+        false => raw_uri_string(scheme, path),
+    }
 }
 
 /// `toHistoryEntriesFolder`: the folder of a resource's entries, named by the hash of its URI string.
@@ -215,7 +233,12 @@ pub fn parse_resource(uri: &str) -> Option<Resource> {
         return Some(("file".into(), path));
     }
     let encoded = uri.strip_prefix(files::user_data::SCHEME)?.strip_prefix(':')?;
-    Some((files::user_data::SCHEME.into(), PathBuf::from(editor_history::percent_decode(encoded)?)))
+    let path = match Uri::parse(uri) {
+        Ok(uri) => uri_parts(&uri.to_json()).ok()?.1,
+        // `raw_uri_string` of a path that starts with `////`.
+        Err(_) => PathBuf::from(editor_history::percent_decode(encoded)?),
+    };
+    Some((files::user_data::SCHEME.into(), path))
 }
 
 /// `WorkingCopyHistoryService.getAll`: the resources whose listing in the history home has entries.
@@ -268,9 +291,10 @@ fn command_date_label(text: String) -> String {
     if text.contains('/') { text.replace('/', "-") } else { text }
 }
 
+/// Atomic, unlike upstream's: the workbench reads the listing without waiting for `WRITING`.
 fn write_listing(folder: &Path, resource: &str, entries: Vec<Entry>) -> io::Result<()> {
     let listing = Listing { version: 1, resource: resource.to_string(), entries };
-    std::fs::write(folder.join(ENTRIES_FILE), serde_json::to_vec(&listing).expect("entries serialize"))
+    config::service::write_user_data_file(&folder.join(ENTRIES_FILE), &serde_json::to_vec(&listing).expect("entries serialize"))
 }
 
 /// SaveSourceRegistry `getSourceLabel`: the label of a registered source, else the source itself.

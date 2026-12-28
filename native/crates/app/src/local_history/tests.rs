@@ -48,6 +48,31 @@ fn saves_within_the_merge_window_replace_the_last_entry() {
 }
 
 #[test]
+fn a_read_during_a_write_keeps_the_sources() {
+    let (home, file, dir) = setup("read-during-write");
+    let entry = add_entry(&home, "file:///notes.txt", &file, Some("a source"), None, 1_000, &limits()).unwrap();
+    let folder = entries_folder(&home, "file:///notes.txt");
+    // Repeated to make a write long enough to read in between.
+    let entries = vec![entry; 5_000];
+    let (started, writing) = std::sync::mpsc::channel();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let sources: Vec<_> = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            started.send(()).unwrap();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                write_listing(&folder, "file:///notes.txt", entries.clone()).unwrap();
+            }
+        });
+        writing.recv().unwrap();
+        let sources = (0..200).map(|_| read_entries(&folder).map(|entries| entries.first().and_then(|entry| entry.source.clone()))).collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        sources
+    });
+    assert!(sources.iter().all(|source| source.as_ref().is_ok_and(|source| source.as_deref() == Some("a source"))), "{sources:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn entries_past_the_limit_are_deleted_oldest_first() {
     let (home, file, dir) = setup("limit");
     let limits = Limits { merge_window: 0., max_entries: 2 };
@@ -159,6 +184,30 @@ fn all_files_lists_the_files_with_entries_until_all_are_removed() {
     assert!(all_files(&home).is_empty());
     remove_all(&home).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Releases up to 1.151.0.5 name a user data file's folder by its path as the settings spell it.
+#[cfg(windows)]
+#[test]
+fn user_data_history_keeps_its_folder() {
+    let scheme = "vscode-userdata";
+    for user_home in [r"C:\data\User", r"C:/data\User", r"\\server\share\User", r"\\SERVER\share\User", "//SERVER/share/User", r"data\User"] {
+        let (home, file) = (Path::new(user_home).join("History"), Path::new(user_home).join("settings.json"));
+        let released = raw_uri_string(scheme, &file);
+        assert_eq!(resource_key(&home, scheme, &file), released);
+        // The Timeline's path comes from the extension host's URI, the restore picker's from the listing.
+        let (_, from_host) = uri_parts(&crate::editor::uri_value(scheme, &file)).map(|(scheme, path)| (scheme.to_owned(), path)).unwrap();
+        assert_eq!(resource_key(&home, scheme, &from_host), released);
+        let (_, from_listing) = parse_resource(&released).unwrap();
+        assert_eq!(resource_key(&home, scheme, &from_listing), released);
+    }
+    // The folder of a release started with the user data folder in another case.
+    let other_case = Path::new(r"C:\Data\User\settings.json");
+    assert_eq!(resource_key(Path::new(r"C:\data\User\History"), scheme, other_case), raw_uri_string(scheme, other_case));
+    // Not a valid URI: `URI.parse` rejects its path.
+    let file = Path::new("////server/share/User/settings.json");
+    assert_eq!(parse_resource(&raw_uri_string(scheme, file)), Some((scheme.to_owned(), file.to_owned())));
+    assert_eq!(raw_uri_string(scheme, Path::new(r"C:\data\User\settings.json")), "vscode-userdata:C%3A%5Cdata%5CUser%5Csettings.json");
 }
 
 #[test]

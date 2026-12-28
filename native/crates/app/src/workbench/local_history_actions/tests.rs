@@ -64,6 +64,28 @@ fn create_entry(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext,
     local_history::read_entries(&folder).unwrap()
 }
 
+/// The folder is the one releases up to 1.151.0.5 use; the Timeline finds it from the extension host's URI.
+#[gpui::test]
+fn a_user_data_entry_is_found_by_its_uri(cx: &mut TestAppContext) {
+    let (workbench, cx, notes) = open(cx, "user-data");
+    let (scheme, home) = (files::user_data::SCHEME, history_home(&notes));
+    let file = home.parent().unwrap().join("settings.json");
+    std::fs::create_dir_all(home.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(scheme, file.clone(), true, window, cx));
+    run(&workbench, cx, "workbench.action.localHistory.create");
+    cx.simulate_input("before");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let released = local_history::entries_folder(&home, &crate::editor::raw_uri_string(scheme, &file));
+    assert_eq!(local_history::read_entries(&released).unwrap().len(), 1);
+    let uri = crate::editor::uri_value(scheme, &file);
+    let (_, path) = crate::workbench::host_requests::uri_parts(&uri).unwrap();
+    let entries = workbench.read_with(cx, |workbench, _| workbench.local_history_entries(&(scheme.to_owned(), path)));
+    assert_eq!(entries.iter().map(|entry| entry.source.as_deref()).collect::<Vec<_>>(), [Some("before")]);
+    std::fs::remove_dir_all(test_dir(&notes)).unwrap();
+}
+
 #[gpui::test]
 fn find_entry_to_restore_compares_the_entry_with_the_file(cx: &mut TestAppContext) {
     let (workbench, cx, file) = open(cx, "find");

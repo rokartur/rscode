@@ -126,7 +126,13 @@ impl Workbench {
         }
         let document = editor.document();
         match document.scheme.as_str() {
-            scheme if crate::editor::on_disk(scheme) => Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() })),
+            // The disk path itself, as every release stores and reads it.
+            files::user_data::SCHEME => {
+                let (path, query) = crate::editor::split_query(&document.scheme, &document.path);
+                let resource = json!({ "$mid": 1, "scheme": document.scheme, "path": path.to_string_lossy(), "query": query });
+                Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": resource }).to_string() }))
+            }
+            "file" => Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() })),
             // `EditorWalkThroughInputSerializer.serialize` is ''.
             super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => Some(json!({ "id": PLAYGROUND_INPUT, "value": "" })),
             TERMINAL_EDITOR_SCHEME => self.serialized_terminal_editor(editor),
