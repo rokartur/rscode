@@ -518,8 +518,14 @@ impl Workbench {
             self.settings_editor.target = Target::UserLocal;
             target_changed = true;
         }
+        // `renderTree` keeps `scrollTop` when the settings change; the list's reset goes to the top.
+        let editor = &self.settings_editor;
+        let (tree, toc) = (editor.tree.logical_scroll_top(), editor.toc_list.logical_scroll_top());
         self.refresh_settings_model(target_changed, !target_changed);
         self.render_settings(cx);
+        let editor = &self.settings_editor;
+        editor.tree.scroll_to(tree);
+        editor.toc_list.scroll_to(toc);
     }
 
     /// `triggerSearch` and `renderTree`: the results of the query, then the rows of the tree and the TOC.

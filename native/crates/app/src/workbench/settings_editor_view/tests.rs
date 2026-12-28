@@ -824,3 +824,30 @@ fn natural_language_search_filter_query_does_not_call_tfidf(cx: &mut TestAppCont
         assert_eq!(workbench.settings_editor.tf_idf.index_builds(), 0, "a filter-only query never runs TF-IDF");
     });
 }
+
+/// settingsEditor2.ts `onConfigUpdate`: changing a setting keeps the place in the list.
+#[gpui::test]
+fn changing_a_setting_keeps_the_scroll_position(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("editor");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    let top = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let top = workbench.settings_editor.tree.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings_editor.tree.scroll_to(gpui::ListOffset { item_ix: 20, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    let before = top(cx);
+    assert_eq!(before.0, 20);
+    workbench.update(cx, |workbench, cx| {
+        let index = workbench.settings_editor.model.index_of("editor.cursorStyle").expect("the setting");
+        workbench.write_setting(index, Some(json!("block")), false, cx);
+    });
+    assert_eq!(top(cx), before);
+}
