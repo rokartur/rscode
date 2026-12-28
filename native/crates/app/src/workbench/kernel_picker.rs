@@ -295,7 +295,7 @@ impl Workbench {
                         EnablementState::DisabledByEnvironment => EnablementState::EnabledByEnvironment,
                         _ => continue,
                     };
-                    pending.push(self.set_extension_enablement(std::slice::from_ref(id), enabled, cx));
+                    pending.push(self.set_extension_enablement(std::slice::from_ref(id), enabled, window, cx));
                 }
                 None => pending.push(self.install_from_gallery(id.clone(), None, false, None, cx)),
             }

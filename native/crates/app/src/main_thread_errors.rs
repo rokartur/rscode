@@ -64,8 +64,17 @@ impl Workbench {
                 return Outcome::error(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required."));
             };
             let state = if args.get(1) == Some(&json!(true)) { EnablementState::EnabledWorkspace } else { EnablementState::EnabledGlobally };
-            match workbench.set_extension_enablement(&[id.to_owned()], state, cx) {
+            match workbench.set_extension_enablement(&[id.to_owned()], state, window, cx) {
                 Outcome::Ready(Err(error)) => Outcome::Ready(Err(error)),
+                // The enable may wait for an answer about workspace trust, which a reload would drop.
+                Outcome::Pending(enabled) if !workbench.workspace_trust.is_trusted() => {
+                    cx.spawn_in(window, async move |workbench, cx| {
+                        let _ = enabled.await;
+                        let _ = workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(RELOAD_WINDOW, Vec::new(), window, cx)));
+                    })
+                    .detach();
+                    Outcome::done()
+                }
                 _ => workbench.execute_command(RELOAD_WINDOW, Vec::new(), window, cx),
             }
         });
@@ -95,13 +104,7 @@ impl Workbench {
     fn missing_installed_dependency(&mut self, name: &str, dependency: &Extension) {
         let local = dependency.local.as_ref().expect("an installed extension");
         let dependency_name = display_name(&local.description);
-        // `DisabledByTrustRequirement` is computed for a user-enabled extension only (`_computeEnablementState`).
-        let user_enabled = !matches!(dependency.enablement, EnablementState::DisabledByEnvironment | EnablementState::DisabledByInvalidExtension | EnablementState::DisabledGlobally | EnablementState::DisabledWorkspace);
-        let disabled_by_trust = user_enabled && !self.workspace_trust.is_trusted() && {
-            let configured = self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &config::configuration::Overrides::default()).unwrap_or_default();
-            crate::workspace_trust::disabled_when_untrusted(local, self.workspace(), &configured)
-        };
-        let notification = if dependency.enablement.is_enabled() && !disabled_by_trust {
+        let notification = if dependency.enablement.is_enabled() {
             let message = crate::nls::localize_args(
                 "vs/workbench/api/browser/mainThreadExtensionService#reload window",
                 "Cannot activate the '{0}' extension because it depends on the '{1}' extension, which is not loaded. Would you like to reload the window to load the extension?",
@@ -122,7 +125,7 @@ impl Workbench {
                     &[name, &dependency_name],
                 ),
             )
-        } else if disabled_by_trust {
+        } else if dependency.enablement == EnablementState::DisabledByTrustRequirement {
             let message = crate::nls::localize_args(
                 "vs/workbench/api/browser/mainThreadExtensionService#restrictedMode",
                 "Cannot activate the '{0}' extension because it depends on the '{1}' extension which is not supported in Restricted Mode",

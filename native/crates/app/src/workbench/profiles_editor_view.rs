@@ -490,8 +490,8 @@ impl Workbench {
         profile_template::export_template(profile, name, Flags::ALL, &settings.registry, &settings.configuration, global_state, &extensions)
     }
 
-    /// `ExtensionsResource.getLocalExtensions`: the profile's gallery extensions, and the built-ins disabled in the
-    /// current profile.
+    /// `ExtensionsResource.getLocalExtensions`: the profile's gallery extensions, and the built-ins the user disabled in
+    /// the current profile (`getDisabledExtensions`).
     fn profile_extensions(&self, profile: &Profile) -> Vec<Value> {
         let Some(user) = self.extensions_viewlet.user.as_ref() else { return Vec::new() };
         let user = exthost::extension_management::UserExtensions { extensions_file: profile.extensions_resource.clone(), ..user.clone_for_profile() };
@@ -504,7 +504,7 @@ impl Workbench {
             }
             extensions.push(entry);
         }
-        let disabled = self.local_extensions().into_iter().filter(|extension| extension.is_builtin() && !extension.enablement.is_enabled());
+        let disabled = self.local_extensions().into_iter().filter(|extension| extension.is_builtin() && self.is_disabled_globally(&extension.identifier()));
         for extension in disabled {
             extensions.push(json!({ "identifier": { "id": extension.identifier().id.to_lowercase() }, "displayName": extension.display_name(), "disabled": true }));
         }
