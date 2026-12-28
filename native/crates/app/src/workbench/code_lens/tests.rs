@@ -150,6 +150,22 @@ fn a_code_lens_stops_at_the_text_edge_when_scrolling_horizontally(cx: &mut TestA
     assert_eq!(scroll_to(10., cx), text_left);
 }
 
+#[gpui::test]
+fn a_code_lens_moves_with_the_text_edge_when_the_minimap_moves_left(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    reply(&receiver, "$provideCodeLenses", |_| json!({ "lenses": [lens(1, 1, Some("1 reference"))] }), cx);
+    let text_left = cx.debug_bounds("editor-view-lines").unwrap().left();
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("editor.minimap.enabled", json!(true));
+        workbench.update_setting("editor.minimap.side", json!("left"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let shifted_left = cx.debug_bounds("editor-view-lines").unwrap().left();
+    assert!(shifted_left > text_left);
+    assert_eq!(cx.debug_bounds("code-lens .SystemUIFont").unwrap().left(), shifted_left);
+}
+
 /// codelensController.ts `_updateLensStyle` and codelensWidget.ts `withCommands`: `editor.codeLensFontFamily` sets the
 /// lens font, and only commands that arrive with a resolve fade in.
 #[gpui::test]
