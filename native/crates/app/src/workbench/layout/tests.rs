@@ -230,3 +230,19 @@ fn compact_density_narrows_the_rail_and_centers_the_sashes() {
     grid.set_compact(false);
     assert_eq!(bounds(&grid, Part::ActivityBar)[2], 52.);
 }
+
+/// activitybarPart.ts `FLOATING_COMPACT_ACTIVITYBAR_WIDTH`: the compact Activity Bar Size takes 8px off the rail in
+/// either density, and a right rail with no side bar still adds its leading gap in the default one.
+#[test]
+fn the_compact_activity_bar_size_narrows_the_rail_by_8px() {
+    let mut grid = Grid::new(1024., 707., PartSizes::defaults(1024., 768., Position::Bottom), Arrangement::default(), |_| true);
+    grid.set_compact_activity_bar(true);
+    assert_eq!(bounds(&grid, Part::ActivityBar)[2], 40.);
+    grid.set_compact(true);
+    assert_eq!(bounds(&grid, Part::ActivityBar)[2], 32.);
+    grid.set_compact_activity_bar(false);
+    assert_eq!(bounds(&grid, Part::ActivityBar)[2], 40.);
+    let mut grid = Grid::new(1024., 707., PartSizes::defaults(1024., 768., Position::Bottom), arrangement(Position::Right, Position::Bottom, Alignment::Center), |part| part != Part::SideBar);
+    grid.set_compact_activity_bar(true);
+    assert_eq!(bounds(&grid, Part::ActivityBar)[2], 44.);
+}

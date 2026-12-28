@@ -515,7 +515,8 @@ impl Workbench {
                 (icon, _) => {
                     let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
                     let mask = icon.file_svg().expect("a file icon").mask();
-                    div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(mask.size(px(24.)).text_color(color))
+                    let metrics = self.activity_item_metrics();
+                    div().size(px(metrics.item)).flex().items_center().justify_center().child(mask.size(px(metrics.icon)).text_color(color))
                 }
             };
             let title: &'static str = static_id(&container.title);

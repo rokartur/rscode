@@ -664,6 +664,38 @@ fn side_bar_panes_use_the_full_content_height(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// activitybarPart.ts `COMPACT_ACTION_HEIGHT` and `FLOATING_COMPACT_ACTIVITYBAR_WIDTH`: the Activity Bar Size's
+/// Compact draws 28px items in a rail 8px narrower, and Default brings back the 36px items.
+#[gpui::test]
+fn the_compact_activity_bar_size_draws_smaller_items_in_a_narrower_rail(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-compact-activity-bar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let rail_width = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().expect("laid out").bounds().into_iter().find(|(part, _)| *part == Part::ActivityBar).expect("the activity bar").1[2])
+    };
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let explorer = cx.debug_bounds("workbench.view.explorer").expect("the Explorer item");
+    assert_eq!((explorer.size.width, explorer.size.height), (gpui::px(36.), gpui::px(36.)));
+    assert_eq!(rail_width(&workbench, cx), 48.);
+
+    for (command, item, width) in [("workbench.action.activityBar.size.compact", 28., 40.), ("workbench.action.activityBar.size.default", 36., 48.)] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let _ = workbench.execute_command(command, Vec::new(), window, cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let explorer = cx.debug_bounds("workbench.view.explorer").expect("the Explorer item");
+        assert_eq!((explorer.size.width, explorer.size.height), (gpui::px(item), gpui::px(item)), "{command}");
+        assert_eq!(rail_width(&workbench, cx), width, "{command}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// rscode#448: paneCompositeBar.ts draws a container's icon file as the CSS mask of its action label, whatever the
 /// image format. GPUI's svg element cannot parse a PNG, so the slot stayed blank; a raster icon is drawn as the
 /// `<image>` of an SVG, the label's color where the PNG is opaque, the image inlined so that drawing reads no file.

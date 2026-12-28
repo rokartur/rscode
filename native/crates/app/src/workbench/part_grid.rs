@@ -39,6 +39,14 @@ const AUXILIARY_BAR_WAS_LAST_MAXIMIZED_KEY: &str = "workbench.auxiliaryBar.wasLa
 const AUXILIARY_BAR_LAST_VISIBILITY_KEY: &str = "workbench.auxiliaryBar.lastNonMaximizedVisibility";
 const AUXILIARY_BAR_LAST_SIZE_KEY: &str = "workbench.auxiliaryBar.lastNonMaximizedSize";
 
+/// The activity bar's item size, icon size and gap between items (`Workbench::activity_item_metrics`).
+#[derive(Clone, Copy)]
+pub(super) struct ActivityItemMetrics {
+    pub(super) item: f32,
+    pub(super) icon: f32,
+    pub(super) gap: f32,
+}
+
 #[derive(Default)]
 pub(super) struct PartGrid {
     /// Laid out on the first render, when the window size the default part sizes come from is known.
@@ -432,6 +440,21 @@ impl Workbench {
         self.setting("window.density.layout") == "compact"
     }
 
+    /// activitybarPart.ts `_isCompact`: the Activity Bar Size is Compact; only the default location has the setting.
+    pub(super) fn compact_activity_bar_size(&self) -> bool {
+        self.setting("workbench.activityBar.compact") == true && self.setting("workbench.activityBar.location") == "default"
+    }
+
+    /// activitybarPart.ts `actionHeight`, `COMPACT_ICON_SIZE` and `actionGap` under the floating panels: the activity
+    /// bar's item size, icon size and the gap between items, none at the compact size.
+    pub(super) fn activity_item_metrics(&self) -> ActivityItemMetrics {
+        match (self.compact_activity_bar_size(), self.compact_density()) {
+            (true, _) => ActivityItemMetrics { item: 28., icon: 16., gap: 0. },
+            (false, true) => ActivityItemMetrics { item: 36., icon: 24., gap: 4. },
+            (false, false) => ActivityItemMetrics { item: 36., icon: 24., gap: 8. },
+        }
+    }
+
     /// floatingPanels.css `.floating-part-outer-left`: the part meets the window's left edge.
     pub(super) fn part_at_left_edge(&self, part: Part) -> bool {
         self.part_grid.grid.as_ref().and_then(|grid| grid.part_bounds(part)).is_some_and(|[x, ..]| x <= 0.5)
@@ -466,7 +489,7 @@ impl Workbench {
         if !self.is_part_visible(Part::ActivityBar) {
             return 4.;
         }
-        match (self.compact_density(), self.setting("workbench.activityBar.compact") == true) {
+        match (self.compact_density(), self.compact_activity_bar_size()) {
             (true, true) => 4.,
             (false, false) => 12.,
             _ => 8.,
@@ -554,8 +577,10 @@ impl Workbench {
         }
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let compact = self.compact_density();
+        let compact_activity_bar = self.compact_activity_bar_size();
         let grid = self.part_grid.grid.as_mut().expect("laid out above");
         grid.set_compact(compact);
+        grid.set_compact_activity_bar(compact_activity_bar);
         grid.layout(width, height);
         grid.set_surroundings(Surroundings { above, below: status_bar_height, edge_snapping: crate::full_screen::is_full_screen(window) });
         grid.set_visible(Part::ActivityBar, activity_bar_visible);
