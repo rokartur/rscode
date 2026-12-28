@@ -1512,7 +1512,8 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
     };
     draw(cx);
 
-    let nested_folder_icon = cx.debug_bounds("scm-folder-0-1-src/nested-icon").expect("folder icon drawn");
+    let nested_folder = if cfg!(windows) { "scm-folder-0-1-src\\nested-icon" } else { "scm-folder-0-1-src/nested-icon" };
+    let nested_folder_icon = cx.debug_bounds(nested_folder).expect("folder icon drawn");
     let sibling_file_icon = cx.debug_bounds("scm-resource-icon-0-1-2").expect("sibling file icon drawn");
     let child_file_icon = cx.debug_bounds("scm-resource-icon-0-1-1").expect("child file icon drawn");
     assert_eq!(sibling_file_icon.origin.x, nested_folder_icon.origin.x, "sibling file and folder icons align when theme has folder icons");
@@ -1524,7 +1525,7 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
         cx.notify();
     });
     draw(cx);
-    let nested_16 = cx.debug_bounds("scm-folder-0-1-src/nested-icon").unwrap();
+    let nested_16 = cx.debug_bounds(nested_folder).unwrap();
     let child_16 = cx.debug_bounds("scm-resource-icon-0-1-1").unwrap();
     assert_eq!(child_16.origin.x - nested_16.origin.x, gpui::px(16.), "tree indentation follows workbench.tree.indent");
 

@@ -190,6 +190,14 @@ use workbench::Workbench;
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
+    if let Some(cwd) = std::env::var_os(update::install::RELAUNCH_CWD) {
+        // SAFETY: still single-threaded. Do not pass the updater's directory to child processes.
+        unsafe { std::env::remove_var(update::install::RELAUNCH_CWD) };
+        if let Err(err) = std::env::set_current_dir(cwd) {
+            eprintln!("Update working directory unavailable, keeping the launch directory: {err}");
+        }
+    }
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {
         // An inherited one would reach the extension host and every program the app starts.

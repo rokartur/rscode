@@ -167,6 +167,9 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
     }
     if let Some(args) = relaunch {
         let executable = bundle_executable(installed)?;
+        #[cfg(target_os = "macos")]
+        run(&mut relaunch_command(installed, args, Path::new("."))).with_context(|| format!("relaunching {}", installed.display()))?;
+        #[cfg(not(target_os = "macos"))]
         Command::new(&executable).args(args).spawn().with_context(|| format!("relaunching {}", executable.display()))?;
         log(format!("relaunched {}", executable.display()));
     }
@@ -174,6 +177,30 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
         std::fs::remove_dir_all(&aside)?;
     }
     swapped
+}
+
+#[cfg(target_os = "macos")]
+pub const RELAUNCH_CWD: &str = "RSCODE_UPDATE_CWD";
+
+/// Let LaunchServices start the installed bundle so terminal children do not inherit the old
+/// application's identity from the update helper (rscode#1478).
+#[cfg(target_os = "macos")]
+fn relaunch_command(installed: &Path, args: &[String], cwd: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    command.args(["-n", "-a"]).arg(installed).arg("--args").args(args);
+    // Relative data and extension flags use the process directory, which can differ from VSCODE_CWD.
+    // macOS volume paths follow a rename without following a replacement at the old path.
+    use std::os::unix::fs::MetadataExt;
+    command.current_dir("/").env_remove(RELAUNCH_CWD);
+    if let Ok(meta) = cwd.metadata() {
+        let reference = PathBuf::from(format!("/.vol/{}/{}", meta.dev(), meta.ino()));
+        if reference.is_dir() {
+            command.env(RELAUNCH_CWD, reference);
+        } else if let Ok(path) = cwd.canonicalize() {
+            command.env(RELAUNCH_CWD, path);
+        }
+    }
+    command
 }
 
 /// updateService.win32.ts `doQuitAndInstall` without background updates: Restart to Update runs the downloaded user

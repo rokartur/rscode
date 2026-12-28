@@ -28,7 +28,7 @@ Run commands from the checkout root. Open a script for its arguments and environ
 
 | Task | Tools |
 | --- | --- |
-| Track the port | [Check the ledger](ledger/ledger-check.ts), [compare GitHub issues](ledger/ledger-issues.ts), [generate units](ledger/gen-ledger.ts), [update coverage](ledger/readme-coverage.ts), [compare upstream tags](ledger/uplift-diff.ts) |
+| Track the port | [Check the ledger](ledger/ledger-check.ts), [compare GitHub issues](ledger/ledger-issues.ts), [generate units](ledger/gen-ledger.ts), [update coverage](ledger/readme-coverage.ts), [add AI usage to the cost chart](ledger/ai-usage.ts), [compare upstream tags](ledger/uplift-diff.ts) |
 | Check a change | [Documentation links and symbols](ci/docs-check.ts), [licenses](ci/check-licenses), [CI job selection](ci/ci-changes) |
 | Reuse shared code | [Upstream paths and charts](lib/), [package contents](package/app-files.ts), [shipped dependencies](package/shipped-files.ts), [TypeScript server](tsrs/) |
 

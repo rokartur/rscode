@@ -29,6 +29,8 @@ fn open_workspace(workspace: config::workspace::Workspace, user: PathBuf, cx: &m
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user, Some(workspace.clone()))));
+    // The watcher's thread wakes the window from outside the test scheduler, on Windows before this returns.
+    cx.executor().allow_parking();
     cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.start_file_watcher(cx);
@@ -287,7 +289,6 @@ fn a_folder_that_leaves_while_the_queue_is_busy_does_not_hold_the_others(cx: &mu
         let folders: Vec<_> = opened.iter().map(|folder| json!({ "path": folder })).collect();
         std::fs::write(&file, json!({ "folders": folders }).to_string()).unwrap();
         let (workbench, cx) = open_workspace(config::workspace::Workspace::open(file), root.join(format!("user {case}")), cx);
-        cx.executor().allow_parking();
         let (held, holding) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = Mutex::new(Some(released));
@@ -334,7 +335,6 @@ fn folders_that_leave_with_the_one_above_them_are_not_watched_again(cx: &mut Tes
     let folders: Vec<_> = std::iter::once("a").chain(leaving).map(|folder| json!({ "path": folder })).collect();
     std::fs::write(&file, json!({ "folders": folders }).to_string()).unwrap();
     let (workbench, cx) = open_workspace(config::workspace::Workspace::open(file), root.join("user"), cx);
-    cx.executor().allow_parking();
     let coverage_changes = Arc::new(Mutex::new(0));
     let counted = coverage_changes.clone();
     let _subscription = workbench.read_with(cx, |workbench, _| {
@@ -366,7 +366,6 @@ fn a_folder_added_above_another_one_reports_what_that_one_excludes(cx: &mut Test
     let file = root.join("w.code-workspace");
     std::fs::write(&file, r#"{ "folders": [{ "path": "above/below" }] }"#).unwrap();
     let (workbench, cx) = open_workspace(config::workspace::Workspace::open(file), root.join("user"), cx);
-    cx.executor().allow_parking();
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.update_workspace_folders(0, 0, vec![file_folder_to_add(root.join("above"), None)], false, window, cx).unwrap();
         assert_eq!(workbench.text_files.watcher.as_ref().unwrap().roots().len(), 2);
@@ -393,8 +392,6 @@ fn a_folder_change_keeps_the_watches_of_the_other_folders(cx: &mut TestAppContex
     let file = root.join("w.code-workspace");
     std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
     let (workbench, cx) = open_workspace(config::workspace::Workspace::open(file), root.join("user"), cx);
-    // The watcher's thread wakes the window from outside the test scheduler.
-    cx.executor().allow_parking();
     let watcher = |workbench: &Workbench| workbench.text_files.watcher.as_ref().map(Watcher::roots).unwrap();
     // Only this watcher has it: another one would report to the window's handler.
     let handler: OnError = Arc::new(|_: &_| {});
@@ -441,7 +438,6 @@ fn the_watcher_settings_apply_without_a_reload(cx: &mut TestAppContext) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
     let (workbench, cx) = open_workspace(config::workspace::Workspace::folder(folder.clone()), root.join("user"), cx);
-    cx.executor().allow_parking();
     let set = |key: &str, value: serde_json::Value, cx: &mut VisualTestContext| {
         workbench.update(cx, |workbench, cx| {
             let before = workbench.model_creation_options();

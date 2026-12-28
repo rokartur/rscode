@@ -143,9 +143,9 @@ The [offline inventory](port/tools/translation/readme-translation.ts) compares t
 
 ## Cost
 
-The estimate uses [OpenRouter token prices](https://openrouter.ai/api/v1/models) for calls logged by Claude Code, Codex and Antigravity. It excludes subscriptions. Some days have incomplete logs, and early figures are rounded.
+The estimate uses [OpenRouter token prices](https://openrouter.ai/api/v1/models) for calls logged by [Agent](https://github.com/rokartur/agent), Claude Code, Codex and Antigravity. It excludes subscriptions. Every session adds its calls. Some days have incomplete logs, and early figures are rounded.
 
-![Estimated cost of $11,251 across 159,058 calls in 2,349 sessions. Claude Opus 5.5 accounted for about 90%. Cache reads cost $3,973 versus $80,427 at full input prices.](port/assets/cost.svg)
+[![Estimated cost, calls and tokens of each AI model. The linked chart has the current figures as text.](https://raw.githubusercontent.com/rokartur/rscode/ai-usage/cost.svg)](https://raw.githubusercontent.com/rokartur/rscode/ai-usage/cost.svg)
 
 ## Download
 
