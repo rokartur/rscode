@@ -924,7 +924,7 @@ impl Workbench {
     /// `openGlobalKeybindingSettings(textual: true)`: opens keybindings.json, created with upstream's header first;
     /// with `workbench.settings.openDefaultKeybindings` the default keybindings stay in the active group and
     /// keybindings.json opens in a group added to its right.
-    pub(super) fn open_keybindings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn open_keybindings_file(&mut self, group: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(file) = self.keybindings.user_file.clone() else { return Outcome::error("no keybindings.json") };
         if !file.exists() {
             let created = file.parent().map_or(Ok(()), std::fs::create_dir_all);
@@ -941,7 +941,13 @@ impl Workbench {
             self.open_file_in_active_group(files::user_data::SCHEME, file, true, window, cx);
             return Outcome::done();
         }
-        self.open_preferences_file(files::user_data::SCHEME, file, window, cx);
+        match group.filter(|group| self.editors.group_ids_mru().contains(group)) {
+            Some(group) => {
+                self.activate_group(group);
+                self.open_file_in_active_group(files::user_data::SCHEME, file, true, window, cx);
+            }
+            None => self.open_preferences_file(files::user_data::SCHEME, file, window, cx),
+        }
         Outcome::done()
     }
 
@@ -957,7 +963,11 @@ impl Workbench {
 
     /// The `_setContext` command (extensions call it as `setContext`): `createKey(String(key), value)`.
     pub(super) fn register_context_commands(&mut self) {
-        self.commands.register("workbench.action.openGlobalKeybindingsFile", |workbench, _, window, cx| workbench.open_keybindings_file(window, cx));
+        self.commands.register("workbench.action.openGlobalKeybindingsFile", |workbench, args, window, cx| {
+            // `getEditorGroupFromArguments`: an editor title action names its group.
+            let group = args.first().and_then(|context| context["groupId"].as_u64()).map(|group| group as u32);
+            workbench.open_keybindings_file(group, window, cx)
+        });
         self.commands.register("workbench.action.inspectKeyMappings", |workbench, _, window, cx| {
             let resolved = keybindings::dump_resolve_keybinding_debug_info(&workbench.keybindings.defaults, &workbench.keybindings.overrides);
             let mapper_info = crate::keyboard_mapper::current().map(|mapper| mapper.dump_debug_info()).or_else(|| crate::keyboard_mapper::current_windows().map(|mapper| mapper.dump_debug_info()));

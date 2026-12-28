@@ -962,7 +962,8 @@ impl Workbench {
         )
         .absolute()
         .size_full();
-        div().id("preferences-editor").track_focus(&focus).flex_1().min_h_0().relative().overflow_hidden().bg(self.color("editor.background")).child(measure).child(pane).into_any_element()
+        // A column, as the modal part is: the panes fill it with `flex_1`.
+        div().id("preferences-editor").track_focus(&focus).flex_1().min_h_0().flex().flex_col().relative().overflow_hidden().bg(self.color("editor.background")).child(measure).child(pane).into_any_element()
     }
 
     /// The modal editor part around `editor`, which gets the size inside the dialog's border and header.
@@ -1314,6 +1315,7 @@ impl Workbench {
         let focus = self.keybindings_editor.table_focus.clone();
         div()
             .id("keybindings-table")
+            .debug_selector(|| "keybindings-table".into())
             .relative()
             .flex_1()
             .min_h_0()
