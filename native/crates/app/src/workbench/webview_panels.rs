@@ -331,7 +331,12 @@ impl Workbench {
         if !self.claim_webviews(shown, window, cx) {
             return div().flex_1().min_h_0();
         }
-        self.webview_body(|panel| panel.covers(shown), self.color("editor.background"), cx)
+        let body = self.webview_body(|panel| panel.covers(shown), self.color("editor.background"), cx);
+        // Where GPUI draws the view (macOS, Linux) it stays as it is.
+        match cfg!(target_os = "windows") {
+            true => self.off_the_sashes(body),
+            false => body,
+        }
     }
 
     /// webviewEditor.ts `claimWebview` for the group that shows the tab, which may have moved to another window since
@@ -1925,6 +1930,59 @@ mod tests {
         frames(5, cx);
         press(on_page, cx);
         assert_eq!(returned(cx), Vec::<String>::new(), "the keybindings editor covers the page");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_webview_leaves_the_editor_sash_free(cx: &mut gpui::TestAppContext) {
+        use gpui::px;
+        let (workbench, cx) = workbench_with_a_panel(cx);
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            frames(5, cx);
+            workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.iter().map(|panel| panel.bounds.get()).collect::<Vec<_>>())
+        };
+        let near = |a: gpui::Pixels, b: gpui::Pixels| (f32::from(a) - f32::from(b)).abs() < 0.5;
+        let alone = bounds(cx)[0];
+
+        let init = json!({ "title": "Second", "panelOptions": {}, "webviewOptions": {} });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h2"), json!("second"), init, json!({ "viewColumn": 1 })], window, cx)));
+        let run = |command: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        let mut strips = Vec::new();
+        for size in [4., 20.] {
+            let dir = std::env::temp_dir().join(format!("{}-{size}", crate::test_name()));
+            std::fs::create_dir_all(dir.join("User")).unwrap();
+            std::fs::write(dir.join("User/settings.json"), format!(r#"{{ "workbench.sash.size": {size} }}"#)).unwrap();
+            let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+            workbench.update(cx, |workbench, cx| {
+                *workbench.settings.lock().unwrap() = settings;
+                cx.notify();
+            });
+            std::fs::remove_dir_all(dir).unwrap();
+
+            // Side by side: half the sash free on each inner edge, nothing at the outer ones.
+            let panels = bounds(cx);
+            assert!(near(panels[1].left() - panels[0].right(), px(size)), "sash {size}: {panels:?}");
+            assert!(near(panels[0].left(), alone.left()) && near(panels[1].right(), alone.right()), "sash {size}: {panels:?}, alone {alone:?}");
+
+            // Stacked: the upper one stops half the sash short, so beyond that only the lower one's tabs lie between.
+            run("workbench.action.toggleEditorGroupLayout", cx);
+            let panels = bounds(cx);
+            strips.push(panels[1].top() - panels[0].bottom() - px(size / 2.));
+            assert!(near(panels[1].bottom(), alone.bottom()) && near(panels[0].left(), alone.left()) && near(panels[0].right(), alone.right()), "sash {size}: {panels:?}, alone {alone:?}");
+            run("workbench.action.toggleEditorGroupLayout", cx);
+        }
+        assert!(near(strips[0], strips[1]), "{strips:?}");
+
+        // Without tabs the lower group's body reaches the sash above it too.
+        let dir = std::env::temp_dir().join(format!("{}-tabs", crate::test_name()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.showTabs": "none" }"#).unwrap();
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
+        std::fs::remove_dir_all(dir).unwrap();
+        run("workbench.action.toggleEditorGroupLayout", cx);
+        let panels = bounds(cx);
+        assert!(near(panels[1].top() - panels[0].bottom(), px(4.)), "no tabs: {panels:?}");
     }
 
     #[test]
