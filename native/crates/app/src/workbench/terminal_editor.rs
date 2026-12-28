@@ -272,7 +272,7 @@ impl Workbench {
 
     /// `TerminalEditorInput.getName`: the instance's title.
     pub(super) fn terminal_editor_name(&self, path: &Path) -> String {
-        instance_id(path).and_then(|id| self.terminal_view.instance(id)).map(|instance| instance.title()).unwrap_or_default()
+        instance_id(path).and_then(|id| self.terminal_view.instance(id)).map(|instance| self.terminal_title(instance)).unwrap_or_default()
     }
 
     /// `TerminalEditorInput.getIcon`: the instance's icon.
