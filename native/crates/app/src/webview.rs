@@ -289,6 +289,12 @@ impl Webview {
         self.native.focus_when_shown();
     }
 
+    /// Drops a menu's Cut, Copy or Paste that waits for the view to show; its focus stays.
+    #[cfg(target_os = "windows")]
+    pub fn cancel_edit(&self) {
+        self.native.cancel_edit();
+    }
+
     /// The engine's own developer tools, as the Electron webview's.
     pub fn open_inspector(&self) {
         self.native.open_inspector();

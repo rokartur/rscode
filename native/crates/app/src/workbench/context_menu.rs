@@ -350,8 +350,9 @@ impl Workbench {
                 Some(focus) => window.focus(focus, cx),
                 None => {
                     window.blur(cx);
+                    // Not when the window was deactivated: moving the focus would take it from where the user went.
                     #[cfg(target_os = "windows")]
-                    if let Some(handle) = menu_over {
+                    if let Some(handle) = menu_over.filter(|_| window.is_window_active()) {
                         self.focus_webview_under_menu(&handle);
                     }
                 }

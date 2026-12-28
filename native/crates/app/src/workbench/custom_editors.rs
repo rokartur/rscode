@@ -1175,7 +1175,7 @@ impl Workbench {
         }
         let tab = self.editors.active_tab().expect("the diff editor's tab");
         let background = self.color("editor.background");
-        let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side), background);
+        let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side), background, cx);
         match inline {
             true => side(DiffSide::Inline),
             false => self.side_by_side_split(side(DiffSide::Original).into_any_element(), side(DiffSide::Modified).into_any_element(), cx),

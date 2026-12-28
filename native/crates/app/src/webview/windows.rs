@@ -102,7 +102,7 @@ impl Host {
             if !IsWindowVisible(self.hwnd).as_bool() {
                 return;
             }
-            let (Some(command), Some(controller), Some(webview)) = (self.edit.take(), self.controller.borrow().clone(), self.webview.borrow().clone()) else { return };
+            let Some((command, controller, webview)) = take_ready(&self.edit, self.controller.borrow().clone(), self.webview.borrow().clone()) else { return };
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             if command.is_empty() {
                 return;
@@ -113,34 +113,12 @@ impl Host {
         }
     }
 
-    /// The page as it shows, in BGRA: `None` when it does not show or Windows cannot print it. `PrintWindow` sends
-    /// window messages, so GPUI's `App` must not be borrowed.
-    pub fn snapshot(&self) -> Option<image::RgbaImage> {
-        // SAFETY: the window is alive while `closed` is not set; the DC and bitmap are this call's.
-        unsafe {
-            if self.closed.get() || !IsWindowVisible(self.hwnd).as_bool() {
-                return None;
-            }
-            let mut size = RECT::default();
-            GetClientRect(self.hwnd, &mut size).ok()?;
-            let (width, height) = (size.right, size.bottom);
-            let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() };
-            let mut bits = std::ptr::null_mut();
-            let dc = CreateCompatibleDC(None);
-            let bitmap = CreateDIBSection(Some(dc), &BITMAPINFO { bmiHeader: header, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0);
-            let pixels = bitmap.ok().and_then(|bitmap| {
-                let previous = SelectObject(dc, bitmap.into());
-                // 2: PW_RENDERFULLCONTENT, without which WebView2's composited page prints blank.
-                let printed = PrintWindow(self.hwnd, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
-                let pixels = printed.then(|| std::slice::from_raw_parts(bits.cast::<u8>(), width as usize * height as usize * 4).to_vec());
-                SelectObject(dc, previous);
-                let _ = DeleteObject(bitmap.into());
-                pixels
-            });
-            let _ = DeleteDC(dc);
-            let mut pixels = pixels?;
-            opaque(&mut pixels).then(|| image::RgbaImage::from_raw(width as u32, height as u32, pixels)).flatten()
-        }
+    /// Takes the page as it shows, on any thread: `PrintWindow` sends its window messages to this thread and waits,
+    /// so this thread must not wait for the result.
+    pub fn snapshot(&self) -> impl FnOnce() -> Option<image::RgbaImage> + Send + 'static {
+        // A plain number: the `Host` stays on its thread.
+        let window = (!self.closed.get()).then_some(self.hwnd.0 as isize);
+        move || print_window(HWND(window? as *mut std::ffi::c_void))
     }
 
     fn set_visible(&self, visible: bool) {
@@ -155,6 +133,49 @@ impl Host {
             // SAFETY: a controller of this host, on its thread.
             let _ = unsafe { controller.SetIsVisible(visible) };
         }
+    }
+}
+
+/// Takes the waiting edit once there is a webview to run it in; before that it stays.
+fn take_ready<C, W>(edit: &Cell<Option<&'static str>>, controller: Option<C>, webview: Option<W>) -> Option<(&'static str, C, W)> {
+    let (controller, webview) = (controller?, webview?);
+    Some((edit.take()?, controller, webview))
+}
+
+/// A waiting Cut, Copy or Paste becomes the focus alone.
+fn cancel_command(edit: &Cell<Option<&'static str>>) {
+    if edit.get().is_some() {
+        edit.set(Some(""));
+    }
+}
+
+/// `window` as it shows, in BGRA: `None` when it does not show or Windows cannot print it.
+fn print_window(window: HWND) -> Option<image::RgbaImage> {
+    // SAFETY: the window may be destroyed meanwhile, on its own thread: each call with it then fails, and an HWND's
+    // reuse counter keeps the number from naming another window this soon. The DC and bitmap are this call's.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() {
+            return None;
+        }
+        let mut size = RECT::default();
+        GetClientRect(window, &mut size).ok()?;
+        let (width, height) = (size.right, size.bottom);
+        let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let dc = CreateCompatibleDC(None);
+        let bitmap = CreateDIBSection(Some(dc), &BITMAPINFO { bmiHeader: header, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0);
+        let pixels = bitmap.ok().and_then(|bitmap| {
+            let previous = SelectObject(dc, bitmap.into());
+            // 2: PW_RENDERFULLCONTENT, without which WebView2's composited page prints blank.
+            let printed = PrintWindow(window, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+            let pixels = printed.then(|| std::slice::from_raw_parts(bits.cast::<u8>(), width as usize * height as usize * 4).to_vec());
+            SelectObject(dc, previous);
+            let _ = DeleteObject(bitmap.into());
+            pixels
+        });
+        let _ = DeleteDC(dc);
+        let mut pixels = pixels?;
+        opaque(&mut pixels).then(|| image::RgbaImage::from_raw(width as u32, height as u32, pixels)).flatten()
     }
 }
 
@@ -186,7 +207,6 @@ impl Native {
     }
 
     pub(super) fn hide(&self) {
-        self.host.edit.set(None);
         self.release_keyboard();
         self.host.set_visible(false);
     }
@@ -202,8 +222,9 @@ impl Native {
         }
     }
 
-    /// Gives the keyboard back to GPUI's window.
+    /// Gives the keyboard back to GPUI's window; an edit or focus that waits for the view is dropped.
     pub(super) fn release_keyboard(&self) {
+        self.host.edit.set(None);
         if self.has_keyboard() {
             // SAFETY: GPUI's window, alive while its webviews are.
             let _ = unsafe { SetFocus(Some(self.parent)) };
@@ -231,6 +252,10 @@ impl Native {
         self.host.edit.set(Some(command));
         self.host.run_edit();
         true
+    }
+
+    pub(super) fn cancel_edit(&self) {
+        cancel_command(&self.host.edit);
     }
 
     /// WebView2's DevTools window.
@@ -601,6 +626,28 @@ fn gpui_hwnd(window: &Window) -> HWND {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    #[test]
+    fn a_waiting_edit_stays_until_there_is_a_webview_and_runs_once() {
+        let edit = Cell::new(Some("paste"));
+        assert_eq!(super::take_ready(&edit, None::<()>, Some(())), None);
+        assert_eq!(super::take_ready(&edit, Some(()), None::<()>), None);
+        assert_eq!(edit.get(), Some("paste"));
+        assert_eq!(super::take_ready(&edit, Some(()), Some(())), Some(("paste", (), ())));
+        assert_eq!(super::take_ready(&edit, Some(()), Some(())), None);
+    }
+
+    #[test]
+    fn new_page_content_cancels_a_waiting_command_but_not_its_focus() {
+        let edit = Cell::new(Some("paste"));
+        super::cancel_command(&edit);
+        assert_eq!(edit.get(), Some(""));
+        let none = Cell::new(None);
+        super::cancel_command(&none);
+        assert_eq!(none.get(), None);
+    }
+
     #[test]
     fn a_printed_window_is_made_opaque_and_a_blank_one_is_refused() {
         let mut pixels = [1, 2, 3, 0, 0, 0, 0, 0];
