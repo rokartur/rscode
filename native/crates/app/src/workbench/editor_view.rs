@@ -1803,7 +1803,7 @@ impl Workbench {
                     .children(self.lightbulb_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.paste_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.inline_progress_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                    .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
+                    .children(self.code_lens_widgets(editor, margin_shift + metrics.content_left(), metrics.char_width, cx))
                     .children(self.rename_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.suggest_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.find_options_widget(minimap_width, cx))
