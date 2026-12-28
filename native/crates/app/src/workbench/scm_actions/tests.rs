@@ -745,6 +745,7 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-repo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
     let root = dir.to_string_lossy().to_string();
     request(&workbench, cx, "$registerSourceControl", register(3, &root));
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
@@ -759,6 +760,14 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     let raw = json!([1, { "scheme": "file", "path": format!("{root}/a.txt") }, [null, null], "Modified", false, false, "", null, null, null]);
     request(&workbench, cx, "$registerGroups", vec![json!(3), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
     assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.txt"), true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm3"))), "another file is open");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
+    request(&workbench, cx, "$spliceResourceStates", vec![json!(3), json!([[2, [[0, 1, []]]]])]);
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm3"))), "the group lists it no more");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
