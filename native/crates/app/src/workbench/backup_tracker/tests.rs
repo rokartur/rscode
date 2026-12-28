@@ -181,6 +181,53 @@ fn a_restored_backup_does_not_save_over_a_file_changed_since(cx: &mut TestAppCon
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A window opened as `E:\a` backs up a draft; the restart restores `e:\a`, where a save must discard that draft: the
+/// next start shows the saved file, not the old draft. Another file stays unsaved, so that the quit keeps the backups
+/// (a quit with nothing modified discards them all).
+#[cfg(windows)]
+#[gpui::test]
+fn a_draft_from_an_uppercase_drive_window_does_not_come_back_after_a_save(cx: &mut TestAppContext) {
+    let scratch = scratch().to_string_lossy().into_owned();
+    assert_eq!(&scratch[1..3], ":\\", "the test needs a temporary folder on a drive");
+    let upper = PathBuf::from(scratch[..1].to_ascii_uppercase() + &scratch[1..]);
+    let lower = PathBuf::from(scratch[..1].to_ascii_lowercase() + &scratch[1..]);
+    let path = lower.join("folder/a.txt");
+    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.model("file", &lower.join("folder/a.txt")).unwrap();
+            (editor.is_dirty(), editor.document().lines.join("\n"))
+        })
+    };
+    let quit = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+        cx.run_until_parked();
+    };
+
+    let (first, vcx) = open(cx, &upper, "{}");
+    let model_path = first.read_with(vcx, |workbench, _| workbench.editors.active().unwrap().document().path.to_string_lossy().into_owned());
+    assert_eq!(model_path[..1], upper.to_string_lossy()[..1], "the window's models take the drive as opened");
+    type_x(&first, vcx);
+    quit(&first, vcx);
+    assert_eq!(backups_of(&first, vcx).len(), 1);
+
+    let (second, vcx) = open(cx, &lower, "{}");
+    assert_eq!(shown(&second, vcx), (true, "xa".to_owned()), "the draft is restored");
+    type_x(&second, vcx);
+    second.update_in(vcx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    vcx.run_until_parked();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_ne!(saved, "xa", "the second edit is saved");
+    std::fs::write(lower.join("folder/b.txt"), "b").unwrap();
+    second.update_in(vcx, |workbench, window, cx| workbench.open_file(lower.join("folder/b.txt"), true, window, cx));
+    vcx.run_until_parked();
+    type_x(&second, vcx);
+    quit(&second, vcx);
+
+    let (third, vcx) = open(cx, &lower, "{}");
+    assert_eq!(shown(&third, vcx), (false, saved), "no stale draft over the saved file");
+    std::fs::remove_dir_all(&lower).unwrap();
+}
+
 /// backupMainService.ts `registerFolderBackup`: a folder window backs up in the folder's own backup home, listed under
 /// `folders` in workspaces.json.
 #[gpui::test]
