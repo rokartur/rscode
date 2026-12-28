@@ -569,8 +569,10 @@ impl Workbench {
         let origin = grid::grid_origin(bounds, instance);
         let cursor_left = f32::from(origin.x) + cursor.column.0 as f32 * metrics.cell_width;
         let cursor_top = f32::from(origin.y) + row as f32 * metrics.cell_height;
+        // The widget is built before the pane's paint callback refreshes the cached metrics.
+        let line_height = self.configured_terminal_line_height();
         // `_getFontInfo`: the line height times the font size, at least `GOLDEN_LINE_HEIGHT_RATIO` (1.5 on macOS) of it.
-        let item_height = (metrics.line_height * metrics.font_size).round().max(1.5 * metrics.font_size).clamp(8., 1000.);
+        let item_height = (line_height * metrics.font_size).round().max(1.5 * metrics.font_size).clamp(8., 1000.);
         let show_status_bar = self.setting("terminal.integrated.suggest.showStatusBar") == true;
         let state = suggest.state;
         let message = matches!(state, State::Loading | State::Empty);
@@ -694,6 +696,7 @@ impl Workbench {
         let outline = self.theme.color("contrastActiveBorder");
         div()
             .id(("terminal-suggest-row", index))
+            .debug_selector(move || format!("terminal-suggest-row-{index}"))
             .flex()
             .flex_none()
             .h(px(item_height))

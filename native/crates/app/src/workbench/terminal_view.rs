@@ -7,7 +7,7 @@ mod ime;
 mod pty_turn;
 mod tabs_sash;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2451,6 +2451,10 @@ impl Workbench {
         }
     }
 
+    pub(super) fn configured_terminal_line_height(&self) -> f32 {
+        terminal_line_height(self.setting("terminal.integrated.lineHeight").as_f64())
+    }
+
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
         let family = match self.setting("terminal.integrated.fontFamily") {
@@ -2459,7 +2463,7 @@ impl Workbench {
         };
         let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
-        let line_height = terminal_line_height(self.setting("terminal.integrated.lineHeight").as_f64());
+        let line_height = self.configured_terminal_line_height();
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
         let weight = |key: &str, fallback: FontWeight| match self.setting(key) {
             Value::String(name) if name == "normal" => FontWeight::NORMAL,

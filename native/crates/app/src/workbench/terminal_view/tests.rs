@@ -140,8 +140,7 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     (workbench, cx)
 }
 
-#[gpui::test]
-fn zero_line_height_restores_the_default_terminal_grid(cx: &mut gpui::TestAppContext) {
+pub(in crate::workbench) fn workbench_with_extension_terminal(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, u32, &mut gpui::VisualTestContext) {
     let (workbench, cx) = workbench_with_terminals(0, cx);
     let id = workbench.update_in(cx, |workbench, window, cx| {
         let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() };
@@ -150,6 +149,12 @@ fn zero_line_height_restores_the_default_terminal_grid(cx: &mut gpui::TestAppCon
         id
     });
     cx.run_until_parked();
+    (workbench, id, cx)
+}
+
+#[gpui::test]
+fn zero_line_height_restores_the_default_terminal_grid(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = workbench_with_extension_terminal(cx);
     let grid = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
         let instance = workbench.terminal_view.instance(id).unwrap();
         (instance.cell_size.1, instance.term.screen_lines())
