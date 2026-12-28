@@ -82,6 +82,39 @@ impl Workbench {
         Ok(())
     }
 
+    /// The conflict model refreshed from the disk bytes of a file change, off the foreground thread: the
+    /// read runs on the background executor and applies only if the conflict model is still open (the layout
+    /// scheme's bytes come from the settings store, not the filesystem, and stay synchronous).
+    pub(super) fn refresh_conflict_resolution_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        if self.editors.model(CONFLICT_RESOLUTION_SCHEME, path).is_none() {
+            return;
+        }
+        if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+            let _ = self.read_conflict_resolution_model(scheme, path, cx);
+            return;
+        }
+        // Overlapping refreshes complete in read order, not event order: only the latest generation applies.
+        let generation = self.bump_reload_generation(CONFLICT_RESOLUTION_SCHEME, path);
+        let scheme = scheme.to_string();
+        let path = path.to_path_buf();
+        let applied_path = path.clone();
+        cx.spawn(async move |workbench, cx| {
+            let read = cx.background_executor().spawn(async move { std::fs::read(&path) }).await;
+            let Ok(bytes) = read else { return };
+            drop(workbench.update(cx, |workbench, cx| {
+                if workbench.text_files.reload_generations.get(&(CONFLICT_RESOLUTION_SCHEME.to_string(), applied_path.clone())) != Some(&generation) {
+                    return;
+                }
+                if workbench.editors.model(CONFLICT_RESOLUTION_SCHEME, &applied_path).is_none() {
+                    return;
+                }
+                let encoding = workbench.editors.model(&scheme, &applied_path).map_or_else(|| "utf8".to_string(), |model| model.document().encoding.clone());
+                let text = encoding::decode(&bytes, &encoding);
+                workbench.update_model(CONFLICT_RESOLUTION_SCHEME, &applied_path, &text, true, cx);
+            }));
+        }).detach();
+    }
+
     /// The conflict editor's help (`conflictEditorHelp`): Learn More, and Don't Show Again as `neverShowAgain`;
     /// `in_editor` is the message of a save from the conflict editor that failed again.
     pub(super) fn show_conflict_editor_help(&mut self, uri: &str, in_editor: bool) {

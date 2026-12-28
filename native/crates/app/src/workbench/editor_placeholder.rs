@@ -115,12 +115,86 @@ impl Workbench {
         }
     }
 
-    /// `group.openEditor(input)` again: the active group's editor of `path` resolves its model anew.
+    /// `group.openEditor(input)` again: the editor of `path` in whichever group holds it resolves its model
+    /// anew, without activating it — a placeholder recovering from a disk event must not switch the user's
+    /// tab or group (or reconcile the visible watches against the wrong active tab). The file is read once,
+    /// on the background executor, for every matching tab; the recovery applies on the foreground only while
+    /// this reopen is still the model's latest generation and each tab is still the one that was found.
     pub(super) fn reopen_file_editor(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is_on_disk(scheme, path)) else { return };
-        let document = self.read_file_editor_document(scheme, path, unlimited, as_text);
-        self.editors.reload(index, document);
-        self.editors_changed(cx);
-        cx.notify();
+        // Every group holding the path recovers, not only the first: capture each tab's model weakly,
+        // because the read is pending while the user may switch groups, move the tab, close it, or split a
+        // copy of it (a copy shares the model under a new tab id) — a tab is found again when the read
+        // completes by holding that model, in whichever group holds it then, never by a captured position,
+        // group, or id. Weak, so a tab closed mid-read still retains its undo history on dispose. The match
+        // is the exact resource (case-insensitive only on Windows), as `resolve_placeholder` applies it: a
+        // case-variant tab is a different file whose edits must not cancel this recovery.
+        let matches = |editor: &crate::editor::OpenEditor| {
+            let document = editor.document();
+            document.is(scheme, path) || (cfg!(windows) && document.is_on_disk(scheme, path))
+        };
+        let mut found: Vec<(std::rc::Weak<std::cell::RefCell<crate::editor::TextModel>>, u32)> = self.editors.editors.iter().filter_map(|editor| matches(editor).then_some((std::rc::Rc::downgrade(&editor.model), editor.model.borrow().version_id))).collect();
+        found.extend(self.editors.other_groups.iter().flat_map(|state| state.editors.iter().filter_map(move |editor| matches(editor).then_some((std::rc::Rc::downgrade(&editor.model), editor.model.borrow().version_id)))));
+        if found.is_empty() {
+            return;
+        }
+        // The model identity changes under any background reload still in flight for this path.
+        let generation = self.bump_reload_generation(scheme, path);
+        let limit_mb = super::text_files::file_read_limit(&self.settings.lock().unwrap(), path);
+        let scheme = scheme.to_string();
+        let path = path.to_path_buf();
+        let applied_path = path.clone();
+        cx.spawn(async move |workbench, cx| {
+            let read = cx.background_executor().spawn(async move { super::text_files::read_editor_file(&path, unlimited, as_text, limit_mb) }).await;
+            drop(workbench.update(cx, |workbench, cx| {
+                if workbench.text_files.reload_generations.get(&(scheme.clone(), applied_path.clone())) != Some(&generation) {
+                    return;
+                }
+                // One text model per path: `resolve_placeholder` puts every editor of this path, in
+                // whichever group it now sits, on the single model read above — recovered tabs cannot
+                // diverge into independent edits the path-keyed stat cannot tell apart. It runs only if a
+                // found tab is still there (checked by model id, in any group, after moves and switches).
+                // A captured model another path edited and saved while the read was pending has moved on:
+                // replacing it with the bytes read before that edit would lose the edit, so recovery waits.
+                let mut still_there = false;
+                for (weak, version) in &found {
+                    let Some(model) = weak.upgrade() else { continue };
+                    if let Some(tab) = workbench.editors.all_tabs().find(|editor| std::rc::Rc::ptr_eq(&editor.model, &model)) {
+                        if tab.model.borrow().version_id != *version {
+                            return;
+                        }
+                        still_there = true;
+                    }
+                }
+                if !still_there {
+                    return;
+                }
+                // A healthy tab already showing this path keeps its text (unsaved edits included): the
+                // placeholders resolve onto its model instead of the disk bytes just read.
+                let healthy = workbench.editors.all_tabs().find(|editor| {
+                    let document = editor.document();
+                    !found.iter().any(|(weak, _)| weak.upgrade().is_some_and(|model| std::rc::Rc::ptr_eq(&editor.model, &model)))
+                        && (document.is(&scheme, &applied_path) || (cfg!(windows) && document.is_on_disk(&scheme, &applied_path)))
+                        && document.open_error.is_none()
+                }).map(|editor| {
+                    let document = editor.document();
+                    (document.lines.join("\n"), document.encoding.clone(), document.language_id.clone())
+                });
+                let document = {
+                    let settings = workbench.settings.clone();
+                    let settings = settings.lock().unwrap();
+                    match &healthy {
+                        Some((text, encoding, language)) => crate::editor::TextDocument::from_text(&scheme, &applied_path, text, encoding.clone(), Some(language), &workbench.languages, &settings),
+                        None => workbench.document_from_read(&scheme, &applied_path, as_text, &settings, read),
+                    }
+                };
+                workbench.editors.resolve_placeholder(document);
+                let recovered = true;
+                if recovered {
+                    workbench.editors_changed(cx);
+                    cx.notify();
+                }
+            }));
+        }).detach();
+
     }
 }

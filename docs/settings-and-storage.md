@@ -48,7 +48,7 @@ A write returns a `config/src/model.rs::Change`, the keys and language overrides
 
 `app/src/workbench/configuration.rs::configuration_changed` is the one place that plays upstream's `onDidChangeConfiguration` listeners: it tells the host, then refreshes what the workbench derived from a setting and keeps (the theme, icon themes, model indentation, folding, the proxy), then notifies.
 
-**Trap:** `app/src/workbench/explorer_actions.rs::update_setting` tells the host and stops there. It is right for a setting the views read live. A setting with a branch in `configuration_changed` must be written through a path that calls it, as `app/src/workbench/settings_editor_view.rs::write_setting_value` does.
+**Trap:** `app/src/workbench/explorer_actions.rs::update_setting` tells the host and stops there. It is right for a setting the views read live. A setting with a branch in `configuration_changed` must be written through a path that calls it, as `app/src/workbench/settings_editor_view.rs::write_setting` does.
 
 **Trap:** a write from the host (source 3) refreshes the file stamps (`config/src/service.rs::reload_after_write`), so the reload the watcher starts (`config/src/service.rs::reload_changed_files`) finds no file changed and `configuration_changed` does not run for it. The request is served on the session thread and is not forwarded to the workbench. The views see the new value on their next frame; derived state does not follow.
 

@@ -1497,9 +1497,25 @@ impl EditorGroup {
     /// The file of an editor placeholder, read again: its editors in every group show `document` where they are.
     pub fn resolve_placeholder(&mut self, document: TextDocument) {
         let resolved = OpenEditor::new(document, false, 0, self.undo_redo.clone());
-        let is_placeholder = |editor: &OpenEditor| editor.document().is(&resolved.document().scheme, &resolved.document().path);
+        // The same case-insensitive match the recovery search uses, so a placeholder whose path differs
+        // only in casing from the read document still resolves.
+        // Exact resource match, case-insensitive only where the filesystem is: a case-variant path is a
+        // different file off Windows and must not be replaced by this path's document. An editor that became
+        // dirty while a read was pending keeps its edits.
+        let is_placeholder = |editor: &OpenEditor| {
+            let document = editor.document();
+            (document.is(&resolved.document().scheme, &resolved.document().path) || (cfg!(windows) && document.is_on_disk(&resolved.document().scheme, &resolved.document().path))) && !editor.is_dirty()
+        };
+        let viewport = self.viewport;
+        let mut replaced = Vec::new();
         for editor in self.all_editors_mut().filter(|editor| is_placeholder(editor)) {
-            *editor = OpenEditor { sticky: editor.sticky, last_active: editor.last_active, ..OpenEditor::of_model(resolved.model.clone(), editor.preview, editor.model_id) };
+            let view_state = editor.view_state(viewport);
+            let mut fresh = OpenEditor { sticky: editor.sticky, last_active: editor.last_active, ..OpenEditor::of_model(resolved.model.clone(), editor.preview, editor.model_id) };
+            fresh.restore_view_state(&view_state, viewport);
+            replaced.push(std::mem::replace(editor, fresh));
+        }
+        for editor in replaced {
+            self.keep_or_dispose(editor);
         }
     }
 
