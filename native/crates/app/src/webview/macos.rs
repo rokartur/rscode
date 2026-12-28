@@ -17,7 +17,9 @@ use objc2::runtime::{AnyClass, Bool, Imp, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectNSKeyValueCoding, NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURLResponse, NSURLSession, NSURLSessionConfiguration};
-use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
+use objc2_web_kit::{
+    WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
@@ -38,6 +40,8 @@ pub(super) struct Native {
     /// The window the element shows in. An element only resolves in the window that made it, so the element is
     /// remade (`Native::reattach`) when the webview's editor body is drawn in another.
     window: Option<gpui::AnyWindowHandle>,
+    /// The view's UI delegate, which the view holds weakly.
+    _ui_delegate: Retained<UiDelegate>,
 }
 
 /// WebKit needs AppKit's main thread, which unit tests do not run on.
@@ -47,27 +51,27 @@ pub fn supported() -> bool {
 
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
-        let view = web_view(resources, url);
+        let (view, ui_delegate) = web_view(resources, url);
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
-        Native { view, element: None, window: None }
+        Native { view, element: None, window: None, _ui_delegate: ui_delegate }
     }
 
     /// A webview GPUI draws as an element of the window's content, where elements painted after it cover it and the
     /// cursor is the page's while the pointer is over it. A child view of GPUI's view, as `new` makes, shows GPUI's
     /// arrow there: GPUI's cursor rect covers the whole window.
     pub(super) fn element(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String) -> Self {
-        let view = web_view(resources, url);
+        let (view, ui_delegate) = web_view(resources, url);
         let handle = Window::window_handle(window);
         // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
         // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
         match unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) } {
-            Ok(element) => Native { view, element: Some(element), window: Some(handle) },
+            Ok(element) => Native { view, element: Some(element), window: Some(handle), _ui_delegate: ui_delegate },
             Err(_) => {
                 view.setHidden(true);
                 gpui_view(window).addSubview(&view);
-                Native { view, element: None, window: None }
+                Native { view, element: None, window: None, _ui_delegate: ui_delegate }
             }
         }
     }
@@ -209,7 +213,7 @@ impl Native {
 }
 
 /// A WKWebView loading `url`, with the scheme and message handlers that answer it.
-fn web_view(resources: Rc<Resources>, url: String) -> View {
+fn web_view(resources: Rc<Resources>, url: String) -> (View, Retained<UiDelegate>) {
     let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
     allow_https_scheme_handler();
     // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
@@ -254,6 +258,9 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
         view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
     }
     set_inspectable(&view);
+    let ui_delegate = UiDelegate::new(mtm);
+    // SAFETY: main thread; the view holds the delegate weakly, and `Native` keeps it as long as the view.
+    unsafe { view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_delegate))) };
 
     let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
     let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
@@ -272,7 +279,7 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     // SAFETY: the store copies the block; the strings are alive for the call.
     unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
     // The scheme and message handlers are retained by the configuration the view copied.
-    view
+    (view, ui_delegate)
 }
 
 /// Lets Safari's Web Inspector attach to `view`. WKWebView has `setInspectable:` from macOS 13.3 (WKWebView.h), and the
@@ -485,6 +492,42 @@ define_class!(
         }
     }
 );
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CodeGpuiWebviewUIDelegate"]
+    struct UiDelegate;
+
+    // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
+    unsafe impl NSObjectProtocol for UiDelegate {}
+
+    // SAFETY: every WKUIDelegate method is optional, and WebKit asks `respondsToSelector:` before it calls one.
+    unsafe impl WKUIDelegate for UiDelegate {}
+
+    impl UiDelegate {
+        /// The pointer lock of a page (https://w3c.github.io/pointerlock/), which Electron gives upstream's webviews:
+        /// index.html's sandbox has `allow-pointer-lock`. WebKit runs a page's `requestPointerLock()` past its own checks
+        /// (a user gesture, the frame's sandbox) and then asks this delegate, WKUIDelegatePrivate.h
+        /// `_webViewDidRequestPointerLock:completionHandler:` (macOS 10.14.4); a delegate without it refuses every lock
+        /// (UIDelegate.mm `requestPointerLock`). Granted in the key window, the one the user is giving input to; WebKit
+        /// then hides the cursor, holds it and sends the page its motion, and Esc ends the lock (WebViewImpl.mm
+        /// `requestPointerLock`, EventHandler.cpp). Untested on macOS: written from WebKit's sources, not run on a Mac yet.
+        #[unsafe(method(_webViewDidRequestPointerLock:completionHandler:))]
+        fn did_request_pointer_lock(&self, web_view: &WKWebView, completion_handler: &block2::DynBlock<dyn Fn(Bool)>) {
+            let key = web_view.window().is_some_and(|window| window.isKeyWindow());
+            completion_handler.call((Bool::new(key),));
+        }
+    }
+);
+
+impl UiDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: `init` of NSObject on the object allocated above.
+        unsafe { msg_send![super(this), init] }
+    }
+}
 
 struct MessageState {
     resources: Rc<Resources>,
