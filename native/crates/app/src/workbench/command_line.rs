@@ -187,6 +187,48 @@ fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
     }
 }
 
+/// Windows: a build without the drive letter fix kept the data of a folder opened as `E:\a` under another id than
+/// `e:\a` (`workspace_id_before_drive_fix`). Runs before a window opens its storage and backups. Workspace storage is
+/// copied, so that build still finds it; backup drafts move, so a discarded one cannot come back from the old folder.
+/// Storage the new id already has wins; drafts follow `backups::adopt`.
+pub(crate) fn migrate_drive_letter_data(user_data: &Path, workspace: &config::workspace::Workspace) {
+    let Some(old) = exthost::session::workspace_id_before_drive_fix(workspace) else { return };
+    let new = exthost::session::workspace_id(workspace);
+
+    let storage = user_data.join("User/workspaceStorage");
+    let (from, to) = (storage.join(&old), storage.join(&new));
+    if from.is_dir() && to.symlink_metadata().is_err() {
+        // Copied beside the target and renamed, so an interrupted copy is never taken for the storage.
+        // shortcut: a failed copy is not retried, the window creates the new folder next (custom/README.md); retry once
+        // the storage records that its copy is complete.
+        let staged = storage.join(format!("{new}.migrating-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&staged);
+        if let Err(error) = copy_dir(&from, &staged).and_then(|()| std::fs::rename(&staged, &to)) {
+            eprintln!("[workspaces] copying {} to {}: {error}", from.display(), to.display());
+            let _ = std::fs::remove_dir_all(&staged);
+        }
+    }
+
+    let backups_home = user_data.join("Backups");
+    let from = backups_home.join(&old);
+    if from.is_dir() {
+        crate::backups::adopt(&backups_home.join(&new), Some(&from));
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        match entry.file_type()?.is_dir() {
+            true => copy_dir(&entry.path(), &target)?,
+            false => drop(std::fs::copy(entry.path(), target)?),
+        }
+    }
+    Ok(())
+}
+
 /// windowsMainService.ts `doResolveFilePath`: `sanitizeFilePath(normalize(path), cwd())`, as every path is taken that
 /// opens a window or a file.
 pub(crate) fn sanitized(path: &Path) -> PathBuf {

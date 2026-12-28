@@ -698,6 +698,12 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         Some(_) => "ext-dev".to_owned(),
         None => workbench::empty_window_backup_folder(&user_data, backup_folder.as_deref(), &workbench::backup_folders_in_use(cx)),
     });
+    // Before the storage and the backups of the folder's id are opened.
+    if let Some(workspace) = &workspace
+        && !extension_tests
+    {
+        workbench::command_line::migrate_drive_letter_data(&user_data, workspace);
+    }
     let storage = match extension_tests {
         true => MainThreadStorage::in_memory(),
         false => MainThreadStorage::open(&SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() }, &profile.current.global_storage_home, empty_window.as_deref())?,
