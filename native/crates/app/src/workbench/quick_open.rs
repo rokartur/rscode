@@ -63,6 +63,7 @@ impl Workbench {
         // Upstream reloads the window for another workspace: the active layout saves as the window closes.
         self.save_named_layout_on_shutdown();
         self.named_layouts = Default::default();
+        self.flush_part_layout();
         self.workspace_storage = storage;
         // `applyNamedLayoutSettingsAtStartup`: the settings of the active named layout before the workbench renders.
         let change = self.update_named_layout_settings();

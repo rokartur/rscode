@@ -25,6 +25,8 @@ const SASH_HOVER_DELAY: f64 = 300.;
 const SASH_SIZE: f32 = 4.;
 /// sash.css `.monaco-sash:before`: `transition: background-color 0.1s ease-out`.
 const SASH_HIGHLIGHT_TRANSITION: Duration = Duration::from_millis(100);
+/// How long the resize keys must rest before the part sizes are stored.
+const LAYOUT_STORE_DELAY: Duration = Duration::from_millis(300);
 /// `LayoutStateModel.STORAGE_PREFIX`.
 const STORAGE_PREFIX: &str = "workbench.";
 /// `LayoutStateKeys` of the panel's place: position in workspace storage, alignment in profile storage.
@@ -49,6 +51,9 @@ pub(super) struct PartGrid {
     /// a mouse move; the timer and the last pointer position.
     grippers_hidden: bool,
     grippers_timer: Option<Task<()>>,
+    /// The part the resize keys resized, the size they left it at and the wait before it is stored (`resize_part`);
+    /// each key restarts the wait.
+    layout_store: Option<(Part, String, Task<()>)>,
     last_pointer: Option<gpui::Point<Pixels>>,
     /// The main part's visible editors (each grid group's active editor) at the last editor change; `None` until the
     /// first one, as layout.ts listens only after `whenRestored`.
@@ -254,6 +259,7 @@ impl Workbench {
     /// `setAuxiliaryBarMaximized`: the side bar, the panel and the editor hide around the shown secondary side bar,
     /// and come back as they were with the bar at its earlier width. False when the state was already `maximized`.
     pub(super) fn set_auxiliary_bar_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) -> bool {
+        self.flush_part_layout();
         if maximized == self.is_auxiliary_bar_maximized() {
             return false;
         }
@@ -304,8 +310,51 @@ impl Workbench {
         }
     }
 
+    /// `layoutService.resizePart`: the part's edge moves by `change` px. The grid clamps it to the part's limits. The
+    /// size the key leaves is stored once the keys stop, as a sash release stores it: a write per key is off the key
+    /// path. Only that size of that part is stored, as it is now: what the layout is when the keys rest is not theirs.
+    pub(super) fn resize_part(&mut self, part: Part, change: f32, cx: &mut Context<Self>) {
+        let Some(grid) = self.part_grid.grid.as_mut() else { return };
+        let size = grid.size(part) + change;
+        grid.resize(part, size);
+        cx.notify();
+        // A hidden or maximized part shows no size of its own, and a held sash stores the sizes at its release.
+        let maximized = match part {
+            Part::Panel => self.is_panel_maximized(),
+            Part::AuxiliaryBar => self.is_auxiliary_bar_maximized(),
+            _ => false,
+        };
+        let grid = self.part_grid.grid.as_ref().expect("resized above");
+        if maximized || !grid.is_visible(part) || grid.dragged_sash().is_some() {
+            return;
+        }
+        let size = (grid.size(part).round() as i64).to_string();
+        if self.part_grid.layout_store.as_ref().is_some_and(|(waiting, ..)| *waiting != part) {
+            self.flush_part_layout();
+        }
+        let rest = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(LAYOUT_STORE_DELAY).await;
+            let _ = workbench.update(cx, |workbench, _| workbench.flush_part_layout());
+        });
+        self.part_grid.layout_store = Some((part, size, rest));
+    }
+
+    /// Stores the size the resize keys left waiting: once they rest, and before the window or its profile storage
+    /// goes, a part is maximized, the panel moves or a sash is pressed.
+    pub(super) fn flush_part_layout(&mut self) {
+        let Some((part, size, _)) = self.part_grid.layout_store.take() else { return };
+        let key = match part {
+            Part::SideBar => "sideBar.size",
+            Part::Panel => "panel.size",
+            _ => "auxiliaryBar.size",
+        };
+        self.profile_storage.lock().unwrap().set(&format!("{STORAGE_PREFIX}{key}"), size);
+    }
+
     /// `toggleMaximizedPanel`: hides the editor, keeping the panel's size to come back at.
     pub(super) fn toggle_maximized_panel(&mut self, cx: &mut Context<Self>) {
+        // The size the resize keys left waiting is stored before the layout changes.
+        self.flush_part_layout();
         let Some(grid) = self.part_grid.grid.as_ref() else { return };
         let horizontal = grid.arrangement().panel.is_horizontal();
         let panel_size = grid.is_visible(Part::Panel).then(|| grid.size(Part::Panel));
@@ -337,6 +386,8 @@ impl Workbench {
 
     /// `setPanelPosition`: the panel shows, keeps its size for the other direction and moves next to the editor.
     pub(super) fn set_panel_position(&mut self, position: Position, cx: &mut Context<Self>) {
+        // The grid is laid out anew below: the size the resize keys left waiting is the one before that.
+        self.flush_part_layout();
         if !self.is_part_visible(Part::Panel) {
             self.set_part_hidden(Part::Panel, false, cx);
         }
@@ -347,6 +398,8 @@ impl Workbench {
         let mut arrangement = grid.arrangement();
         let [_, _, width, height] = grid.part_bounds(Part::Panel).expect("shown above");
         let mut editor_hidden = !grid.is_visible(Part::Editor);
+        // The panel's own size while the editor shows: applying the position it has keeps it.
+        let kept = (position == arrangement.panel && !editor_hidden).then(|| grid.size(Part::Panel));
         if position != arrangement.panel && !editor_hidden {
             if position.is_horizontal() {
                 self.profile_storage.lock().unwrap().set(PANEL_LAST_WIDTH_KEY, (width.round() as i64).to_string());
@@ -362,7 +415,7 @@ impl Workbench {
         let panel_size = match (editor_hidden, position.is_horizontal()) {
             (true, true) => height,
             (true, false) => width,
-            (false, horizontal) => self.stored_panel_size(horizontal),
+            (false, horizontal) => kept.unwrap_or_else(|| self.stored_panel_size(horizontal)),
         };
         arrangement.panel = position;
         self.rearrange_parts(arrangement, panel_size);
@@ -518,12 +571,19 @@ impl Workbench {
 
     /// `saveState`'s part sizes, a hidden part's the size it comes back at, and the visibility a sash snapped
     /// (`onDidVisibilityChange`). Upstream saves the sizes on shutdown only; the port saves them after each sash drag,
-    /// as its storage writes synchronously and the app can exit without a shutdown phase.
-    fn store_part_layout(&self) {
+    /// as its storage writes synchronously and the app can exit without a shutdown phase. It writes in the caller's turn:
+    /// a write left to another thread could land after a later change of the same keys. The sizes stored here are
+    /// newer than the one the resize keys left waiting, which is dropped.
+    fn store_part_layout(&mut self) {
+        self.part_grid.layout_store = None;
+        // A maximized part shows no size of its own: its stored size stays.
+        let (panel_maximized, auxiliary_bar_maximized) = (self.is_panel_maximized(), self.is_auxiliary_bar_maximized());
         let grid = self.part_grid.grid.as_ref().expect("a sash drags in the grid");
         let mut profile = self.profile_storage.lock().unwrap();
-        for (key, part) in [("sideBar.size", Part::SideBar), ("panel.size", Part::Panel), ("auxiliaryBar.size", Part::AuxiliaryBar)] {
-            profile.set(&format!("{STORAGE_PREFIX}{key}"), (grid.size(part).round() as i64).to_string());
+        for (key, part, maximized) in [("sideBar.size", Part::SideBar, false), ("panel.size", Part::Panel, panel_maximized), ("auxiliaryBar.size", Part::AuxiliaryBar, auxiliary_bar_maximized)] {
+            if !maximized {
+                profile.set(&format!("{STORAGE_PREFIX}{key}"), (grid.size(part).round() as i64).to_string());
+            }
         }
         let mut workspace = self.workspace_storage.lock().unwrap();
         for part in [Part::SideBar, Part::Panel, Part::AuxiliaryBar] {
@@ -708,6 +768,8 @@ impl Workbench {
                 cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     let position = if vertical { event.position.x } else { event.position.y };
+                    // The resize keys' waiting write must not store this drag before its release.
+                    workbench.flush_part_layout();
                     workbench.part_grid.grid.as_mut().expect("sashes are drawn with the grid").start_sash_drag(sash, f32::from(position), event.modifiers.alt);
                     cx.notify();
                 }),

@@ -25,6 +25,8 @@ native/target/release/rscode
 
 `port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app; their headers list the options. Run `port/tools/build/build-exthost` again after a change to `port/patches/` or `port/product.json`.
 
+On Linux, if the libghostty-vt build fails with `'asm/errno.h' file not found`, Zig's C++ build does not search the multiarch headers. Set `CPATH` and `CPLUS_INCLUDE_PATH` to `/usr/include/$(gcc -dumpmachine)` for the cargo command, which is what fixed it on x86_64 Ubuntu. The workaround needs two things: `gcc` on the PATH, so `gcc -dumpmachine` prints the target triple, and that directory existing with the header in it. Check both before the build with `gcc -dumpmachine` and `ls /usr/include/$(gcc -dumpmachine)/asm/errno.h`; if the `ls` fails, the workaround does not apply and the multiarch headers need installing first. The variables only affect the build, so the checkout does not change.
+
 ### Recover from a Ghostty package hash mismatch on macOS
 
 Older builds can leave AppleDouble entries in Zig's cached Ghostty archives. If Zig reports a hash mismatch for these packages, run the following once from the repository root, then retry the build. The second column of the fetch script's package list is the cache key for each of the five archives.

@@ -90,13 +90,11 @@ const MISSING: &[&str] = &[
     "testing.coverageLastRun", "testing.debugFailTests", "testing.goToNextMessage", "testing.goToPreviousMessage",
     "testing.openOutputPeek", "testing.reRunFailTests", "testing.toggleInlineTestOutput",
     "testing.toggleTestingPeekHistory",
-    // Terminal contributions not ported: pane resize, tabs list and hover focus, detected links picker, search
-    // workspace, select to command, suggest explain mode.
+    // Terminal contributions not ported: tabs list and hover focus, detected links picker, search workspace,
+    // select to command, suggest explain mode.
     "terminalSuggestToggleExplainMode",
     "workbench.action.terminal.focusHover", "workbench.action.terminal.focusTabs",
     "workbench.action.terminal.openDetectedLink",
-    "workbench.action.terminal.resizePaneDown", "workbench.action.terminal.resizePaneLeft",
-    "workbench.action.terminal.resizePaneRight", "workbench.action.terminal.resizePaneUp",
     "workbench.action.terminal.searchWorkspace", "workbench.action.terminal.selectToNextCommand",
     "workbench.action.terminal.selectToPreviousCommand",
     // Debug: the breakpoints view keys, REPL console switching, the step-into-targets picker.

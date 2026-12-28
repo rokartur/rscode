@@ -298,16 +298,21 @@ impl Workbench {
         self.is_part_visible(part) && self.active_container_in(part) == Some(id)
     }
 
+    /// `getViewLocationById`: the part of the container the view is in.
+    pub(super) fn panel_view_part(&self, id: &str) -> Part {
+        let container = match self.moved_panel_view(id).and_then(|view| self.movable_view(view)) {
+            Some(view) => self.view_container(&view),
+            None => id,
+        };
+        self.container_location(container)
+    }
+
     /// `viewsService.closeView`: the view's part hides when the view is its active one.
     pub(super) fn close_panel_view(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.panel_view_visible(id) {
             return;
         }
-        let container = match self.moved_panel_view(id).and_then(|view| self.movable_view(view)) {
-            Some(view) => self.view_container(&view),
-            None => id,
-        };
-        match self.container_location(container) {
+        match self.panel_view_part(id) {
             Part::SideBar => self.set_part_hidden(Part::SideBar, true, cx),
             Part::AuxiliaryBar => self.set_part_hidden(Part::AuxiliaryBar, true, cx),
             _ => self.hide_panel(cx),
