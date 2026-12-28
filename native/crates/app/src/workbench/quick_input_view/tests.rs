@@ -32,7 +32,7 @@ fn only_paste_reads_the_clipboard_in_quick_open(cx: &mut TestAppContext) {
         ("editor.action.clipboardPasteAction", "needle", 1),
     ] {
         workbench.update_in(cx, |workbench, window, cx| {
-            assert!(workbench.input_text_command(command, window, cx).is_some(), "{command}");
+            assert!(matches!(workbench.execute_command(command, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{command}");
             assert_eq!(workbench.quick_inputs.current().unwrap().input_box.value, value, "{command}");
         });
         assert_eq!(cx.clipboard_read_count(), reads + extra_reads, "{command}");
