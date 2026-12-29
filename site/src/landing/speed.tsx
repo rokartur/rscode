@@ -15,7 +15,7 @@ export function Speed({ onReplay }: { onReplay: () => void }) {
     <Section
       id="speed"
       title="Ready before VS Code has settled."
-      lede={`Open the VS Code source tree and RSCode is ready in ${rscode.ready} seconds. VS Code needs ${vscode.ready}. This race runs in real time, so you can sit through both.`}
+      lede={`Open the VS Code source tree and RSCode is ready in ${rscode.ready} seconds. Zed needs ${zed.ready} seconds and VS Code needs ${vscode.ready}. The race runs in real time.`}
       note={
         <>
           Time until the CPU settles, median of 6 runs on an Apple M1 Max. Winc was ready sooner,{" "}
@@ -52,7 +52,7 @@ export function RaceScene({ run }: { run: number }) {
 
   // Runs in real time: one second on the page is one second of the benchmark.
   useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const slabs = [...board.current!.children] as HTMLElement[];
     const show = (elapsed: number) =>
       lanes.forEach(({ ready }, index) => {
@@ -61,15 +61,29 @@ export function RaceScene({ run }: { run: number }) {
         slabs[index].style.setProperty("--share", String(time / slowest));
         slabs[index].querySelector("[data-time]")!.textContent = `${time.toFixed(2)} s`;
       });
-    show(0);
-    if (!run) return;
-    const began = performance.now();
-    let frame = requestAnimationFrame(function tick(now) {
-      const elapsed = Math.max(0, now - began) / 1000;
-      show(elapsed);
-      if (elapsed < slowest) frame = requestAnimationFrame(tick);
-    });
-    return () => cancelAnimationFrame(frame);
+    let frame = 0;
+    const finishIfReduced = () => {
+      if (!motion.matches) return;
+      cancelAnimationFrame(frame);
+      show(slowest);
+    };
+    if (motion.matches) finishIfReduced();
+    else {
+      show(0);
+      if (run) {
+        const began = performance.now();
+        frame = requestAnimationFrame(function tick(now) {
+          const elapsed = Math.max(0, now - began) / 1000;
+          show(elapsed);
+          if (elapsed < slowest) frame = requestAnimationFrame(tick);
+        });
+      }
+    }
+    motion.addEventListener("change", finishIfReduced);
+    return () => {
+      cancelAnimationFrame(frame);
+      motion.removeEventListener("change", finishIfReduced);
+    };
   }, [run]);
 
   return (

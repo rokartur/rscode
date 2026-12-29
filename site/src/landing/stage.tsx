@@ -112,7 +112,7 @@ export function Stage({
   }, [near, resting, onStop]);
 
   useEffect(() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const counter = document.querySelector("[data-line]")!;
     const openTab = document.querySelector<HTMLElement>(".open-tab")!;
     const tabs = [...document.querySelectorAll<HTMLElement>(".tab")];
@@ -147,18 +147,22 @@ export function Stage({
     };
 
     const draw = (now: number) => {
+      const still = motion.matches;
       frame = 0;
       const seconds = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
       last = now;
       const target = positionAt(scrollY, view, sections);
-      if (still) position = Math.round(target);
-      else if (position < 0) position = target;
+      if (still) {
+        position = Math.round(target);
+        speed = 0;
+        look = seen = { x: 0, y: 0 };
+      } else if (position < 0) position = target;
       else {
         ({ position, speed } = follow(position, speed, target, seconds));
         // The spring can swing a little past the first or the last stop.
         position = Math.min(stops.length - 1, Math.max(0, position));
       }
-      if (Math.abs(target - position) < 0.0005 && Math.abs(speed) < 0.005) {
+      if (!still && Math.abs(target - position) < 0.0005 && Math.abs(speed) < 0.005) {
         position = target;
         speed = 0;
       }
@@ -205,7 +209,7 @@ export function Stage({
       frame ||= requestAnimationFrame(draw);
     };
     const point = (event: PointerEvent) => {
-      if (still || event.pointerType !== "mouse") return;
+      if (motion.matches || event.pointerType !== "mouse") return;
       look = { x: event.clientX / innerWidth - 0.5, y: event.clientY / innerHeight - 0.5 };
       request();
     };
@@ -219,11 +223,13 @@ export function Stage({
     tabs.forEach((tab) => resize.observe(tab));
     window.addEventListener("scroll", request, { passive: true });
     window.addEventListener("pointermove", point);
+    motion.addEventListener("change", request);
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
       window.removeEventListener("scroll", request);
       window.removeEventListener("pointermove", point);
+      motion.removeEventListener("change", request);
     };
   }, []);
 
