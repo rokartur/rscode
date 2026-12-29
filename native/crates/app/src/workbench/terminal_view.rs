@@ -2900,6 +2900,7 @@ impl Workbench {
             return;
         } else {
             instance.scroll(Scroll::Delta(whole as i32));
+            return self.notify_terminal_parts(id, cx);
         }
         if smooth {
             self.terminal_view.cancel_smooth_scroll(id);

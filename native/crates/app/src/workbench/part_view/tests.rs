@@ -799,6 +799,42 @@ fn terminal_output_draws_the_panel_alone(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// xterm's Viewport scrolls the terminal alone, both for trackpad pixels and for an immediate wheel step.
+#[gpui::test]
+fn terminal_scrollback_draws_the_panel_alone(cx: &mut TestAppContext) {
+    if under_the_retention_check() {
+        return;
+    }
+    let (dir, workbench, cx) = editing("terminal-scroll", 20, cx);
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        workbench.add_terminal(launch, None, window, cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let position = workbench.update_in(cx, |workbench, window, cx| {
+        let output: String = (0..200).map(|line| format!("Line {line}\r\n")).collect();
+        workbench.terminal_data(id, output.as_bytes(), window, cx);
+        workbench.terminal_view.pane_bounds[&id].center()
+    });
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    let offset = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).unwrap().term.display_offset());
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(80.))), ScrollDelta::Lines(point(0., 3.))] {
+        let before = offset(cx);
+        let drawn = parts_drawn_by(&workbench, cx, |cx| {
+            cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+            cx.run_until_parked();
+            draw(cx);
+        });
+        assert!(offset(cx) > before, "the terminal scrolled into its history");
+        assert_eq!(drawn, vec![CachedPart::Grid(Part::Panel)]);
+        assert_retained("terminal scrollback", cx);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// commandDetectionCapability.ts `onCommandExecuted` and the execution's data events: the output of a running
 /// command (after OSC 633;C) goes to the host as the execution's data and draws the panel alone; the command's start
 /// and finish are what decorate the terminal and draw every part.
