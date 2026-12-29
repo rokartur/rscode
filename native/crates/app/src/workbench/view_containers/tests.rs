@@ -739,6 +739,14 @@ fn a_container_with_an_icon_file_draws_the_active_and_hover_indicators(cx: &mut 
         workbench.read_with(cx, |workbench, _| assert_eq!(workbench.side_bar_view, SideBarView::Contributed(id)));
         assert!(indicator(active, cx), "{size}: the checked item");
     }
+    // activitybarPart.ts: the theme's `activityBar.activeBackground` wins over the modern UI's color.
+    let dark_2026 = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
+    let (classic, modern) = (dark_2026.color("activityBar.activeBackground").unwrap(), dark_2026.color("modernActivityBarItem.activeBackground").unwrap());
+    workbench.update(cx, |workbench, cx| {
+        workbench.theme = dark_2026;
+        cx.notify();
+    });
+    assert!(indicator(classic, cx) && !indicator(modern, cx), "Dark 2026: the checked item");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -2102,7 +2102,9 @@ impl Workbench {
         let indicator = if self.theme.kind.is_high_contrast() {
             indicator.when_some(self.theme.color("contrastActiveBorder"), |indicator, outline| indicator.border_1().border_color(outline))
         } else {
-            indicator.when_some(self.theme.color("modernActivityBarItem.activeBackground"), |indicator, background| indicator.bg(background))
+            // activitybarPart.ts: a theme's `activityBar.activeBackground` is a rule after modernUI's, so it wins.
+            let background = self.theme.color("activityBar.activeBackground").or_else(|| self.theme.color("modernActivityBarItem.activeBackground"));
+            indicator.when_some(background, |indicator, background| indicator.bg(background))
         };
         div().relative().child(indicator).child(icon)
     }
