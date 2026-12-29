@@ -3,6 +3,7 @@
 //! Saves are written at once, as `SaveStrategy.IMMEDIATE`; upstream's delayed strategy only batches them.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -95,7 +96,10 @@ impl FileStorage {
         }
         // `writeFile` with `atomic: { postfix: '.vsctmp' }`: a temporary file renamed over the target.
         let temporary = PathBuf::from(format!("{}.vsctmp", self.path.display()));
-        let written = fs::write(&temporary, &serialized).and_then(|()| fs::rename(&temporary, &self.path));
+        // `writeFile` flushes by default: the data is on disk before the rename replaces the file.
+        let written = fs::File::create(&temporary)
+            .and_then(|mut file| file.write_all(serialized.as_bytes()).and_then(|()| file.sync_data()))
+            .and_then(|()| fs::rename(&temporary, &self.path));
         match written {
             Ok(()) => self.last_saved_contents = serialized,
             Err(error) => eprintln!("[state] writing {}: {error}", self.path.display()),

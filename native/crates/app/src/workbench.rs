@@ -67,6 +67,7 @@ mod dialogs;
 mod lifecycle;
 #[cfg(target_os = "macos")]
 pub(crate) use lifecycle::watch_macos_quit;
+pub(crate) use lifecycle::start_saving_windows_state;
 mod editor_commands;
 mod editor_menus;
 mod add_tab;
