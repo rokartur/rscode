@@ -105,8 +105,8 @@ export function Stage({
   const road = useRef<HTMLDivElement>(null);
   const veil = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(0);
-  // The scene the camera leaves or reaches stays up next to the near one.
-  const [beside, setBeside] = useState(0);
+  // A scene rises when the camera first comes near and then stays up behind it.
+  const [reached, setReached] = useState(0);
   const [resting, setResting] = useState(false);
 
   useEffect(() => {
@@ -179,8 +179,9 @@ export function Stage({
       world.current!.style.transform = `translate(${shift}px, 14px) scale3d(${scale}, ${scale}, ${scale}) rotateX(${tilt - seen.y * 5 * sway}deg) rotateZ(${turn + seen.x * 5 * sway}deg) translate3d(0, ${-y}px, ${-rise}px)`;
       const start = Math.floor((y - 2100) / tile) * tile;
       road.current!.style.transform = `translateY(${start}px)`;
-      // The streams would run behind the text while the camera looks straight down.
-      road.current!.style.opacity = veil.current!.style.opacity = String(sway);
+      veil.current!.style.opacity = String(sway);
+      // Straight down the streams run behind the text, so they dim to keep its contrast over 4.5:1.
+      road.current!.style.opacity = String(0.2 + 0.8 * sway);
       counter.textContent = `Ln ${1 + Math.round(y / line)}, Col 1`;
       // The hero has no tab, so tab 0 belongs to stop 1.
       const along = Math.max(0, position - 1);
@@ -195,10 +196,9 @@ export function Stage({
         text.style.opacity = wide ? String(Math.min(1, Math.max(0, 1.15 - away * 4))) : "";
       });
       const closest = Math.round(position);
-      const off = position - closest;
       setNear(closest);
-      setBeside(Math.abs(off) > 0.12 ? closest + Math.sign(off) : closest);
-      setResting(Math.abs(position - Math.round(position)) < 0.06);
+      setReached((before) => Math.max(before, Math.ceil(position - 0.12)));
+      setResting(Math.abs(position - closest) < 0.06);
 
       const settled =
         position === target &&
@@ -258,8 +258,8 @@ export function Stage({
           <div
             key={index}
             className="group"
-            data-near={Math.abs(index - near) <= 1}
-            data-on={index === near || index === beside}
+            data-near={index >= near - 2 && index <= near + 1}
+            data-on={index <= reached}
             style={{ "--stop": `${index * spacing}px` } as CSSProperties}
           >
             {scene}

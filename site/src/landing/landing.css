@@ -188,8 +188,9 @@
 .stream i:nth-child(3) {
   top: 2772px;
 }
+/* A whole number of steps, so both streams move in one frame and the page draws half as often at rest. */
 .stream + .stream i {
-  animation-delay: -2400ms;
+  animation-delay: calc(5600ms / 66 * -28);
 }
 @keyframes stream {
   to {
