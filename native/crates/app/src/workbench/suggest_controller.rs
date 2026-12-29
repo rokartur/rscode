@@ -63,6 +63,8 @@ pub(super) struct Suggest {
     /// `_requestedProviders` (empty for all of them) and `_showedItems`: only a request that is no retrigger resets them.
     requested_providers: Vec<u64>,
     showed_items: bool,
+    #[cfg(test)]
+    clipboard_reads: usize,
 }
 
 struct PendingAdditionalEdits {
@@ -837,7 +839,19 @@ impl Workbench {
     pub(super) fn insert_suggestion(&mut self, index: usize, flags: InsertFlags, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.suggest.session.as_mut() else { return };
         let Some(item) = session.model.as_mut().and_then(|model| model.items().get(index).cloned()) else { return };
-        let clipboard = session.options.clipboard.clone().or_else(|| cx.read_from_clipboard().and_then(|clipboard| clipboard.text()));
+        let as_snippet = item.insert_text_rules & INSERT_AS_SNIPPET != 0;
+        // suggest.ts checks InsertAsSnippet before snippetParser.ts's guessNeedsClipboard.
+        let clipboard = if as_snippet && (item.insert_text.contains("$CLIPBOARD") || item.insert_text.contains("${CLIPBOARD")) {
+            session.options.clipboard.clone().or_else(|| {
+                #[cfg(test)]
+                {
+                    self.suggest.clipboard_reads += 1;
+                }
+                cx.read_from_clipboard().and_then(|clipboard| clipboard.text())
+            })
+        } else {
+            None
+        };
         self.memorize_suggestion(&item, cx);
         self.inline_completions_suggest_accepted(&item);
         let (overwrite_before, overwrite_after) = self.suggest_overwrite(&item, flags.alternative_overwrite);
@@ -868,7 +882,7 @@ impl Workbench {
                 .collect();
             change = editor.execute_edits(edits, None, EditReason::Unknown("suggestController.additionalTextEdits.sync"));
         }
-        let template = match item.insert_text_rules & INSERT_AS_SNIPPET != 0 {
+        let template = match as_snippet {
             true => item.insert_text.clone(),
             false => escape_snippet(&item.insert_text),
         };

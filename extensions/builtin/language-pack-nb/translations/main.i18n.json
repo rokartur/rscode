@@ -143,6 +143,9 @@
 			"urlPrompt": "Skriv inn URL-en til butikken eller URL-en til en signert index.json",
 			"urlTaken": "Butikken «{0}» har denne URL-en."
 		},
+		"rscode/workbench/problems": {
+			"quickFixStale": "Hurtigløsningen er ikke lenger tilgjengelig fordi diagnostikken er endret."
+		},
 		"rscode/workbench/settingsImport": {
 			"command": "Importer fra VS Code (Stable eller Insiders), Cursor eller VSCodium...",
 			"copyFailed": "{0} Kopiering fra {1} mislyktes: {2}",
