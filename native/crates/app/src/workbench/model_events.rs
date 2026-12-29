@@ -87,7 +87,7 @@ impl Workbench {
 
     /// The listeners of a content change, or of a cursor move without one. Returns whether what changed shows only
     /// in the active editor: false for a model it does not show (a host edit, a save participant), which can show
-    /// anywhere, and for one the Search view has matches in; `None` for a move without an active editor.
+    /// anywhere, and for one the visible Search view has matches in; `None` for a move without an active editor.
     fn announce_model_change(&mut self, change: Option<ContentChanged>, cursor: Cursor, cx: &mut Context<Self>) -> Option<bool> {
         let Some(change) = change else {
             self.editors.active()?;
@@ -118,7 +118,7 @@ impl Workbench {
         let model = change.model.borrow();
         let (scheme, path) = (model.document.scheme.clone(), model.document.path.clone());
         drop(model);
-        let search = self.search_model_changed(&scheme, &path);
+        let search = self.search_model_changed(&scheme, &path) && self.is_view_visible(super::view_locations::SEARCH_VIEW);
         self.language_detection_content_changed(&scheme, &path, cx);
         self.semantic_tokens_content_changed(&uri_string(&scheme, &path), cx);
         self.cell_status_bar_content_changed(&scheme, &path, cx);
