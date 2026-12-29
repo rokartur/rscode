@@ -184,7 +184,7 @@ impl Workbench {
             actions: Some(actions),
             draws_more: false,
             show_actions: self.focused_webview_view() == Some(id),
-            body: self.webview_body(|panel| Some(panel.handle.as_str()) == handle, background).into_any_element(),
+            body: self.webview_body(|panel| Some(panel.handle.as_str()) == handle, background, cx).into_any_element(),
         }
     }
 }

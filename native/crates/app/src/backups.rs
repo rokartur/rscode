@@ -45,7 +45,14 @@ pub fn hash_identifier(resource: &Uri, type_id: &str) -> String {
         }
     };
     hash_string(&match resource.scheme.as_str() {
-        "file" | "untitled" => resource.path.clone(),
+        "file" | "untitled" => {
+            // `fsPath` lowercases the drive letter, as the resource of a restored draft has it (the preamble).
+            let mut path = resource.path.clone();
+            if cfg!(windows) && matches!(path.as_bytes(), [b'/', b'A'..=b'Z', b':', ..]) {
+                path[1..2].make_ascii_lowercase();
+            }
+            path
+        }
         _ => resource.to_string(false),
     })
 }
@@ -141,6 +148,52 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
     }
     backups.sort();
     backups
+}
+
+/// Windows: puts the drafts of `home`, and of `from` (another id's folder for the same window), under the names in
+/// `home` that a discard removes; a draft written before `hash_identifier` lowercased the drive has another one. Of two
+/// drafts of one file the newer is used and the older is kept in `<its folder>.kept`.
+pub fn adopt(home: &Path, from: Option<&Path>) {
+    if !cfg!(windows) {
+        return;
+    }
+    let mut drafts: Vec<_> = std::iter::once(home).chain(from)
+        .flat_map(|source| list(source).into_iter().map(move |draft| (source, resolve(&draft), draft)))
+        .collect();
+    // A draft that reads beats one cut short, then the newer one; stable, so `home`'s wins a tie.
+    drafts.sort_by_cached_key(|(_, backup, draft)| std::cmp::Reverse((backup.is_some(), std::fs::metadata(draft).and_then(|metadata| metadata.modified()).ok())));
+    let mut targets = std::collections::HashSet::new();
+    let (mut used, mut moves) = (Vec::new(), Vec::new());
+    for (source, backup, draft) in drafts {
+        let Ok(relative) = draft.strip_prefix(source) else { continue };
+        let target = backup.map_or_else(|| home.join(relative), |backup| backup_path(home, &backup.resource, &backup.type_id));
+        if targets.insert(target.clone()) {
+            if draft != target {
+                used.push((draft, target));
+            }
+            continue;
+        }
+        let kept = source.with_extension("kept").join(relative);
+        let mut free = kept.clone();
+        let mut copy = 0;
+        while free.symlink_metadata().is_ok() {
+            copy += 1;
+            free = kept.with_extension(copy.to_string());
+        }
+        eprintln!("[backups] {} has a newer backup, keeping the older one in {}", draft.display(), free.display());
+        moves.push((draft, free));
+    }
+    // The older drafts first: one of them may have the name a used one takes.
+    moves.append(&mut used);
+    for (draft, target) in moves {
+        // A hard link, unlike a rename, never replaces a file another process wrote meanwhile.
+        let moved = std::fs::create_dir_all(target.parent().expect("a backup has a scheme folder"))
+            .and_then(|()| std::fs::hard_link(&draft, &target))
+            .and_then(|()| std::fs::remove_file(&draft));
+        if let Err(error) = moved {
+            eprintln!("[backups] moving {} to {}: {error}", draft.display(), target.display());
+        }
+    }
 }
 
 /// `discardBackup`.

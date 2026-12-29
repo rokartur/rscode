@@ -397,3 +397,186 @@ fn a_command_line_file_to_create_is_sanitized() {
     let paths = ["new/../n.txt", "n.txt/"].map(|arg| command_line(&[arg], &cwd).files.open[0].path.clone().into_os_string());
     assert_eq!(paths, [cwd.join("n.txt").into_os_string(), cwd.join("n.txt").into_os_string()]);
 }
+
+/// A user data folder and a folder opened as `e:\...`, with the two ids its data can be under.
+#[cfg(windows)]
+struct DriveCase {
+    dir: PathBuf,
+    user_data: PathBuf,
+    workspace: config::workspace::Workspace,
+    old: String,
+    new: String,
+}
+
+#[cfg(windows)]
+impl DriveCase {
+    fn new(name: &str, folder_exists: bool) -> DriveCase {
+        let dir = std::env::temp_dir().join(format!("rscode-drive-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut path = dir.join("folder").to_string_lossy().into_owned();
+        assert_eq!(&path[1..3], ":\\", "the test needs a temporary folder on a drive");
+        path[..1].make_ascii_lowercase();
+        if folder_exists {
+            std::fs::create_dir_all(&path).unwrap();
+        }
+        let workspace = config::workspace::Workspace::folder(PathBuf::from(path));
+        let old = exthost::session::workspace_id_before_drive_fix(&workspace).unwrap();
+        let new = exthost::session::workspace_id(&workspace);
+        assert_ne!(old, new);
+        DriveCase { user_data: dir.join("user-data"), dir, workspace, old, new }
+    }
+
+    fn storage(&self, id: &str) -> PathBuf {
+        self.user_data.join("User/workspaceStorage").join(id)
+    }
+
+    fn home(&self, id: &str) -> PathBuf {
+        self.user_data.join("Backups").join(id)
+    }
+
+    /// `file` in the folder as the tracker names it, its drive letter in the case given.
+    fn resource(&self, file: &str, upper: bool) -> crate::uri::Uri {
+        let mut path = self.dir.join("folder").join(file).to_string_lossy().into_owned();
+        match upper {
+            true => path[..1].make_ascii_uppercase(),
+            false => path[..1].make_ascii_lowercase(),
+        }
+        crate::uri::Uri::new("file", "", &path, "", "").unwrap()
+    }
+
+    /// What a restored `e:\` window finds: each draft's content, under the name a discard removes.
+    fn restorable(&self) -> Vec<String> {
+        let home = self.home(&self.new);
+        let mut contents: Vec<String> = crate::backups::list(&home).iter().map(|path| {
+            let backup = crate::backups::resolve(path).unwrap();
+            assert_eq!(*path, crate::backups::backup_path(&home, &backup.resource, &backup.type_id), "the discard would miss it");
+            String::from_utf8(backup.content).unwrap()
+        }).collect();
+        contents.sort();
+        contents
+    }
+
+    /// A draft of `file` named as builds before `hash_identifier` lowercased the drive named it: from `E:`.
+    fn legacy_draft(&self, id: &str, file: &str, content: &str) {
+        let home = self.home(id);
+        let resource = self.resource(file, true);
+        crate::backups::write(&home, &resource, "", None, content.as_bytes()).unwrap();
+        let hash = crate::main_thread_status_bar::string_hash(&resource.path);
+        let name = format!("{}{:x}", if hash < 0 { "-" } else { "" }, hash.unsigned_abs());
+        std::fs::rename(crate::backups::backup_path(&home, &resource, ""), home.join("file").join(name)).unwrap();
+    }
+
+    fn migrate(&self) {
+        super::migrate_drive_letter_data(&self.user_data, &self.workspace);
+    }
+}
+
+#[cfg(windows)]
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.path().is_dir() {
+            true => files.extend(files_under(&entry.path())),
+            false => files.push(std::fs::read_to_string(entry.path()).unwrap().lines().last().unwrap_or_default().to_owned()),
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Data under the id of `E:\a` alone: the storage is copied and each draft moves, also for a folder without a birth
+/// time (one that is gone).
+#[cfg(windows)]
+#[test]
+fn data_under_the_uppercase_drive_id_is_migrated() {
+    for (name, folder_exists) in [("old-only", true), ("no-birth-time", false)] {
+        let case = DriveCase::new(name, folder_exists);
+        std::fs::create_dir_all(case.storage(&case.old).join("pub.ext")).unwrap();
+        std::fs::write(case.storage(&case.old).join("state.vscdb"), "state").unwrap();
+        std::fs::write(case.storage(&case.old).join("pub.ext/data"), "extension").unwrap();
+        crate::backups::write(&case.home(&case.old), &case.resource("a.txt", true), "", None, b"draft").unwrap();
+        case.migrate();
+        assert_eq!(files_under(&case.storage(&case.new)), ["extension", "state"], "{name}");
+        assert_eq!(files_under(&case.storage(&case.old)), ["extension", "state"], "the official build still finds it");
+        assert_eq!(case.restorable(), ["draft"], "{name}");
+
+        // The draft is discarded: a later start does not bring it back.
+        crate::backups::discard(&case.home(&case.new), &case.resource("a.txt", false), "");
+        case.migrate();
+        assert_eq!(case.restorable(), [] as [&str; 0], "{name}");
+        let _ = std::fs::remove_dir_all(case.dir);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn data_under_the_lowercase_drive_id_alone_is_left_as_it_is() {
+    let case = DriveCase::new("new-only", true);
+    std::fs::create_dir_all(case.storage(&case.new)).unwrap();
+    std::fs::write(case.storage(&case.new).join("state.vscdb"), "state").unwrap();
+    crate::backups::write(&case.home(&case.new), &case.resource("a.txt", false), "", None, b"draft").unwrap();
+    case.migrate();
+    assert_eq!(files_under(&case.user_data), ["draft", "state"]);
+    assert_eq!(case.restorable(), ["draft"]);
+    std::fs::remove_dir_all(case.dir).unwrap();
+}
+
+/// Both ids hold data: the new one wins, the old draft of the same file stays on disk and never comes back, a draft
+/// of another file is adopted. Whether the two drafts of a file differ or not.
+#[cfg(windows)]
+#[test]
+fn data_under_both_drive_ids_keeps_every_draft() {
+    for (name, older) in [("different", "older"), ("same", "newer")] {
+        let case = DriveCase::new(name, true);
+        for (id, state) in [(&case.old, "old state"), (&case.new, "new state")] {
+            std::fs::create_dir_all(case.storage(id)).unwrap();
+            std::fs::write(case.storage(id).join("state.vscdb"), state).unwrap();
+        }
+        case.legacy_draft(&case.old, "a.txt", older);
+        case.legacy_draft(&case.old, "b.txt", "only old");
+        // Left in the new folder by a window that opened `E:\a`: the same file under its other name.
+        case.legacy_draft(&case.new, "a.txt", "newer");
+        case.migrate();
+        assert_eq!(case.restorable(), ["newer", "only old"], "{name}");
+        assert_eq!(files_under(&case.storage(&case.new)), ["new state"]);
+        assert_eq!(files_under(&case.home(&case.new)), ["newer", "only old"], "{name}");
+        let kept = case.user_data.join("Backups").join(format!("{}.kept", case.old));
+        assert_eq!(files_under(&kept), [older], "{name}");
+        assert_eq!(files_under(&case.home(&case.old)), [] as [&str; 0]);
+
+        // Discarded, then the old build leaves another draft of the file and a later start keeps both older ones.
+        std::fs::remove_dir_all(case.home(&case.new)).unwrap();
+        case.migrate();
+        assert_eq!(case.restorable(), [] as [&str; 0], "{name}");
+        crate::backups::write(&case.home(&case.new), &case.resource("a.txt", false), "", None, b"newest").unwrap();
+        case.legacy_draft(&case.old, "a.txt", "again");
+        // The official build wrote this one later: the newer draft is used.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        for draft in crate::backups::list(&case.home(&case.old)) {
+            std::fs::File::options().write(true).open(draft).unwrap().set_modified(later).unwrap();
+        }
+        case.migrate();
+        assert_eq!(case.restorable(), ["again"], "{name}");
+        assert_eq!(files_under(&kept), [older], "{name}");
+        assert_eq!(files_under(&case.user_data.join("Backups").join(format!("{}.kept", case.new))), ["newest"], "{name}");
+        std::fs::remove_dir_all(case.dir).unwrap();
+    }
+}
+
+/// A start that was killed while copying left only the staged folder: the next one copies again.
+#[cfg(windows)]
+#[test]
+fn an_interrupted_storage_copy_is_made_again() {
+    let case = DriveCase::new("interrupted", true);
+    std::fs::create_dir_all(case.storage(&case.old)).unwrap();
+    std::fs::write(case.storage(&case.old).join("state.vscdb"), "state").unwrap();
+    for pid in [std::process::id(), 0] {
+        let staged = case.storage(&format!("{}.migrating-{pid}", case.new));
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("state.vscdb"), "half").unwrap();
+    }
+    assert!(!case.storage(&case.new).exists());
+    case.migrate();
+    assert_eq!(files_under(&case.storage(&case.new)), ["state"]);
+    std::fs::remove_dir_all(case.dir).unwrap();
+}

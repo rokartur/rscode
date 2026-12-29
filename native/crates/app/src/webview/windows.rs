@@ -19,16 +19,17 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject, RGN_DIFF, RGN_OR, SelectObject, SetWindowRgn};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetClientRect, GetWindowLongW, IsChild, IsWindowVisible, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -70,6 +71,8 @@ pub struct Host {
     frame: Cell<Option<RECT>>,
     /// The webview was dropped: a controller arriving later is closed at once.
     closed: Cell<bool>,
+    /// A menu's Cut, Copy or Paste, or (empty) its focus, waiting for the view to show again.
+    edit: Cell<Option<&'static str>>,
 }
 
 impl Host {
@@ -91,6 +94,33 @@ impl Host {
         unsafe { GetWindowLongW(self.hwnd, GWL_STYLE) & WS_VISIBLE.0 as i32 != 0 }
     }
 
+    /// Runs the waiting editing command as Chromium's own, through DevTools: the page's `execCommand('paste')` is
+    /// refused, and this grants page scripts no clipboard access.
+    fn run_edit(&self) {
+        // SAFETY: plain window query; the controller and webview are this host's, on their thread.
+        unsafe {
+            if !IsWindowVisible(self.hwnd).as_bool() {
+                return;
+            }
+            let Some((command, controller, webview)) = take_ready(&self.edit, self.controller.borrow().clone(), self.webview.borrow().clone()) else { return };
+            let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            if command.is_empty() {
+                return;
+            }
+            let parameters = format!(r#"{{"type":"rawKeyDown","commands":["{command}"]}}"#);
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))));
+            let _ = webview.CallDevToolsProtocolMethod(w!("Input.dispatchKeyEvent"), &HSTRING::from(parameters), &done).inspect_err(|error| eprintln!("[webview] WebView2: {error}"));
+        }
+    }
+
+    /// Takes the page as it shows, on any thread: `PrintWindow` sends its window messages to this thread and waits,
+    /// so this thread must not wait for the result.
+    pub fn snapshot(&self) -> impl FnOnce() -> Option<image::RgbaImage> + Send + 'static {
+        // A plain number: the `Host` stays on its thread.
+        let window = (!self.closed.get()).then_some(self.hwnd.0 as isize);
+        move || print_window(HWND(window? as *mut std::ffi::c_void))
+    }
+
     fn set_visible(&self, visible: bool) {
         // SAFETY: as in `move_to`.
         unsafe {
@@ -103,6 +133,49 @@ impl Host {
             // SAFETY: a controller of this host, on its thread.
             let _ = unsafe { controller.SetIsVisible(visible) };
         }
+    }
+}
+
+/// Takes the waiting edit once there is a webview to run it in; before that it stays.
+fn take_ready<C, W>(edit: &Cell<Option<&'static str>>, controller: Option<C>, webview: Option<W>) -> Option<(&'static str, C, W)> {
+    let (controller, webview) = (controller?, webview?);
+    Some((edit.take()?, controller, webview))
+}
+
+/// A waiting Cut, Copy or Paste becomes the focus alone.
+fn cancel_command(edit: &Cell<Option<&'static str>>) {
+    if edit.get().is_some() {
+        edit.set(Some(""));
+    }
+}
+
+/// `window` as it shows, in BGRA: `None` when it does not show or Windows cannot print it.
+fn print_window(window: HWND) -> Option<image::RgbaImage> {
+    // SAFETY: the window may be destroyed meanwhile, on its own thread: each call with it then fails, and an HWND's
+    // reuse counter keeps the number from naming another window this soon. The DC and bitmap are this call's.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() {
+            return None;
+        }
+        let mut size = RECT::default();
+        GetClientRect(window, &mut size).ok()?;
+        let (width, height) = (size.right, size.bottom);
+        let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let dc = CreateCompatibleDC(None);
+        let bitmap = CreateDIBSection(Some(dc), &BITMAPINFO { bmiHeader: header, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0);
+        let pixels = bitmap.ok().and_then(|bitmap| {
+            let previous = SelectObject(dc, bitmap.into());
+            // 2: PW_RENDERFULLCONTENT, without which WebView2's composited page prints blank.
+            let printed = PrintWindow(window, dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+            let pixels = printed.then(|| std::slice::from_raw_parts(bits.cast::<u8>(), width as usize * height as usize * 4).to_vec());
+            SelectObject(dc, previous);
+            let _ = DeleteObject(bitmap.into());
+            pixels
+        });
+        let _ = DeleteDC(dc);
+        let mut pixels = pixels?;
+        opaque(&mut pixels).then(|| image::RgbaImage::from_raw(width as u32, height as u32, pixels)).flatten()
     }
 }
 
@@ -124,7 +197,7 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
+        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default(), edit: Cell::default() });
         create(host.clone(), resources, url);
         Native { host, parent }
     }
@@ -149,8 +222,9 @@ impl Native {
         }
     }
 
-    /// Gives the keyboard back to GPUI's window.
+    /// Gives the keyboard back to GPUI's window; an edit or focus that waits for the view is dropped.
     pub(super) fn release_keyboard(&self) {
+        self.host.edit.set(None);
         if self.has_keyboard() {
             // SAFETY: GPUI's window, alive while its webviews are.
             let _ = unsafe { SetFocus(Some(self.parent)) };
@@ -164,6 +238,24 @@ impl Native {
             let focused = GetFocus();
             !focused.is_invalid() && (focused == self.host.hwnd || IsChild(self.host.hwnd, focused).as_bool())
         }
+    }
+
+    /// The keyboard back to the view, now or once `place` shows it.
+    pub(super) fn focus_when_shown(&self) {
+        self.host.edit.set(Some(""));
+        self.host.run_edit();
+    }
+
+    /// Cut, Copy and Paste, run now or once `place` shows the view; false for the other commands.
+    pub(super) fn edit_command(&self, command: &str) -> bool {
+        let Some(command) = ["cut", "copy", "paste"].into_iter().find(|name| *name == command) else { return false };
+        self.host.edit.set(Some(command));
+        self.host.run_edit();
+        true
+    }
+
+    pub(super) fn cancel_edit(&self) {
+        cancel_command(&self.host.edit);
     }
 
     /// WebView2's DevTools window.
@@ -196,6 +288,16 @@ impl Drop for Native {
         // SAFETY: the host window is this webview's; a clip view holding it gave it back on `remove`.
         let _ = unsafe { DestroyWindow(self.host.hwnd) };
     }
+}
+
+/// Makes a printed window's BGRA pixels opaque (GDI leaves alpha unset); false when nothing but black was printed.
+fn opaque(pixels: &mut [u8]) -> bool {
+    let mut printed = false;
+    for pixel in pixels.chunks_exact_mut(4) {
+        printed |= pixel[..3] != [0, 0, 0];
+        pixel[3] = 255;
+    }
+    printed
 }
 
 /// Makes the environment, then the controller in `host`, then loads `url` once the bridge script is in place.
@@ -395,9 +497,18 @@ fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResour
 }
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
+pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, cx: &mut gpui::App) {
     view.move_to(physical(window, bounds));
     view.set_visible(true);
+    run_waiting_edit(view, cx);
+}
+
+/// Deferred: moving the focus sends window messages, which GPUI must not get in the middle of a paint.
+fn run_waiting_edit(view: &View, cx: &mut gpui::App) {
+    if view.edit.get().is_some() {
+        let view = view.clone();
+        cx.defer(move |_| view.run_edit());
+    }
 }
 
 /// The notebook's back layer webview (backLayerWebView.ts) lies behind the cells upstream; here it floats over GPUI's
@@ -443,7 +554,7 @@ impl ClipView {
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, _cx: &mut gpui::App) {
+    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut gpui::App) {
         let frame = physical(window, bounds);
         // SAFETY: the clip window is this clip view's.
         unsafe {
@@ -451,6 +562,7 @@ impl ClipView {
             let _ = ShowWindow(self.hwnd, SW_SHOWNA);
         }
         webview.move_to(physical(window, webview_frame));
+        run_waiting_edit(webview, cx);
         let rects: Vec<RECT> = hit_rects.into_iter().map(|rect| physical(window, rect)).collect();
         let hole = hole.map(|hole| physical(window, hole));
         if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {
@@ -510,4 +622,37 @@ fn gpui_hwnd(window: &Window) -> HWND {
     let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
     let RawWindowHandle::Win32(handle) = handle.as_raw() else { unreachable!("GPUI on Windows has Win32 handles") };
     HWND(handle.hwnd.get() as *mut std::ffi::c_void)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    #[test]
+    fn a_waiting_edit_stays_until_there_is_a_webview_and_runs_once() {
+        let edit = Cell::new(Some("paste"));
+        assert_eq!(super::take_ready(&edit, None::<()>, Some(())), None);
+        assert_eq!(super::take_ready(&edit, Some(()), None::<()>), None);
+        assert_eq!(edit.get(), Some("paste"));
+        assert_eq!(super::take_ready(&edit, Some(()), Some(())), Some(("paste", (), ())));
+        assert_eq!(super::take_ready(&edit, Some(()), Some(())), None);
+    }
+
+    #[test]
+    fn new_page_content_cancels_a_waiting_command_but_not_its_focus() {
+        let edit = Cell::new(Some("paste"));
+        super::cancel_command(&edit);
+        assert_eq!(edit.get(), Some(""));
+        let none = Cell::new(None);
+        super::cancel_command(&none);
+        assert_eq!(none.get(), None);
+    }
+
+    #[test]
+    fn a_printed_window_is_made_opaque_and_a_blank_one_is_refused() {
+        let mut pixels = [1, 2, 3, 0, 0, 0, 0, 0];
+        assert!(super::opaque(&mut pixels));
+        assert_eq!(pixels, [1, 2, 3, 255, 0, 0, 0, 255]);
+        assert!(!super::opaque(&mut [0; 8]));
+    }
 }
