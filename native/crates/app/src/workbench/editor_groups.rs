@@ -1060,11 +1060,14 @@ impl Workbench {
         let separator = self.theme.color("editorGroup.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into());
         let active = self.editors.id;
         let mut groups: Vec<Stateful<Div>> = Vec::new();
+        // Of the drawn part: the active group may be in another one, or in the panel or the modal.
+        let part = self.editor_groups.part;
+        let without_tabs = self.is_compact_part(part) || self.part_show_tabs(part) == "none";
         for (group, rect) in places {
             let (inner_left, inner_right, inner_bottom) = (rect.x > 0., rect.x + rect.width < size.width - 0.5, rect.y + rect.height < size.height - 0.5);
             self.editor_groups.drawing_inner_corners = [inner_left || rect.y > 0., inner_right || rect.y > 0., inner_right || inner_bottom, inner_left || inner_bottom];
             // A group's tabs lie over a sash above it, so only without them does its body reach that one.
-            let inner_top = rect.y > 0. && self.setting("workbench.editor.showTabs") == serde_json::json!("none");
+            let inner_top = rect.y > 0. && without_tabs;
             self.editor_groups.drawing_sash_edges = [inner_left, inner_right, inner_top, inner_bottom];
             let body = match group == active {
                 true => self.editor_group_body(window, cx),

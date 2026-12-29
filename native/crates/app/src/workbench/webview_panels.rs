@@ -1983,6 +1983,17 @@ mod tests {
         run("workbench.action.toggleEditorGroupLayout", cx);
         let panels = bounds(cx);
         assert!(near(panels[1].top() - panels[0].bottom(), px(4.)), "no tabs: {panels:?}");
+
+        // Zen Mode hides the tabs by its own setting.
+        let dir = std::env::temp_dir().join(format!("{}-zen", crate::test_name()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.showTabs": "multiple", "zenMode.showTabs": "none" }"#).unwrap();
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
+        std::fs::remove_dir_all(dir).unwrap();
+        run("workbench.action.toggleZenMode", cx);
+        let panels = bounds(cx);
+        assert!(near(panels[1].top() - panels[0].bottom(), px(4.)), "zen mode without tabs: {panels:?}");
     }
 
     #[test]
