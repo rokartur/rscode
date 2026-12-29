@@ -651,3 +651,45 @@ fn adding_a_folder_with_no_window_opens_it(cx: &mut TestAppContext) {
     assert_eq!(open_workspaces(cx), [Some(local)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A folder's drive letter data moves in the background before a window opens its storage: a new window, one that
+/// loads the folder and an extension development window. Two opens meanwhile make one window.
+#[cfg(windows)]
+#[gpui::test]
+fn a_window_opens_a_folder_after_its_data_moved(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-host-migration-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let storage = dir.join("user-data/User/workspaceStorage");
+    let folders = ["new-window", "loaded", "development"].map(|name| {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        let workspace = config::workspace::Workspace::folder(dir.join(name));
+        let old = storage.join(exthost::session::workspace_id_before_drive_fix(&workspace).unwrap());
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("state.vscdb"), "state").unwrap();
+        let new = storage.join(exthost::session::workspace_id(&workspace));
+        (workspace, new)
+    });
+    let [(opened, opened_storage), (loaded, loaded_storage), (_, developed_storage)] = folders;
+    cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.join("user-data"), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.clone(), shared_storage: std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())) });
+
+    cx.update(|cx| {
+        for _ in 0..2 {
+            super::open_window_request(None, crate::WindowRequest { workspace: Some(opened.clone()), ..Default::default() }, cx);
+        }
+    });
+    assert_eq!((cx.windows().len(), opened_storage.exists()), (0, false), "the window waits for the copy");
+    cx.run_until_parked();
+    assert_eq!((cx.windows().len(), opened_storage.exists()), (1, true));
+
+    let window = cx.windows()[0].downcast::<Workbench>().unwrap();
+    window.update(cx, |workbench, window, cx| drop(workbench.relaunch(crate::workbench::lifecycle::ShutdownReason::Load, Some(loaded), Default::default(), window, cx))).unwrap();
+    cx.run_until_parked();
+    assert_eq!((cx.windows().len(), loaded_storage.exists()), (1, true));
+
+    let args = ["code".to_owned(), format!("--extensionDevelopmentPath={}", dir.join("extension").display()), dir.join("development").display().to_string()];
+    cx.update(|cx| super::open_extension_development_host_window(&args, cx)).unwrap();
+    assert_eq!((cx.windows().len(), developed_storage.exists()), (1, false));
+    cx.run_until_parked();
+    assert_eq!((cx.windows().len(), developed_storage.exists()), (2, true));
+    std::fs::remove_dir_all(dir).unwrap();
+}

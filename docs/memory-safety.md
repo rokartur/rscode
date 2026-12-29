@@ -38,6 +38,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 |---|---|---|
 | `app/src/accessibility_signals.rs` | MCI `mciSendStringW` | A NUL-terminated command alive for the call, no return buffer. |
 | `app/src/app_icon.rs` | AppKit: the Dock icon | Main thread. |
+| `app/src/backups.rs` | `MoveFileExW` | Two NUL-terminated UTF-16 paths that live through the call, which keeps no pointer. |
 | `app/src/cli.rs` | Win32 console: attach, handles, screen buffer | NUL-terminated strings and local structs that live for the call. |
 | `app/src/clipboard.rs` | AppKit pasteboard name constants | The constants are set before `main`. |
 | `app/src/diagnostics.rs` | libc `getloadavg`, `getifaddrs`; `GlobalMemoryStatusEx`, `GetAdaptersAddresses` | Fixed-size buffers. The interface list is read before `freeifaddrs`; the adapter list lies in a buffer of the size the first call asked for, read while it lives. |

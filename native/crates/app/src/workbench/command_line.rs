@@ -190,30 +190,44 @@ fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
 /// Windows: a build without the drive letter fix kept the data of a folder opened as `E:\a` under another id than
 /// `e:\a` (`workspace_id_before_drive_fix`). Runs before a window opens its storage and backups. Workspace storage is
 /// copied, so that build still finds it; backup drafts move, so a discarded one cannot come back from the old folder.
-/// Storage the new id already has wins; drafts follow `backups::adopt`.
-pub(crate) fn migrate_drive_letter_data(user_data: &Path, workspace: &config::workspace::Workspace) {
-    let Some(old) = exthost::session::workspace_id_before_drive_fix(workspace) else { return };
+/// Storage the new id already has wins; drafts follow `backups::adopt`. After an error the window must not open the
+/// new id's data; the next call tries again.
+pub(crate) fn migrate_drive_letter_data(user_data: &Path, workspace: &config::workspace::Workspace) -> std::io::Result<()> {
+    let Some(old) = exthost::session::workspace_id_before_drive_fix(workspace) else { return Ok(()) };
+    // Before the lock: a folder with nothing to move must not wait for another one's copy.
+    if !has_drive_letter_data(user_data, workspace) {
+        return Ok(());
+    }
     let new = exthost::session::workspace_id(workspace);
+    // Two windows of this process can open the folder at once and would share the staged folder.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let failed = |what: &str, from: &Path, to: &Path, error: std::io::Error| std::io::Error::new(error.kind(), format!("{what} {} to {}: {error}", from.display(), to.display()));
 
     let storage = user_data.join("User/workspaceStorage");
     let (from, to) = (storage.join(&old), storage.join(&new));
     if from.is_dir() && to.symlink_metadata().is_err() {
         // Copied beside the target and renamed, so an interrupted copy is never taken for the storage.
-        // shortcut: a failed copy is not retried, the window creates the new folder next (custom/README.md); retry once
-        // the storage records that its copy is complete.
         let staged = storage.join(format!("{new}.migrating-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staged);
         if let Err(error) = copy_dir(&from, &staged).and_then(|()| std::fs::rename(&staged, &to)) {
-            eprintln!("[workspaces] copying {} to {}: {error}", from.display(), to.display());
             let _ = std::fs::remove_dir_all(&staged);
+            return Err(failed("copying", &from, &to, error));
         }
     }
 
     let backups_home = user_data.join("Backups");
-    let from = backups_home.join(&old);
+    let (from, to) = (backups_home.join(&old), backups_home.join(&new));
     if from.is_dir() {
-        crate::backups::adopt(&backups_home.join(&new), Some(&from));
+        crate::backups::adopt(&to, Some(&from)).map_err(|error| failed("moving the drafts of", &from, &to, error))?;
     }
+    Ok(())
+}
+
+/// Whether `migrate_drive_letter_data` may have something to do: the old id has backups or workspace storage.
+pub(crate) fn has_drive_letter_data(user_data: &Path, workspace: &config::workspace::Workspace) -> bool {
+    let old = exthost::session::workspace_id_before_drive_fix(workspace);
+    old.is_some_and(|old| ["Backups", "User/workspaceStorage"].iter().any(|home| user_data.join(home).join(&old).is_dir()))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {

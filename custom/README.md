@@ -8,7 +8,7 @@ This folder keeps our commits on top of an official release and repeats that for
 
 `fix(webview/windows): keep the page shown under menus and fix menu paste`: opening a menu over a webview hid the page, and Paste from the menu did nothing.
 
-The drive letter data migration (`migrate_drive_letter_data`): data saved under the uppercase drive ID is copied (workspace storage) or moved (unsaved drafts) to the new ID when the folder opens. Draft names now spell the drive in lower case, and drafts named with an uppercase one are renamed when their window starts (`backups::adopt`). Of two drafts of one file the newer is used and the older is kept in `Backups\<id>.kept`. Moving a draft needs a hard link: on an exFAT disk it stays where it is.
+The drive letter data migration (`migrate_drive_letter_data`): data saved under the uppercase drive ID is copied (workspace storage) or moved (unsaved drafts) to the new ID when the folder opens. Draft names now spell the drive in lower case, and drafts named with an uppercase one are renamed when their window starts (`backups::adopt`). Of two drafts of one file the newer is used and the older is kept in `Backups\<id>.kept`. Moving a draft needs no hard link, so it also works on an exFAT disk. If the copy or a move fails, an empty window opens with the error, nothing is deleted and opening the folder again retries.
 
 This folder: `custom/update` and this file.
 
@@ -40,7 +40,7 @@ To roll back, close RSCode, run the previous release's setup (or copy the progra
 
 Unsaved drafts moved to the new ID are not found by the official build when it opens the folder as `E:\...`. They are in `%USERPROFILE%\.rscode\Backups\<new id>\`, one text file per draft whose first line names the file; older duplicates are in `Backups\<id>.kept\`.
 
-If a folder's tabs or extension state did not come over (the storage copy failed, and it is not retried by itself): close RSCode, rename the folder's new `%USERPROFILE%\.rscode\User\workspaceStorage\<new id>` (the one last modified after opening that folder) and open the folder again; the copy from the old ID is then made anew.
+If moving a folder's saved data fails, the folder is not opened: an empty window shows the error, the old data is kept and opening the folder again retries. If it keeps failing: close RSCode, fix or move away the file the message names, and open the folder again.
 
 ## Updates
 

@@ -457,6 +457,54 @@ pub(crate) struct WindowRequest {
     /// The title bar style of a window that loads again (`load_in_window`): the frame it was created with, though
     /// `window.titleBarStyle` changed meanwhile (title_bar_style.rs).
     pub native_title_bar: Option<bool>,
+    /// The outcome of `migrate_drive_letter_data` for `workspace` when it ran already (`drive_migration`).
+    pub migration: Option<Result<(), String>>,
+}
+
+impl WindowRequest {
+    /// The folder whose drive letter data the window moves before it opens: none for extension tests, which have no
+    /// storage.
+    fn migrated_workspace(&self) -> Option<&Workspace> {
+        self.workspace.as_ref().filter(|_| self.development.as_ref().is_none_or(|development| development.tests_path.is_none()))
+    }
+}
+
+/// `migrate_drive_letter_data` in the background when the folder has data to move, to await before the window's storage
+/// opens; its outcome goes in `request.migration`.
+pub(crate) fn drive_migration(request: &WindowRequest, cx: &App) -> Option<gpui::Task<Result<(), String>>> {
+    let user_data = cx.try_global::<AppState>()?.user_data.clone();
+    let workspace = request.migrated_workspace().filter(|workspace| workbench::command_line::has_drive_letter_data(&user_data, workspace))?.clone();
+    Some(cx.background_executor().spawn(async move { workbench::command_line::migrate_drive_letter_data(&user_data, &workspace).map_err(|error| error.to_string()) }))
+}
+
+/// Moves the folder's drive letter data unless `request.migration` has the outcome. A window must not open the new id's
+/// storage or backups after a failure: the request becomes an empty window with its files, and the message for the user
+/// is returned.
+fn migrate_or_empty(request: &mut WindowRequest, user_data: &std::path::Path) -> Option<String> {
+    let outcome = request.migration.take();
+    let workspace = request.migrated_workspace()?;
+    let error = outcome.unwrap_or_else(|| workbench::command_line::migrate_drive_letter_data(user_data, workspace).map_err(|error| error.to_string())).err()?;
+    let folder = workspace.folders.first().and_then(|folder| folder.local_path()).map(|path| path.display().to_string()).unwrap_or_default();
+    let message = format!("The folder {folder} was not opened because moving its saved data failed: {error}. Its saved data is kept. Close other RSCode or VS Code windows on this folder and open it again.");
+    eprintln!("[workspaces] {message}");
+    // A restored folder's backup folder is named by the new id, so it goes too.
+    (request.workspace, request.backup_folder) = (None, None);
+    Some(message)
+}
+
+#[test]
+fn a_failed_migration_opens_an_empty_window_that_keeps_the_files() {
+    let folder = std::env::temp_dir().join("rscode-failed-migration");
+    let mut request = WindowRequest { workspace: Some(Workspace::folder(folder.clone())), backup_folder: Some(folder.join("backups")), migration: Some(Ok(())), ..WindowRequest::default() };
+    request.files.open.push(workbench::command_line::FileToOpen { path: folder.join("a.txt"), line: None, column: None });
+    let user_data = folder.join("user-data");
+    assert_eq!(migrate_or_empty(&mut request, &user_data), None);
+    assert!(request.workspace.is_some() && request.backup_folder.is_some());
+    request.migration = Some(Err("in use".into()));
+    let message = migrate_or_empty(&mut request, &user_data).expect("the user is told");
+    assert!(message.contains(&folder.display().to_string()) && message.contains("in use"), "{message}");
+    assert!(request.workspace.is_none() && request.backup_folder.is_none());
+    assert_eq!(request.files.open.len(), 1);
 }
 
 /// windowsMainService.ts `open`: focus the window with files after opening the other workspaces.
@@ -667,6 +715,7 @@ struct PreparedWindow {
     empty_window: Option<String>,
     cli_profile: CliProfile,
     native_title_bar: Option<bool>,
+    migration_error: Option<String>,
     args: Vec<String>,
     runtime: Runtime,
     user_data: PathBuf,
@@ -695,8 +744,10 @@ struct PreparedWindow {
 /// What a window's workbench starts from, read before there is a platform window: its profile, extensions, storage,
 /// settings, trust and theme; the request goes into the recently opened. With the size, place and mode of a restored
 /// window.
-fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(PreparedWindow, Option<windows_state::UiState>)> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry, native_title_bar } = request;
+fn prepare_window(mut request: WindowRequest, cx: &mut App) -> anyhow::Result<(PreparedWindow, Option<windows_state::UiState>)> {
+    // At startup this blocks: no window needs painting yet and all must be open before `start_saving_windows_state`.
+    let migration_error = migrate_or_empty(&mut request, &cx.global::<AppState>().user_data);
+    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry, native_title_bar, migration: _ } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -731,12 +782,6 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         Some(_) => "ext-dev".to_owned(),
         None => workbench::empty_window_backup_folder(&user_data, backup_folder.as_deref(), &workbench::backup_folders_in_use(cx)),
     });
-    // Before the storage and the backups of the folder's id are opened.
-    if let Some(workspace) = &workspace
-        && !extension_tests
-    {
-        workbench::command_line::migrate_drive_letter_data(&user_data, workspace);
-    }
     let storage = match extension_tests {
         true => MainThreadStorage::in_memory(),
         false => MainThreadStorage::open(&SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() }, &profile.current.global_storage_home, empty_window.as_deref())?,
@@ -842,6 +887,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         empty_window,
         cli_profile,
         native_title_bar,
+        migration_error,
         args,
         runtime,
         user_data,
@@ -920,6 +966,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         empty_window,
         cli_profile,
         native_title_bar,
+        migration_error,
         args,
         runtime,
         user_data,
@@ -1010,6 +1057,9 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.restore_workspace_state(storage.workspace.clone());
     workbench.workspace_trust = workspace_trust;
     workbench.shared_storage = shared_storage;
+    if let Some(message) = migration_error {
+        workbench.notify_error(message);
+    }
     workbench.watch_recently_opened(window, cx);
     workbench.watch_window_focus(window, cx);
     workbench.watch_window_close(window, cx);

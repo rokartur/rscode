@@ -187,6 +187,7 @@ impl Workbench {
             let background = workbench.theme.on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
             let handle = window.window_handle();
             window.replace_root(cx, |_, _| RelaunchSplash { background });
+            let mut request = request;
             cx.spawn(async move |_, cx| {
                 // This workbench's last frame holds it (its render closures, the platform input handler), and its
                 // session ends only once it is released (`watch_session_end`): a frame of the splash lets it go, drawn
@@ -197,6 +198,9 @@ impl Workbench {
                 });
                 if let Some(ended) = ended {
                     let _ = ended.await;
+                }
+                if let Some(migration) = cx.update(|cx| crate::drive_migration(&request, cx)) {
+                    request.migration = Some(migration.await);
                 }
                 let _ = cx.update(|cx| {
                     // Closed meanwhile: nothing loads.
@@ -478,25 +482,38 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         Some(Openable::File(path)) => request.files.open.insert(0, FileToOpen { path, line: None, column: None }),
         None => {}
     }
-    cx.defer(move |cx| {
-        let location = request.workspace.as_ref().and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders[0].local_path().map(|path| path.to_path_buf())));
-        let existing = location.and_then(|location| window_on(&location, None, cx));
-        match existing {
-            Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
-                workbench.open_command_line_files(request.files, None, window, cx);
-                // A window left from a suspended session can have a surface the
-                // compositor no longer maps: activating it alone shows nothing,
-                // so force a redraw first.
-                window.refresh();
-                window.activate_window();
-            })),
-            #[cfg(not(test))]
-            None => open_window_or_log(request, cx),
-            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
-            #[cfg(test)]
-            None => tests::open_request_window(request, cx),
-        }
-    });
+    cx.defer(move |cx| focus_or_open_window(request, cx));
+}
+
+fn focus_or_open_window(mut request: WindowRequest, cx: &mut App) {
+    let location = request.workspace.as_ref().and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders[0].local_path().map(|path| path.to_path_buf())));
+    if let Some(handle) = location.and_then(|location| window_on(&location, None, cx)) {
+        drop(handle.update(cx, |workbench, window, cx| {
+            workbench.open_command_line_files(request.files, None, window, cx);
+            // A window left from a suspended session can have a surface the
+            // compositor no longer maps: activating it alone shows nothing,
+            // so force a redraw first.
+            window.refresh();
+            window.activate_window();
+        }));
+        return;
+    }
+    if request.migration.is_none()
+        && let Some(migration) = crate::drive_migration(&request, cx)
+    {
+        // Looks for a window again afterwards: a second open may have made one meanwhile.
+        cx.spawn(async move |cx| {
+            request.migration = Some(migration.await);
+            cx.update(|cx| focus_or_open_window(request, cx));
+        })
+        .detach();
+        return;
+    }
+    #[cfg(not(test))]
+    open_window_or_log(request, cx);
+    // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
+    #[cfg(test)]
+    tests::open_request_window(request, cx);
 }
 
 /// windowsMainService.ts `findWindowOnWorkspaceOrFolder`: the window, other than `skip`, whose folder or
@@ -520,24 +537,37 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
     let host_debug = ExtensionHostDebug::from_args(args);
     let (parsed, _) = crate::argv::parse_and_validate(args).map_err(anyhow::Error::msg)?;
     let CommandLine { workspaces, files, .. } = CommandLine::from_args(&parsed, &std::env::current_dir()?);
-    cx.defer(move |cx| {
-        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
-        let existing = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.development.as_ref().is_some_and(|open| open.extension_path == development.extension_path)));
-        if let Some(handle) = existing {
-            drop(handle.update(cx, |workbench, window, cx| {
-                workbench.extension_host_debug = host_debug;
-                let workspace = workbench.workspace().cloned();
-                workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
-            }));
-            return;
-        }
-        let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
-        #[cfg(not(test))]
-        open_window_or_log(request, cx);
-        #[cfg(test)]
-        tests::open_request_window(request, cx);
-    });
+    let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
+    cx.defer(move |cx| reload_or_open_development_window(request, cx));
     Ok(())
+}
+
+fn reload_or_open_development_window(mut request: WindowRequest, cx: &mut App) {
+    let path = request.development.as_ref().map(|development| &development.extension_path);
+    let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
+    let existing = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.development.as_ref().map(|open| &open.extension_path) == path));
+    if let Some(handle) = existing {
+        drop(handle.update(cx, |workbench, window, cx| {
+            workbench.extension_host_debug = request.host_debug;
+            let workspace = workbench.workspace().cloned();
+            workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
+        }));
+        return;
+    }
+    if request.migration.is_none()
+        && let Some(migration) = crate::drive_migration(&request, cx)
+    {
+        cx.spawn(async move |cx| {
+            request.migration = Some(migration.await);
+            cx.update(|cx| reload_or_open_development_window(request, cx));
+        })
+        .detach();
+        return;
+    }
+    #[cfg(not(test))]
+    open_window_or_log(request, cx);
+    #[cfg(test)]
+    tests::open_request_window(request, cx);
 }
 
 /// extensionHostDebugService.ts `close` and `reload` as localProcessExtensionHost.ts hears them: the extension

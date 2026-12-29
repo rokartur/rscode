@@ -467,7 +467,7 @@ impl DriveCase {
     }
 
     fn migrate(&self) {
-        super::migrate_drive_letter_data(&self.user_data, &self.workspace);
+        super::migrate_drive_letter_data(&self.user_data, &self.workspace).unwrap();
     }
 }
 
@@ -578,5 +578,52 @@ fn an_interrupted_storage_copy_is_made_again() {
     assert!(!case.storage(&case.new).exists());
     case.migrate();
     assert_eq!(files_under(&case.storage(&case.new)), ["state"]);
+    std::fs::remove_dir_all(case.dir).unwrap();
+}
+
+/// One file of the old storage cannot be copied: the error names both folders and nothing is left under the new id, so
+/// the next open copies it.
+#[cfg(windows)]
+#[test]
+fn a_failed_storage_copy_is_made_again_at_the_next_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let case = DriveCase::new("failed-copy", true);
+    std::fs::create_dir_all(case.storage(&case.old).join("pub.ext")).unwrap();
+    std::fs::write(case.storage(&case.old).join("pub.ext/data"), "extension").unwrap();
+    std::fs::write(case.storage(&case.old).join("state.vscdb"), "state").unwrap();
+    crate::backups::write(&case.home(&case.old), &case.resource("a.txt", true), "", None, b"draft").unwrap();
+
+    let locked = std::fs::File::options().read(true).share_mode(0).open(case.storage(&case.old).join("pub.ext/data")).unwrap();
+    let error = super::migrate_drive_letter_data(&case.user_data, &case.workspace).unwrap_err().to_string();
+    for id in [&case.old, &case.new] {
+        assert!(error.contains(&case.storage(id).display().to_string()), "{error}");
+    }
+    let left: Vec<String> = std::fs::read_dir(case.user_data.join("User/workspaceStorage")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, [case.old.clone()], "no new folder and no staged one");
+    assert!(!case.home(&case.new).exists());
+    drop(locked);
+    assert_eq!(files_under(&case.storage(&case.old)), ["extension", "state"]);
+
+    case.migrate();
+    assert_eq!(files_under(&case.storage(&case.new)), ["extension", "state"]);
+    assert_eq!(case.restorable(), ["draft"]);
+    std::fs::remove_dir_all(case.dir).unwrap();
+}
+
+/// A draft another process holds cannot be moved: the migration fails until it is let go.
+#[cfg(windows)]
+#[test]
+fn a_draft_that_cannot_be_moved_fails_the_migration() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let case = DriveCase::new("held-draft", true);
+    crate::backups::write(&case.home(&case.old), &case.resource("a.txt", true), "", None, b"draft").unwrap();
+    let held = std::fs::File::options().read(true).share_mode(3).open(crate::backups::list(&case.home(&case.old)).remove(0)).unwrap();
+    let error = super::migrate_drive_letter_data(&case.user_data, &case.workspace).unwrap_err().to_string();
+    for id in [&case.old, &case.new] {
+        assert!(error.contains(&case.home(id).display().to_string()), "{error}");
+    }
+    drop(held);
+    case.migrate();
+    assert_eq!(case.restorable(), ["draft"]);
     std::fs::remove_dir_all(case.dir).unwrap();
 }

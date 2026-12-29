@@ -112,3 +112,112 @@ fn empty_window_backups_are_the_registered_folders_with_backups() {
     assert_eq!(workspaces["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
     std::fs::remove_dir_all(&user_data).unwrap();
 }
+
+/// A draft whose file cannot get another hard link, as on exFAT, which has none: NTFS stops at 1023.
+#[cfg(windows)]
+#[test]
+fn a_draft_is_adopted_where_no_hard_link_can_be_made() {
+    let dir = home("no-hard-links");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    write(&old, &file("/c:/a.txt"), "", None, b"draft").unwrap();
+    let draft = list(&old).remove(0);
+    for link in 0..1023 {
+        std::fs::hard_link(&draft, dir.join(format!("link-{link}"))).unwrap();
+    }
+    assert!(std::fs::hard_link(&draft, dir.join("one-more")).is_err());
+    adopt(&new, Some(&old)).unwrap();
+    assert_eq!(list(&old), [] as [PathBuf; 0]);
+    assert_eq!(resolve(&backup_path(&new, &file("/c:/a.txt"), "")).unwrap().content, b"draft");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A draft is moved in one step: there is no moment with both names, after which the old one, by then perhaps another
+/// process's newer draft, would be deleted.
+#[cfg(windows)]
+#[test]
+fn a_draft_is_never_under_both_names() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = home("one-step");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    write(&old, &file("/c:/a.txt"), "", None, b"draft").unwrap();
+    // Read and write shared but not delete: the old name cannot be removed.
+    let held = std::fs::File::options().read(true).share_mode(3).open(list(&old).remove(0)).unwrap();
+    adopt(&new, Some(&old)).unwrap_err();
+    assert_eq!((list(&old).len(), list(&new).len()), (1, 0));
+    drop(held);
+    adopt(&new, Some(&old)).unwrap();
+    assert_eq!((list(&old).len(), list(&new).len()), (0, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_move_never_replaces_an_existing_file() {
+    let dir = home("no-replace");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (from, to) = (dir.join("from"), dir.join("to"));
+    std::fs::write(&from, "draft").unwrap();
+    std::fs::write(&to, "another process's").unwrap();
+    move_no_replace(&from, &to).unwrap_err();
+    assert_eq!([&from, &to].map(|path| std::fs::read_to_string(path).unwrap()), ["draft", "another process's"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A resource too long for the meta still has its whole preamble read; a file without a preamble end keeps its name.
+#[cfg(windows)]
+#[test]
+fn a_large_draft_and_a_cut_short_one_are_adopted() {
+    let dir = home("large-draft");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    let resource = file(&format!("/c:/{}.txt", "a".repeat(3 * PREAMBLE_MAX_LENGTH)));
+    let content = vec![b'x'; 1 << 22];
+    write(&old, &resource, "", Some(&json!({ "mtime": 1 })), &content).unwrap();
+    std::fs::rename(backup_path(&old, &resource, ""), old.join("file/legacy")).unwrap();
+    std::fs::write(old.join("file/cut"), "file:///c%3A/b.txt {").unwrap();
+    adopt(&new, Some(&old)).unwrap();
+    assert_eq!(resolve(&backup_path(&new, &resource, "")).unwrap().content, content);
+    assert_eq!(std::fs::read_to_string(new.join("file/cut")).unwrap(), "file:///c%3A/b.txt {");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_header_is_read_without_the_content() {
+    struct Fails;
+    impl Read for Fails {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::Other.into())
+        }
+    }
+    let (resource, ..) = read_header(b"file:///a {\"typeId\":\"\"}\n".chain(Fails)).unwrap().unwrap();
+    assert_eq!(resource, file("/a"));
+    assert!(read_header(&b"file:///a {}"[..]).unwrap().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_draft_that_cannot_be_read_stays_where_it_is() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = home("unreadable");
+    std::fs::create_dir_all(dir.join("file")).unwrap();
+    std::fs::write(dir.join("file/legacy"), "file:///c%3A/a.txt {\"typeId\":\"\"}\ndraft").unwrap();
+    let held = std::fs::File::options().read(true).share_mode(0).open(dir.join("file/legacy")).unwrap();
+    let error = adopt(&dir, None).unwrap_err().to_string();
+    assert!(error.contains("legacy"), "{error}");
+    assert_eq!(list(&dir), [dir.join("file").join("legacy")]);
+    drop(held);
+    adopt(&dir, None).unwrap();
+    assert_eq!(list(&dir), [backup_path(&dir, &file("/c:/a.txt"), "")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_draft_under_a_long_path_is_adopted() {
+    let dir = home("long-path");
+    let deep = dir.join("a".repeat(150)).join("b".repeat(150));
+    let (old, new) = (deep.join("old"), deep.join("new"));
+    write(&old, &file("/c:/a.txt"), "", None, b"draft").unwrap();
+    adopt(&new, Some(&old)).unwrap();
+    assert_eq!(resolve(&backup_path(&new, &file("/c:/a.txt"), "")).unwrap().content, b"draft");
+    std::fs::remove_dir_all(dir).unwrap();
+}
