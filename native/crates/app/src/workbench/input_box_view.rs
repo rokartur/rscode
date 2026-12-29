@@ -690,6 +690,24 @@ impl Workbench {
 
     /// The caret blinks while the input has focus; a key restarts the blink.
     pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
+        // Search fields outlive focus. Start the timer when the field actually gains focus: a command
+        // can move focus away before the first draw, and a click can restore it without a command.
+        if let InputId::Search(field) = id {
+            let input = self.search.input_mut(field);
+            if input.blink_listeners.is_none() {
+                let blur = cx.on_blur(&input.focus, window, move |workbench, _, _| workbench.input_view_mut(id).blink = None);
+                let focus = cx.on_focus(&input.focus, window, move |workbench, window, cx| workbench.start_caret_blink(id, window, cx));
+                input.blink_listeners = Some(gpui::Subscription::join(blur, focus));
+            }
+            if input.view.blink.is_none() {
+                input.view.caret_moved = cx.background_executor().now();
+                return;
+            }
+        }
+        self.start_caret_blink(id, window, cx);
+    }
+
+    fn start_caret_blink(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
         self.input_view_mut(id).blink = Some(Self::caret_blink_task(window, cx));
     }

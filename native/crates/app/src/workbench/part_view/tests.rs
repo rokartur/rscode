@@ -336,6 +336,51 @@ fn a_cursor_blink_draws_the_editor_part_alone(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// searchWidget.ts uses inputBox.ts's native inputs. Their caret blinks only while focused, including
+/// when focus returns without reopening Search.
+#[gpui::test]
+fn the_search_caret_only_redraws_while_focused(cx: &mut TestAppContext) {
+    if under_the_retention_check() {
+        return;
+    }
+    let (dir, workbench, cx) = editing("search-blink", 20, cx);
+    let tick = |cx: &mut VisualTestContext| {
+        parts_drawn_by(&workbench, cx, |cx| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+            draw(cx);
+        })
+    };
+    // Focus can leave Search before the window draws its first frame with the field focused.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.view.search", vec![], window, cx);
+        window.focus(&workbench.editor_focus, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    for _ in 0..4 {
+        tick(cx);
+    }
+    assert_eq!(tick(cx), vec![CachedPart::Grid(Part::Editor)]);
+    command(&workbench, "workbench.view.search", vec![], cx);
+    let search = workbench.read_with(cx, |workbench, _| workbench.search.input(crate::workbench::search_view::SearchField::Query).focus.clone());
+    assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)));
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+    // Let the editor's delayed work settle before counting its blinks.
+    for _ in 0..4 {
+        tick(cx);
+    }
+    for _ in 0..2 {
+        assert_eq!(tick(cx), vec![CachedPart::Grid(Part::Editor)]);
+    }
+    cx.update(|window, cx| window.focus(&search, cx));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// viewCursors.ts `editor.cursorSmoothCaretAnimation`: "explicit" glides a cursor a cursor command moved, not one typing
 /// moved; "on" glides both, for viewCursors.css's 80ms.
 #[gpui::test]
