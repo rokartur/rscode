@@ -980,6 +980,29 @@ mod tests {
         assert_eq!(deleted_hover_bounds(&changes[1], 20., 0.5, false), None);
     }
 
+    /// dirtydiffDecorator.css: halfway through the hover, the triangle is still centered on the top edge of line 1.
+    #[gpui::test]
+    fn quick_diff_deleted_triangle_shrinks_around_the_first_line_edge(cx: &mut gpui::TestAppContext) {
+        struct FirstLine;
+        impl gpui::Render for FirstLine {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                let deletion = change(ChangeKind::Delete, (0, 0), (1, 1), 0, (1, 1));
+                let top = 12. + deleted_glyph_top(&deletion, 20.);
+                div().size_full().child(deleted_triangle(gpui::rgb(0xff0000), 0.5).absolute().top(px(top)))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| FirstLine);
+        cx.simulate_scale_factor_change(2.);
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let red = gpui::Hsla::from(gpui::rgb(0xff0000));
+            let mut columns: Vec<_> = window.painted_quads().into_iter().filter(|q| q.background == red.into()).map(|q| q.bounds).collect();
+            columns.sort_by_key(|bounds| bounds.left());
+            let expected = [4., 3., 2., 1.].map(|h| Bounds::new(point(px(4. - h), px(12. - h / 2.)), size(px(1.), px(h))).scale(window.scale_factor()));
+            assert_eq!(columns, expected);
+        });
+    }
+
     /// quickDiffDecorator.ts (#349832): lines deleted at the start of the file show at the top of line 1.
     #[test]
     fn a_deleted_first_line_shows_at_the_top_of_line_one() {

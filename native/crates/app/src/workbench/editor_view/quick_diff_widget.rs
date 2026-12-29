@@ -793,6 +793,48 @@ mod tests {
         }
     }
 
+    /// quickDiffDecorator.ts: both patterns fill the wider :before, even when the gutter is narrower than one pixel.
+    #[gpui::test]
+    fn quick_diff_subpixel_patterns_paint_six_clipped_columns_on_hover(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = quick_diff_window(cx, "pattern-hover", "one\nTWO\nthree\nnew\nfour", &[("", "one\ntwo\nthree\nfour", QuickDiffKind::Primary, "git.quickDiffProvider")]);
+        cx.simulate_scale_factor_change(2.);
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("workbench.reduceMotion", json!("on"));
+            workbench.update_setting("scm.diffDecorationsGutterWidth", json!(0.5));
+            workbench.update_setting("scm.diffDecorationsGutterPattern", json!({"added": true, "modified": true}));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (glyph, key) in [("quick-diff-glyph-1", "editorGutter.modifiedBackground"), ("quick-diff-glyph-3", "editorGutter.addedBackground")] {
+            let idle = cx.debug_bounds(glyph).unwrap();
+            assert_eq!(idle.size.width, px(0.5));
+            cx.simulate_mouse_move(idle.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let color = workbench.read_with(cx, |workbench, _| gpui::Hsla::from(workbench.color(key)));
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let bar = gpui::Bounds::new(point(idle.left() - px(3.), idle.top()), gpui::size(px(6.), idle.size.height));
+                let mask = bar.scale(scale);
+                // At a 0.5px period every pixel center samples the foreground.
+                let mut painted: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| q.content_mask.bounds == mask && q.background == color.into())
+                    .map(|q| q.bounds)
+                    .collect();
+                painted.sort_by_key(|bounds| (bounds.top(), bounds.left()));
+                let mut expected = Vec::new();
+                for y in 0..f32::from(bar.size.height).ceil() as usize {
+                    for x in 0..6 {
+                        let origin = bar.origin + point(px(x as f32), px(y as f32));
+                        expected.push(gpui::Bounds::new(origin, gpui::size(px(1.), px(1.))).scale(scale));
+                    }
+                }
+                assert_eq!(painted, expected, "{glyph}");
+            });
+        }
+    }
+
     /// quickDiffModel.ts `_diffDelayer`: a diff waits 200 ms after the last edit; until then the changes move with the
     /// text, and formatting the modified lines diffs the text as it is.
     #[gpui::test]
