@@ -420,6 +420,44 @@ fn the_windows_state_follows_the_open_windows(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Starts loading the folder `name` in `handle`, its window showing the splash until the returned old session ends.
+fn relaunch_on(handle: gpui::WindowHandle<Workbench>, dir: &Path, name: &str, cx: &mut VisualTestContext) -> futures::channel::oneshot::Sender<()> {
+    let (end, ended) = futures::channel::oneshot::channel();
+    let workspace = config::workspace::Workspace::folder(dir.join(name));
+    std::fs::create_dir_all(dir.join(name)).unwrap();
+    handle.update(&mut cx.cx, |workbench, window, cx| {
+        workbench.lifecycle.session_ended = Some(ended);
+        drop(workbench.relaunch(ShutdownReason::Load, Some(workspace), Default::default(), window, cx));
+    }).unwrap();
+    cx.run_until_parked();
+    assert!(handle.update(&mut cx.cx, |_, _, _| ()).is_err(), "the splash is shown");
+    end
+}
+
+/// A window between two workbenches is not dropped from the stored list by a save another window causes.
+#[gpui::test]
+fn a_relaunching_window_stays_in_the_windows_state(cx: &mut TestAppContext) {
+    let (_, cx, dir, first) = open_watched(cx, r#"{ "files.hotExit": "off" }"#);
+    cx.update(|_, cx| start_saving_windows_state(cx));
+    another_window(&dir, "p", cx);
+    let third = another_window(&dir, "q", cx);
+
+    let end = relaunch_on(third, &dir, "r", cx);
+    another_window(&dir, "s", cx);
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into(), "q".into()]);
+    end.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into(), "r".into(), "s".into()]);
+
+    // Closed while it shows the splash: the list follows once the old session ended.
+    let end = relaunch_on(third, &dir, "t", cx);
+    gpui::AnyWindowHandle::from(third).update(&mut cx.cx, |_, window, _| window.remove_window()).unwrap();
+    end.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first, "p".into(), "s".into()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// windowsStateHandler.ts `browser-window-blur` (vscode#87171), which runs inside the window's own update.
 #[gpui::test]
 fn a_window_losing_activation_saves_every_window(cx: &mut TestAppContext) {

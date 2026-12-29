@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
-use super::lifecycle::ShutdownReason;
+use super::lifecycle::{ShutdownReason, save_running_windows_state};
 use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
@@ -203,8 +203,9 @@ impl Workbench {
                     request.migration = Some(migration.await);
                 }
                 let _ = cx.update(|cx| {
-                    // Closed meanwhile: nothing loads.
+                    // Closed meanwhile: nothing loads. The saves skipped during the relaunch are made up.
                     if !cx.windows().contains(&handle) {
+                        cx.defer(save_running_windows_state);
                         return;
                     }
                     #[cfg(not(test))]
@@ -216,6 +217,7 @@ impl Workbench {
                         // As `open_window_or_log`; the window closes, so the last one quits the app on Linux and Windows.
                         eprintln!("[windows] loading a window: {error:#}");
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        cx.defer(save_running_windows_state);
                     }
                 });
             })

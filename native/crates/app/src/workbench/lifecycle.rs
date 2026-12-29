@@ -273,7 +273,7 @@ pub(crate) fn start_saving_windows_state(cx: &mut App) {
     cx.defer(save_running_windows_state);
 }
 
-fn save_running_windows_state(cx: &mut App) {
+pub(super) fn save_running_windows_state(cx: &mut App) {
     if cx.try_global::<SavesWhileRunning>().is_some_and(|saves| saves.0) {
         save_windows_state(cx, false);
     }
@@ -281,7 +281,7 @@ fn save_running_windows_state(cx: &mut App) {
 
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
 /// windows when there are two or more. `shutting_down` is `onWillShutdown`, which also writes the exact restore; a
-/// save while running with no window to remember leaves the stored state.
+/// save while running with no window to remember, or with one that is relaunching, leaves the stored state.
 fn save_windows_state(cx: &mut App, shutting_down: bool) {
     let Some(app) = cx.try_global::<crate::AppState>() else { return };
     let user_data = app.user_data.clone();
@@ -291,8 +291,10 @@ fn save_windows_state(cx: &mut App, shutting_down: bool) {
     let mut active = None;
     let mut frontmost_state = None;
     let mut opened = Vec::new();
+    let mut relaunching = false;
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-        let _ = handle.update(cx, |workbench, window, cx| {
+        // A relaunching window keeps its handle's type, but its root is the splash, so the update fails.
+        relaunching |= handle.update(cx, |workbench, window, cx| {
             if workbench.extension_development {
                 return;
             }
@@ -306,13 +308,13 @@ fn save_windows_state(cx: &mut App, shutting_down: bool) {
                 frontmost_state = Some(state.clone());
             }
             opened.push(state);
-        });
+        }).is_err();
     }
     last_active = last_active.or(active).or(frontmost_state).or_else(|| opened.first().cloned());
     if opened.len() < 2 {
         opened.clear();
     }
-    if !shutting_down && last_active.is_none() {
+    if !shutting_down && (relaunching || last_active.is_none()) {
         return;
     }
     windows_state::save(&user_data, last_active.as_ref(), &opened, exact.filter(|_| shutting_down));

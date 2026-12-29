@@ -229,6 +229,7 @@ fn build_request_workbench(request: crate::WindowRequest, window: &mut gpui::Win
     workbench.extension_host_debug = request.host_debug;
     // main.rs `open_window` resolves the window's profile from it.
     workbench.cli_profile = request.profile;
+    workbench.watch_window_close(window, cx);
     workbench
 }
 
