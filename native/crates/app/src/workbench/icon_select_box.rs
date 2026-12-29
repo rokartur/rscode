@@ -404,7 +404,7 @@ impl Workbench {
             // A sticky hover hides on a mouse down outside it.
             .on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.hide_icon_select_box(window, cx)))
             .child(div().relative().mx(px(15.)).my(px(10.)).flex().flex_col().child(self.icon_select_search(window, cx)).child(self.icon_grid(picker, grid(WIDTH, ICON_BOX, 0.), HEIGHT - 40., window, cx)));
-        let caret = layout.pointer.map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset));
+        let caret = layout.pointer.map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset, self.color("editorHoverWidget.border")));
         Some(div().absolute().inset_0().child(panel).children(caret).into_any_element())
     }
 

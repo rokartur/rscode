@@ -972,23 +972,24 @@ impl Workbench {
     ) -> AnyElement {
         let viewport = window.viewport_size();
         let (window_width, window_height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let available_height = (window_height - TITLE_BAR_HEIGHT).max(0.);
+        let title_bar_height = TITLE_BAR_HEIGHT * super::window_zoom::title_bar_counter_zoom(window);
+        let available_height = (window_height - title_bar_height).max(0.);
         let compact_header = self.modal_compact_header();
         let can_maximize = self.modal_can_maximize();
         let header_height = if compact_header { 40. } else { MODAL_HEADER_HEIGHT + 1. };
         let (width, height) = match self.modal_fit_content_size() {
             Some((content_width, content_height)) => {
-                let maximized_height = (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.);
+                let maximized_height = (available_height - title_bar_height.max(MODAL_MAXIMIZED_PADDING)).max(0.);
                 let width = content_width.min(window_width).max(0.);
                 let height = (content_height + header_height + 2.).min(maximized_height).min(available_height);
                 (width, height)
             }
-            None if can_maximize && self.keybindings_editor.maximized => ((window_width - MODAL_MAXIMIZED_PADDING).max(0.), (available_height - TITLE_BAR_HEIGHT.max(MODAL_MAXIMIZED_PADDING)).max(0.)),
+            None if can_maximize && self.keybindings_editor.maximized => ((window_width - MODAL_MAXIMIZED_PADDING).max(0.), (available_height - title_bar_height.max(MODAL_MAXIMIZED_PADDING)).max(0.)),
             None => ((window_width * 0.8).min(MODAL_MAX_WIDTH), (available_height * 0.8).min(MODAL_MAX_HEIGHT)),
         };
         let height = height.min(available_height);
         let left = ((window_width - width) / 2.).round();
-        let top = ((window_height - height) / 2.).max(TITLE_BAR_HEIGHT).round();
+        let top = ((window_height - height) / 2.).max(title_bar_height).round();
         let editor_height = height - 2. - header_height;
         let editor = editor(self, width - 2., editor_height, window, cx);
         // The editor actions see the context of the modal group's text editor. editor.contribution.ts

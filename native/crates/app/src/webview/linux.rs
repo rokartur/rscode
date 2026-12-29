@@ -758,7 +758,9 @@ impl Offscreen {
             // GPUI supplies momentum itself for touchscreen pans. Only a touchpad needs WebKit to start it.
             let touchpad = (event.source == gpui::ScrollSource::Pointer && event.delta.precise()).then_some(event.touch_phase);
             view.sync_control(event.modifiers);
-            view.send_scroll(event.position - origin, x, y, touchpad, event.modifiers);
+            // GPUI divides scroll distances by the window's zoom factor, and WebKitGTK zooms the page itself.
+            let zoom = f64::from(window.zoom_factor());
+            view.send_scroll(event.position - origin, x * zoom, y * zoom, touchpad, event.modifiers);
         });
     }
 
@@ -1198,8 +1200,8 @@ fn gdk_state(modifiers: gpui::Modifiers) -> u32 {
 
 /// The GDK key value of `keystroke`: the character it types unless a command modifier is held, else its key's.
 fn gdk_keyval(keystroke: &Keystroke) -> Option<u32> {
-    // GPUI names the keypad's operators by their keysym less `kp_` (platform.rs `keystroke_from_xkb`): their own key
-    // values, which type the same character and give the page the keypad's `code` and `keyCode` (PDF.js zooms on
+    // GPUI names the keypad's operators by their keysym less `kp_`, and its digits `numpadN` with a command modifier
+    // (platform.rs `keystroke_from_xkb`): their own key values, which type the same character and give the page the keypad's `code` and `keyCode` (PDF.js zooms on
     // Ctrl and the keypad's +, rscode#1218).
     let keypad = match keystroke.key.as_str() {
         "add" => Some("KP_Add"),
@@ -1211,6 +1213,9 @@ fn gdk_keyval(keystroke: &Keystroke) -> Option<u32> {
     };
     if let Some(name) = keypad {
         return keyval_from_name(name);
+    }
+    if let Some(digit) = keystroke.key.strip_prefix("numpad") {
+        return keyval_from_name(&format!("KP_{digit}"));
     }
     let modifiers = keystroke.modifiers;
     let command = modifiers.control || modifiers.alt || modifiers.platform;
@@ -1913,7 +1918,7 @@ mod tests {
         assert_eq!(pinch(&mut state, TouchPhase::Moved, 1.), Some(zoom_in));
     }
 
-    /// The keypad's operators press their own GDK keys, with or without Ctrl; other keys as before.
+    /// The keypad's operators press their own GDK keys, with or without Ctrl, and its digits with it; other keys as before.
     #[test]
     fn keypad_operators_press_their_own_gdk_keys() {
         fn keyval(text: &'static str) -> Option<u32> {
@@ -1922,6 +1927,8 @@ mod tests {
         let name = |name: &str| super::keyval_from_name(name).unwrap();
         assert_eq!(keyval("ctrl-add"), Some(name("KP_Add")));
         assert_eq!(keyval("subtract"), Some(name("KP_Subtract")));
+        assert_eq!(keyval("ctrl-numpad0"), Some(name("KP_0")));
+        assert_eq!(keyval("ctrl-0"), Some(name("0")));
         assert_eq!(keyval("ctrl-="), Some(name("equal")));
         assert_eq!(keyval("ctrl--"), Some(name("minus")));
     }

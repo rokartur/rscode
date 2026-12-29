@@ -320,6 +320,8 @@ impl Workbench {
         let view = webview.filter(|_| element.is_none()).map(Webview::view);
         let placed = panel.map(|panel| panel.bounds.clone());
         let shown = element.clone();
+        #[cfg(target_os = "macos")]
+        let page = webview.filter(|_| element.is_some()).map(Webview::view);
         div()
             .flex_1()
             .min_h_0()
@@ -329,6 +331,10 @@ impl Workbench {
                     move |bounds, window, cx| {
                         if let Some(view) = &view {
                             webview::place(view, window, bounds, cx);
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Some(page) = &page {
+                            webview::zoom_page(page, window);
                         }
                         if let Some(shown) = &shown {
                             shown.set_background(background, cx);
@@ -1123,6 +1129,7 @@ pub(super) fn page_keydown(data: &Value, element: bool, window: &mut Window, cx:
 pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
     let code = data["code"].as_str().unwrap_or_default();
     let key = data["key"].as_str()?;
+    let modifiers = Modifiers { control: data["ctrlKey"] == true, alt: data["altKey"] == true, shift: data["shiftKey"] == true, platform: data["metaKey"] == true, function: false };
     let key = if let Some(letter) = code.strip_prefix("Key") {
         letter.to_ascii_lowercase()
     } else if let Some(digit) = code.strip_prefix("Digit") {
@@ -1131,6 +1138,9 @@ pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
         && let Some(operator @ ("Add" | "Subtract" | "Multiply" | "Divide" | "Decimal")) = code.strip_prefix("Numpad")
     {
         operator.to_ascii_lowercase()
+    } else if (modifiers.control || modifiers.alt || modifiers.platform) && key.parse::<u8>().is_ok() && code.strip_prefix("Numpad") == Some(key) {
+        // As GPUI's `parse_normal_key` on Windows: ctrl+numpad0 is not ctrl+0, and a plain digit still types.
+        format!("numpad{key}")
     } else {
         match key {
             "ArrowUp" => "up".into(),
@@ -1145,7 +1155,6 @@ pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
             key => key.to_ascii_lowercase(),
         }
     };
-    let modifiers = Modifiers { control: data["ctrlKey"] == true, alt: data["altKey"] == true, shift: data["shiftKey"] == true, platform: data["metaKey"] == true, function: false };
     Some(Keystroke { modifiers, key, key_char: None })
 }
 
@@ -1194,6 +1203,21 @@ mod tests {
         ] {
             assert_eq!(vec![chord(key, code)], crate::keybindings::parse_keybinding(binding), "{code}");
         }
+    }
+
+    #[test]
+    fn a_keypad_digit_with_a_modifier_is_its_own_key() {
+        let key = |key: &str, code: &str, modifier: &str| keystroke(&json!({ "key": key, "code": code, modifier: true })).unwrap();
+        for modifier in ["ctrlKey", "altKey", "metaKey"] {
+            assert_eq!(key("0", "Numpad0", modifier).key, "numpad0", "{modifier}");
+            assert_eq!(key("0", "Digit0", modifier).key, "0", "{modifier}");
+        }
+        let reset = crate::keybindings::Chord::from_keystroke(&key("0", "Numpad0", "ctrlKey"));
+        assert_eq!(vec![reset], crate::keybindings::parse_keybinding("ctrl+numpad0"));
+        // Typed without a modifier, with NumLock off, and the keypad's Enter.
+        assert_eq!(key("7", "Numpad7", "shiftKey").key, "7");
+        assert_eq!(key("Insert", "Numpad0", "ctrlKey").key, "insert");
+        assert_eq!(key("Enter", "NumpadEnter", "ctrlKey").key, "enter");
     }
 
     #[test]

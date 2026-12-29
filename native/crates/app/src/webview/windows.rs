@@ -3,7 +3,7 @@
 //! answers what the service worker answers there (the host page files and `https://*.vscode-resource.vscode-cdn.net`
 //! resources), every other request goes to the network; `chrome.webview.postMessage` stands in for the window
 //! `message` event. WebView2 makes its controller asynchronously on GPUI's message loop: until it arrives, the child
-//! window holds the frame and visibility the controller takes on.
+//! window holds the frame, zoom and visibility the controller takes on.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -68,6 +68,8 @@ pub struct Host {
     webview: RefCell<Option<ICoreWebView2>>,
     /// The frame last set, in the parent's physical pixels.
     frame: Cell<Option<RECT>>,
+    /// The window's zoom factor the page has, or takes on with its controller.
+    zoom: Cell<f64>,
     /// The webview was dropped: a controller arriving later is closed at once.
     closed: Cell<bool>,
 }
@@ -82,6 +84,17 @@ impl Host {
         let _ = unsafe { SetWindowPos(self.hwnd, None, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, SWP_NOACTIVATE | SWP_NOZORDER) };
         if let Some(controller) = &*self.controller.borrow() {
             fit(controller, frame);
+        }
+    }
+
+    /// Zooms the page with its window (window_zoom.rs), as Chromium zooms an iframe: a CSS pixel stays a GPUI pixel.
+    fn set_zoom(&self, zoom: f64) {
+        if self.zoom.get() == zoom {
+            return;
+        }
+        // SAFETY: a controller of this host, on its thread.
+        if self.controller.borrow().as_ref().is_none_or(|controller| unsafe { controller.SetZoomFactor(zoom) }.is_ok()) {
+            self.zoom.set(zoom);
         }
     }
 
@@ -124,7 +137,7 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
+        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), zoom: Cell::new(1.), closed: Cell::default() });
         create(host.clone(), resources, url);
         Native { host, parent }
     }
@@ -344,6 +357,10 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         if let Some(frame) = host.frame.get() {
             fit(&controller, frame);
         }
+        // A refused zoom leaves the page at 100%: the next frame's `set_zoom` asks again.
+        if controller.SetZoomFactor(host.zoom.get()).is_err() {
+            host.zoom.set(1.);
+        }
         controller.SetIsVisible(host.requested_visible())?;
         *host.webview.borrow_mut() = Some(webview);
         *host.controller.borrow_mut() = Some(controller);
@@ -397,6 +414,7 @@ fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResour
 /// Shows `view` over `bounds`, in GPUI window coordinates.
 pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
     view.move_to(physical(window, bounds));
+    view.set_zoom(f64::from(window.zoom_factor()));
     view.set_visible(true);
 }
 
@@ -451,6 +469,7 @@ impl ClipView {
             let _ = ShowWindow(self.hwnd, SW_SHOWNA);
         }
         webview.move_to(physical(window, webview_frame));
+        webview.set_zoom(f64::from(window.zoom_factor()));
         let rects: Vec<RECT> = hit_rects.into_iter().map(|rect| physical(window, rect)).collect();
         let hole = hole.map(|hole| physical(window, hole));
         if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {

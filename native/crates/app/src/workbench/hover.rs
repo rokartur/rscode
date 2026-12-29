@@ -167,6 +167,8 @@ pub enum HoverContent {
     LanguageStatus,
     /// updateTooltip.ts, pointing at the title bar's update entry.
     Update,
+    /// window.ts `ZoomStatusEntry`: the level of the window that shows it and the zoom actions.
+    WindowZoom,
     /// settingsEditorSettingIndicators.ts' policy indicator: the text, then the "View policy settings" action in the
     /// hover's status bar.
     Policy(String),
@@ -293,7 +295,7 @@ struct ShownHover {
     trap_focus: bool,
     /// hoverService.ts `lastFocusedElementBeforeOpen`, recorded for a trapFocus hover.
     return_focus: Option<FocusHandle>,
-    /// The markdown link with the focus, by its order in the hover; none while the container has it.
+    /// The markdown link or zoom item with the focus, by its order in the hover; none while the container has it.
     focused_link: Option<usize>,
     /// The markdown contents' size, measured by the first frame, which draws the hover hidden.
     measured: Rc<Cell<Option<Size<f32>>>>,
@@ -346,6 +348,11 @@ impl Hovers {
     /// The shown hover stays on a key down: sticky, or `hideOnKeyDown: false`.
     pub fn stays_on_key_down(&self) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky || !shown.target.options.hide_on_key_down)
+    }
+
+    /// The window with the hover closed, and the hover with it.
+    pub(super) fn window_closed(&mut self) {
+        *self = Hovers { shown_count: self.shown_count, last: self.last.take(), painted: self.painted.clone(), ..Hovers::default() };
     }
 
     /// Called as a view renders: the frame about to paint records the targets of the views `redrawn` takes again; a
@@ -409,7 +416,7 @@ impl Workbench {
                         return;
                     }
                     let Some(workbench) = super::auxiliary_windows::window_workbench(window, cx) else { return };
-                    workbench.update(cx, |workbench, cx| workbench.dismiss_hover(cx));
+                    workbench.update(cx, |workbench, cx| workbench.dispose_hover(window, cx));
                 });
             },
         )
@@ -506,8 +513,8 @@ impl Workbench {
         self.hovers.hiding = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(MOUSE_OUT_DELAY).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                if !workbench.hovers.locked && workbench.hovers.shown.as_ref().is_some_and(|shown| shown.serial == serial) {
-                    workbench.hovers.shown = None;
+                if !workbench.hovers.locked && let Some(shown) = workbench.hovers.shown.take_if(|shown| shown.serial == serial) {
+                    workbench.return_hover_focus(shown.return_focus, cx);
                     cx.notify();
                 }
             });
@@ -548,6 +555,49 @@ impl Workbench {
         }
         self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default(), scroll: ScrollHandle::new() });
         cx.notify();
+    }
+
+    /// statusbarItem.ts `ShowTooltipCommand`: the hover of the target `id` with the focus in it, sticky as statusbarPart.ts's
+    /// hover delegate makes a focused one.
+    pub(super) fn show_status_tooltip(&mut self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, target)) = self.hovers.painted.borrow().get(id).cloned() else { return };
+        let options = target.options.sticky();
+        self.show_focused_hover(HoverTarget { options, ..target }, true, window, cx);
+    }
+
+    /// After a zoom that changed the window's size in its own pixels by `grown`: the zoom entry's hover keeps its place from
+    /// the bottom right corner, as the entry does (contextview.ts `layout`), and goes with the entry.
+    pub(super) fn window_zoomed(&mut self, grown: Size<Pixels>, has_entry: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.hovers.shown.as_mut().filter(|shown| shown.target.content == HoverContent::WindowZoom) else { return };
+        if has_entry {
+            shown.target.bounds.origin += point(grown.width, grown.height);
+        } else {
+            self.dispose_hover(window, cx);
+        }
+    }
+
+    /// Hides the zoom entry's hover from outside its window's update.
+    pub(super) fn hide_window_zoom_tooltip(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.hovers.shown.as_ref().filter(|shown| shown.target.content == HoverContent::WindowZoom) else { return };
+        let return_focus = shown.return_focus.clone();
+        self.dismiss_hover(cx);
+        self.return_hover_focus(return_focus, cx);
+    }
+
+    /// `dispose_hover`'s focus from outside its window's update: the window whose hover closed with the focus gets it back
+    /// after this one.
+    fn return_hover_focus(&self, return_focus: Option<FocusHandle>, cx: &mut Context<Self>) {
+        let hover = self.workbench_hover_focus.clone();
+        let handles = self.auxiliary_windows.handles();
+        cx.defer(move |cx| {
+            for handle in handles {
+                let _ = handle.update(cx, |_, window, cx| match &return_focus {
+                    _ if !hover.is_focused(window) => {}
+                    Some(element) => window.focus(element, cx),
+                    None => window.blur(cx),
+                });
+            }
+        });
     }
 
     /// The content computed after `target`'s hover showed replaces its "Loading..." in place; none hides it.
@@ -658,6 +708,11 @@ impl Workbench {
             return false;
         }
         let Some(shown) = self.hovers.shown.as_mut() else { return false };
+        if shown.target.content == HoverContent::WindowZoom && let Some(next) = super::window_zoom::next_tooltip_item(shown.focused_link, keystroke) {
+            shown.focused_link = next;
+            cx.notify();
+            return true;
+        }
         let modifiers = keystroke.modifiers;
         match keystroke.key.as_str() {
             "escape" => self.hide_hover_on_key_down(window, cx),
@@ -665,6 +720,11 @@ impl Workbench {
                 let links = hover_link_hrefs(shown).len();
                 shown.focused_link = next_tab_stop(shown.focused_link, links, modifiers.shift);
                 cx.notify();
+                return true;
+            }
+            "enter" | "space" if !modifiers.modified() && shown.target.content == HoverContent::WindowZoom => {
+                let Some(item) = shown.focused_link else { return false };
+                self.run_zoom_tooltip_item(item, window, cx);
                 return true;
             }
             "enter" | "space" if !modifiers.modified() => {
@@ -677,16 +737,27 @@ impl Workbench {
         false
     }
 
-    /// hoverService.ts `_keyDown` with hideOnKeyDown and the hover's `onDispose`: the hover hides, and the focus goes
-    /// back to `lastFocusedElementBeforeOpen`, or to nothing when the hover had it.
+    /// hoverService.ts `_keyDown` with hideOnKeyDown: the hover hides, and the focus goes back to
+    /// `lastFocusedElementBeforeOpen` even when the hover did not have it.
     pub(super) fn hide_hover_on_key_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let return_focus = self.hovers.shown.as_ref().and_then(|shown| shown.return_focus.clone());
-        let focused = self.workbench_hover_focus.is_focused(window);
+        self.dispose_hover(window, cx);
+        if let Some(element) = return_focus {
+            window.focus(&element, cx);
+        }
+    }
+
+    /// hoverService.ts `_createHover`'s `onDispose`: the hover hides, and a focus it has goes back to
+    /// `lastFocusedElementBeforeOpen`, or to nothing.
+    pub(super) fn dispose_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let return_focus = self.hovers.shown.as_ref().and_then(|shown| shown.return_focus.clone());
         self.dismiss_hover(cx);
+        if !self.workbench_hover_focus.is_focused(window) {
+            return;
+        }
         match return_focus {
             Some(element) => window.focus(&element, cx),
-            None if focused => window.blur(cx),
-            None => {}
+            None => window.blur(cx),
         }
     }
 
@@ -698,7 +769,8 @@ impl Workbench {
         }
         self.hovers.locked = alt;
         if !alt && !self.hovers.mouse_in_hover && self.hovers.target.is_none() {
-            self.hovers.shown = None;
+            let shown = self.hovers.shown.take();
+            self.return_hover_focus(shown.and_then(|shown| shown.return_focus), cx);
             self.hovers.last_hide = Some(cx.background_executor().now());
             cx.notify();
         }
@@ -726,6 +798,7 @@ impl Workbench {
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(&action_title(command, title), command, &self.key_context(window)),
             HoverContent::Composite { title, container } => self.composite_title(title, container, window),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
+            HoverContent::WindowZoom => self.zoom_level_title(window),
             HoverContent::Update => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.update"), "Update").into_owned(),
             HoverContent::TreeItem { .. } => crate::nls::localize_key(Some("vs/platform/hover/browser/updatableHoverWidget#iconLabel.loading"), "Loading...").into_owned(),
             HoverContent::ScmHistoryItem(index) => self.scm_graph.view_models.get(*index).map(|view_model| self.hover_text(&super::scm_graph_view::history_item_hover(&view_model.history_item), window)).unwrap_or_default(),
@@ -743,6 +816,7 @@ impl Workbench {
         let language_status = match &hover.target.content {
             HoverContent::LanguageStatus => Some(self.language_status_hover(window, cx)),
             HoverContent::Update => Some(self.update_tooltip(window, cx)),
+            HoverContent::WindowZoom => Some(self.window_zoom_tooltip(hover.focused_link, window, cx)),
             _ => None,
         };
         let policy = matches!(hover.target.content, HoverContent::Policy(_)).then(|| {
@@ -794,7 +868,8 @@ impl Workbench {
         let layout = layout_hover(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, target, size, &hover.target.options, mouse_x);
         let radius = if layout.pointer.is_some() { POINTER_RADIUS } else { RADIUS };
         let foreground = self.color("editorHoverWidget.foreground");
-        let border = self.color("editorHoverWidget.border");
+        // hover.css `:focus-within` and workbench.css `[tabindex="0"]:focus`: the edge and the pointer of a hover with the focus.
+        let border = self.theme.color("focusBorder").filter(|_| self.workbench_hover_focus.is_focused(window)).unwrap_or_else(|| self.color("editorHoverWidget.border"));
         let high_contrast = self.theme.kind.is_high_contrast();
         let gear = self.app_root.join("node_modules/@vscode/codicons/src/icons/gear.svg");
         // The measuring frame lays the contents out at the window's origin, where nothing narrows them.
@@ -803,14 +878,17 @@ impl Workbench {
             .id("workbench-hover")
             .debug_selector(|| "workbench-hover".into())
             .track_focus(&self.workbench_hover_focus)
+            // base/browser/ui/hover/hoverWidget.ts: the role `tooltip`, which its contents name.
+            .when(window.is_a11y_active(), |panel| panel.role(gpui::Role::Tooltip).aria_label(self.last_hover_text(window).unwrap_or_default()))
             .absolute()
             .left(px(origin.x))
             .top(px(origin.y))
             .when(measuring, |panel| panel.invisible())
             .when(!measuring, |panel| panel.w(px(size.width)))
             .when(!update && !measuring, |panel| panel.h(px(size.height)))
-            // The wheel over a scrolling hover moves its contents, not what is under it.
-            .when(scrolls, |panel| panel.occlude())
+            // The wheel over a scrolling hover moves its contents, not what is under it. A press on a hover's rows stays in
+            // the hover too (hoverWidget.ts's `onmousedown`).
+            .when(scrolls || interactive_rows, |panel| panel.occlude())
             .px(px(padding_x))
             .py(px(PADDING_Y))
             .border_1()
@@ -870,7 +948,7 @@ impl Workbench {
             ))
             // hideOnHover is off for markdown with a link: the pointer may move onto the hover to click it. A locked
             // hover tracks the pointer too (`_lockMouseTracker`), to hide once Alt is up and the pointer leaves.
-            .when(hover.target.options.sticky, |panel| panel.on_mouse_down_out(cx.listener(|workbench, _, _, cx| workbench.dismiss_hover(cx))))
+            .when(hover.target.options.sticky, |panel| panel.on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.dispose_hover(window, cx))))
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.hovers.mouse_in_hover = *hovered;
                 match hovered {
@@ -879,7 +957,7 @@ impl Workbench {
                     _ => {}
                 }
             }));
-        let caret = layout.pointer.filter(|_| !measuring).map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset));
+        let caret = layout.pointer.filter(|_| !measuring).map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset, border));
         let widget = div().absolute().inset_0().child(panel).children(caret);
         let element = match hover.fade_in {
             true => widget.with_animation(("hover-fade-in", hover.serial), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta)).into_any_element(),
@@ -946,7 +1024,7 @@ impl Workbench {
     /// string does not trust never get here: parsing drops them to text.
     pub(super) fn open_hover_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
         let terminal_link = self.hovers.shown.as_ref().is_some_and(|shown| matches!(&shown.target.id, ElementId::NamedInteger(name, _) if name == super::terminal_links::TERMINAL_LINK_HOVER));
-        self.dismiss_hover(cx);
+        self.dispose_hover(window, cx);
         // terminalLinkManager.ts `_showHover`'s `linkHandler`: a terminal link's hover activates that link, not the href.
         // The hover is trusted, so its href (terminal output) must never reach the opener.
         if terminal_link {
@@ -960,10 +1038,9 @@ impl Workbench {
 
     /// `.workbench-hover-pointer:after`: a 6px square turned 45 degrees, centered on the hover's edge, in the solid
     /// hover background (it sits outside `.monaco-hover`, which frosted glass makes transparent) with its two outer borders.
-    pub(super) fn hover_pointer(&self, side: HoverPosition, origin: Point<f32>, size: Size<f32>, offset: f32) -> impl IntoElement {
+    pub(super) fn hover_pointer(&self, side: HoverPosition, origin: Point<f32>, size: Size<f32>, offset: f32, border: Rgba) -> impl IntoElement {
         let (square, arms) = pointer_shape(side, origin, size, offset);
         let background = self.color("editorHoverWidget.background");
-        let border = self.color("editorHoverWidget.border");
         canvas(
             |_, _, _| (),
             move |_, _, window, _| {

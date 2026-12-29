@@ -58,10 +58,10 @@ pub(super) fn redraw_after_frame(window: &Window, cx: &mut App) {
 
 impl Workbench {
     /// The cached view of `part`, made on its first draw.
-    pub(super) fn part_view(&mut self, part: CachedPart, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn part_view(&mut self, part: CachedPart, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let style = match part {
             CachedPart::Grid(_) => StyleRefinement::default().flex_1().min_w_0(),
-            CachedPart::TitleBar => StyleRefinement::default().w_full().h(px(self.title_bar_height(false))).flex_none(),
+            CachedPart::TitleBar => StyleRefinement::default().w_full().h(px(self.title_bar_height(false) * super::window_zoom::title_bar_counter_zoom(window))).flex_none(),
             CachedPart::StatusBar => StyleRefinement::default().w_full().h(px(self.status_bar_height())).flex_none(),
         };
         let workbench = cx.entity();

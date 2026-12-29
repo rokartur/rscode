@@ -136,7 +136,7 @@ impl Workbench {
                 workbench.system_wide_window_activated();
                 workbench.window_activated(None, cx);
             } else {
-                workbench.cancel_keybinding_repeat();
+                workbench.window_deactivated(window, cx);
                 // A window blur also hides the access keys of a dialog.
                 workbench.dialog_modifiers_changed(gpui::Modifiers::default(), cx);
             }

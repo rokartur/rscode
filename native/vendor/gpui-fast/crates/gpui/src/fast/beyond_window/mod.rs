@@ -512,6 +512,7 @@ pub(crate) fn begin_frame(window: &mut Window) {
     // other popup where it is laid out, short of rounding it to its
     // coordinates, and following that would move its frame off whole device
     // pixels, and so what the platform is asked, every time.
+    let zoom = window.zoom_factor();
     if let Some(host) = window.platform_window.popup_host()
         && host.places_popups()
     {
@@ -519,7 +520,7 @@ pub(crate) fn begin_frame(window: &mut Window) {
             if let Some((laid_out, placed)) = host.take_popup_placement(popup.id)
                 && popup.anchored.is_some()
             {
-                popup.shift = placed.origin - laid_out.origin;
+                popup.shift = (placed.origin - laid_out.origin) * (1.0 / zoom);
             }
         }
     }
@@ -583,6 +584,13 @@ fn host(window: &mut Window) -> Host {
     host
 }
 
+/// [`PlatformPopupHost::popup_room`], asked and answered in the window's own
+/// pixels, which its UI zoom factor makes larger than the platform's.
+fn host_room(host: &dyn PlatformPopupHost, at: Point<Pixels>, zoom: f32) -> Option<Bounds<Pixels>> {
+    let room = host.popup_room(at * zoom)?;
+    Some(room.map(|pixels| pixels * (1.0 / zoom)))
+}
+
 /// The room the platform gives a popup attached at `at` this frame, and
 /// whether it places popups itself.
 fn room(window: &mut Window, at: Point<Pixels>) -> (Option<Bounds<Pixels>>, bool) {
@@ -593,7 +601,7 @@ fn room(window: &mut Window, at: Point<Pixels>) -> (Option<Bounds<Pixels>>, bool
             window
                 .platform_window
                 .popup_host()
-                .and_then(|host| host.popup_room(at)),
+                .and_then(|host| host_room(host, at, window.zoom_factor())),
             false,
         ),
     }

@@ -207,12 +207,16 @@ impl Workbench {
             });
         });
         self.quick_inputs.closing = Some((closing, close));
-        // An item's hover lives in the list's hover host and goes with it.
-        self.dismiss_hover(cx);
+        // An item's hover lives in the list's hover host and goes with it. While a sticky hover shows, no item has one.
+        if !self.hovers.is_sticky() {
+            self.dismiss_hover(cx);
+        }
         self.quick_inputs.input.reset();
         let previous = self.quick_inputs.previous_focus.take();
         if restore_focus && self.quick_inputs.focus.contains_focused(window, cx) {
             match previous {
+                // quickInputController.ts `returnFocus`: what had the focus, a hover, is gone.
+                Some(previous) if previous == self.workbench_hover_focus && !self.hovers.is_shown() => self.focus_group(self.editors.id, window, cx),
                 Some(previous) => {
                     if previous == self.editor_focus {
                         self.editor_text_focus_returned(cx);
