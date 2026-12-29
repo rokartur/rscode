@@ -256,7 +256,7 @@ impl Pane {
     /// The message of a list that shows nothing: none while a store's error row stands in for it.
     fn empty_message(&self) -> Option<(Severity, String)> {
         match () {
-            _ if self.no_stores => Some((Severity::Info, NO_STORES.into())),
+            _ if self.no_stores => Some((Severity::Info, no_stores_message())),
             _ if !self.extensions.is_empty() || self.has_store_errors() => None,
             _ => Some((Severity::Info, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#no extensions found"), "No extensions found.").into())),
         }
@@ -264,7 +264,9 @@ impl Pane {
 }
 
 /// The message of a gallery view while every store is disabled.
-pub const NO_STORES: &str = "No stores are enabled.";
+pub fn no_stores_message() -> String {
+    crate::nls::localize_args("rscode/workbench/extensions#noStores", "No stores are enabled.", &[])
+}
 
 /// One store's share of a gallery view: the pages it answered, the results and total it reported, or its failure.
 #[derive(Clone, Debug, PartialEq)]
@@ -1474,8 +1476,8 @@ impl Workbench {
                 let outdated = workbench.outdated_extensions();
                 let message = match outdated.len() {
                     0 => localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#noUpdatesAvailable"), "All extensions are up to date.").into(),
-                    1 => "1 extension has an update available.".to_owned(),
-                    count => format!("{count} extensions have updates available."),
+                    1 => crate::nls::localize_args("rscode/workbench/extensions#oneUpdate", "1 extension has an update available.", &[]),
+                    count => crate::nls::localize_args("rscode/workbench/extensions#manyUpdates", "{0} extensions have updates available.", &[&count.to_string()]),
                 };
                 drop(workbench.prompt_notification(Severity::Info, message, &[]));
                 cx.notify();
@@ -1602,25 +1604,28 @@ impl Workbench {
         Some((count, message))
     }
 
-    /// Downloads a gallery icon once; the row shows it when it arrives, drawn again by `view`.
-    pub(super) fn request_extension_icon(&mut self, url: &str, view: gpui::EntityId, cx: &mut Context<Self>) {
-        if self.extensions_viewlet.icons.contains_key(url) {
+    /// extensionsWidgets.ts `ExtensionIconWidget`: try the fallback on error, caching either image under the primary URL.
+    pub(super) fn request_extension_icon(&mut self, icon: &exthost::stores::Asset, view: gpui::EntityId, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.icons.contains_key(&icon.uri) {
             return;
         }
-        self.extensions_viewlet.icons.insert(url.to_owned(), None);
-        let url = url.to_owned();
-        let fetch = {
-            let url = url.clone();
-            cx.background_executor().spawn(async move {
-                let response = exthost::request::request(&exthost::request::Request { url: &url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) })?;
-                anyhow::ensure!(response.status == 200, "status {}", response.status);
-                Ok(response.body)
-            })
-        };
+        self.extensions_viewlet.icons.insert(icon.uri.clone(), None);
+        let icon = icon.clone();
+        let fetch = cx.background_executor().spawn(async move {
+            let get = |url: &str| {
+                let response = exthost::request::request(&exthost::request::Request { url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) }).ok()?;
+                if response.status != 200 {
+                    return None;
+                }
+                Some(Arc::new(Image::from_bytes(image_format(&response.body)?, response.body)))
+            };
+            let fallback = (!icon.fallback_uri.is_empty() && icon.fallback_uri != icon.uri).then_some(icon.fallback_uri.as_str());
+            let image = get(&icon.uri).or_else(|| fallback.and_then(get));
+            (icon.uri, image)
+        });
         cx.spawn(async move |workbench, cx| {
-            let bytes: anyhow::Result<Vec<u8>> = fetch.await;
+            let (url, image) = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let image = bytes.ok().and_then(|bytes| image_format(&bytes).map(|format| Arc::new(Image::from_bytes(format, bytes))));
                 workbench.extensions_viewlet.icons.insert(url, image);
                 App::notify(cx, view);
             });
@@ -1726,7 +1731,7 @@ fn copy_text(stores: &exthost::stores::Stores, extension: &Extension) -> String 
     if let Some(link) = gallery_link(extension) {
         let store = extension.store().unwrap_or_default();
         let store = stores.get(store).map_or(store, |store| store.name.as_str());
-        lines.push(format!("{store} Link: {link}"));
+        lines.push(crate::nls::localize_args("rscode/workbench/extensions#storeLink", "{0} Link: {1}", &[store, &link]));
     }
     lines.join("\n")
 }

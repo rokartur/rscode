@@ -119,7 +119,8 @@ fn an_arriving_icon_redraws_the_rows_view_alone(cx: &mut gpui::TestAppContext) {
         (cx.observe(&workbench, move |_, _| workbench_seen.set(workbench_seen.get() + 1)), cx.observe(&side_bar, move |_, _| side_bar_seen.set(side_bar_seen.get() + 1)))
     });
 
-    workbench.update(cx, |workbench, cx| workbench.request_extension_icon(&url, side_bar.entity_id(), cx));
+    let icon = exthost::stores::Asset { uri: url.clone(), fallback_uri: url.clone() };
+    workbench.update(cx, |workbench, cx| workbench.request_extension_icon(&icon, side_bar.entity_id(), cx));
     cx.run_until_parked();
     server.join().unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.icons.contains_key(&url)));

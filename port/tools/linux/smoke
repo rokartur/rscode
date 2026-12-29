@@ -17,6 +17,20 @@ trap 'rm -rf "$dir"' EXIT
 if [[ $(uname) == MINGW* ]]; then
   dir=$(cygpath -m -l "$dir")
 fi
+if [[ $(uname) == Linux ]]; then
+  # A first launch over SSH must fail before it takes the single-instance socket.
+  check_no_display() {
+    env -u GPUI_HEADLESS -u DISPLAY -u WAYLAND_DISPLAY timeout 15s "$APP" "$@" --user-data-dir "$dir/no-display" >"$dir/no-display.log" 2>&1
+    code=$?
+    if [[ $code != 1 ]] || ! grep -Fq 'Missing X server or $DISPLAY' "$dir/no-display.log"; then
+      tail -40 "$dir/no-display.log"
+      echo "linux smoke: expected a missing display error, exit $code"
+      exit 1
+    fi
+  }
+  check_no_display
+  ELECTRON_RUN_AS_NODE=1 check_no_display resources/app/out/cli.js .
+fi
 if [[ $(uname) == Linux && -n ${WAYLAND:-} ]]; then
   # WAYLAND=1: a headless sway instead of Xvfb, and no DISPLAY, so GPUI and GTK both take Wayland. sway, not Weston:
   # GPUI needs a wl_seat, which Weston's headless backend has none of.

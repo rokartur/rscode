@@ -118,7 +118,7 @@ function Benchmark() {
       className={`absolute right-[26px] bottom-[26px] w-[300px] overflow-hidden rounded-[14px] border-[0.5px] border-panel-line bg-panel text-[13px] text-panel-fg shadow-[0_20px_50px_rgb(0_0_0/0.22),0_2px_6px_rgb(0_0_0/0.08)] backdrop-blur-2xl backdrop-saturate-[1.8] max-sm:hidden ${run ? "motion-safe:animate-panel" : ""}`}
     >
       <p className="px-[15px] pt-[13px] text-[15px] font-semibold">Opening the VS Code source</p>
-      <p className="px-[15px] text-[11.5px] text-panel-muted">VS Code 1.151.0, median of 5 runs</p>
+      <p className="px-[15px] text-[11.5px] text-panel-muted">VS Code 1.151.0, median of 6 runs</p>
       <div key={run}>
         {benchmark.map((metric) => (
           <dl key={metric.name} className="px-[15px] pt-[6px] pb-2">
