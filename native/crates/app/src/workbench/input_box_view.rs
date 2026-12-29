@@ -214,6 +214,8 @@ struct InputText {
     #[cfg(test)]
     shape_count: usize,
     #[cfg(test)]
+    caret_painted: bool,
+    #[cfg(test)]
     wrap_shape_count: std::cell::Cell<usize>,
 }
 
@@ -1073,7 +1075,13 @@ impl Workbench {
         let colors = |key: &str| (self.theme.color(&format!("editor.snippet{key}HighlightBackground")), self.theme.color(&format!("editor.snippet{key}HighlightBorder")));
         let (tabstop, final_tabstop) = (colors("Tabstop"), colors("FinalTabstop"));
         let placeholders: Vec<_> = self.input_snippet(id).map(|snippet| snippet.placeholders()).unwrap_or_default().into_iter().map(|(range, is_final)| (byte_at(range.start)..byte_at(range.end), is_final)).collect();
-        let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
+        // GPUI calls on_focus after painting. Show the first frame of the new blink cycle
+        // when Search regains focus, even if the previous cycle ended with the caret hidden.
+        let caret_on = look.focused
+            && match id {
+                InputId::Search(_) if view.blink.is_none() => self.native_caret_on(Duration::ZERO),
+                _ => self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved)),
+            };
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
         // The distance between the lines of a value that holds several: the SCM input editor's `lineHeight`, else the
@@ -1304,7 +1312,12 @@ impl Workbench {
                             }
                             let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
-                        if caret_on && selection.is_empty() {
+                        let show_caret = caret_on && selection.is_empty() && (!matches!(id, InputId::Search(_)) || window.is_window_active());
+                        #[cfg(test)]
+                        {
+                            text.caret_painted = show_caret;
+                        }
+                        if show_caret {
                             let caret_top = px(top + caret_row as f32 * pitch);
                             let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
@@ -1387,6 +1400,10 @@ impl Workbench {
     pub(super) fn input_first_line(&self, id: InputId) -> (f32, f32) {
         let text = self.input_view(id).text.borrow();
         (text.top, text.lines.first().map_or(0., |entry| f32::from(entry.line.font_size)))
+    }
+
+    pub(super) fn input_caret_painted(&self, id: InputId) -> bool {
+        self.input_view(id).text.borrow().caret_painted
     }
 
     /// Number of `shape_line` calls made for an input's text lines so far.

@@ -392,6 +392,36 @@ fn the_search_caret_only_redraws_while_focused(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// inputBox.ts's native input shows its caret immediately when the window regains focus.
+#[gpui::test]
+fn reactivating_search_shows_the_caret_before_the_next_blink(cx: &mut TestAppContext) {
+    use crate::workbench::{input_box_view::InputId, search_view::SearchField};
+
+    let (dir, workbench, cx) = editing("search-reactivate", 20, cx);
+    command(&workbench, "workbench.view.search", vec![], cx);
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.input_caret_painted(InputId::Search(SearchField::Query)));
+    let tick = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        draw(cx);
+    };
+    assert!(visible(cx));
+    tick(cx);
+    assert!(!visible(cx), "leave the empty query in its hidden phase");
+    cx.deactivate_window();
+    draw(cx);
+    assert!(!visible(cx), "the inactive window keeps the caret hidden");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(visible(cx), "reactivation shows the caret without advancing the clock");
+    tick(cx);
+    assert!(!visible(cx));
+    tick(cx);
+    assert!(visible(cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// viewCursors.ts `editor.cursorSmoothCaretAnimation`: "explicit" glides a cursor a cursor command moved, not one typing
 /// moved; "on" glides both, for viewCursors.css's 80ms.
 #[gpui::test]
