@@ -1125,22 +1125,36 @@ fn a_commit_link_shows_its_title_and_highlights_its_icon_from_the_text(cx: &mut 
 }
 
 #[gpui::test]
-fn scrolling_a_link_away_from_a_stationary_pointer_clears_its_highlight(cx: &mut TestAppContext) {
+fn scrolling_a_hover_highlights_the_link_under_a_stationary_pointer(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-scroll-link", cx);
     workbench.update(cx, |workbench, _| {
-        workbench.theme.set_customizations(&serde_json::json!({ "textLink.activeForeground": "#FF0000" }), &serde_json::json!({}));
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.foreground": "#0000FF", "textLink.activeForeground": "#FF0000" }), &serde_json::json!({}));
     });
-    let value = format!("[$(git-commit) abc1234](https://example.org){}", "\n\nParagraph".repeat(60));
+    let value = format!("{}\n\n[$(git-commit) abc1234](https://example.org)\n\n[Second $(copy)](https://example.org/2){}", "Intro\n\n".repeat(4), "\n\nParagraph".repeat(60));
     let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
     show_markdown_hover(&workbench, serde_json::json!({ "value": value, "supportThemeIcons": true }), target, cx);
     let position = cx.debug_bounds("codicon-git-commit").unwrap().center();
-    let active = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown.as_ref().unwrap().hovered_link);
+    let scale = cx.update(|window, _| window.scale_factor());
+    let colors = |cx: &mut gpui::VisualTestContext| ["codicon-git-commit", "codicon-copy"].map(|name| {
+        let icon = cx.debug_bounds(name).unwrap();
+        cx.read_rendered_frame(|scene, _| {
+            scene.monochrome_sprites.iter().find(|sprite| icon.contains(&sprite.bounds.center().map(|v| px(v.0 / scale)))).expect("the link icon is visible").color
+        })
+    });
+    let (active, normal): (gpui::Hsla, gpui::Hsla) = (gpui::rgb(0xFF0000).into(), gpui::rgb(0x0000FF).into());
+    let scroll = |lines, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+        wait(cx, 500);
+    };
     cx.simulate_mouse_move(position, None, Modifiers::none());
     wait(cx, 100);
-    assert_eq!(active(cx), 1);
-    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(point(0., -10.)), ..Default::default() });
-    wait(cx, 500);
-    assert_eq!(active(cx), 0);
+    assert_eq!(colors(cx), [active, normal]);
+    scroll(-0.04, cx);
+    assert_eq!(colors(cx), [active, normal], "still over the first icon");
+    scroll(-0.5, cx);
+    assert_eq!(colors(cx), [normal, active], "over the second link's text");
+    scroll(-0.5, cx);
+    assert_eq!(colors(cx), [normal, normal], "over plain text");
 }
 
 /// git's hover.ts `appendShortStats` (1.150.0): the files, then the insertions and deletions in `<span style="color:…">`,

@@ -297,6 +297,8 @@ struct ShownHover {
     focused_link: Option<usize>,
     /// The one-based Markdown link under the pointer, zero outside a link.
     hovered_link: usize,
+    /// GPUI sends no mouse move when the contents scroll under a stationary pointer.
+    last_scroll_y: Cell<Pixels>,
     /// The markdown contents' size, measured by the first frame, which draws the hover hidden.
     measured: Rc<Cell<Option<Size<f32>>>>,
     /// The contents' scroll position while the hover is cut to its maximum height.
@@ -548,7 +550,7 @@ impl Workbench {
         if let HoverContent::TreeItem { view, handle } = &target.content {
             self.resolve_tree_item_hover(view, handle.clone(), target.id.clone(), window, cx);
         }
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, hovered_link: 0, measured: Rc::default(), scroll: ScrollHandle::new() });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, hovered_link: 0, last_scroll_y: Cell::default(), measured: Rc::default(), scroll: ScrollHandle::new() });
         cx.notify();
     }
 
@@ -839,7 +841,23 @@ impl Workbench {
                 // hover.css `.monaco-hover.workbench-hover a:hover`. Skip tracking for themes with one link color.
                 let link_foreground = self.hover_link_color("textLink.foreground");
                 let active_foreground = self.hover_link_color("textLink.activeForeground");
-                let actions = MarkdownActions { open: Self::open_hover_link, active_foreground, hovered_link: hover.hovered_link, hit: (active_foreground != link_foreground).then(Rc::default) };
+                let hit = (active_foreground != link_foreground).then(Rc::default);
+                // Prepaint sees the new link positions. Read its hit after the frame, including zero for plain text.
+                let scroll_hit = if scrolls && hit.is_some() {
+                    let y = hover.scroll.offset().y;
+                    (hover.last_scroll_y.replace(y) != y).then(Rc::<Cell<usize>>::default)
+                } else {
+                    None
+                };
+                if let Some(result) = scroll_hit.clone() {
+                    let serial = hover.serial;
+                    cx.defer_in(window, move |workbench, _, cx| {
+                        if workbench.hovers.shown.as_ref().is_some_and(|shown| shown.serial == serial) {
+                            workbench.set_hovered_link(result.get(), cx);
+                        }
+                    });
+                }
+                let actions = MarkdownActions { open: Self::open_hover_link, active_foreground, hovered_link: hover.hovered_link, hit, scroll_hit };
                 let contents = self.hover_markdown(markdown, hover, link_foreground, &actions, cx);
                 // Only redraw on link transitions, never for each character the pointer crosses.
                 let panel = panel.when_some(actions.hit, |panel, hit| panel.on_mouse_move(cx.listener(move |workbench, _, _, cx| {
@@ -902,7 +920,7 @@ impl Workbench {
         Some(element)
     }
 
-    pub(super) fn set_hovered_link(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn set_hovered_link(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(hover) = &mut self.hovers.shown
             && hover.hovered_link != index
         {

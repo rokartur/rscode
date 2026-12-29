@@ -44,6 +44,8 @@ pub(super) struct MarkdownActions {
     pub hovered_link: usize,
     /// The link under this mouse move, read by the parent as the event bubbles up.
     pub hit: Option<Rc<Cell<usize>>>,
+    /// The visible link under the pointer on a frame where the contents scrolled.
+    pub scroll_hit: Option<Rc<Cell<usize>>>,
 }
 
 impl MarkdownStyle<'_> {
@@ -231,6 +233,15 @@ impl Workbench {
         };
         let open_aux = open.clone();
         self.icon(name, size, size, style.link_color(link_index))
+            .when_some(style.action_handler.and_then(|actions| actions.scroll_hit.clone()), |icon, hit| {
+                icon.on_children_prepainted(move |children, window, _| {
+                    if let Some(bounds) = children.first()
+                        && bounds.intersect(&window.content_mask().bounds).contains(&window.mouse_position())
+                    {
+                        hit.set(link_index);
+                    }
+                })
+            })
             .id(gpui::SharedString::from(format!("{id}-icon-{index}")))
             .relative()
             .cursor_pointer()
@@ -373,14 +384,18 @@ impl Workbench {
             let layout = layout.clone();
             let id = gpui::SharedString::from(format!("{id}-link"));
             let hit = hit.cloned();
+            let scroll_hit = style.action_handler.and_then(|actions| actions.scroll_hit.clone());
             canvas(
                 move |_, window, cx| {
                     let mut areas = Vec::new();
-                    for (slot, bounds) in link_bounds(&layout, &titles) {
+                    for LinkArea { slot, byte, bounds } in link_bounds(&layout, &titles, window.content_mask().bounds) {
                         let (_, index, title) = &titles[slot];
                         let index = *index;
+                        if let Some(hit) = &scroll_hit && bounds.contains(&window.mouse_position()) {
+                            hit.set(index);
+                        }
                         let mut area = div()
-                            .id((id.clone(), areas.len()))
+                            .id((id.clone(), byte))
                             .w(bounds.size.width)
                             .h(bounds.size.height)
                             .when_some(hit.clone(), |area, hit| area.on_mouse_move(move |_, _, _| hit.set(index)))
@@ -481,17 +496,45 @@ impl Workbench {
     }
 }
 
-/// The painted stretches of each link, one per wrapped row. Walk the shaped glyphs once instead
-/// of looking up a position from the start of the paragraph for every character of a long URL.
-fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)]) -> Vec<(usize, gpui::Bounds<gpui::Pixels>)> {
-    let mut areas: Vec<(usize, gpui::Bounds<gpui::Pixels>)> = Vec::new();
+struct LinkArea {
+    slot: usize,
+    /// Keep a row's tooltip identity stable as other rows scroll out of view.
+    byte: usize,
+    bounds: gpui::Bounds<gpui::Pixels>,
+}
+
+/// Jump to the first visible wrapped row using the existing layout. Only walk glyphs on visible rows.
+fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)], clip: gpui::Bounds<gpui::Pixels>) -> Vec<LinkArea> {
+    let mut areas = Vec::new();
+    if !layout.bounds().intersects(&clip) {
+        return areas;
+    }
     let height = layout.line_height();
     let mut origin = layout.bounds().origin;
     let mut offset = 0;
     for line in layout.line_layouts() {
-        let mut wraps = line.wrap_boundaries().iter().map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].position.x).peekable();
-        let mut glyphs = line.runs().iter().flat_map(|run| run.glyphs.iter()).peekable();
-        let mut left = px(0.);
+        if origin.y >= clip.bottom() {
+            break;
+        }
+        let rows = line.wrap_boundaries();
+        let first = ((clip.top() - origin.y) / height) as usize;
+        if first > rows.len() {
+            origin.y += height * (rows.len() + 1);
+            offset += line.len() + 1;
+            continue;
+        }
+        let (run_ix, glyph_ix, mut left) = if first == 0 {
+            (0, 0, px(0.))
+        } else {
+            let b = rows[first - 1];
+            (b.run_ix, b.glyph_ix, line.runs()[b.run_ix].glyphs[b.glyph_ix].position.x)
+        };
+        origin.y += height * first;
+        let mut wraps = rows[first..].iter().map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].position.x).peekable();
+        let mut glyphs = line.runs()[run_ix..].iter().enumerate().flat_map(|(i, run)| {
+            let start = if i == 0 { glyph_ix } else { 0 };
+            run.glyphs[start..].iter()
+        }).peekable();
         let mut adjacent = false;
         while let Some(glyph) = glyphs.next() {
             let x = glyph.position.x;
@@ -499,6 +542,9 @@ fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)])
                 left = boundary;
                 origin.y += height;
                 adjacent = false;
+            }
+            if origin.y >= clip.bottom() {
+                break;
             }
             let end = glyphs.peek().map_or(line.unwrapped_layout.width, |next| next.position.x);
             let byte = offset + glyph.index;
@@ -513,10 +559,10 @@ fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)])
             // Consecutive glyphs share an edge. Adding fractional widths can drift away from it.
             let right = origin.x + (end - left);
             match areas.last_mut() {
-                Some((last, bounds)) if adjacent && *last == slot => bounds.size.width = right - bounds.left(),
+                Some(area) if adjacent && area.slot == slot => area.bounds.size.width = right - area.bounds.left(),
                 _ => {
                     let start = gpui::point(origin.x + (x - left), origin.y);
-                    areas.push((slot, gpui::Bounds::new(start, gpui::size(right - start.x, height))));
+                    areas.push(LinkArea { slot, byte, bounds: gpui::Bounds::new(start, gpui::size(right - start.x, height)) });
                 }
             }
             adjacent = true;
@@ -524,6 +570,10 @@ fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)])
         offset += line.len() + 1;
         origin.y += height;
     }
+    areas.retain_mut(|area| {
+        area.bounds = area.bounds.intersect(&clip);
+        !area.bounds.is_empty()
+    });
     areas
 }
 
@@ -537,9 +587,27 @@ fn fractional_advances_keep_each_link_together(cx: &mut gpui::TestAppContext) {
     let layout = text.layout().clone();
     let space = gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent);
     cx.add_empty_window().draw(gpui::point(px(100.5), px(0.)), space, |_, _| div().text_size(px(11.)).child(text));
-    let areas = link_bounds(&layout, &[(3..end, 1, ()), (end + 1..end + 5, 2, ())]);
+    let areas = link_bounds(&layout, &[(3..end, 1, ()), (end + 1..end + 5, 2, ())], layout.bounds());
     assert_eq!(areas.len(), 2);
-    assert!(areas[0].1.right() < areas[1].1.left());
+    assert!(areas[0].bounds.right() < areas[1].bounds.left());
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_long_wrapped_link_only_builds_hit_areas_for_visible_rows(cx: &mut gpui::TestAppContext) {
+    let text = StyledText::new("word ".repeat(1000));
+    let layout = text.layout().clone();
+    let space = gpui::size(gpui::AvailableSpace::Definite(px(100.)), gpui::AvailableSpace::MaxContent);
+    cx.add_empty_window().draw(gpui::Point::default(), space, |_, _| div().w(px(100.)).text_size(px(11.)).child(text));
+    let row = layout.line_height();
+    let clip = gpui::Bounds::new(gpui::point(px(0.), row * 100.5), gpui::size(px(100.), row * 2.));
+    let areas = link_bounds(&layout, &[(0..layout.len(), 1, ())], clip);
+    assert_eq!(areas.len(), 3);
+    assert_eq!(areas[0].bounds.top(), clip.top());
+    assert_eq!(areas[2].bounds.bottom(), clip.bottom());
+    let next = gpui::Bounds::new(clip.origin + gpui::point(px(0.), row), clip.size);
+    let shifted = link_bounds(&layout, &[(0..layout.len(), 1, ())], next);
+    assert_eq!(shifted[0].byte, areas[1].byte, "the same text keeps its tooltip across a scroll");
 }
 
 /// The ranges of `inline` in a `<span>` with a background, one per span (`Span::html_box`), with the style of its first
