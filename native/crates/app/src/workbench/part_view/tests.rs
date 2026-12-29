@@ -340,6 +340,8 @@ fn a_cursor_blink_draws_the_editor_part_alone(cx: &mut TestAppContext) {
 /// when focus returns without reopening Search.
 #[gpui::test]
 fn the_search_caret_only_redraws_while_focused(cx: &mut TestAppContext) {
+    use crate::workbench::search_view::SearchField;
+
     if under_the_retention_check() {
         return;
     }
@@ -363,8 +365,17 @@ fn the_search_caret_only_redraws_while_focused(cx: &mut TestAppContext) {
     }
     assert_eq!(tick(cx), vec![CachedPart::Grid(Part::Editor)]);
     command(&workbench, "workbench.view.search", vec![], cx);
-    let search = workbench.read_with(cx, |workbench, _| workbench.search.input(crate::workbench::search_view::SearchField::Query).focus.clone());
+    let search = workbench.read_with(cx, |workbench, _| workbench.search.input(SearchField::Query).focus.clone());
     assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)));
+    // Replace has never been focused by a command. Its first click must start its own blink.
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_replace(Some(true), window, cx));
+    draw(cx);
+    let replace = cx.debug_bounds("search-replace-box").unwrap().center();
+    cx.simulate_click(replace, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.input(SearchField::Replace).focus.is_focused(window)));
+    assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)), "Replace blinks after the first click");
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
     cx.run_until_parked();
     // Let the editor's delayed work settle before counting its blinks.
