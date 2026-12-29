@@ -3,17 +3,17 @@ import { areas, parts, verified } from "./facts";
 import { lede, textLink, title } from "./section";
 import { at } from "./stage";
 
-type Pick = { area?: string; onPick: (area?: string) => void };
+type Highlight = { area?: string; onHover: (area?: string) => void };
 
 const cells = areas.flatMap(([area, done, open]) =>
   Array.from({ length: done + open }, (_, index) => ({ area, open: index >= done })),
 );
 
-// The pointer lends the highlight and gives it back to the button the keyboard is on.
-const focusedArea = () =>
-  document.querySelector<HTMLElement>("#coverage button:focus-visible")?.dataset.area;
-
-export function Coverage({ area: active, onPick }: Pick) {
+export function Coverage({
+  area: active,
+  onHover,
+  onFocusArea,
+}: Highlight & { onFocusArea: (area?: string) => void }) {
   return (
     <section id="coverage" data-stop className="stop pointer-events-none">
       <div className="hold mx-auto flex max-w-[1760px] flex-col gap-8 px-6 py-10 sm:px-12 lg:h-svh lg:min-h-[42rem] lg:justify-between lg:px-20 lg:pt-[84px] lg:pb-14">
@@ -35,12 +35,11 @@ export function Coverage({ area: active, onPick }: Pick) {
             <li key={area}>
               <button
                 type="button"
-                data-area={area}
                 aria-pressed={active === area}
-                onPointerEnter={() => onPick(area)}
-                onPointerLeave={() => onPick(focusedArea())}
-                onFocus={() => onPick(area)}
-                onBlur={() => onPick(undefined)}
+                onPointerEnter={() => onHover(area)}
+                onPointerLeave={() => onHover(undefined)}
+                onFocus={() => onFocusArea(area)}
+                onBlur={() => onFocusArea(undefined)}
                 className="rounded-full px-3 py-1.5 text-muted transition-colors duration-150 aria-pressed:bg-white/8 aria-pressed:text-fg"
               >
                 {area}{" "}
@@ -56,7 +55,7 @@ export function Coverage({ area: active, onPick }: Pick) {
   );
 }
 
-export function CoverageScene({ area: active, onPick }: Pick) {
+export function CoverageScene({ area: active, onHover }: Highlight) {
   return (
     <div className="item slab px-[38px] py-[34px]" style={at({ z: 30 })}>
       <div className="parts" data-active={active}>
@@ -65,8 +64,8 @@ export function CoverageScene({ area: active, onPick }: Pick) {
             key={index}
             data-open={open || undefined}
             data-on={area === active || undefined}
-            onPointerEnter={() => onPick(area)}
-            onPointerLeave={() => onPick(focusedArea())}
+            onPointerEnter={() => onHover(area)}
+            onPointerLeave={() => onHover(undefined)}
           />
         ))}
       </div>

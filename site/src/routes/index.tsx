@@ -28,7 +28,9 @@ export const Route = createFileRoute("/")({
 function Page() {
   const [stop, setStop] = useState(0);
   const [run, setRun] = useState(0);
-  const [area, setArea] = useState<string>();
+  const [hoveredArea, setHoveredArea] = useState<string>();
+  const [focusedArea, setFocusedArea] = useState<string>();
+  const area = hoveredArea ?? focusedArea;
   const [resting, setResting] = useState(false);
   const arrive = useCallback((next: number, rests: boolean) => {
     setStop(next);
@@ -49,7 +51,7 @@ function Page() {
       <RaceScene key="race" run={run} />,
       <MemoryScene key="memory" />,
       <HostScene key="host" />,
-      <CoverageScene key="coverage" area={area} onPick={setArea} />,
+      <CoverageScene key="coverage" area={area} onHover={setHoveredArea} />,
       <IconScene key="icon" />,
     ],
     [run, area],
@@ -66,7 +68,7 @@ function Page() {
             <Speed onReplay={() => setRun(run + 1)} />
             <Memory />
             <Extensions />
-            <Coverage area={area} onPick={setArea} />
+            <Coverage area={area} onHover={setHoveredArea} onFocusArea={setFocusedArea} />
             <Install />
           </div>
         </div>
