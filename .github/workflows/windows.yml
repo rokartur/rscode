@@ -101,24 +101,66 @@ jobs:
             if ((Start-Process "$directory\unins000.exe" -ArgumentList $flags[0..2] -PassThru -Wait).ExitCode -or
                 (Test-Path "$directory\rscode.exe")) { throw "Uninstall failed in $directory" }
           }
+          function Assert-FileAssociations($hive, $root, [bool]$shouldExist) {
+            $iconDir = "$root\resources\app\resources\win32"
+            $progIds = @(@{ ext = 'rs'; icon = 'rust.ico' }, @{ ext = 'ts'; icon = 'typescript.ico' }, @{ ext = 'code-workspace'; icon = 'workspace.ico' })
+            $openWith = Get-ItemProperty "$hive\Software\Classes\.rs\OpenWithProgids" -ErrorAction SilentlyContinue
+            $regApps = Get-ItemProperty "$hive\Software\RegisteredApplications" -ErrorAction SilentlyContinue
+            $capAssoc = Get-ItemProperty "$hive\Software\RSCode\Capabilities\FileAssociations" -ErrorAction SilentlyContinue
+            if ($shouldExist) {
+              if (-not $openWith -or $null -eq $openWith.PSObject.Properties['RSCode.rs']) { throw "Missing OpenWithProgids RSCode.rs in $hive" }
+              if (-not $regApps -or $regApps.RSCode -ne 'Software\RSCode\Capabilities') { throw "Missing RegisteredApplications RSCode in $hive" }
+              if (-not $capAssoc -or $capAssoc.'.rs' -ne 'RSCode.rs') { throw "Missing Capabilities FileAssociations .rs in $hive" }
+              foreach ($item in $progIds) {
+                $iconPath = "$iconDir\$($item.icon)"
+                $expected = "$iconPath,0"
+                $key = Get-Item "$hive\Software\Classes\RSCode.$($item.ext)\DefaultIcon" -ErrorAction SilentlyContinue
+                $actual = if ($key) { $key.GetValue('') } else { $null }
+                if ($actual -ne $expected -or -not (Test-Path $iconPath)) { throw "Bad DefaultIcon for RSCode.$($item.ext) in ${hive}: $actual" }
+              }
+              foreach ($fallbackKey in @('RSCodeSourceFile', 'Applications\rscode.exe')) {
+                $iconPath = "$iconDir\default.ico"
+                $expected = "$iconPath,0"
+                $key = Get-Item "$hive\Software\Classes\$fallbackKey\DefaultIcon" -ErrorAction SilentlyContinue
+                $actual = if ($key) { $key.GetValue('') } else { $null }
+                if ($actual -ne $expected -or -not (Test-Path $iconPath)) { throw "Bad $fallbackKey DefaultIcon in ${hive}: $actual" }
+              }
+            } else {
+              if ($openWith -and $null -ne $openWith.PSObject.Properties['RSCode.rs']) { throw "Leftover OpenWithProgids RSCode.rs in $hive" }
+              if ($regApps -and $null -ne $regApps.PSObject.Properties['RSCode']) { throw "Leftover RegisteredApplications RSCode in $hive" }
+              if (Test-Path "$hive\Software\RSCode\Capabilities") { throw "Leftover RSCode Capabilities key in $hive" }
+              if (Test-Path "$hive\Software\RSCode") { throw "Leftover Software\RSCode key in $hive" }
+              if (Test-Path "$hive\Software\Classes\RSCode.rs") { throw "Leftover RSCode.rs ProgID in $hive" }
+              if (Test-Path "$hive\Software\Classes\RSCodeSourceFile") { throw "Leftover RSCodeSourceFile ProgID in $hive" }
+              if (Test-Path "$hive\Software\Classes\Applications\rscode.exe") { throw "Leftover Applications\rscode.exe in $hive" }
+            }
+          }
           # Inno's exit code 7 means PrepareToInstall rejected the destination, before copying files.
           if (Install-Setup User) { throw 'User setup failed' }
+          Assert-FileAssociations 'HKCU:' $user $true
           if ((Install-Setup System $user) -ne 7) { throw 'System setup did not reject the user installation folder' }
           if (Install-Setup System) { throw 'System setup failed' }
+          Assert-FileAssociations 'HKLM:' $system $true
           $installed = & $machinePath
           if ((Get-Item "HKLM:\$appKey").GetValue('') -ne "$system\rscode.exe" -or
               ($installed -split ';') -notcontains "$system\bin" -or
               $machineEnv.GetValueKind('Path') -ne $type) { throw 'Missing system registration or PATH type changed' }
           Remove-Setup $user
+          Assert-FileAssociations 'HKCU:' $user $false
+          Assert-FileAssociations 'HKLM:' $system $true
           if ((Install-Setup User $system) -ne 7 -or (& $machinePath) -cne $installed) { throw 'User setup touched the system installation' }
           if (Install-Setup User) { throw 'User setup failed beside SystemSetup' }
+          Assert-FileAssociations 'HKCU:' $user $true
           Remove-Setup $system
+          Assert-FileAssociations 'HKLM:' $system $false
+          Assert-FileAssociations 'HKCU:' $user $true
           if ((& $machinePath) -cne $before -or $machineEnv.GetValueKind('Path') -ne $type -or (Test-Path "HKLM:\$appKey") -or
               (Get-Item "HKCU:\$appKey").GetValue('') -ne "$user\rscode.exe") { throw 'System uninstall changed the original PATH or user registration' }
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
           $version = rscode --version
           if ($LASTEXITCODE -ne 0 -or -not $version) { throw 'rscode --version failed' }
           Remove-Setup $user
+          Assert-FileAssociations 'HKCU:' $user $false
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*RSCode\bin*') { throw 'the uninstall left the user PATH entry' }
       # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
       # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.

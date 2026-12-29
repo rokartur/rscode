@@ -35,6 +35,8 @@ mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', `${name}.cmd`), shellCommand.replace(/\r?\n/g, '\r\n'));
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 await copyAppFiles(app, extensionsDir, platform, arch);
+// Ship per-language Windows document icons at resources/app/resources/win32/*.ico for code.iss DefaultIcon entries.
+cpSync(join(import.meta.dir, '../../icons/win32'), join(app, 'resources/win32'), { recursive: true });
 
 // IMAGE_FILE_HEADER.Machine of a PE file: 0x8664 x64, 0xaa64 arm64. A .NET assembly (1.150.0's PSReadLine DLLs) says
 // 0x14c whatever it runs on: one with a CLR header (data directory 14) is skipped.
