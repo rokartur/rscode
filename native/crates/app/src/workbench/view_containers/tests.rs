@@ -696,6 +696,52 @@ fn the_compact_activity_bar_size_draws_smaller_items_in_a_narrower_rail(cx: &mut
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// modernUI activityBar.css `.action-item.checked .active-item-indicator` and `.action-item:not(.checked):hover`: a
+/// container whose icon is a file (`.uri-icon`) has the indicator of a codicon item, at both Activity Bar Sizes.
+#[gpui::test]
+fn a_container_with_an_icon_file_draws_the_active_and_hover_indicators(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
+    let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-uri-icon-indicator-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, cx| workbench.set_tree_views(std::slice::from_ref(&containers), cx));
+    let id = "workbench.view.extension.containersView";
+    let (active, hover) = workbench.read_with(cx, |workbench, _| {
+        assert!(matches!(workbench.tree_views.containers[0].icon, ContainerIcon::File(_)), "the fixture's icon is a file");
+        (workbench.color("modernActivityBarItem.activeBackground"), workbench.color("modernActivityBarItem.hoverBackground"))
+    });
+    // Whether the item paints its inset indicator, 2px inside each edge, in `color`.
+    let indicator = |color: gpui::Rgba, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let item = cx.debug_bounds(id).expect("the container's item");
+        let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+        let inset = gpui::Bounds::new(item.origin + gpui::point(gpui::px(2.), gpui::px(2.)), item.size - gpui::size(gpui::px(4.), gpui::px(4.))).scale(scale);
+        quads.iter().any(|quad| quad.bounds == inset && quad.background == color.into())
+    };
+    for size in ["compact", "default"] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let _ = workbench.execute_command(&format!("workbench.action.activityBar.size.{size}"), Vec::new(), window, cx);
+            workbench.side_bar_view = SideBarView::Explorer;
+            cx.notify();
+        });
+        cx.simulate_mouse_move(gpui::point(gpui::px(600.), gpui::px(300.)), None, gpui::Modifiers::none());
+        assert!(!indicator(active, cx) && !indicator(hover, cx), "{size}: an idle item has no indicator");
+        let center = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+        assert!(indicator(hover, cx), "{size}: the hovered item");
+        cx.simulate_click(center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.side_bar_view, SideBarView::Contributed(id)));
+        assert!(indicator(active, cx), "{size}: the checked item");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// rscode#448: paneCompositeBar.ts draws a container's icon file as the CSS mask of its action label, whatever the
 /// image format. GPUI's svg element cannot parse a PNG, so the slot stayed blank; a raster icon is drawn as the
 /// `<image>` of an SVG, the label's color where the PNG is opaque, the image inlined so that drawing reads no file.

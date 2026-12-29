@@ -338,7 +338,7 @@ impl Workbench {
             .justify_center()
             .cursor_pointer()
             .child(output_view::bounds_tracker(bounds))
-            .child(self.inactive_view_icon("menu", foreground))
+            .child(self.inactive_view_icon("menu", self.activity_item_metrics(), foreground))
             .on_mouse_down(MouseButton::Left, {
                 let open = open.clone();
                 cx.listener(move |workbench, _, window, cx| {
