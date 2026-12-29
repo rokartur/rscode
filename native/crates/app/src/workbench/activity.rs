@@ -19,7 +19,7 @@ const PROGRESS_MIN_TIME: Duration = Duration::from_millis(300);
 const PROGRESS_ICON: &str = include_str!("activity/progress-badge.svg");
 
 pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
-    svg().external_path(progress_icon_path()).size(px(13.)).text_color(color).into_any_element()
+    svg().external_path(progress_icon_path()).size(px(13.)).text_color(color).debug_selector(|| "activity-badge-progress".into()).into_any_element()
 }
 
 /// gpui draws svgs from paths: the glyph is written once to the temporary folder.
@@ -230,6 +230,9 @@ impl Workbench {
                     (true, ..) | (false, true, _) => (9., 2.),
                     _ => (9., 4.),
                 };
+                // Tests find the count by its text; the app draws the text without this wrapper.
+                #[cfg(test)]
+                let text = div().debug_selector(|| format!("activity-badge-count-{text}")).child(text);
                 badge.min_w(px(size)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(size)).child(text)
             }
             BadgeContent::Progress => badge.w(px(size)).child(progress_badge_icon(foreground)),

@@ -881,7 +881,8 @@ fn a_moved_contributed_container_in_side_bar_is_laid_out(cx: &mut TestAppContext
 /// modernUI activityBar.css `.activitybar .badge .badge-content` and `.activitybar.compact`, tabs.css header badges,
 /// activityaction.css `.activitybar.compact .badge-content { border: none }` and `.profile-text-overlay`: the count
 /// badge, the progress badge and the profile badge take the size and the offset of the rail, the header and the
-/// compact size, and a High Contrast rail drops the badge's `contrastBorder` only at the compact size.
+/// compact size, progress replaces the count text, and a High Contrast rail drops the badge's `contrastBorder` only
+/// at the compact size.
 #[gpui::test]
 fn the_activity_bar_badges_follow_the_size_the_header_and_the_profile(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -915,9 +916,11 @@ fn the_activity_bar_badges_follow_the_size_the_header_and_the_profile(cx: &mut T
         quads.iter().any(|quad| quad.bounds == badge && quad.border_color == contrast.into() && quad.border_widths.top.0 > 0.)
     };
     assert_eq!(placed(cx), (px(16.), px(18.), px(3.)), "default rail");
+    assert!(cx.debug_bounds("activity-badge-count-3").is_some() && cx.debug_bounds("activity-badge-progress").is_none(), "default rail: the count badge");
     assert!(bordered(cx), "default rail: High Contrast keeps the badge border");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBar.size.compact", Vec::new(), window, cx)));
     assert_eq!(placed(cx), (px(13.), px(13.), px(3.)), "compact rail");
+    assert!(cx.debug_bounds("activity-badge-count-3").is_some() && cx.debug_bounds("activity-badge-progress").is_none(), "compact rail: the count badge");
     assert!(!bordered(cx), "compact rail: the badge has no border");
     workbench.update_in(cx, |workbench, window, cx| {
         drop(workbench.execute_command("workbench.action.activityBar.size.default", Vec::new(), window, cx));
@@ -931,12 +934,15 @@ fn the_activity_bar_badges_follow_the_size_the_header_and_the_profile(cx: &mut T
     });
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     assert_eq!(placed(cx).0, px(16.), "default rail: the progress badge");
+    assert!(cx.debug_bounds("activity-badge-progress").is_some() && cx.debug_bounds("activity-badge-count-3").is_none(), "default rail: progress replaces the count");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBar.size.compact", Vec::new(), window, cx)));
+    assert_eq!(placed(cx).0, px(13.), "compact rail: the progress badge");
+    assert!(cx.debug_bounds("activity-badge-progress").is_some() && cx.debug_bounds("activity-badge-count-3").is_none(), "compact rail: progress replaces the count");
     workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.execute_command("workbench.action.activityBar.size.compact", Vec::new(), window, cx));
         workbench.end_activity_progress(1, window, cx);
+        drop(workbench.execute_command("workbench.action.activityBar.size.default", Vec::new(), window, cx));
     });
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBar.size.default", Vec::new(), window, cx)));
 
     workbench.update(cx, |workbench, cx| workbench.set_user_data_profiles(state, cx));
     let profile = |cx: &mut gpui::VisualTestContext| {
@@ -954,31 +960,38 @@ fn the_activity_bar_badges_follow_the_size_the_header_and_the_profile(cx: &mut T
 
 /// modernUI activityBar.css `:is(.hc-black, .hc-light) .action-item.checked .active-item-indicator`: High Contrast
 /// hides the filled indicator and outlines the checked item, 2px inside each edge, in `contrastActiveBorder`.
+/// The fixture paints both active backgrounds, which Default High Contrast leaves unset, so a fill would show.
 #[gpui::test]
 fn a_checked_activity_item_is_outlined_in_high_contrast(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Default High Contrast").unwrap();
-    let outline = theme.color("contrastActiveBorder").expect("High Contrast defines contrastActiveBorder");
-    let filled = theme.color("modernActivityBarItem.activeBackground");
     let dir = std::env::temp_dir().join(format!("rscode-activity-hc-outline-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
-    workbench.update(cx, |workbench, cx| {
+    let (outline, classic, modern) = workbench.update(cx, |workbench, cx| {
+        workbench.theme.set_customizations(&json!({ "activityBar.activeBackground": "#11aa22", "modernActivityBarItem.activeBackground": "#cc44dd" }), &json!({}));
         workbench.set_part_hidden(Part::SideBar, false, cx);
         workbench.side_bar_view = SideBarView::Explorer;
         cx.notify();
+        let classic = workbench.theme.color("activityBar.activeBackground").expect("the fixture paints activityBar.activeBackground");
+        let modern = workbench.theme.color("modernActivityBarItem.activeBackground").expect("the fixture paints modernActivityBarItem.activeBackground");
+        assert!(classic.a == 1. && modern.a == 1. && classic != modern, "the fixture paints two opaque fills");
+        (workbench.theme.color("contrastActiveBorder").expect("High Contrast defines contrastActiveBorder"), classic, modern)
     });
     cx.simulate_mouse_move(gpui::point(px(600.), px(300.)), None, gpui::Modifiers::none());
     for size in ["default", "compact"] {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&format!("workbench.action.activityBar.size.{size}"), Vec::new(), window, cx)));
         cx.update(|window, cx| drop(window.draw(cx)));
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!([workbench.theme.color("activityBar.activeBackground"), workbench.theme.color("modernActivityBarItem.activeBackground")], [Some(classic), Some(modern)], "{size}: the fixture's fills stay set");
+        });
         let item = cx.debug_bounds("workbench.view.explorer").expect("the Explorer item");
         let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
         let inset = gpui::Bounds::new(item.origin + gpui::point(px(2.), px(2.)), item.size - gpui::size(px(4.), px(4.))).scale(scale);
         assert!(quads.iter().any(|quad| quad.bounds == inset && quad.border_color == outline.into() && quad.border_widths.top.0 > 0.), "{size}: the checked item is outlined");
-        assert!(!quads.iter().any(|quad| quad.bounds == inset && filled.is_some_and(|color| quad.background == color.into())), "{size}: High Contrast draws no filled indicator");
+        assert!(!quads.iter().any(|quad| quad.background == classic.into() || quad.background == modern.into()), "{size}: High Contrast draws no filled indicator");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
