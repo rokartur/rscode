@@ -153,8 +153,11 @@ export function Stage({
       const seconds = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
       last = now;
       const target = positionAt(scrollY, view, sections);
-      if (still.matches) position = Math.round(target);
-      else if (position < 0) position = target;
+      if (still.matches) {
+        position = Math.round(target);
+        speed = 0;
+        look = seen = { x: 0, y: 0 };
+      } else if (position < 0) position = target;
       else {
         ({ position, speed } = follow(position, speed, target, seconds));
         // The spring can swing a little past the first or the last stop.
