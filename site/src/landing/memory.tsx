@@ -1,5 +1,7 @@
+import icon from "../images/icon.webp";
+import { Card, Line, Pill } from "./card";
 import { benchmark, measured } from "./facts";
-import { Rows, Section } from "./section";
+import { Section } from "./section";
 import { at } from "./stage";
 
 const { rscode, zed, vscode } = benchmark;
@@ -19,16 +21,51 @@ export function Memory() {
     <Section
       id="memory"
       title="One cube is one mebibyte."
-      lede={`These towers are the peak memory of each editor with the VS Code source open. Every layer holds ${layer} MiB, and RSCode needs a fifth of VS Code's.`}
-      note={`Peak footprint of the same runs. RSCode's includes the extension host, ${measured.host} MiB at 90 seconds. Zed uses the least of the three and has no VS Code extension host.`}
-    >
-      <Rows rows={[vscode, rscode, zed].map(({ name, peak }) => [name, mib(peak)])} />
-    </Section>
+      lede={`With the VS Code source open, VS Code peaks at ${mib(vscode.peak)}, RSCode at ${mib(rscode.peak)} and Zed at ${mib(zed.peak)}. Every layer of a tower holds ${layer}.`}
+      features={[
+        {
+          dots: "xxx...... xxx...... xxx...... xxx...... xxx...... xxx...... xxx...... xxx...ooo xxx...ooo",
+          title: "A fifth of VS Code",
+          text: "The same source tree in both editors, measured at the peak.",
+        },
+        {
+          dots: "xxxxx.... x...x.... x...x.... x...xoooo xxxxxo..o ....oo..o ....o...o ....o...o ....ooooo",
+          title: "Extensions included",
+          text: `RSCode's number counts the extension host, ${measured.host} MiB at 90 seconds.`,
+        },
+      ]}
+      note="Peak footprint of the same runs. Zed uses the least of the three and has no VS Code extension host."
+    />
   );
 }
 
 export function MemoryScene() {
-  return towers.map(({ name, peak, x, y, fill }) => (
+  return (
+    <>
+      <Card
+        far
+        x={330}
+        y={-430}
+        z={40}
+        width={660}
+        icon={<img src={icon} alt="" width="512" height="512" className="size-[54px]" />}
+        name="Peak memory"
+        detail="VS Code source open"
+        state={mib(rscode.peak)}
+      >
+        <div className="mt-6">
+          <Line lit end={mib(measured.host)}>
+            Extension Host
+          </Line>
+        </div>
+      </Card>
+      {towers.map(tower)}
+    </>
+  );
+}
+
+function tower({ name, peak, x, y, fill }: (typeof towers)[number]) {
+  return (
     <div key={name} className={fill}>
       {boxesOf(peak).map(({ level, faces }) => (
         <div
@@ -51,15 +88,12 @@ export function MemoryScene() {
             ))}
         </div>
       ))}
-      <div
-        className="item rounded-2xl bg-page px-5 py-3 text-center whitespace-nowrap"
-        style={at({ x, y: y + 176, z: 4 })}
-      >
-        <p className="text-[30px]/tight font-medium tracking-[-0.02em]">{name}</p>
-        <p className="text-2xl text-muted tabular-nums">{mib(peak)}</p>
-      </div>
+      <Pill x={x} y={y + 172} z={4}>
+        <span className="text-subtle">{name} </span>
+        {mib(peak)}
+      </Pill>
     </div>
-  ));
+  );
 }
 
 // A face on the far side of its cubes ends where they do, before the gap.

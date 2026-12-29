@@ -4,21 +4,21 @@ type Camera = { y: number; tilt: number; turn: number; scale: number; shift: num
 // `fit` is the size in world pixels the camera keeps in frame, `rise` the height it looks at, `beside` leaves room for the text.
 type Stop = { tilt: number; turn: number; fit: [number, number]; beside: boolean; rise?: number };
 
-const spacing = 1680;
+const spacing = 1512;
 const line = 14;
-const tile = 1400;
+// The road repeats after 22 floor dots, 66 squares of a stream.
+const tile = 1386;
 // Seconds the camera trails the scroll, and its angles trail its place.
 const settle = 0.26;
 const trail = 0.12;
 const stops: Stop[] = [
-  { tilt: 36, turn: 16, fit: [1290, 760], beside: true },
-  { tilt: 46, turn: -14, fit: [1130, 720], beside: true },
-  { tilt: 56, turn: 24, fit: [1000, 1010], beside: true, rise: 195 },
-  { tilt: 40, turn: -18, fit: [1240, 700], beside: true },
+  { tilt: 44, turn: -22, fit: [1090, 940], beside: true },
+  { tilt: 48, turn: -28, fit: [1060, 960], beside: true },
+  { tilt: 56, turn: 24, fit: [980, 980], beside: true, rise: 185 },
+  { tilt: 46, turn: -25, fit: [1020, 940], beside: true },
   { tilt: 0, turn: 0, fit: [1500, 860], beside: false },
-  { tilt: 48, turn: 30, fit: [900, 700], beside: true },
+  { tilt: 48, turn: -28, fit: [980, 900], beside: true },
 ];
-const end = (stops.length - 1) * spacing;
 
 export function at({ x = 0, y = 0, z = 0, delay = 0 }) {
   return {
@@ -103,8 +103,10 @@ export function Stage({
   const stage = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const road = useRef<HTMLDivElement>(null);
-  const caret = useRef<HTMLDivElement>(null);
+  const veil = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(0);
+  // The scene the camera leaves or reaches stays up next to the near one.
+  const [beside, setBeside] = useState(0);
   const [resting, setResting] = useState(false);
 
   useEffect(() => {
@@ -112,7 +114,7 @@ export function Stage({
   }, [near, resting, onStop]);
 
   useEffect(() => {
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
     const counter = document.querySelector("[data-line]")!;
     const openTab = document.querySelector<HTMLElement>(".open-tab")!;
     const tabs = [...document.querySelectorAll<HTMLElement>(".tab")];
@@ -151,7 +153,7 @@ export function Stage({
       const seconds = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
       last = now;
       const target = positionAt(scrollY, view, sections);
-      if (still) position = Math.round(target);
+      if (still.matches) position = Math.round(target);
       else if (position < 0) position = target;
       else {
         ({ position, speed } = follow(position, speed, target, seconds));
@@ -166,17 +168,16 @@ export function Stage({
       seen = { x: seen.x + (look.x - seen.x) * glance, y: seen.y + (look.y - seen.y) * glance };
 
       const goal = cameraAt(position, width, height, wide);
-      camera = camera && !still ? toward(camera, goal, 1 - Math.exp(-seconds / trail)) : goal;
+      camera =
+        camera && !still.matches ? toward(camera, goal, 1 - Math.exp(-seconds / trail)) : goal;
       const { y, tilt, turn, scale, shift, rise } = camera;
       // Flat over the coverage field, so its squares stay put under the pointer.
       const sway = Math.min(1, tilt / 30);
       world.current!.style.transform = `translate(${shift}px, 14px) scale3d(${scale}, ${scale}, ${scale}) rotateX(${tilt - seen.y * 5 * sway}deg) rotateZ(${turn + seen.x * 5 * sway}deg) translate3d(0, ${-y}px, ${-rise}px)`;
       const start = Math.floor((y - 2100) / tile) * tile;
       road.current!.style.transform = `translateY(${start}px)`;
-      road.current!.style.clipPath = `inset(${Math.max(0, -start)}px 0 ${Math.max(0, start + 4200 - end)}px)`;
-      // The road would run behind the text while the camera looks straight down.
-      road.current!.style.opacity = caret.current!.style.opacity = String(sway);
-      caret.current!.style.transform = `translate3d(0, ${Math.round(Math.min(y + 380, end - 340) / line) * line + line / 2}px, 1px)`;
+      // The streams would run behind the text while the camera looks straight down.
+      road.current!.style.opacity = veil.current!.style.opacity = String(sway);
       counter.textContent = `Ln ${1 + Math.round(y / line)}, Col 1`;
       // The hero has no tab, so tab 0 belongs to stop 1.
       const along = Math.max(0, position - 1);
@@ -190,7 +191,10 @@ export function Stage({
         const away = Math.abs(position - index);
         text.style.opacity = wide ? String(Math.min(1, Math.max(0, 1.15 - away * 4))) : "";
       });
-      setNear(Math.round(position));
+      const closest = Math.round(position);
+      const off = position - closest;
+      setNear(closest);
+      setBeside(Math.abs(off) > 0.12 ? closest + Math.sign(off) : closest);
       setResting(Math.abs(position - Math.round(position)) < 0.06);
 
       const settled =
@@ -198,14 +202,14 @@ export function Stage({
         Math.abs(goal.y - y) < 0.1 &&
         Math.abs(look.x - seen.x) < 0.002 &&
         Math.abs(look.y - seen.y) < 0.002;
-      if (settled || still) last = 0;
+      if (settled || still.matches) last = 0;
       else request();
     };
     const request = () => {
       frame ||= requestAnimationFrame(draw);
     };
     const point = (event: PointerEvent) => {
-      if (still || event.pointerType !== "mouse") return;
+      if (still.matches || event.pointerType !== "mouse") return;
       look = { x: event.clientX / innerWidth - 0.5, y: event.clientY / innerHeight - 0.5 };
       request();
     };
@@ -217,11 +221,13 @@ export function Stage({
     resize.observe(stage.current!);
     // The tabs change width when their font arrives.
     tabs.forEach((tab) => resize.observe(tab));
+    still.addEventListener("change", request);
     window.addEventListener("scroll", request, { passive: true });
     window.addEventListener("pointermove", point);
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
+      still.removeEventListener("change", request);
       window.removeEventListener("scroll", request);
       window.removeEventListener("pointermove", point);
     };
@@ -236,20 +242,28 @@ export function Stage({
           transform: `translateX(min(20.5vw, 100vw - 64rem)) scale(0.68) rotateX(${stops[0].tilt}deg) rotateZ(${stops[0].turn}deg)`,
         }}
       >
-        <div ref={road} className="road" />
-        <div ref={caret} className="caret" />
+        <div ref={road} className="road">
+          {[-440, 500].map((x) => (
+            <div key={x} className="stream" style={{ left: x }}>
+              <i />
+              <i />
+              <i />
+            </div>
+          ))}
+        </div>
         {scenes.map((scene, index) => (
           <div
             key={index}
             className="group"
             data-near={Math.abs(index - near) <= 1}
-            data-on={index === near}
+            data-on={index === near || index === beside}
             style={{ "--stop": `${index * spacing}px` } as CSSProperties}
           >
             {scene}
           </div>
         ))}
       </div>
+      <div ref={veil} className="veil" />
     </div>
   );
 }

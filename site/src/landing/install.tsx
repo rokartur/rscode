@@ -1,8 +1,11 @@
 import { useState } from "react";
 
+import { Icon } from "../icon";
 import icon from "../images/icon.webp";
 import { repo } from "../platform";
+import { Card, Line, Pill } from "./card";
 import { Downloads } from "./downloads";
+import { release } from "./facts";
 import { Section, textLink } from "./section";
 import { at } from "./stage";
 
@@ -34,8 +37,8 @@ export function Install() {
         {commands.map(([system, command]) => (
           <div key={system}>
             <dt className="mb-2 text-sm text-muted">{system}</dt>
-            <dd className="flex items-center gap-2 rounded-2xl bg-black/40 py-1.5 pr-1.5 pl-3.5 ring-1 ring-white/10 ring-inset">
-              <code className="min-w-0 flex-1 overflow-x-auto py-2 text-xs whitespace-nowrap">
+            <dd className="flex items-center gap-1 rounded-2xl bg-black/40 py-1.5 pr-1.5 pl-3 ring-1 ring-white/10 ring-inset">
+              <code className="min-w-0 flex-1 overflow-x-auto py-2 text-[11.5px] tracking-[-0.04em] whitespace-nowrap">
                 {command}
               </code>
               <Copy text={command} label={`Copy the ${system} command`} />
@@ -49,12 +52,37 @@ export function Install() {
 
 export function IconScene() {
   return (
-    <div
-      className="item slab !rounded-[104px] !bg-[#c9471c] [--side:#a8391a]"
-      style={at({ z: 60 })}
-    >
-      <img src={icon} alt="" width="512" height="512" className="block size-[450px] max-w-none" />
-    </div>
+    <>
+      <Card
+        far
+        x={20}
+        y={-440}
+        z={40}
+        width={760}
+        icon={<Icon name="download" className="size-10" />}
+        name="Install"
+        detail="macOS, Linux and Windows"
+        state={release}
+      >
+        <div className="mt-6">
+          <Line lit end="Your system">
+            Package
+          </Line>
+          <Line lit end="Checked">
+            SHA-256
+          </Line>
+        </div>
+      </Card>
+      <div
+        className="item slab !rounded-[116px] !bg-[#c9471c] [--side:#a8391a]"
+        style={at({ x: 20, y: 90, z: 90 })}
+      >
+        <img src={icon} alt="" width="512" height="512" className="block size-[520px] max-w-none" />
+      </div>
+      <Pill x={-400} y={330} z={20} delay={0.15}>
+        <span className="text-subtle">$ </span>rscode .
+      </Pill>
+    </>
   );
 }
 

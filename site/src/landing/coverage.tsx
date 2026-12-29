@@ -1,6 +1,6 @@
 import { repo } from "../platform";
 import { areas, parts, verified } from "./facts";
-import { textLink } from "./section";
+import { lede, textLink, title } from "./section";
 import { at } from "./stage";
 
 type Pick = { area?: string; onPick: (area?: string) => void };
@@ -13,11 +13,11 @@ export function Coverage({ area: active, onPick }: Pick) {
   return (
     <section id="coverage" data-stop className="stop pointer-events-none">
       <div className="hold mx-auto flex max-w-[1760px] flex-col gap-8 px-6 py-10 sm:px-12 lg:h-svh lg:min-h-[42rem] lg:justify-between lg:px-20 lg:pt-[84px] lg:pb-14">
-        <div className="pointer-events-auto grid gap-x-16 gap-y-4 lg:grid-cols-2 lg:items-end">
-          <h2 className="text-[34px]/[1.06] font-medium tracking-[-0.035em] text-balance lg:text-[clamp(36px,3.1vw,52px)]/[1.04]">
+        <div className="pointer-events-auto space-y-1.5">
+          <h2 className={title}>
             {parts} parts of VS Code. {verified} match 1:1.
           </h2>
-          <p className="max-w-[36rem] text-lg/[1.5] tracking-[-0.012em] text-pretty text-muted">
+          <p className={`max-w-[44rem] ${lede}`}>
             Upstream tests or a named check against VS Code 1.151.0 decide each part. An outlined
             square still has a gap, and{" "}
             <a href={`${repo}/blob/main/port/ledger.md`} className={textLink}>
