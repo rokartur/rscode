@@ -52,7 +52,7 @@ export function HostScene() {
           <>
             {benchmark.rscode.peak} MiB
             <br />
-            peak
+            RSCode total peak
           </>
         }
       >
