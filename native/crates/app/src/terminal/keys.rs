@@ -3,6 +3,8 @@
 
 use gpui::Keystroke;
 
+use crate::keybindings::Os;
+
 const ESC: &str = "\x1b";
 
 #[derive(Debug, PartialEq)]
@@ -23,9 +25,21 @@ pub(crate) fn is_third_level_shift(keystroke: &Keystroke, mac_option_is_meta: bo
     !mac_option_is_meta && m.alt && !m.control && !m.platform && !below_key_code_48
 }
 
+#[cfg(test)]
 pub fn evaluate(keystroke: &Keystroke, application_cursor: bool, mac_option_is_meta: bool) -> KeyResult {
+    evaluate_for_input(keystroke, application_cursor, mac_option_is_meta, false, crate::keybindings::OS)
+}
+
+pub fn evaluate_for_input(keystroke: &Keystroke, application_cursor: bool, mac_option_is_meta: bool, prefer_character_input: bool, os: Os) -> KeyResult {
+    if os == Os::Windows && prefer_character_input {
+        return KeyResult::None;
+    }
+    evaluate_for(keystroke, application_cursor, mac_option_is_meta, os)
+}
+
+pub fn evaluate_for(keystroke: &Keystroke, application_cursor: bool, mac_option_is_meta: bool, os: Os) -> KeyResult {
     let m = &keystroke.modifiers;
-    if is_third_level_shift(keystroke, mac_option_is_meta) {
+    if os == Os::Macintosh && is_third_level_shift(keystroke, mac_option_is_meta) {
         return match keystroke.key_char.as_deref() {
             Some(text) if !text.is_empty() => KeyResult::Send(text.into()),
             _ => KeyResult::None,
@@ -101,12 +115,12 @@ pub fn evaluate(keystroke: &Keystroke, application_cursor: bool, mac_option_is_m
         "f10" => tilde(21),
         "f11" => tilde(23),
         "f12" => tilde(24),
-        key => evaluate_character(keystroke, key, mac_option_is_meta),
+        key => evaluate_character(keystroke, key, mac_option_is_meta, os),
     }
 }
 
 /// The `default:` branch: control characters, meta prefixes and printable keys.
-fn evaluate_character(keystroke: &Keystroke, key: &str, mac_option_is_meta: bool) -> KeyResult {
+fn evaluate_character(keystroke: &Keystroke, key: &str, mac_option_is_meta: bool, os: Os) -> KeyResult {
     let m = &keystroke.modifiers;
     let single = key.chars().next().filter(|_| key.chars().count() == 1);
     if m.control && !m.shift && !m.alt && !m.platform {
@@ -123,7 +137,18 @@ fn evaluate_character(keystroke: &Keystroke, key: &str, mac_option_is_meta: bool
         };
         return KeyResult::Send((byte as char).to_string());
     }
-    if mac_option_is_meta && m.alt && !m.platform {
+    if os == Os::Windows
+        && m.control
+        && m.alt
+        && !m.platform
+        && key != "space"
+        && let Some(text) = keystroke.key_char.as_deref()
+        && !text.is_empty()
+        && !text.chars().any(char::is_control)
+    {
+        return KeyResult::Send(text.into());
+    }
+    if (mac_option_is_meta || os != Os::Macintosh) && m.alt && !m.platform {
         if key == "space" {
             return KeyResult::Send(format!("{ESC}{}", if m.control { "\0" } else { " " }));
         }
@@ -201,8 +226,39 @@ mod tests {
         assert_eq!(key("shift-pageup"), KeyResult::PageUp);
         assert_eq!(key("cmd-a"), KeyResult::SelectAll);
         assert_eq!(key("cmd-x"), KeyResult::None);
-        assert_eq!(key("alt-f2"), KeyResult::None);
+        assert_eq!(key("alt-f2"), if crate::keybindings::OS == Os::Macintosh { KeyResult::None } else { send("\x1b[1;3Q") });
         assert_eq!(key("alt-up"), send("\x1b[1;3A"));
-        assert_eq!(evaluate(&Keystroke::parse("alt-f2").unwrap(), false, true), send("\x1b[1;3Q"));
+        assert_eq!(evaluate_for(&Keystroke::parse("alt-f2").unwrap(), false, false, Os::Macintosh), KeyResult::None);
+        assert_eq!(evaluate_for(&Keystroke::parse("alt-f2").unwrap(), false, true, Os::Macintosh), send("\x1b[1;3Q"));
+        assert_eq!(evaluate_for(&Keystroke::parse("alt-f2").unwrap(), false, false, Os::Windows), send("\x1b[1;3Q"));
+    }
+
+    #[test]
+    fn windows_alt_gr_sends_printable_characters_and_plain_alt_sends_escape() {
+        let ctrl_alt = gpui::Modifiers { control: true, alt: true, ..Default::default() };
+        let ctrl_alt_shift = gpui::Modifiers { control: true, alt: true, shift: true, ..Default::default() };
+        let alt_gr_at = Keystroke { key: "q".into(), key_char: Some("@".into()), modifiers: ctrl_alt };
+        let alt_gr_slash = Keystroke { key: "q".into(), key_char: Some("/".into()), modifiers: ctrl_alt };
+        let alt_gr_question = Keystroke { key: "w".into(), key_char: Some("?".into()), modifiers: ctrl_alt_shift };
+        assert_eq!(evaluate_for(&alt_gr_at, false, false, Os::Windows), send("@"));
+        assert_eq!(evaluate_for(&alt_gr_slash, false, false, Os::Windows), send("/"));
+        assert_eq!(evaluate_for(&alt_gr_question, false, false, Os::Windows), send("?"));
+        let ctrl_alt_a = Keystroke { key: "a".into(), key_char: None, modifiers: ctrl_alt };
+        assert_eq!(evaluate_for(&ctrl_alt_a, false, false, Os::Windows), send("\x1b\x01"));
+        let alt_a = Keystroke { key: "a".into(), key_char: Some("a".into()), modifiers: gpui::Modifiers::alt() };
+        assert_eq!(evaluate_for(&alt_a, false, false, Os::Windows), send("\x1ba"));
+        assert_eq!(evaluate_for(&alt_a, false, false, Os::Macintosh), send("a"));
+    }
+
+    #[test]
+    fn windows_prefer_character_input_leaves_dead_keys_to_os_composition() {
+        let ctrl_alt = gpui::Modifiers { control: true, alt: true, ..Default::default() };
+        let alt_gr_dead_acute = Keystroke { key: "'".into(), key_char: Some("´".into()), modifiers: ctrl_alt };
+        assert_eq!(evaluate_for_input(&alt_gr_dead_acute, false, false, true, Os::Windows), KeyResult::None);
+        let plain_dead_acute = Keystroke { key: "'".into(), key_char: Some("'".into()), modifiers: gpui::Modifiers::none() };
+        assert_eq!(evaluate_for_input(&plain_dead_acute, false, false, true, Os::Windows), KeyResult::None);
+        let alt_gr_at = Keystroke { key: "q".into(), key_char: Some("@".into()), modifiers: ctrl_alt };
+        assert_eq!(evaluate_for_input(&alt_gr_at, false, false, false, Os::Windows), send("@"));
+        assert_eq!(evaluate_for_input(&plain_dead_acute, false, false, true, Os::Linux), send("'"));
     }
 }

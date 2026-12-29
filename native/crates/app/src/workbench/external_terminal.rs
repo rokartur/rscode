@@ -49,7 +49,7 @@ impl Workbench {
             });
         }
         let root = self.workspace().and_then(|workspace| {
-            let containing = active.as_ref().and_then(|file| workspace.folders.iter().find(|folder| file.starts_with(folder.fs_path())));
+            let containing = active.as_ref().and_then(|file| workspace.folders.iter().find(|folder| config::workspace::path_is_equal_or_parent(file, folder.fs_path())));
             containing.or(workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf)
         });
         Task::ready(Some(root.or(active_folder)))

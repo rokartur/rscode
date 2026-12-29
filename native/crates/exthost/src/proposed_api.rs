@@ -40,15 +40,16 @@ pub struct ProposedApi {
 /// environmentService.ts `extensionEnabledProposedApi`: the ids of `--enable-proposed-api=<id>` and
 /// `--enable-proposed-api <id>`, an empty list for the bare flag, `None` without it.
 pub fn enabled_proposed_api(args: &[String]) -> Option<Vec<String>> {
+    let flags = args.split(|arg| arg == "--").next().unwrap_or(args);
     let mut ids = Vec::new();
     let mut present = false;
-    for (index, arg) in args.iter().enumerate() {
+    for (index, arg) in flags.iter().enumerate() {
         if let Some(id) = arg.strip_prefix("--enable-proposed-api=") {
             present = true;
             ids.push(id.to_string());
         } else if arg == "--enable-proposed-api" {
             present = true;
-            ids.extend(args.get(index + 1).filter(|next| !next.starts_with("--")).cloned());
+            ids.extend(flags.get(index + 1).filter(|next| !next.starts_with("--")).cloned());
         }
     }
     present.then_some(ids)
@@ -67,6 +68,17 @@ pub fn argv_json_arguments(argv_file: &Path) -> Vec<String> {
         }
         None => Vec::new(),
     }
+}
+
+/// Inserts trusted `argv.json` flags before any `--` separator so they still apply when positional arguments or
+/// protocol URLs follow `--`, while arguments after `--` remain behind the separator.
+pub fn merge_argv_json_arguments(args: &[String], extra: &[String]) -> Vec<String> {
+    let split = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+    let mut merged = Vec::with_capacity(args.len() + extra.len());
+    merged.extend_from_slice(&args[..split]);
+    merged.extend_from_slice(extra);
+    merged.extend_from_slice(&args[split..]);
+    merged
 }
 
 impl ProposedApi {

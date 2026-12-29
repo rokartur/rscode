@@ -1,7 +1,8 @@
 //! The terminal's platform text input: xterm.js `CompositionHelper` (src/browser/input/CompositionHelper.ts).
 //! Linux XIM/IBus commits can arrive without a KeyDown; ordinary keys consumed by dispatch_key stop propagation,
-//! so GPUI doesn't also deliver their text here. On macOS `terminal_key` leaves text-only keys to the input
-//! method (`leaves_to_ime`), so typed text arrives here, and a composition is kept as the instance's preedit,
+//! so GPUI doesn't also deliver their text here. On macOS and Windows `terminal_key` leaves text-only keys to the
+//! platform input path (`leaves_to_ime`), so typed text and dead-key compositions arrive here (advancing Windows'
+//! native dead-key state via `TranslateMessage`), and on macOS a composition is kept as the instance's preedit,
 //! drawn at the cursor and written to the shell only when committed.
 
 use std::ops::Range;
@@ -117,13 +118,15 @@ fn marked_range(preedit: Option<&str>) -> Option<Range<usize>> {
     preedit.map(|text| 0..text.encode_utf16().count())
 }
 
-/// macOS: a key that only types text, which the input method turns into `insertText:` or `setMarkedText:`, as
-/// xterm.js takes typed text from its textarea's input events rather than from keydown.
-#[cfg(target_os = "macos")]
+/// macOS and Windows: a key that only types text, which the OS input path turns into `insertText:` /
+/// `setMarkedText:` (macOS) or `TranslateMessage` -> `WM_CHAR` (Windows), as xterm.js takes typed text
+/// from its textarea's input events rather than from keydown. Leaving plain text keydowns on Windows to
+/// `TranslateMessage` also advances the native dead-key state when completing a dead-key sequence.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke, mac_option_is_meta: bool) -> bool {
     let m = &keystroke.modifiers;
     !m.control && !m.platform && !m.function
-        && (!m.alt || crate::terminal::keys::is_third_level_shift(keystroke, mac_option_is_meta))
+        && (!m.alt || (cfg!(target_os = "macos") && crate::terminal::keys::is_third_level_shift(keystroke, mac_option_is_meta)))
         && keystroke.key_char.as_deref().is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
 }
 
@@ -154,9 +157,9 @@ impl InputHandler for TerminalIme {
             workbench.terminal_view.cursor_blink_off = false;
             workbench.terminal_did_type(self.id, text);
             workbench.sync_terminals_to_host();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             workbench.notify_terminal_parts(self.id, cx);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             cx.notify();
         });
     }
@@ -193,7 +196,7 @@ impl InputHandler for TerminalIme {
         });
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
 
     /// NSTextInputClient `unmarkText` accepts the marked text as if inserted.
@@ -221,7 +224,7 @@ impl InputHandler for TerminalIme {
             let instance = view.instance(self.id).filter(|instance| self.current(instance))?;
             return marked_range(instance.preedit());
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         {
             let _ = (window, cx);
             None
@@ -293,7 +296,7 @@ mod tests {
         assert!(!printable_insert(Some(0..2), "ấ", Some(0..1)));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[gpui::test]
     fn linux_terminal_ime_commits_only_to_its_focused_pane(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

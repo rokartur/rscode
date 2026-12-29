@@ -507,12 +507,18 @@ fn link_at(link_line: &mut TerminalLinkLine, pointer: BufferCellPosition, cwd: &
             continue;
         }
         let raw = parsed.path.text.as_str();
-        let path = match (raw.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => cwd.join(raw),
+        let path = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+            let Some(home) = home else { continue };
+            home.join(rest)
+        } else if raw.starts_with("file:///") {
+            let Ok(url) = url::Url::parse(raw) else { continue };
+            let Ok(path) = url.to_file_path() else { continue };
+            path
+        } else {
+            cwd.join(raw)
         };
         if !files::unc::is_unc_access_allowed(&path) || !path.is_file() {
-            return None;
+            continue;
         }
         let (line, column) = parsed.suffix.map_or((None, None), |suffix| (suffix.row, suffix.col));
         return Some((TerminalLink::File { path, line, column }, buffer_range));
@@ -557,6 +563,18 @@ mod tests {
         assert_eq!(link_at(&mut line, BufferCellPosition { x: 33, y: 1 }, &dir, None), Some((TerminalLink::File { path: dir.join("src/main.rs"), line: Some(12), column: Some(5) }, buf_range((31, 1), (46, 1)))));
         assert_eq!(link_at(&mut line, BufferCellPosition { x: 53, y: 1 }, &dir, None), None);
         assert_eq!(link_at(&mut line, BufferCellPosition { x: 1, y: 1 }, &dir, None), None);
+
+        let mut bracket_line = link_line_for("notlink[src/main.rs:12]", 80);
+        assert_eq!(
+            link_at(&mut bracket_line, BufferCellPosition { x: 10, y: 1 }, &dir, None),
+            Some((TerminalLink::File { path: dir.join("src/main.rs"), line: Some(12), column: None }, buf_range((9, 1), (22, 1))))
+        );
+
+        let mut tilde_line = link_line_for("open ~/src/main.rs:4", 80);
+        assert_eq!(
+            link_at(&mut tilde_line, BufferCellPosition { x: 8, y: 1 }, Path::new("/"), Some(&dir)),
+            Some((TerminalLink::File { path: dir.join("src/main.rs"), line: Some(4), column: None }, buf_range((6, 1), (20, 1))))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

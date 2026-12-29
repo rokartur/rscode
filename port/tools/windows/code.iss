@@ -101,6 +101,11 @@ Root: HKA; Subkey: "{#OwnershipKey}"; ValueType: string; ValueName: "PathSuffix"
 Root: HKA; Subkey: "{#EnvKey}"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin')){#PathFlags}
 ; App Paths: the Run dialog and Explorer's address bar find the app by name.
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ApplicationName}.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\{#ApplicationName}.exe"; Flags: uninsdeletekey
+; URL protocol: rscode:// links (OAuth callbacks, extension handlers, rscode://file/...).
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}"; ValueType: string; ValueName: ""; ValueData: "URL:{#NameLong}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#ApplicationName}.exe,0"
+Root: HKA; Subkey: "Software\Classes\{#UrlProtocol}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ApplicationName}.exe"" --open-url -- ""%1"""
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -161,16 +166,17 @@ function NeedsAddToPath(VSCode: string): boolean;
 var
   OrigPath: string;
 begin
+  if Pos(';', VSCode) > 0 then begin
+    Result := False;
+    exit;
+  end;
   if not RegQueryStringValue(HKA, '{#EnvKey}', 'Path', OrigPath)
   then begin
     Result := {#InstallTarget == "user" ? "True" : "False"};
     exit;
   end;
-#if InstallTarget == "system"
-  if Pos(';', VSCode) > 0 then begin Result := False; exit; end;
   VSCode := Lowercase(VSCode);
   OrigPath := Lowercase(OrigPath);
-#endif
   Result := Pos(';' + VSCode + ';', ';' + OrigPath + ';') = 0;
 end;
 
@@ -178,15 +184,17 @@ function AddToPath(VSCode: string): string;
 var
   OrigPath: string;
 begin
-  RegQueryStringValue(HKA, '{#EnvKey}', 'Path', OrigPath);
-
+  if not RegQueryStringValue(HKA, '{#EnvKey}', 'Path', OrigPath) or (Length(OrigPath) = 0) then begin
+    Result := VSCode;
+    exit;
+  end;
 #if InstallTarget == "system"
   Result := OrigPath + PathSuffix(OrigPath, VSCode);
 #else
-  if (Length(OrigPath) > 0) and (OrigPath[Length(OrigPath)] = ';') then
+  if OrigPath[Length(OrigPath)] = ';' then
     Result := OrigPath + VSCode
   else
-    Result := OrigPath + ';' + VSCode
+    Result := OrigPath + ';' + VSCode;
 #endif
 end;
 
@@ -226,12 +234,11 @@ begin
   NewPath := '';
   Explode(Parts, Path, ';');
   for i:=0 to GetArrayLength(Parts)-1 do begin
-    if CompareText(Parts[i], VSCodePath) <> 0 then begin
-      NewPath := NewPath + Parts[i];
-
-      if i < GetArrayLength(Parts) - 1 then begin
+    if (Length(Parts[i]) > 0) and (CompareText(Parts[i], VSCodePath) <> 0) then begin
+      if Length(NewPath) > 0 then begin
         NewPath := NewPath + ';';
       end;
+      NewPath := NewPath + Parts[i];
     end;
   end;
   RegWriteExpandStringValue(HKA, '{#EnvKey}', 'Path', NewPath);

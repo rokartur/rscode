@@ -279,7 +279,7 @@ fn git_bash_paths(env: &HashMap<String, String>, env_path: Option<&str>) -> Vec<
     if let Some(install) = find_executable("git.exe", env_path).as_deref().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent) {
         git_dirs.push(install.to_string_lossy().into_owned());
     }
-    let local_program = format!("{}\\Program", env_var(env, "LocalAppData"));
+    let local_program = format!("{}\\Programs", env_var(env, "LocalAppData"));
     for dir in [env_var(env, "ProgramW6432"), env_var(env, "ProgramFiles"), env_var(env, "ProgramFiles(X86)"), local_program] {
         if !dir.is_empty() && !git_dirs.contains(&dir) {
             git_dirs.push(dir);
@@ -352,16 +352,38 @@ pub fn find_executable(name: &str, env_path: Option<&str>) -> Option<PathBuf> {
 /// else the profile of the system shell ($SHELL), else a generated one that launches a zsh or bash as a login
 /// shell (`_getUnresolvedFallbackDefaultProfile`).
 pub fn default_profile(profiles: &[Profile], default_name: Option<&str>, system_shell: &str) -> Profile {
-    if let Some(profile) = default_name.and_then(|name| profiles.iter().find(|profile| profile.name == name && !profile.auto_detected)) {
+    default_profile_for(profiles, default_name, system_shell, cfg!(windows))
+}
+
+fn path_stem(path: &Path, windows: bool) -> Option<String> {
+    if !windows {
+        return path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+    }
+    let text = path.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    let file_name = trimmed.rsplit(['/', '\\']).next().filter(|name| !name.is_empty())?;
+    let stem = match file_name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => file_name,
+    };
+    Some(stem.to_ascii_lowercase())
+}
+
+fn default_profile_for(profiles: &[Profile], default_name: Option<&str>, system_shell: &str, windows: bool) -> Profile {
+    if let Some(profile) = default_name.and_then(|name| {
+        profiles
+            .iter()
+            .find(|profile| profile.name == name && !profile.auto_detected)
+            .or_else(|| windows.then(|| profiles.iter().find(|profile| profile.name == name)).flatten())
+    }) {
         return profile.clone();
     }
-    let stem = |path: &Path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
-    let shell_stem = stem(Path::new(system_shell));
-    if let Some(profile) = profiles.iter().find(|profile| stem(&profile.path) == shell_stem) {
+    let shell_stem = path_stem(Path::new(system_shell), windows);
+    if let Some(profile) = profiles.iter().find(|profile| path_stem(&profile.path, windows) == shell_stem) {
         return profile.clone();
     }
     // Only macOS launches a login shell by default.
-    let login = cfg!(target_os = "macos") && shell_stem.as_deref().is_some_and(|stem| stem.contains("zsh") || stem.contains("bash"));
+    let login = !windows && cfg!(target_os = "macos") && shell_stem.as_deref().is_some_and(|stem| stem.contains("zsh") || stem.contains("bash"));
     Profile {
         name: "Generated".into(),
         path: PathBuf::from(system_shell),
@@ -507,5 +529,31 @@ mod tests {
     fn wsl_distros_are_the_utf16_lines_without_docker_desktop() {
         let output: Vec<u8> = "Ubuntu\r\ndocker-desktop\r\n\r\nDebian\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(parse_wsl_distros(&output), ["Ubuntu", "Debian"]);
+    }
+
+    #[test]
+    fn windows_default_profile_picks_auto_detected_and_case_insensitive_stems() {
+        let profile = |name: &str, path: &str, auto_detected: bool| Profile {
+            name: name.into(),
+            path: PathBuf::from(path),
+            args: Vec::new(),
+            env: HashMap::new(),
+            icon: None,
+            color: None,
+            override_name: false,
+            auto_detected,
+            is_from_path: false,
+        };
+        let profiles = [
+            profile("PowerShell", r"C:\Program Files\PowerShell\7\PWSH.EXE", true),
+            profile("Windows PowerShell", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", true),
+            profile("Command Prompt", r"C:\Windows\System32\cmd.exe", true),
+        ];
+        assert_eq!(default_profile_for(&profiles, Some("Command Prompt"), "pwsh.exe", true).name, "Command Prompt");
+        assert_eq!(default_profile_for(&profiles, None, "pwsh.exe", true).name, "PowerShell");
+        assert_eq!(default_profile_for(&profiles, None, r"C:\Windows\System32\WindowsPowerShell\v1.0\POWERSHELL.EXE", true).name, "Windows PowerShell");
+        let env = HashMap::from([("LocalAppData".to_owned(), r"C:\Users\me\AppData\Local".to_owned())]);
+        let git_paths = git_bash_paths(&env, None);
+        assert!(git_paths.iter().any(|p| p == r"C:\Users\me\AppData\Local\Programs\Git\bin\bash.exe"), "{git_paths:?}");
     }
 }

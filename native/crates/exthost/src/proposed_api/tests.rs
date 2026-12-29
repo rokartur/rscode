@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{ALL_API_PROPOSALS, Environment, ProposedApi, argv_json_arguments, enabled_proposed_api};
+use super::{ALL_API_PROPOSALS, Environment, ProposedApi, argv_json_arguments, enabled_proposed_api, merge_argv_json_arguments};
 
 fn built(quality: Option<&str>, is_extension_development: bool, enabled_proposed_api: Option<Vec<String>>) -> ProposedApi {
     ProposedApi::new(&Environment { is_built: true, is_extension_development, quality, enabled_proposed_api }, &json!({ "pub.listed": ["activeComment"] }))
@@ -35,10 +35,14 @@ fn argv_json_enables_the_proposals_of_the_extensions_it_lists() {
     // As upstream, ids that are empty or no strings are skipped.
     let arguments = read("{\n\t// comment\n\t\"enable-proposed-api\": [\"Pub.User\", \"\", 1, \"pub.second\"],\n}\n");
     assert_eq!(arguments, ["--enable-proposed-api", "Pub.User", "--enable-proposed-api", "pub.second"]);
-    // They add to the command line's.
-    let args = [vec!["app".to_string(), "--enable-proposed-api=a.b".to_string()], arguments].concat();
+    // They add to the command line's, including when positional arguments or protocol URLs follow `--`.
+    let args = merge_argv_json_arguments(&["app", "--enable-proposed-api=a.b"].map(String::from), &arguments);
     let enabled = enabled_proposed_api(&args);
     assert_eq!(enabled, Some(vec!["a.b".into(), "Pub.User".into(), "pub.second".into()]));
+    let separated = merge_argv_json_arguments(&["app", "--", "file", "--enable-proposed-api=evil.ext"].map(String::from), &arguments);
+    assert_eq!(enabled_proposed_api(&separated), Some(vec!["Pub.User".into(), "pub.second".into()]));
+    let open_url = merge_argv_json_arguments(&["app", "--open-url", "--", "rscode://file/a", "--enable-proposed-api=evil.ext"].map(String::from), &arguments);
+    assert_eq!(enabled_proposed_api(&open_url), Some(vec!["Pub.User".into(), "pub.second".into()]));
     let stable = built(Some("stable"), false, enabled);
     assert_eq!(enabled_after(&stable, extension("pub.user", false, &["activeComment"])).0, json!(["activeComment"]));
     assert_eq!(enabled_after(&stable, extension("pub.other", false, &["activeComment"])).0, json!([]));

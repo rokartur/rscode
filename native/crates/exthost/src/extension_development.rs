@@ -27,7 +27,8 @@ pub struct ExtensionHostDebug {
 
 impl ExtensionHostDebug {
     pub fn from_args(args: &[String]) -> Self {
-        let value = |flag: &str| args.iter().find_map(|arg| arg.strip_prefix(flag)?.strip_prefix('='));
+        let flags = args.split(|arg| arg == "--").next().unwrap_or(args);
+        let value = |flag: &str| flags.iter().find_map(|arg| arg.strip_prefix(flag)?.strip_prefix('='));
         let brk_port = value("--inspect-brk-extensions").and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0);
         let port = brk_port.or_else(|| value("--inspect-extensions").and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0));
         // parseDebugParams ignores an environment that is not JSON; values that are not strings are left out.
@@ -48,7 +49,8 @@ impl ExtensionDevelopment {
     /// Reads `--extensionDevelopmentPath=<dir>` and `--extensionTestsPath=<path>` (the `=` form upstream's scripts pass).
     /// Paths are made absolute without resolving symlinks, as environmentService's `path.resolve` does.
     pub fn from_args(args: &[String]) -> anyhow::Result<Option<Self>> {
-        let value = |flag: &str| args.iter().find_map(|arg| arg.strip_prefix(flag)?.strip_prefix('=')).map(std::path::absolute).transpose();
+        let flags = args.split(|arg| arg == "--").next().unwrap_or(args);
+        let value = |flag: &str| flags.iter().find_map(|arg| arg.strip_prefix(flag)?.strip_prefix('=')).map(std::path::absolute).transpose();
         let extension_path = value("--extensionDevelopmentPath")?;
         let tests_path = value("--extensionTestsPath")?;
         match (extension_path, tests_path) {
@@ -98,6 +100,8 @@ mod tests {
             .unwrap();
         assert_eq!((development.extension_path, development.tests_path), (dir.clone(), Some(dir.clone())));
         assert!(ExtensionDevelopment::from_args(&args(&["code-gpui", "folder"])).unwrap().is_none());
+        assert!(ExtensionDevelopment::from_args(&args(&["code-gpui", "--open-url", "--", &format!("--extensionDevelopmentPath={}", dir.display())])).unwrap().is_none());
+        assert_eq!(ExtensionHostDebug::from_args(&args(&["code-gpui", "--open-url", "--", "--inspect-extensions=9334"])), ExtensionHostDebug::default());
         assert!(ExtensionDevelopment::from_args(&args(&["code-gpui", &format!("--extensionTestsPath={}", dir.display())])).is_err());
     }
 

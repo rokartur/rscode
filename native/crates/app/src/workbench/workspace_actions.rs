@@ -59,6 +59,13 @@ impl Openable {
     }
 }
 
+/// Result of opening paths in a window: opened immediately, rejected/missing, or waiting on a UNC host prompt.
+pub(super) enum OpenWindowOutcome {
+    Opened,
+    Rejected,
+    Pending(futures::channel::oneshot::Receiver<bool>),
+}
+
 /// windowsMainService.ts `IOpenConfiguration`: `forceNewWindow`, `forceReuseWindow`, `noRecentEntry`, `forceProfile`
 /// and `forceTempProfile` (as `profile`), and whether an extension asked (`OpenContext.API`) rather than a menu or
 /// dialog.
@@ -236,13 +243,39 @@ impl Workbench {
         self.open_window_with(openables, at, OpenConfig { force_new_window, ..OpenConfig::default() }, window, cx)
     }
 
+    /// `open_window` preserving whether a UNC host confirmation prompt is still pending.
+    pub(super) fn open_window_outcome(&mut self, openables: Vec<Openable>, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> OpenWindowOutcome {
+        self.open_window_with_outcome(openables, at, OpenConfig { force_new_window, ..OpenConfig::default() }, None, window, cx)
+    }
+
     /// `open_window` with the whole `OpenConfig`, as `vscode.openFolder` asks.
     pub(super) fn open_window_with(&mut self, openables: Vec<Openable>, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        matches!(self.open_window_with_outcome(openables, at, config, None, window, cx), OpenWindowOutcome::Opened)
+    }
+
+    fn open_window_with_outcome(
+        &mut self,
+        openables: Vec<Openable>,
+        at: Option<(u32, u32)>,
+        config: OpenConfig,
+        completion: Option<futures::channel::oneshot::Sender<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> OpenWindowOutcome {
         // `doExtractPathsFromAPI` resolves every path before anything opens: a path on a host that is not allowed
         // holds the whole request until its prompt is answered.
         if let Some(refused) = openables.iter().position(|openable| !files::unc::is_unc_access_allowed(openable.path())) {
-            self.confirm_unc_host(openables, refused, at, config, window, cx);
-            return false;
+            return match completion {
+                Some(tx) => {
+                    self.confirm_unc_host(openables, refused, at, config, Some(tx), window, cx);
+                    OpenWindowOutcome::Rejected
+                }
+                None => {
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    self.confirm_unc_host(openables, refused, at, config, Some(tx), window, cx);
+                    OpenWindowOutcome::Pending(rx)
+                }
+            };
         }
         let mut opened = false;
         let mut files = FilesToOpen::default();
@@ -292,22 +325,45 @@ impl Workbench {
             folder_in_new_window = true;
         }
         cx.notify();
-        opened
+        if let Some(tx) = completion {
+            let _ = tx.send(opened);
+        }
+        if opened { OpenWindowOutcome::Opened } else { OpenWindowOutcome::Rejected }
     }
 
     /// windowsMainService.ts `onUNCHostNotAllowed` for `openables[refused]`: Allow opens the whole request with the
     /// host allowed for this session, and with the checkbox in `security.allowedUNCHosts` too; Cancel opens the rest
     /// without it; Learn More shows the dialog again.
-    fn confirm_unc_host(&self, mut openables: Vec<Openable>, refused: usize, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_unc_host(
+        &self,
+        mut openables: Vec<Openable>,
+        refused: usize,
+        at: Option<(u32, u32)>,
+        config: OpenConfig,
+        completion: Option<futures::channel::oneshot::Sender<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = openables[refused].path().to_path_buf();
         let host = files::unc::unc_host(&path.to_string_lossy().replace('/', "\\")).unwrap_or_default().to_owned();
         let message = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#confirmOpenMessage", "The host '{0}' was not found in the list of allowed hosts. Do you want to allow it anyway?", &[&host]);
         let detail = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#confirmOpenDetail", "The path '{0}' uses a host that is not allowed. Unless you trust the host, you should press 'Cancel'", &[&path_label(&path, None)]);
         let checkbox = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#doNotAskAgain", "Permanently allow host '{0}'", &[&host]);
         cx.spawn_in(window, async move |workbench, cx| {
+            let mut completion = completion;
             loop {
-                let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &[&crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#allow"), "&&Allow"), &crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#learnMore"), "&&Learn More"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&checkbox), cx)) else { return };
-                let Ok((button, permanently)) = answer.await else { return };
+                let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &[&crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#allow"), "&&Allow"), &crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#learnMore"), "&&Learn More"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&checkbox), cx)) else {
+                    if let Some(tx) = completion.take() {
+                        let _ = tx.send(false);
+                    }
+                    return;
+                };
+                let Ok((button, permanently)) = answer.await else {
+                    if let Some(tx) = completion.take() {
+                        let _ = tx.send(false);
+                    }
+                    return;
+                };
                 match button {
                     0 => {
                         // `doResolveFilePath` again with the host allowed: a folder on it is a folder, the refused
@@ -320,12 +376,14 @@ impl Workbench {
                                 *openable = Openable::Workspace(path.clone());
                             }
                         }
-                        break drop(workbench.update_in(cx, |workbench, window, cx| workbench.allow_unc_host(&host, permanently, openables, at, config, window, cx)));
+                        let tx = completion.take();
+                        break drop(workbench.update_in(cx, |workbench, window, cx| workbench.allow_unc_host(&host, permanently, openables, at, config, tx, window, cx)));
                     }
                     1 => drop(cx.update(|_, cx| cx.open_url("https://aka.ms/vscode-windows-unc"))),
                     _ => {
                         openables.remove(refused);
-                        break drop(workbench.update_in(cx, |workbench, window, cx| workbench.open_window_with(openables, at, config, window, cx)));
+                        let tx = completion.take();
+                        break drop(workbench.update_in(cx, |workbench, window, cx| workbench.open_window_with_outcome(openables, at, config, tx, window, cx)));
                     }
                 }
             }
@@ -334,7 +392,17 @@ impl Workbench {
     }
 
     /// window.ts `vscode:configureAllowedUNCHost` for the permanent allow, Windows only.
-    fn allow_unc_host(&mut self, host: &str, permanently: bool, openables: Vec<Openable>, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
+    fn allow_unc_host(
+        &mut self,
+        host: &str,
+        permanently: bool,
+        openables: Vec<Openable>,
+        at: Option<(u32, u32)>,
+        config: OpenConfig,
+        completion: Option<futures::channel::oneshot::Sender<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         files::unc::add_unc_host_to_allowlist(host);
         if permanently && cfg!(windows) {
             let mut hosts: Vec<Value> = self.setting("security.allowedUNCHosts").as_array().cloned().unwrap_or_default();
@@ -343,7 +411,7 @@ impl Workbench {
                 self.update_user_setting("security.allowedUNCHosts", Value::Array(hosts));
             }
         }
-        self.open_window_with(openables, at, config, window, cx);
+        self.open_window_with_outcome(openables, at, config, completion, window, cx);
     }
 
     /// windowActions.ts `OpenRecentAction`: the recent folders and workspaces, then the recent files.

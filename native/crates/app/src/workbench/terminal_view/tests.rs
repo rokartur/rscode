@@ -1309,6 +1309,120 @@ fn a_program_gets_the_kitty_keyboard_protocol_it_asked_for(cx: &mut gpui::TestAp
     assert_eq!(release("up", cx), "");
 }
 
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn windows_dead_key_prefer_character_input_falls_through_to_ime(cx: &mut gpui::TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, Modifiers, PlatformInput};
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    cx.update(|window, _| window.activate_window());
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let key_down = |cx: &mut gpui::VisualTestContext, key: &str, text: Option<&str>, modifiers: Modifiers, prefer_character_input: bool| {
+        let keystroke = Keystroke { key: key.into(), key_char: text.map(Into::into), modifiers };
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input };
+        cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
+    };
+    let ctrl_alt = Modifiers { control: true, alt: true, ..Default::default() };
+    assert!(key_down(cx, "'", Some("´"), Modifiers::none(), true));
+    assert!(received.borrow().is_empty(), "plain dead key accent must not be sent prematurely");
+    assert!(key_down(cx, "a", Some("á"), Modifiers::none(), false));
+    assert!(received.borrow().is_empty(), "completing keydown must wait for WM_CHAR rather than double-sending");
+    cx.update(|window, cx| {
+        assert!(window.dispatch_keystroke(Keystroke { key: "a".into(), key_char: Some("á".into()), modifiers: Modifiers::none() }, cx));
+        assert!(window.dispatch_keystroke(Keystroke { key: "a".into(), key_char: Some("a".into()), modifiers: Modifiers::none() }, cx));
+    });
+    assert_eq!(*received.borrow(), "áa");
+    received.borrow_mut().clear();
+
+    assert!(key_down(cx, "a", Some("Á"), Modifiers::shift(), false));
+    assert!(key_down(cx, "space", Some("´"), Modifiers::none(), false));
+    assert!(received.borrow().is_empty());
+
+    for (key, text, modifiers, expected) in [
+        ("c", Some("c"), Modifiers::control(), "\x03"),
+        ("enter", None, Modifiers::none(), "\r"),
+        ("backspace", None, Modifiers::none(), "\x7f"),
+        ("escape", None, Modifiers::none(), "\x1b"),
+        ("up", None, Modifiers::none(), "\x1b[A"),
+        ("a", Some("a"), Modifiers::alt(), "\x1ba"),
+        ("space", Some(" "), Modifiers::alt(), "\x1b "),
+    ] {
+        received.borrow_mut().clear();
+        assert!(!key_down(cx, key, text, modifiers, false), "the terminal keeps {key}");
+        assert_eq!(*received.borrow(), expected, "terminal output for {key}");
+    }
+    received.borrow_mut().clear();
+
+    workbench.read_with(cx, |workbench, _| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("keyboard.mapAltGrToCtrlAlt", true.into());
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+    });
+    assert!(key_down(cx, "'", Some("´"), ctrl_alt, true));
+    assert!(received.borrow().is_empty(), "AltGr dead key accent must not be sent prematurely");
+    assert!(!key_down(cx, "q", Some("@"), ctrl_alt, false));
+    assert_eq!(*received.borrow(), "@");
+
+    received.borrow_mut().clear();
+    workbench.update(cx, |workbench, _| {
+        let bound = crate::keybindings::Item::new(crate::keybindings::parse_keybinding("shift+a"), "x", None, None, false);
+        workbench.set_user_keybindings(vec![bound]);
+    });
+    assert!(!key_down(cx, "a", Some("A"), Modifiers::shift(), false));
+    assert_eq!(*received.borrow(), "A");
+    workbench.update(cx, |workbench, _| workbench.terminal_view.active_instance_mut().unwrap().waiting_on_exit = true);
+    assert!(!key_down(cx, "a", Some("a"), Modifiers::none(), false), "any key closes a task terminal waiting on exit");
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn terminal_description_prefers_deeper_folder_over_verbatim_parent(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let workspace = config::workspace::Workspace {
+        file: None,
+        folders: vec![
+            config::workspace::WorkspaceFolder::file(std::path::PathBuf::from(r"\\?\C:\repo"), "repo".into()),
+            config::workspace::WorkspaceFolder::file(std::path::PathBuf::from(r"C:\repo\x"), "x".into()),
+        ],
+        transient: false,
+    };
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        Workbench::new(
+            theme,
+            app_root.clone(),
+            Some(workspace),
+            crate::languages::Languages::new(&[]),
+            crate::default_settings(),
+            crate::host_sync::HostSync::new(std::sync::mpsc::channel().0),
+            cx,
+        )
+    });
+    let launch = crate::terminal::ShellLaunchConfig {
+        extension_pty: true,
+        cwd: std::path::PathBuf::from(r"C:\repo\x\sub"),
+        ..Default::default()
+    };
+    let (instance, _) = crate::terminal::TerminalInstance::new(1, launch, 20, 4, ghostty_vt::Config::default());
+    let description = workbench.update(cx, |workbench, _| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.description", serde_json::json!("${workspaceFolderName}"));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+        workbench.terminal_description(&instance)
+    });
+    assert_eq!(description, "x");
+}
+
 /// Each test has its own in-memory user settings layer.
 fn enable_smooth_scrolling(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
     workbench.read_with(cx, |workbench, _| {

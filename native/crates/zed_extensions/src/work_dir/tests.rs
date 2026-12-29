@@ -6,7 +6,6 @@ use crate::tests::TempDir;
 #[test]
 fn a_path_stays_inside_its_root_lexically_and_through_links() {
     let root = TempDir::new("confined");
-    let outside = TempDir::new("outside");
     let work = &root.0;
     assert_eq!(confined_path(work, "server/bin").unwrap(), work.join("server/bin"));
     assert_eq!(confined_path(work, "./a/../b").unwrap(), work.join("b"));
@@ -16,6 +15,7 @@ fn a_path_stays_inside_its_root_lexically_and_through_links() {
     }
     #[cfg(unix)]
     {
+        let outside = TempDir::new("outside");
         std::os::unix::fs::symlink(&outside.0, work.join("link")).unwrap();
         assert!(confined_path(work, "link/file").is_err());
         std::os::unix::fs::symlink(work.join("b"), work.join("inner")).unwrap();
