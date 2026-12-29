@@ -207,9 +207,31 @@ pub fn workspace_id(workspace: &Workspace) -> String {
         let digest = md5::Md5::new().chain_update(workspace.folders[0].uri().to_string(false).as_bytes()).finalize();
         return digest.iter().map(|byte| format!("{byte:02x}")).collect();
     };
+    // Windows: upstream hashes `fsPath`, its drive letter lowercased, so `E:\a` and a restored `e:\a` share one id.
+    let path = if cfg!(windows) { workspace.folders[0].uri().fs_path() } else { folder.to_string_lossy().into_owned() };
+    folder_id(folder, &path)
+}
+
+/// The id a build without that lowercasing gave a local drive folder opened as `E:\a`; its data is migrated from there.
+pub fn workspace_id_before_drive_fix(workspace: &Workspace) -> Option<String> {
+    if !cfg!(windows) || workspace.file.is_some() {
+        return None;
+    }
+    let folder = workspace.folders.first()?;
+    let mut path = folder.uri().fs_path();
+    if path.as_bytes().get(1) != Some(&b':') {
+        return None;
+    }
+    path[..1].make_ascii_uppercase();
+    Some(folder_id(folder.local_path()?, &path))
+}
+
+/// MD5 of `path` and `folder`'s birth time in milliseconds.
+fn folder_id(folder: &Path, path: &str) -> String {
+    use md5::Digest;
     let birth_time = std::fs::metadata(folder).and_then(|metadata| metadata.created()).ok();
     let millis = birth_time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_millis().to_string());
-    let digest = md5::Md5::new().chain_update(folder.to_string_lossy().as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
+    let digest = md5::Md5::new().chain_update(path.as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -973,6 +995,28 @@ mod tests {
         let uri = config::uri::Uri::parse("vscode-vfs://github/hello/test").unwrap();
         let workspace = Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::new(uri, "test".into())], transient: false };
         assert_eq!(workspace_id(&workspace), "1673cd134fab499ee7be62c30c928905");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_has_one_id_in_both_drive_letter_cases() {
+        let dir = std::env::temp_dir().join(format!("session-drive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        assert_eq!(&path[1..3], ":\\", "the test needs a temporary folder on a drive");
+        let folder = |drive: String| Workspace { file: None, folders: vec![WorkspaceFolder::file(PathBuf::from(drive + &path[1..]), String::new())], transient: false };
+        let (upper, lower) = (folder(path[..1].to_ascii_uppercase()), folder(path[..1].to_ascii_lowercase()));
+        assert_eq!(workspace_id(&upper), workspace_id(&lower));
+        // The id the official build gives `E:\a`: MD5 of the path as opened and the birth time.
+        let millis = std::fs::metadata(&dir).unwrap().created().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let official = <md5::Md5 as md5::Digest>::digest(format!("{}{}{millis}", path[..1].to_ascii_uppercase(), &path[1..]));
+        let official: String = official.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(workspace_id_before_drive_fix(&lower), Some(official.clone()));
+        assert_eq!(workspace_id_before_drive_fix(&upper), Some(official));
+        assert_ne!(workspace_id_before_drive_fix(&upper), Some(workspace_id(&upper)));
+        let file = Workspace { file: Some(dir.join("w.code-workspace")), folders: Vec::new(), transient: false };
+        assert_eq!(workspace_id_before_drive_fix(&file), None);
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

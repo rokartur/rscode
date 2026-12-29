@@ -38,6 +38,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 |---|---|---|
 | `app/src/accessibility_signals.rs` | MCI `mciSendStringW` | A NUL-terminated command alive for the call, no return buffer. |
 | `app/src/app_icon.rs` | AppKit: the Dock icon | Main thread. |
+| `app/src/backups.rs` | `MoveFileExW` | Two NUL-terminated UTF-16 paths that live through the call, which keeps no pointer. |
 | `app/src/cli.rs` | Win32 console: attach, handles, screen buffer | NUL-terminated strings and local structs that live for the call. |
 | `app/src/clipboard.rs` | AppKit pasteboard name constants | The constants are set before `main`. |
 | `app/src/diagnostics.rs` | libc `getloadavg`, `getifaddrs`; `GlobalMemoryStatusEx`, `GetAdaptersAddresses` | Fixed-size buffers. The interface list is read before `freeifaddrs`; the adapter list lies in a buffer of the size the first call asked for, read while it lives. |
@@ -71,7 +72,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/webview/linux.rs` | WebKitGTK and GTK through `ffi`, synthesized GDK events, Xlib on GDK's display, XCB on GPUI's connection | GTK calls on the GTK thread. Boxed callback data is taken back once. Xlib errors are trapped by GDK. GPUI's XCB connection is borrowed, not closed. |
 | `app/src/webview/linux/pump.rs` | GLib's poll fds (`g_main_context_prepare`/`query`/`check`), an eventfd and `poll(2)` on the pump's doorbell thread | GLib's prepare, query and check with the default context acquired; the check keeps GDK's Wayland source from holding its announced display read past the call. The doorbell's thread only polls descriptor numbers and never closes them; a descriptor closed meanwhile reads as ready (`POLLNVAL`), which rings once. |
 | `app/src/webview/macos.rs` | WKWebView, its scheme and message handlers, three Objective-C classes, a method swizzle, a WKWebView attached as a GPUI `NativeView` | Main thread. WebKit retains the handlers. A scheme task is answered only before WebKit stops it. The swizzled method keeps the original signature. An attached view is in no other hierarchy, and GPUI alone sets its frame, hidden state and superview. |
-| `app/src/webview/windows.rs` | WebView2 through COM, child windows | The controller and its window are used on their thread while the webview lives. |
+| `app/src/webview/windows.rs` | WebView2 through COM, child windows, GDI regions, `PrintWindow` into a DIB section | The controller and its window are used on their thread while the webview lives. The device context and bitmap belong to one call, which copies the pixels before it frees them. `PrintWindow` runs on a background thread with the window's number: a window destroyed meanwhile fails the calls. |
 | `app/src/win32.rs` | Window style and z-order of an `HWND` | The window is alive. |
 | `app/src/workbench/accessibility.rs` | Two `NSApplication` accessibility methods replaced at run time | The replacements have the signatures of the originals and call them for other attributes. |
 | `app/src/workbench/dialogs.rs` | libc `uname` | The call writes only into the zeroed struct it is given; the strings are read from it without `unsafe`. |

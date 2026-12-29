@@ -135,6 +135,8 @@ pub(super) struct EditorGroups {
     /// Set while a group of a split draws: the part's top left, top right, bottom right and bottom left corners its
     /// tab strip or content does not reach.
     pub(super) drawing_inner_corners: [bool; 4],
+    /// The left, right, top and bottom edge of the group being drawn that a sash lies on.
+    drawing_sash_edges: [bool; 4],
     /// The active group while groups draw swapped in: a side by side editor's secondary group, active, draws inside
     /// its owner's swapped body.
     really_active: Option<u32>,
@@ -1058,14 +1060,21 @@ impl Workbench {
         let separator = self.theme.color("editorGroup.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into());
         let active = self.editors.id;
         let mut groups: Vec<Stateful<Div>> = Vec::new();
+        // Of the drawn part: the active group may be in another one, or in the panel or the modal.
+        let part = self.editor_groups.part;
+        let without_tabs = self.is_compact_part(part) || self.part_show_tabs(part) == "none";
         for (group, rect) in places {
             let (inner_left, inner_right, inner_bottom) = (rect.x > 0., rect.x + rect.width < size.width - 0.5, rect.y + rect.height < size.height - 0.5);
             self.editor_groups.drawing_inner_corners = [inner_left || rect.y > 0., inner_right || rect.y > 0., inner_right || inner_bottom, inner_left || inner_bottom];
+            // A group's tabs lie over a sash above it, so only without them does its body reach that one.
+            let inner_top = rect.y > 0. && without_tabs;
+            self.editor_groups.drawing_sash_edges = [inner_left, inner_right, inner_top, inner_bottom];
             let body = match group == active {
                 true => self.editor_group_body(window, cx),
                 false => self.inactive_group_body(group, window, cx),
             };
             self.editor_groups.drawing_inner_corners = [false; 4];
+            self.editor_groups.drawing_sash_edges = [false; 4];
             // editorgroupview.css: an empty group is dimmed unless it is the part's active one.
             let dimmed = group != active && self.editors.group_tabs(group).0.is_empty();
             let area = div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.width)).h(px(rect.height)).overflow_hidden().flex().flex_col().when(dimmed, |area| area.opacity(0.5)).child(body);
@@ -1667,6 +1676,14 @@ impl Workbench {
                 }),
             )
             .into_any_element()
+    }
+
+    /// Keeps a native view in the drawn group's `body` off the sashes: its window lies over GPUI's, so it would take
+    /// their hover and press.
+    pub(super) fn off_the_sashes(&self, body: Div) -> Div {
+        let [left, right, top, bottom] = self.editor_groups.drawing_sash_edges;
+        let half = px(self.sash_size() / 2.);
+        body.when(left, |body| body.ml(half)).when(right, |body| body.mr(half)).when(top, |body| body.mt(half)).when(bottom, |body| body.mb(half))
     }
 
     /// Follows the pointer anywhere in the window while a group sash drags.

@@ -2,7 +2,7 @@
 //! working copy, a `<resource> <meta>\n` preamble before the content) and backupMainService.ts (`Backups/workspaces.json`,
 //! the folders, workspaces and empty windows that have a backup folder).
 
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +13,9 @@ use crate::main_thread_status_bar::string_hash;
 use crate::uri::Uri;
 
 const PREAMBLE_MAX_LENGTH: usize = 10000;
+/// How far `read_header` looks for the preamble's end: more than the longest resource `write` takes (32767 UTF-16
+/// units of a path, each at most 9 bytes percent encoded), which it keeps when it drops the meta.
+const HEADER_MAX_BYTES: u64 = 1 << 20;
 /// `WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX`: written first, then renamed over the backup.
 const TEMP_SUFFIX: &str = ".vsctmp";
 
@@ -45,7 +48,14 @@ pub fn hash_identifier(resource: &Uri, type_id: &str) -> String {
         }
     };
     hash_string(&match resource.scheme.as_str() {
-        "file" | "untitled" => resource.path.clone(),
+        "file" | "untitled" => {
+            // `fsPath` lowercases the drive letter, as the resource of a restored draft has it (the preamble).
+            let mut path = resource.path.clone();
+            if cfg!(windows) && matches!(path.as_bytes(), [b'/', b'A'..=b'Z', b':', ..]) {
+                path[1..2].make_ascii_lowercase();
+            }
+            path
+        }
         _ => resource.to_string(false),
     })
 }
@@ -109,10 +119,22 @@ fn preamble(resource: &Uri, type_id: &str, meta: Option<&Value>) -> String {
 pub fn resolve(path: &Path) -> Option<Backup> {
     let bytes = std::fs::read(path).ok()?;
     let end = bytes.iter().position(|byte| *byte == b'\n')?;
-    let preamble = std::str::from_utf8(&bytes[..end]).ok()?;
+    let (resource, type_id, meta) = parse_preamble(&bytes[..end])?;
+    Some(Backup { resource, type_id, meta, content: bytes[end + 1..].to_vec() })
+}
+
+/// The preamble of a backup without its content: `None` where `resolve` gives none.
+fn read_header(reader: impl Read) -> std::io::Result<Option<(Uri, String, Option<Value>)>> {
+    let mut line = Vec::new();
+    std::io::BufReader::new(reader.take(HEADER_MAX_BYTES)).read_until(b'\n', &mut line)?;
+    Ok(line.strip_suffix(b"\n").and_then(parse_preamble))
+}
+
+fn parse_preamble(preamble: &[u8]) -> Option<(Uri, String, Option<Value>)> {
+    let preamble = std::str::from_utf8(preamble).ok()?;
     let (resource, meta) = preamble.split_once(' ').unwrap_or((preamble, ""));
     let (type_id, meta) = parse_meta(meta);
-    Some(Backup { resource: Uri::parse(resource).ok()?, type_id, meta, content: bytes[end + 1..].to_vec() })
+    Some((Uri::parse(resource).ok()?, type_id, meta))
 }
 
 /// `parsePreambleMeta`: the type id (empty without one) and the JSON without it, `None` when that leaves nothing
@@ -141,6 +163,88 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
     }
     backups.sort();
     backups
+}
+
+/// Windows: puts the drafts of `home`, and of `from` (another id's folder for the same window), under the names in
+/// `home` that a discard removes; a draft written before `hash_identifier` lowercased the drive has another one. Of two
+/// drafts of one file the newer is used and the older is kept in `<its folder>.kept`. Every draft is tried; one that
+/// cannot be read or moved stays where it is and the first such error is returned.
+pub fn adopt(home: &Path, from: Option<&Path>) -> std::io::Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let mut failed = None;
+    let mut fail = |what: String, error: std::io::Error| {
+        eprintln!("[backups] {what}: {error}");
+        failed.get_or_insert_with(|| std::io::Error::new(error.kind(), format!("{what}: {error}")));
+    };
+    let mut drafts = Vec::new();
+    for source in std::iter::once(home).chain(from) {
+        for draft in list(source) {
+            match std::fs::File::open(&draft).and_then(read_header) {
+                Ok(header) => drafts.push((source, header, draft)),
+                Err(error) => fail(format!("reading {}", draft.display()), error),
+            }
+        }
+    }
+    // A draft that reads beats one cut short, then the newer one; stable, so `home`'s wins a tie.
+    drafts.sort_by_cached_key(|(_, backup, draft)| std::cmp::Reverse((backup.is_some(), std::fs::metadata(draft).and_then(|metadata| metadata.modified()).ok())));
+    let mut targets = std::collections::HashSet::new();
+    let (mut used, mut moves) = (Vec::new(), Vec::new());
+    for (source, backup, draft) in drafts {
+        let Ok(relative) = draft.strip_prefix(source) else { continue };
+        let target = backup.map_or_else(|| home.join(relative), |(resource, type_id, _)| backup_path(home, &resource, &type_id));
+        if targets.insert(target.clone()) {
+            if draft != target {
+                used.push((draft, target));
+            }
+            continue;
+        }
+        let kept = source.with_extension("kept").join(relative);
+        let mut free = kept.clone();
+        let mut copy = 0;
+        while free.symlink_metadata().is_ok() {
+            copy += 1;
+            free = kept.with_extension(copy.to_string());
+        }
+        eprintln!("[backups] {} has a newer backup, keeping the older one in {}", draft.display(), free.display());
+        moves.push((draft, free));
+    }
+    // The older drafts first: one of them may have the name a used one takes.
+    moves.append(&mut used);
+    for (draft, target) in moves {
+        let moved = std::fs::create_dir_all(target.parent().expect("a backup has a scheme folder"))
+            .and_then(|()| move_no_replace(&draft, &target));
+        if let Err(error) = moved {
+            fail(format!("moving {} to {}", draft.display(), target.display()), error);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// Moves a file in one step that fails when `to` exists, so a file another process wrote meanwhile is never replaced
+/// or deleted. Unlike a hard link it works on exFAT.
+#[cfg(windows)]
+fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    // The canonical folder is a verbatim path, which may be longer than `MAX_PATH`.
+    let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let folder = path.parent().expect("a file in a folder").canonicalize()?;
+        Ok(folder.join(path.file_name().expect("a file")).as_os_str().encode_wide().chain([0]).collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both are NUL-terminated UTF-16 buffers that live through the call, which keeps no pointer.
+    match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn move_no_replace(_: &Path, _: &Path) -> std::io::Result<()> {
+    unreachable!("`adopt` moves drafts on Windows only")
 }
 
 /// `discardBackup`.

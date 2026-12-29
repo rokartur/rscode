@@ -52,6 +52,11 @@ impl Workbench {
     /// zen mode's `enforcePartOptions` sets to `zenMode.showTabs` on the main part. Modal and panel groups keep tabs.
     pub(super) fn editor_show_tabs(&self) -> &'static str {
         let Some(part) = self.part_of_group(self.editors.id) else { return "multiple" };
+        self.part_show_tabs(part)
+    }
+
+    /// `editor_show_tabs` of the groups in `part`.
+    pub(super) fn part_show_tabs(&self, part: u32) -> &'static str {
         let value = match self.zen_mode.active && part == super::editor_groups::MAIN_PART {
             true => self.setting("zenMode.showTabs"),
             false => self.setting("workbench.editor.showTabs"),

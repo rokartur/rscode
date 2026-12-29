@@ -195,7 +195,11 @@ impl Workbench {
             },
             _ => BackupWorkspace::Empty(restored_folder.and_then(|folder| folder.file_name().map(|name| name.to_string_lossy().into_owned()))),
         };
-        self.lifecycle.backups.home = Some(backup_home(user_data, backup_workspace));
+        let home = backup_home(user_data, backup_workspace);
+        // Before the restore, for every kind of window: drafts named with an uppercase drive.
+        // Best effort, `adopt` logs why: a draft that did not move is still in `home`, which the restore lists.
+        let _ = backups::adopt(&home, None);
+        self.lifecycle.backups.home = Some(home);
         self.restore_backups(window, cx);
     }
 

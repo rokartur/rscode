@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Our commits on top of an official RSCode release (custom/README.md). Never pushes, never installs.
+#   custom/update <official tag>   branch custom/<version> from the tag, our commits replayed on it
+#   custom/update test             cargo tests and clippy
+#   custom/update build            release build, package and user setup
+set -euo pipefail
+
+die() { echo "custom/update: $*" >&2; exit 1; }
+
+# Toolchains kept in the checkout's .tools/ and Inno Setup's two install folders, when present.
+tool_path() {
+  local dir
+  for dir in "$root/.tools" "$root"/.tools/zig-* "$root"/.tools/node-*-win-x64 "$HOME/.cargo/bin" \
+    "${LOCALAPPDATA:+$(cygpath -u "$LOCALAPPDATA")/Programs/Inno Setup 6}" "/c/Program Files (x86)/Inno Setup 6"; do
+    if [[ -n $dir && -d $dir ]]; then PATH="$dir:$PATH"; fi
+  done
+  export PATH
+}
+
+need() {
+  local tool
+  for tool in "$@"; do command -v "$tool" > /dev/null || die "$tool is not on PATH (custom/README.md, Prerequisites)"; done
+}
+
+# run <log name> <command...>: output in .tools/logs/custom-<log name>.log
+run() {
+  local log=$root/.tools/logs/custom-$1.log
+  shift
+  echo "$* (log: ${log#"$root"/})"
+  "$@" > "$log" 2>&1 || { tail -n 30 "$log" >&2; die "failed: $*"; }
+}
+
+# `cargo gc` where installed (AGENTS.md), else plain cargo.
+cargo_native() (
+  cd "$root/native"
+  if cargo gc --version > /dev/null 2>&1; then cargo gc "$@"; else cargo "$@"; fi
+)
+
+# windows.yml: the tests compare URIs built from temporary paths, so TMP's drive letter must be lower case. Git Bash
+# upper-cases it for what it starts; PowerShell passes it on as given.
+cargo_lower_tmp() {
+  local tmp args sub=
+  mkdir -p "$root/.tools/tmp"
+  tmp=$(cygpath -w "$root/.tools/tmp")
+  # A single quoted PowerShell string takes an apostrophe doubled.
+  tmp=${tmp//\'/\'\'}
+  cargo gc --version > /dev/null 2>&1 && sub=" 'gc'"
+  printf -v args " '%s'" "$@"
+  (cd "$root/native" && powershell.exe -NoProfile -Command "\$env:TMP = \$env:TEMP = '${tmp,}'; cargo$sub$args; exit \$LASTEXITCODE")
+}
+
+replay() {
+  local tag=$1 branch old commits
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not an official release tag: $tag"
+  branch=custom/${tag#v}
+  [[ -z $(git status --porcelain --untracked-files=no) ]] || die "the working tree has uncommitted changes"
+  [[ $(git branch --show-current) == custom/* ]] || die "start from the current custom/ branch"
+  if git rev-parse -q --verify "refs/heads/$branch" > /dev/null; then die "branch $branch exists"; fi
+  old=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*.[0-9]*') || die "no official tag below HEAD"
+  [[ -z $(git rev-list --merges "$old..HEAD") ]] || die "there is a merge commit after $old: replay by hand"
+  commits=$(git rev-list --reverse "$old..HEAD")
+  [[ -n $commits ]] || die "no commits after $old"
+  git fetch upstream "refs/tags/$tag:refs/tags/$tag"
+  git switch --no-track -c "$branch" "refs/tags/$tag"
+  echo "Replaying $(wc -l <<< "$commits") commits of $old on $tag"
+  # shellcheck disable=SC2086
+  if ! git cherry-pick $commits; then
+    cat >&2 <<EOF
+custom/update: stopped on a conflict, branch $branch.
+Resolve the files of 'git status', then 'git add <files>' and 'git cherry-pick --continue' (the remaining commits follow).
+If the release already holds the change: 'git cherry-pick --skip'. To give up: 'git cherry-pick --abort', then 'git switch -' and 'git branch -D $branch'.
+EOF
+    exit 1
+  fi
+  echo "On $branch. Next: custom/update test, custom/update build, then the checks of custom/README.md."
+}
+
+run_tests() {
+  tool_path
+  need cargo zig
+  # Both run whatever the first one says: `run` exits, so each in a subshell.
+  local failed=()
+  (run test cargo_lower_tmp test -p app -p config -p diff -p exthost -p files -p search -p storage -p textmate --locked --no-fail-fast) || failed+=(test)
+  (run clippy cargo_native clippy --workspace --all-targets --locked -- -D warnings) || failed+=(clippy)
+  [[ ${#failed[@]} -eq 0 ]] && return
+  grep -E '^test .* \.\.\. FAILED' "$root/.tools/logs/custom-test.log" >&2 || true
+  die "failed: ${failed[*]}"
+}
+
+build() {
+  tool_path
+  need cargo zig node bun cmake curl jq patch 7z iscc
+  local vscode=${VSCODE_SRC:-upstream}
+  [[ -f $vscode/out/main.js && -d $vscode/node_modules ]] || die "$vscode is not an installed and compiled VS Code checkout"
+  run fetch-builtin-extensions port/tools/build/fetch-builtin-extensions
+  run build-exthost bun port/tools/build/build-exthost
+  run cargo-release cargo_native build --release -p app --locked
+  run package-windows bun port/tools/windows/package-windows
+  OUT=$(cygpath -m "$root/release") run user-setup bun port/tools/windows/user-setup
+  ls -l release/*.exe
+}
+
+# A function, so bash has read the whole file before `git switch` replaces it.
+main() {
+  root=$(git rev-parse --show-toplevel) || die "not in a git checkout"
+  root=$(cygpath -u "$root")  # a drive colon would split PATH
+  cd "$root"
+  mkdir -p .tools/logs
+  case ${1:-} in
+    test) run_tests ;;
+    build) build ;;
+    v*) replay "$1" ;;
+    *) die "usage: custom/update <official tag> | test | build" ;;
+  esac
+}
+
+main "$@"
+exit

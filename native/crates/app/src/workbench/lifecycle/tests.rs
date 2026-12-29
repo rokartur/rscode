@@ -358,3 +358,164 @@ fn localized_dialogs_keep_button_indices_and_user_text(cx: &mut TestAppContext) 
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A workbench on the folder `name` under `dir`, watched as main.rs `build_workbench` watches it.
+fn watched_workbench(dir: &Path, name: &str, window: &mut Window, cx: &mut Context<Workbench>) -> Workbench {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let folder = dir.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut workbench = Workbench::new(theme, app_root, Some(config::workspace::Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+    workbench.skip_dialogs = true;
+    workbench.watch_window_close(window, cx);
+    workbench
+}
+
+/// A second window of the app, as main.rs `open_window` makes one.
+fn another_window(dir: &Path, name: &str, cx: &mut VisualTestContext) -> gpui::WindowHandle<Workbench> {
+    let handle = cx.cx.add_window(|window, cx| watched_workbench(dir, name, window, cx));
+    cx.run_until_parked();
+    handle
+}
+
+/// The folders of the stored `openedWindows`, by name.
+fn opened_folders(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = windows_state::load(dir).1.into_iter().map(|window| Path::new(&window.folder.unwrap().fs_path()).file_name().unwrap().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+/// The window `open` made, watched as main.rs `build_workbench` watches it, with the app state of `dir`.
+fn open_watched<'a>(cx: &'a mut TestAppContext, settings_json: &str) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, PathBuf, String) {
+    let (workbench, cx, dir) = open(cx, settings_json);
+    use_app_state(&dir, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = true;
+        workbench.watch_window_close(window, cx);
+    });
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    (workbench, cx, dir, name)
+}
+
+/// windowsStateHandler.ts `registerListeners`: the stored windows follow the open ones while the app runs, so a
+/// crash or a kill loses none.
+#[gpui::test]
+fn the_windows_state_follows_the_open_windows(cx: &mut TestAppContext) {
+    let (_, cx, dir, first) = open_watched(cx, r#"{ "files.hotExit": "off" }"#);
+    cx.update(|_, cx| start_saving_windows_state(cx));
+    another_window(&dir, "p", cx);
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into()]);
+    let third = another_window(&dir, "q", cx);
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into(), "q".into()]);
+
+    // main.rs `load_in_window`: the window takes a workbench on another folder.
+    cx.cx.update(|cx| crate::workbench::host::replace_workbench(third.into(), false, cx, |window, cx| watched_workbench(&dir, "r", window, cx))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into(), "r".into()]);
+
+    let third = cx.cx.update(|cx| cx.windows().into_iter().find(|handle| handle.window_id() == third.window_id()).unwrap().downcast::<Workbench>().unwrap());
+    third.update(&mut cx.cx, |workbench, window, cx| workbench.close_window(window, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first, "p".into()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Starts loading the folder `name` in `handle`, its window showing the splash until the returned old session ends.
+fn relaunch_on(handle: gpui::WindowHandle<Workbench>, dir: &Path, name: &str, cx: &mut VisualTestContext) -> futures::channel::oneshot::Sender<()> {
+    let (end, ended) = futures::channel::oneshot::channel();
+    let workspace = config::workspace::Workspace::folder(dir.join(name));
+    std::fs::create_dir_all(dir.join(name)).unwrap();
+    handle.update(&mut cx.cx, |workbench, window, cx| {
+        workbench.lifecycle.session_ended = Some(ended);
+        drop(workbench.relaunch(ShutdownReason::Load, Some(workspace), Default::default(), window, cx));
+    }).unwrap();
+    cx.run_until_parked();
+    assert!(handle.update(&mut cx.cx, |_, _, _| ()).is_err(), "the splash is shown");
+    end
+}
+
+/// A window between two workbenches is not dropped from the stored list by a save another window causes.
+#[gpui::test]
+fn a_relaunching_window_stays_in_the_windows_state(cx: &mut TestAppContext) {
+    let (_, cx, dir, first) = open_watched(cx, r#"{ "files.hotExit": "off" }"#);
+    cx.update(|_, cx| start_saving_windows_state(cx));
+    another_window(&dir, "p", cx);
+    let third = another_window(&dir, "q", cx);
+
+    let end = relaunch_on(third, &dir, "r", cx);
+    another_window(&dir, "s", cx);
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into(), "q".into()]);
+    end.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into(), "r".into(), "s".into()]);
+
+    // Closed while it shows the splash: the list follows once the old session ended.
+    let end = relaunch_on(third, &dir, "t", cx);
+    gpui::AnyWindowHandle::from(third).update(&mut cx.cx, |_, window, _| window.remove_window()).unwrap();
+    end.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first, "p".into(), "s".into()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// windowsStateHandler.ts `browser-window-blur` (vscode#87171), which runs inside the window's own update.
+#[gpui::test]
+fn a_window_losing_activation_saves_every_window(cx: &mut TestAppContext) {
+    let (_, cx, dir, first) = open_watched(cx, r#"{ "files.hotExit": "off" }"#);
+    another_window(&dir, "p", cx);
+    cx.update(|_, cx| start_saving_windows_state(cx));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    windows_state::save(&dir, None, &[], None);
+
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first, "p".into()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A start that dies while it still opens the last session's windows keeps the stored list.
+#[gpui::test]
+fn the_windows_state_waits_for_the_start_to_finish(cx: &mut TestAppContext) {
+    let (_, cx, dir, first) = open_watched(cx, r#"{ "files.hotExit": "off" }"#);
+    let stored = |name: &str| WindowState { folder: Some(Uri::file(&dir.join(name).to_string_lossy())), ..Default::default() };
+    windows_state::save(&dir, None, &[stored("x"), stored("y"), stored("z")], None);
+    another_window(&dir, "p", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), ["x", "y", "z"]);
+
+    cx.update(|_, cx| start_saving_windows_state(cx));
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first, "p".into()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// windowsStateHandler.ts `onWillShutdown`: a vetoed quit goes on saving; one that goes through keeps every window,
+/// and only it writes the exact restore.
+#[gpui::test]
+fn quitting_keeps_every_window(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, first) = open_watched(cx, r#"{ "files.hotExit": "off" }"#);
+    cx.update(|_, cx| {
+        start_saving_windows_state(cx);
+        windows_state::restore_exactly_on_next_startup(true, cx);
+    });
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = false);
+    workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |_, cx| _ = quit_all_windows(cx).await).detach());
+    cx.run_until_parked();
+    let second = another_window(&dir, "p", cx);
+    assert_eq!(opened_folders(&dir), [first.clone(), "p".into()]);
+    assert_eq!(windows_state::take_exact_restore(&dir), None);
+
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |_, cx| _ = quit_all_windows(cx).await).detach());
+    cx.run_until_parked();
+    assert!(windows_state::take_exact_restore(&dir).is_some());
+    // The windows going away afterwards leave the list alone.
+    second.update(&mut cx.cx, |workbench, window, cx| workbench.close_window(window, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened_folders(&dir), [first, "p".into()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
