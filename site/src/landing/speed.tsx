@@ -68,15 +68,22 @@ export function RaceScene({ run }: { run: number }) {
         rows[index].style.setProperty("--share", String(time / slowest));
         rows[index].querySelector("[data-time]")!.textContent = `${time.toFixed(2)} s`;
       });
-    show(still.matches ? slowest : 0);
-    if (!run || still.matches) return;
+    let frame = 0;
     const began = performance.now();
-    let frame = requestAnimationFrame(function tick(now) {
+    const tick = (now: number) => {
       const elapsed = still.matches ? slowest : Math.max(0, now - began) / 1000;
       show(elapsed);
       if (elapsed < slowest) frame = requestAnimationFrame(tick);
-    });
-    return () => cancelAnimationFrame(frame);
+    };
+    const finish = () => still.matches && show(slowest);
+    show(0);
+    finish();
+    if (run) frame = requestAnimationFrame(tick);
+    still.addEventListener("change", finish);
+    return () => {
+      cancelAnimationFrame(frame);
+      still.removeEventListener("change", finish);
+    };
   }, [run]);
 
   return (
