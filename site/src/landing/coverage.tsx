@@ -9,6 +9,10 @@ const cells = areas.flatMap(([area, done, open]) =>
   Array.from({ length: done + open }, (_, index) => ({ area, open: index >= done })),
 );
 
+// The pointer lends the highlight and gives it back to the button the keyboard is on.
+const focusedArea = () =>
+  document.querySelector<HTMLElement>("#coverage button:focus-visible")?.dataset.area;
+
 export function Coverage({ area: active, onPick }: Pick) {
   return (
     <section id="coverage" data-stop className="stop pointer-events-none">
@@ -31,9 +35,10 @@ export function Coverage({ area: active, onPick }: Pick) {
             <li key={area}>
               <button
                 type="button"
+                data-area={area}
                 aria-pressed={active === area}
                 onPointerEnter={() => onPick(area)}
-                onPointerLeave={() => onPick(undefined)}
+                onPointerLeave={() => onPick(focusedArea())}
                 onFocus={() => onPick(area)}
                 onBlur={() => onPick(undefined)}
                 className="rounded-full px-3 py-1.5 text-muted transition-colors duration-150 aria-pressed:bg-white/8 aria-pressed:text-fg"
@@ -61,7 +66,7 @@ export function CoverageScene({ area: active, onPick }: Pick) {
             data-open={open || undefined}
             data-on={area === active || undefined}
             onPointerEnter={() => onPick(area)}
-            onPointerLeave={() => onPick(undefined)}
+            onPointerLeave={() => onPick(focusedArea())}
           />
         ))}
       </div>

@@ -81,6 +81,7 @@
   position: absolute;
   inset: 72% 0 0;
   background: linear-gradient(transparent, var(--color-page) 75%);
+  pointer-events: none;
 }
 /* Light falls in from the top left, over the scene. */
 .stage::before {

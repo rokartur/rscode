@@ -217,6 +217,15 @@ export function Stage({
       request();
     };
 
+    // Tab scrolls no further than the link it reaches, where the text of its section can still be faded.
+    const reveal = ({ target }: FocusEvent) => {
+      if (!wide || !(target instanceof Element) || !target.matches(":focus-visible")) return;
+      const index = texts.findIndex((text) => text.contains(target));
+      if (index >= 0 && positionAt(scrollY, view, sections) !== index) {
+        texts[index].scrollIntoView();
+      }
+    };
+
     // Before the listeners: a pointer can ask for a frame ahead of the observer's first call.
     measure();
     const resize = new ResizeObserver(measure);
@@ -227,12 +236,14 @@ export function Stage({
     still.addEventListener("change", request);
     window.addEventListener("scroll", request, { passive: true });
     window.addEventListener("pointermove", point);
+    window.addEventListener("focusin", reveal);
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
       still.removeEventListener("change", request);
       window.removeEventListener("scroll", request);
       window.removeEventListener("pointermove", point);
+      window.removeEventListener("focusin", reveal);
     };
   }, []);
 
