@@ -1,7 +1,9 @@
 //! markdownRenderer.ts and editorMarkdownCodeBlockRenderer.ts from the parsed blocks: paragraphs, headings and
 //! lists in the UI font, code blocks tokenized in the editor font, links that open or run their command.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{prelude::FluentBuilder as _, AnyElement, BorderStyle, ClickEvent, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
 use serde_json::Value;
@@ -17,13 +19,12 @@ const EDITOR_FONT_SIZE: f32 = 12.;
 
 /// The fonts and colors one rendering of markdown uses: the hover's contents, or another widget's.
 #[derive(Clone, Copy)]
-pub(super) struct MarkdownStyle {
+pub(super) struct MarkdownStyle<'a> {
     pub font_size: f32,
     pub line_height: f32,
     pub foreground: Rgba,
     pub link_foreground: Rgba,
-    /// `MarkdownRenderOptions.actionHandler`: what a link click does in place of `open_markdown_link`.
-    pub action_handler: Option<fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)>,
+    pub action_handler: Option<&'a MarkdownActions>,
     /// A `code` span's color, the text's when none.
     pub code_foreground: Option<Rgba>,
     /// A `code` span's background: `textCodeBlock.background` only in hovers, suggest details and parameter hints
@@ -34,6 +35,24 @@ pub(super) struct MarkdownStyle {
     /// editorMarkdownCodeBlockRenderer.ts `getFontInfo`: the font of a code block, the code editor's under an editor
     /// widget; none draws it in the port's editor font at 12px.
     pub code_font: Option<EditorFont>,
+}
+
+/// The workbench hover handles link clicks and colors the whole link, including its icons.
+pub(super) struct MarkdownActions {
+    pub open: fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>),
+    pub active_foreground: Rgba,
+    pub hovered_link: usize,
+    /// The link under this mouse move, read by the parent as the event bubbles up.
+    pub hit: Option<Rc<Cell<usize>>>,
+}
+
+impl MarkdownStyle<'_> {
+    fn link_color(&self, index: usize) -> Rgba {
+        match self.action_handler {
+            Some(actions) if actions.hovered_link == index => actions.active_foreground,
+            _ => self.link_foreground,
+        }
+    }
 }
 
 /// The selectable markdown's texts in the window's `TextSelection`.
@@ -155,7 +174,9 @@ impl Workbench {
         for (index, (range, html)) in boxes.into_iter().enumerate() {
             row = self.markdown_flow(row, id, inline, start..range.start, style, cx);
             let selector = format!("{id}-box-{index}");
-            row = row.child(self.markdown_box(id, inline, range.clone(), html, style, cx).debug_selector(move || selector.clone()));
+            let label = self.markdown_box(id, inline, range.clone(), html, style, cx);
+            let label = label.id(gpui::SharedString::from(selector.clone())).debug_selector(move || selector.clone());
+            row = row.child(label.when_some(html.title.clone(), |label, title| label.tooltip(self.title_tooltip(title))));
             start = range.end;
         }
         self.markdown_flow(row, id, inline, start..inline.text.len(), style, cx).into_any_element()
@@ -200,19 +221,21 @@ impl Workbench {
         // `icon_links` is in the order of `icons`.
         let link = inline.icon_links.binary_search_by_key(&index, |(icon, _)| *icon).ok().and_then(|at| {
             let span = &inline.icon_links[at].1;
-            Some((span.link.clone()?, span.focused))
+            Some((span.link.clone()?, span.link_title.clone(), span.focused, span.link_index))
         });
-        let Some((target, focused)) = link else { return self.icon(name, size, size, foreground).into_any_element() };
-        let handler = style.action_handler;
+        let Some((target, title, focused, link_index)) = link else { return self.icon(name, size, size, foreground).into_any_element() };
+        let handler = style.action_handler.map(|actions| actions.open);
         let open = move |workbench: &mut Workbench, middle: bool, window: &mut Window, cx: &mut Context<Self>| match handler {
             Some(open) => open(workbench, &target, window, cx),
             None => workbench.open_markdown_link_with(&target, middle, window, cx),
         };
         let open_aux = open.clone();
-        self.icon(name, size, size, style.link_foreground)
+        self.icon(name, size, size, style.link_color(link_index))
             .id(gpui::SharedString::from(format!("{id}-icon-{index}")))
             .relative()
             .cursor_pointer()
+            .when_some(style.action_handler.and_then(|actions| actions.hit.clone()), |icon, hit| icon.on_mouse_move(move |_, _, _| hit.set(link_index)))
+            .when_some(title, |icon, title| icon.tooltip(self.title_tooltip(title)))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| open(workbench, false, window, cx)))
             // markdownRenderer.ts `clickCb`: `auxclick` opens it too, for the middle button alone.
             .on_aux_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
@@ -229,7 +252,6 @@ impl Workbench {
     /// the text after the last icon cut with an ellipsis (`max-width: 100%; overflow: hidden; text-overflow: ellipsis;
     /// white-space: nowrap`). Its icons take the span's color (hoverWidget.css `.codicon { color: inherit }`); in a
     /// references paragraph at scm.css' sizes, 12px `git-branch` and 14px `tag`, `target` and `cloud`.
-    /// shortcut: the span's `title` (the full name of a cut label) shows no tooltip.
     fn markdown_box(&self, id: &str, inline: &Inline, range: Range<usize>, html: &HtmlStyle, style: MarkdownStyle, cx: &mut Context<Self>) -> Div {
         let resolve = |color: &Option<String>| color.as_deref().and_then(|color| self.css_value_color(color));
         let foreground = resolve(&html.color).unwrap_or(style.foreground);
@@ -270,9 +292,11 @@ impl Workbench {
     /// outline.
     /// `joined`: the text goes on in the row of the one before it.
     fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, joined: bool, cx: &mut Context<Self>) -> AnyElement {
-        let link_color = style.link_foreground;
+        let hit = style.action_handler.and_then(|actions| actions.hit.as_ref());
         let mut runs = Vec::new();
-        let mut links = Vec::new();
+        let mut ranges = Vec::new();
+        let mut targets = Vec::new();
+        let mut titles = Vec::new();
         let mut offset = 0;
         let run = |len: usize, span: Option<&crate::markdown::Span>| {
             let mut font = gpui::font(UI_FONT);
@@ -299,7 +323,7 @@ impl Workbench {
                 run.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: None });
             }
             if span.link.is_some() {
-                run.color = link_color.into();
+                run.color = style.link_color(span.link_index).into();
             }
             run.font = font;
             run
@@ -310,20 +334,22 @@ impl Workbench {
             }
             runs.push(run(span.range.len(), Some(span)));
             if let Some(link) = &span.link {
-                links.push((span.range.clone(), link.clone()));
+                ranges.push(span.range.clone());
+                targets.push(link.clone());
+                if hit.is_some() || span.link_title.is_some() {
+                    titles.push((span.range.clone(), span.link_index, span.link_title.clone().map(|title| self.title_tooltip(title))));
+                }
             }
             offset = span.range.end;
         }
         if inline.text.len() > offset {
             runs.push(run(inline.text.len() - offset, None));
         }
-        let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
-        let targets: Vec<_> = links.into_iter().map(|(_, target)| target).collect();
         let text = StyledText::new(inline.text.clone()).with_runs(runs);
         let layout = text.layout().clone();
         let selection = style.selectable.then(|| self.selectable_text(MARKDOWN_TEXTS, &layout, inline.text.clone().into(), if joined { "" } else { "\n\n" }));
         let workbench = cx.entity().downgrade();
-        let handler = style.action_handler;
+        let handler = style.action_handler.map(|actions| actions.open);
         // markdownRenderer.ts opens a link on `auxclick` too: the button of the press decides how
         // (`getMarkdownLinkOpenOptions`), and InteractiveText answers every button, so the press records it in the
         // workbench's cell, which outlives the frame the press redraws.
@@ -341,8 +367,41 @@ impl Workbench {
             Some(pressed) => div().on_any_mouse_down(move |event, _, _| pressed.set(event.button)).child(text).into_any_element(),
             None => text.into_any_element(),
         };
+        // InteractiveText keeps its tooltip until the pointer leaves the entire paragraph. Give each
+        // link its own hit area so crossing into adjacent text clears the title, even on the same line.
+        let links = (!titles.is_empty()).then(|| {
+            let layout = layout.clone();
+            let id = gpui::SharedString::from(format!("{id}-link"));
+            let hit = hit.cloned();
+            canvas(
+                move |_, window, cx| {
+                    let mut areas = Vec::new();
+                    for (slot, bounds) in link_bounds(&layout, &titles) {
+                        let (_, index, title) = &titles[slot];
+                        let index = *index;
+                        let mut area = div()
+                            .id((id.clone(), areas.len()))
+                            .w(bounds.size.width)
+                            .h(bounds.size.height)
+                            .when_some(hit.clone(), |area, hit| area.on_mouse_move(move |_, _, _| hit.set(index)))
+                            .when_some(title.clone(), |area, title| area.tooltip(title))
+                            .into_any_element();
+                        area.prepaint_as_root(bounds.origin, bounds.size.map(gpui::AvailableSpace::Definite), window, cx);
+                        areas.push(area);
+                    }
+                    areas
+                },
+                |_, mut areas, window, cx| {
+                    for area in &mut areas {
+                        area.paint(window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
         let focused: Vec<_> = inline.spans.iter().filter(|span| span.focused).map(|span| span.range.clone()).collect();
-        if focused.is_empty() && selection.is_none() {
+        if focused.is_empty() && selection.is_none() && links.is_none() {
             return text;
         }
         // `.monaco-hover a:focus`: the outline goes around each row the link wraps to, inside its box.
@@ -359,7 +418,7 @@ impl Workbench {
         )
         .absolute()
         .inset_0());
-        div().relative().children(selection).child(text).children(outline).into_any_element()
+        div().relative().children(selection).child(text).children(links).children(outline).into_any_element()
     }
 
     /// `blocks` with `userSelect: text` (testResultsOutput.ts `MarkdownTestMessagePeek`).
@@ -420,6 +479,41 @@ impl Workbench {
         }
         cx.open_url(target);
     }
+}
+
+/// The painted stretches of each link, one per wrapped row. Walk the shaped glyphs once instead
+/// of looking up a position from the start of the paragraph for every character of a long URL.
+fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)]) -> Vec<(usize, gpui::Bounds<gpui::Pixels>)> {
+    let mut areas: Vec<(usize, gpui::Bounds<gpui::Pixels>)> = Vec::new();
+    let height = layout.line_height();
+    let mut origin = layout.bounds().origin;
+    let mut offset = 0;
+    for line in layout.line_layouts() {
+        let mut wraps = line.wrap_boundaries().iter().map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].position.x).peekable();
+        let mut glyphs = line.runs().iter().flat_map(|run| run.glyphs.iter()).peekable();
+        let mut left = px(0.);
+        while let Some(glyph) = glyphs.next() {
+            let x = glyph.position.x;
+            while let Some(boundary) = wraps.next_if(|boundary| *boundary <= x) {
+                left = boundary;
+                origin.y += height;
+            }
+            let end = glyphs.peek().map_or(line.unwrapped_layout.width, |next| next.position.x);
+            let byte = offset + glyph.index;
+            let slot = links.partition_point(|(range, ..)| range.end <= byte);
+            if end <= x || !links.get(slot).is_some_and(|(range, ..)| range.contains(&byte)) {
+                continue;
+            }
+            let start = gpui::point(origin.x + x - left, origin.y);
+            match areas.last_mut() {
+                Some((last, bounds)) if *last == slot && bounds.top() == start.y && bounds.right() == start.x => bounds.size.width += end - x,
+                _ => areas.push((slot, gpui::Bounds::new(start, gpui::size(end - x, height)))),
+            }
+        }
+        offset += line.len() + 1;
+        origin.y += height;
+    }
+    areas
 }
 
 /// The ranges of `inline` in a `<span>` with a background, one per span (`Span::html_box`), with the style of its first

@@ -1084,6 +1084,37 @@ fn a_click_on_a_links_icon_opens_the_link(cx: &mut TestAppContext) {
     assert_eq!([click("codicon-account"), click("codicon-copy"), click("codicon-github")], [false, true, true]);
 }
 
+/// hover.css `a:hover` colors the whole link. The native title appears over the still-open commit hover.
+#[gpui::test]
+fn a_commit_link_shows_its_title_and_highlights_its_icon_from_the_text(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-commit-link", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.activeForeground": "#FF0000" }), &serde_json::json!({}));
+    });
+    let markdown = serde_json::json!({
+        "value": "[$(git-commit) abc1234](command:git.viewCommit \"Open Commit\") $(history)",
+        "supportThemeIcons": true, "isTrusted": { "enabledCommands": ["git.viewCommit"] }
+    });
+    let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
+    show_markdown_hover(&workbench, markdown, target, cx);
+    let icon = cx.debug_bounds("codicon-git-commit").unwrap();
+    let history = cx.debug_bounds("codicon-history").unwrap();
+    let scale = cx.update(|window, _| window.scale_factor());
+    let active = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| {
+        scene.monochrome_sprites.iter().any(|sprite| icon.contains(&sprite.bounds.center().map(|v| px(v.0 / scale))) && sprite.color == gpui::rgb(0xFF0000).into())
+    });
+    assert!(!active(cx));
+    cx.simulate_mouse_move(point((icon.right() + history.left()) / 2., icon.center().y), None, Modifiers::none());
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_some());
+    assert!(active(cx));
+    cx.simulate_mouse_move(history.center(), None, Modifiers::none());
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_none());
+    assert!(!active(cx));
+    assert!(shown(&workbench, cx).is_some());
+}
+
 /// git's hover.ts `appendShortStats` (1.150.0): the files, then the insertions and deletions in `<span style="color:…">`,
 /// in a string with `supportHtml`.
 const GIT_SHORT_STATS: &str = "<span>3 files changed</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverAdditionsForeground);\">12 insertions(+)</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverDeletionsForeground);\">4 deletions(-)</span>\n\n---\n\n";

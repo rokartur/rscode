@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
 use super::list_scroll::SCROLLBAR_SIZE;
-use super::markdown_view::MarkdownStyle;
+use super::markdown_view::{MarkdownActions, MarkdownStyle};
 use crate::markdown::{Block, MarkdownString, Span, parse};
 
 #[cfg(test)]
@@ -295,6 +295,8 @@ struct ShownHover {
     return_focus: Option<FocusHandle>,
     /// The markdown link with the focus, by its order in the hover; none while the container has it.
     focused_link: Option<usize>,
+    /// The one-based Markdown link under the pointer, zero outside a link.
+    hovered_link: usize,
     /// The markdown contents' size, measured by the first frame, which draws the hover hidden.
     measured: Rc<Cell<Option<Size<f32>>>>,
     /// The contents' scroll position while the hover is cut to its maximum height.
@@ -546,7 +548,7 @@ impl Workbench {
         if let HoverContent::TreeItem { view, handle } = &target.content {
             self.resolve_tree_item_hover(view, handle.clone(), target.id.clone(), window, cx);
         }
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default(), scroll: ScrollHandle::new() });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, hovered_link: 0, measured: Rc::default(), scroll: ScrollHandle::new() });
         cx.notify();
     }
 
@@ -564,6 +566,7 @@ impl Workbench {
         // The replacement owns new link spans and a new size. Return focus to the
         // container so the next Tab uses the current content (hoverWidget.ts addFocusTrap).
         shown.focused_link = None;
+        shown.hovered_link = 0;
         shown.measured = Rc::default();
         shown.text = text;
         shown.target.content = content.clone();
@@ -833,7 +836,15 @@ impl Workbench {
             })
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
             .when_some(markdown, |panel, markdown| {
-                let contents = self.hover_markdown(markdown, hover, cx);
+                // hover.css `.monaco-hover.workbench-hover a:hover`. Skip tracking for themes with one link color.
+                let link_foreground = self.hover_link_color("textLink.foreground");
+                let active_foreground = self.hover_link_color("textLink.activeForeground");
+                let actions = MarkdownActions { open: Self::open_hover_link, active_foreground, hovered_link: hover.hovered_link, hit: (active_foreground != link_foreground).then(Rc::default) };
+                let contents = self.hover_markdown(markdown, hover, link_foreground, &actions, cx);
+                // Only redraw on link transitions, never for each character the pointer crosses.
+                let panel = panel.when_some(actions.hit, |panel, hit| panel.on_mouse_move(cx.listener(move |workbench, _, _, cx| {
+                    workbench.set_hovered_link(hit.take(), cx);
+                })));
                 match scrolls {
                     false => panel.child(contents),
                     // `.monaco-hover-content` in its DomScrollableElement: over the panel's padding, which scrolls with it.
@@ -873,6 +884,9 @@ impl Workbench {
             .when(hover.target.options.sticky, |panel| panel.on_mouse_down_out(cx.listener(|workbench, _, _, cx| workbench.dismiss_hover(cx))))
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.hovers.mouse_in_hover = *hovered;
+                if !hovered {
+                    workbench.set_hovered_link(0, cx);
+                }
                 match hovered {
                     true if preview || is_markdown || interactive_rows || workbench.hovers.locked => workbench.hovers.hiding = None,
                     false if workbench.hovers.target.is_none() && !workbench.hovers.locked => workbench.hide_hover_later(cx),
@@ -888,16 +902,25 @@ impl Workbench {
         Some(element)
     }
 
+    fn set_hovered_link(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(hover) = &mut self.hovers.shown
+            && hover.hovered_link != index
+        {
+            hover.hovered_link = index;
+            cx.notify();
+        }
+    }
+
     /// hoverWidget.ts: `_markdownRenderer.render` of the contents into `.hover-contents`, at most 500px wide, with the
     /// focused link outlined. A canvas over them records their size for the next frame's layout.
-    fn hover_markdown(&self, markdown: &Value, hover: &ShownHover, cx: &mut Context<Self>) -> impl IntoElement {
+    fn hover_markdown(&self, markdown: &Value, hover: &ShownHover, link_foreground: Rgba, actions: &MarkdownActions, cx: &mut Context<Self>) -> gpui::Div {
         let mut blocks = markdown_blocks(markdown);
         if let Some(link) = hover.focused_link {
             for span in link_spans(&mut blocks).into_iter().nth(link).into_iter().flatten() {
                 span.focused = true;
             }
         }
-        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground: self.hover_link_color("textLink.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground, action_handler: Some(actions), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
         let measured = hover.measured.clone();
         let measure = canvas(
             move |bounds, window, cx| {
@@ -1235,9 +1258,9 @@ pub fn layout_hover(viewport: Size<f32>, target: Bounds<f32>, size: Size<f32>, o
 
 impl Workbench {
     /// A native `title` tooltip (`nativeHoverDelegate`): GPUI's tooltip, so it also shows over a workbench hover.
-    pub(super) fn title_tooltip(&self, text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    pub(super) fn title_tooltip(&self, text: impl AsRef<str> + Clone + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + Clone + 'static {
         let colors = (self.color("editorHoverWidget.background"), self.color("editorHoverWidget.border"), self.color("editorHoverWidget.foreground"));
-        move |_, cx| cx.new(|_| TitleTooltip { text: text.clone(), colors }).into()
+        move |_, cx| cx.new(|_| TitleTooltip { text: text.as_ref().to_owned(), colors }).into()
     }
 }
 
