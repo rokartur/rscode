@@ -734,11 +734,10 @@ impl Workbench {
     }
 }
 
-const fn trust_shortcut(os: Os) -> &'static str {
-    match os {
-        Os::Macintosh => "⌘Enter",
-        Os::Linux | Os::Windows => "Ctrl+Enter",
-    }
+fn trust_shortcut(os: Os) -> String {
+    let ([ctrl, _, _, meta], separator) = crate::keybindings::ui_modifier_labels(os);
+    let modifier = if os == Os::Macintosh { meta } else { ctrl };
+    format!("{modifier}{separator}Enter")
 }
 
 /// `trustedUriEntries`: the trusted folders by path, workspace files last, each with whether it contains one of the
@@ -820,6 +819,11 @@ fn up_and_down_move_the_focus_between_the_sections(cx: &mut gpui::TestAppContext
 fn trust_shortcut_shows_the_platform_modifier() {
     assert_eq!(trust_shortcut(Os::Linux), "Ctrl+Enter");
     assert_eq!(trust_shortcut(Os::Windows), "Ctrl+Enter");
+    assert_eq!(trust_shortcut(Os::Macintosh), "⌘Enter");
+
+    let _pack = crate::nls::test_pack::set(serde_json::json!({ "vs/base/common/keybindingLabels": { "ctrlKey": "Strg" } }));
+    assert_eq!(trust_shortcut(Os::Linux), "Strg+Enter");
+    assert_eq!(trust_shortcut(Os::Windows), "Strg+Enter");
     assert_eq!(trust_shortcut(Os::Macintosh), "⌘Enter");
 }
 
