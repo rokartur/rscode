@@ -740,6 +740,59 @@ mod tests {
         workbench.update_quick_diff(cx);
     }
 
+    /// quickDiffWidget.ts onDidChangeGutterAction: the hovered glyph's :before extends the hit area into the margin.
+    #[gpui::test]
+    fn quick_diff_glyph_expands_on_hover_and_opens_the_peek_on_click(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = quick_diff_window(cx, "glyph-hover", "one\nTWO\nthree\nnew\nfour\nfive\nseven", &[("", "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven", QuickDiffKind::Primary, "git.quickDiffProvider")]);
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("workbench.reduceMotion", json!("on"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (glyph, key) in [
+            ("quick-diff-glyph-0", "editorGutter.deletedBackground"),
+            ("quick-diff-glyph-1", "editorGutter.modifiedBackground"),
+            ("quick-diff-glyph-3", "editorGutter.addedBackground"),
+            ("quick-diff-glyph-5", "editorGutter.deletedBackground"),
+        ] {
+            let bounds = cx.debug_bounds(glyph).unwrap();
+            let color = workbench.read_with(cx, |workbench, _| gpui::Hsla::from(workbench.color(key)));
+            let expanded = |cx: &mut gpui::VisualTestContext| cx.update(|window, _| {
+                let probe = gpui::Bounds::new(point(bounds.left() - px(3.), bounds.top()), gpui::size(px(2.), bounds.size.height)).scale(window.scale_factor());
+                window.painted_quads().iter().any(|quad| quad.background == color.into() && quad.bounds.intersect(&quad.content_mask.bounds).intersects(&probe))
+            });
+            let extension = point(bounds.left() - px(2.), bounds.center().y);
+            cx.simulate_mouse_move(extension, None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(!expanded(cx), "{glyph} should start with a narrow hit area");
+            cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(expanded(cx), "{glyph} should extend past the left edge");
+            cx.simulate_mouse_move(extension, None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(expanded(cx), "{glyph} should stay expanded over its wider bar");
+            cx.simulate_mouse_move(point(bounds.left() - px(4.), bounds.center().y), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(!expanded(cx), "{glyph} should retract on leave");
+        }
+        for action in ["none", "diff"] {
+            workbench.update(cx, |workbench, cx| {
+                workbench.update_setting("scm.diffDecorationsGutterAction", json!(action));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let glyph = cx.debug_bounds("quick-diff-glyph-1").unwrap();
+            cx.simulate_mouse_move(glyph.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_diffs.hovered_glyph.is_some()), action == "diff");
+            let target = if action == "diff" { point(glyph.left() - px(2.), glyph.center().y) } else { glyph.center() };
+            cx.simulate_click(target, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_diffs.widget.is_some()), action == "diff");
+            cx.simulate_mouse_move(point(px(0.), px(0.)), None, gpui::Modifiers::none());
+        }
+    }
+
     /// quickDiffModel.ts `_diffDelayer`: a diff waits 200 ms after the last edit; until then the changes move with the
     /// text, and formatting the modified lines diffs the text as it is.
     #[gpui::test]
