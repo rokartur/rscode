@@ -123,6 +123,14 @@
   .stage::after {
     content: none;
   }
+  /* No light at the title bar's edge: there the open tab and the stage have to be one color. */
+  .stage::before {
+    top: 48px;
+    mask:
+      linear-gradient(transparent, #000 90px),
+      radial-gradient(110% 90% at 0 0, #000 10%, transparent 72%);
+    mask-composite: intersect;
+  }
 }
 .world {
   position: absolute;

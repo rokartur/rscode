@@ -29,7 +29,7 @@ The site is dark only. `/sponsors/`, `/branding/` and the 404 page share the tok
 - **Stops**: `stops` holds one camera per section: tilt, turn, the size to keep in frame. A camera rests while its section holds, then moves during the next screen of scroll. The turn changes sides at each stop, and the camera rises on the way.
 - **Coverage** is the one stop that looks straight down, so its squares can be pointed at. The road and the veil fade out there.
 - **Road** (`.road`): the dotted floor and two streams that run past every stop. The gaps between the squares are drawn in the page color, so nothing needs a mask, and a lit packet moves one square per step. The status bar counts its lines.
-- **Veil** (`.veil`): page color under the text from `lg` up, so nothing of the world runs behind words. The light (`.stage::before`) lies over the scene.
+- **Veil** (`.veil`): page color under the text from `lg` up, so nothing of the world runs behind words. The light (`.stage::before`) lies over the scene and starts below the title bar, so the open tab and the stage meet in one color.
 - **Text** fades while the camera travels, so no scene passes behind readable words.
 - **Scenes** are `aria-hidden`. A number that matters is also in its section's text. The scene the camera leaves and the one it reaches are both up during a flight.
 
