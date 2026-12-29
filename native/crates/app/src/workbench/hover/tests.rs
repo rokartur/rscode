@@ -1117,11 +1117,41 @@ fn a_commit_link_shows_its_title_and_highlights_its_icon_from_the_text(cx: &mut 
     assert_eq!(part_draws(cx) - before, 0, "changing the active link should reuse the cached parts");
     wait(cx, 1000);
     assert!(cx.debug_bounds("title-tooltip").is_some());
+    cx.simulate_mouse_move(icon.center(), None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_some(), "the icon shares the commit title");
     cx.simulate_mouse_move(history.center(), None, Modifiers::none());
     wait(cx, 1000);
     assert!(cx.debug_bounds("title-tooltip").is_none());
     assert!(!active(cx));
     assert!(shown(&workbench, cx).is_some());
+}
+
+#[gpui::test]
+fn a_wrapped_link_keeps_its_title_until_the_pointer_leaves_the_link(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-wrapped-link", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.foreground": "#0000FF", "textLink.activeForeground": "#0000FF" }), &serde_json::json!({}));
+    });
+    let value = format!("plain [other](https://example.com) [**start** {}end](https://example.org)", "word ".repeat(20));
+    let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
+    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": value }), target, cx);
+    let first = point(hover.left() + px(105.), hover.top() + px(12.));
+    let second = point(hover.left() + px(25.), first.y + px(super::LINE_HEIGHT));
+    cx.simulate_mouse_move(first, None, Modifiers::none());
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_some());
+    cx.simulate_mouse_move(second, None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_some(), "moving within one link keeps its title");
+    cx.simulate_mouse_move(point(hover.left() + px(65.), first.y), None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_none(), "another link has its own delay");
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_some());
+    cx.simulate_mouse_move(point(second.x, first.y), None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_none());
 }
 
 #[gpui::test]
