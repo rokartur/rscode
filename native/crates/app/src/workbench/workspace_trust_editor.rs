@@ -13,6 +13,7 @@ use super::keybindings_editor_view::ModalHeader;
 use crate::commands::Outcome;
 use crate::file_dialog::FileDialog;
 use crate::input_box::InputBox;
+use crate::keybindings::Os;
 use crate::walkthroughs::{Node, parse_linked_text};
 
 /// `TrustedUriTableVirtualDelegate`.
@@ -368,8 +369,9 @@ impl Workbench {
         list
     }
 
-    /// `createButtonRow` with a `ButtonWithDescription`: the label over the Cmd+Enter keybinding.
+    /// `workspaceTrustEditor.ts` `createButtonRow` shows the shortcut below the button label.
     fn trust_button(&self, id: &'static str, label: String, trust: bool, _window: &Window, cx: &mut Context<Self>) -> Div {
+        let shortcut = trust_shortcut(crate::keybindings::OS);
         // Measured against the reference with ui-pair (m12/trust-editor.json): a 77x25 label box over the italic keybinding.
         let button = div()
             .mx(px(4.))
@@ -395,7 +397,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.set_workspace_trust(trust, window, cx)))
                     .child(label),
             )
-            .child(div().px(px(20.)).py(px(4.)).text_size(px(11.)).italic().child("\u{2318}Enter"));
+            .child(div().px(px(20.)).py(px(4.)).text_size(px(11.)).italic().child(shortcut));
         div().mt_auto().pt(px(5.)).pb(px(10.)).flex().items_center().justify_center().child(button)
     }
 
@@ -732,6 +734,13 @@ impl Workbench {
     }
 }
 
+const fn trust_shortcut(os: Os) -> &'static str {
+    match os {
+        Os::Macintosh => "⌘Enter",
+        Os::Linux | Os::Windows => "Ctrl+Enter",
+    }
+}
+
 /// `trustedUriEntries`: the trusted folders by path, workspace files last, each with whether it contains one of the
 /// window's folders or its workspace file (drawn bold and italic).
 fn trusted_entries(mut paths: Vec<PathBuf>, workspace_uris: &[PathBuf]) -> Vec<(PathBuf, bool)> {
@@ -804,6 +813,14 @@ fn up_and_down_move_the_focus_between_the_sections(cx: &mut gpui::TestAppContext
     cx.simulate_keystrokes("escape");
     assert_eq!(focused(cx), None);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn trust_shortcut_shows_the_platform_modifier() {
+    assert_eq!(trust_shortcut(Os::Linux), "Ctrl+Enter");
+    assert_eq!(trust_shortcut(Os::Windows), "Ctrl+Enter");
+    assert_eq!(trust_shortcut(Os::Macintosh), "⌘Enter");
 }
 
 #[cfg(test)]
