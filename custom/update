@@ -42,6 +42,8 @@ cargo_lower_tmp() {
   local tmp args sub=
   mkdir -p "$root/.tools/tmp"
   tmp=$(cygpath -w "$root/.tools/tmp")
+  # A single quoted PowerShell string takes an apostrophe doubled.
+  tmp=${tmp//\'/\'\'}
   cargo gc --version > /dev/null 2>&1 && sub=" 'gc'"
   printf -v args " '%s'" "$@"
   (cd "$root/native" && powershell.exe -NoProfile -Command "\$env:TMP = \$env:TEMP = '${tmp,}'; cargo$sub$args; exit \$LASTEXITCODE")
