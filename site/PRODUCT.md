@@ -42,7 +42,7 @@ Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App 
 
 ## Evidence on Hand
 
-- The page follows poo's landing page (the owner's choice): the icon, the tagline with a summary, the downloads, the screenshot on a Mac desktop with a benchmark panel (ready and peak memory), and three paragraphs from the README; the rest of the evidence below lives in the README.
+- The page has one screen each for the benchmark's ready time, peak memory, extensions, coverage and installation, with numbers from `src/landing/facts.ts`. The rest of the evidence below lives in the README.
 - The benchmark in the [RSCode 1.151.0.6 release notes](https://github.com/rokartur/rscode/releases/tag/v1.151.0.6) compares RSCode, VS Code 1.151.1, Zed 1.33.0, Winc 0.3.1030 and Wu 1.8.1 opening the VS Code 1.151.0 source tree. It reports the median of six measured runs.
 - Coverage: 420 of 442 covered parts match upstream 1:1, 156 left out on purpose, in `README.md` under "Coverage".
 - The [cost chart](../README.md#cost) shows estimated token costs by model.
