@@ -1103,16 +1103,44 @@ fn a_commit_link_shows_its_title_and_highlights_its_icon_from_the_text(cx: &mut 
     let active = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| {
         scene.monochrome_sprites.iter().any(|sprite| icon.contains(&sprite.bounds.center().map(|v| px(v.0 / scale))) && sprite.color == gpui::rgb(0xFF0000).into())
     });
+    // Measure the link transition before GPUI's delayed native tooltip refreshes the window.
+    cx.simulate_mouse_move(history.center(), None, Modifiers::none());
+    wait(cx, 100);
     assert!(!active(cx));
+    let part_draws = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, cx| {
+        workbench.part_views.values().map(|view| view.read(cx).renders).sum::<usize>()
+    });
+    let before = part_draws(cx);
     cx.simulate_mouse_move(point((icon.right() + history.left()) / 2., icon.center().y), None, Modifiers::none());
+    wait(cx, 100);
+    assert!(active(cx));
+    assert_eq!(part_draws(cx) - before, 0, "changing the active link should reuse the cached parts");
     wait(cx, 1000);
     assert!(cx.debug_bounds("title-tooltip").is_some());
-    assert!(active(cx));
     cx.simulate_mouse_move(history.center(), None, Modifiers::none());
     wait(cx, 1000);
     assert!(cx.debug_bounds("title-tooltip").is_none());
     assert!(!active(cx));
     assert!(shown(&workbench, cx).is_some());
+}
+
+#[gpui::test]
+fn scrolling_a_link_away_from_a_stationary_pointer_clears_its_highlight(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-scroll-link", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.activeForeground": "#FF0000" }), &serde_json::json!({}));
+    });
+    let value = format!("[$(git-commit) abc1234](https://example.org){}", "\n\nParagraph".repeat(60));
+    let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
+    show_markdown_hover(&workbench, serde_json::json!({ "value": value, "supportThemeIcons": true }), target, cx);
+    let position = cx.debug_bounds("codicon-git-commit").unwrap().center();
+    let active = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown.as_ref().unwrap().hovered_link);
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    wait(cx, 100);
+    assert_eq!(active(cx), 1);
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(point(0., -10.)), ..Default::default() });
+    wait(cx, 500);
+    assert_eq!(active(cx), 0);
 }
 
 /// git's hover.ts `appendShortStats` (1.150.0): the files, then the insertions and deletions in `<span style="color:…">`,

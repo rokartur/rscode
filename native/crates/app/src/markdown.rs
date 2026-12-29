@@ -505,14 +505,41 @@ fn html_span_tag(html: &str) -> Option<HtmlTag> {
     if style.background_color.is_some()
         && let Some(title) = html_attribute(&tag[name_end..], "title").filter(|title| !title.is_empty())
     {
-        // Undo scmHistory.ts toHistoryItemHoverContent's attribute escaping once, including its escaped dollar.
-        style.title = Some(if title.contains('&') {
-            title.replace("&#36;", "$").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").into()
-        } else {
-            title.into()
-        });
+        style.title = Some(label_title(title));
     }
     Some(HtmlTag::Open(style))
+}
+
+/// Decode scmHistory.ts labels and extension-supplied numeric references once, so &amp;lt; stays &lt;.
+fn label_title(title: &str) -> Arc<str> {
+    let Some((head, tail)) = title.split_once('&') else { return title.into() };
+    let mut decoded = String::with_capacity(title.len());
+    decoded.push_str(head);
+    for part in tail.split('&') {
+        let reference = part.split_once(';').and_then(|(name, rest)| {
+            let ch = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let digits = name.strip_prefix('#')?;
+                    let (digits, radix) = digits.strip_prefix(['x', 'X']).map_or((digits, 10), |hex| (hex, 16));
+                    if digits.starts_with('+') {
+                        return None;
+                    }
+                    let code = u32::from_str_radix(digits, radix).ok()?;
+                    char::from_u32(code).filter(|ch| *ch != '\0').unwrap_or(char::REPLACEMENT_CHARACTER)
+                }
+            };
+            Some((ch, rest))
+        });
+        let (ch, rest) = reference.unwrap_or(('&', part));
+        decoded.push(ch);
+        decoded.push_str(rest);
+    }
+    decoded.into()
 }
 
 /// The value of the first attribute named `name` among `attributes`, as the HTML tokenizer reads them.

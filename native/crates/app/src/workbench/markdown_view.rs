@@ -492,28 +492,54 @@ fn link_bounds<T>(layout: &gpui::TextLayout, links: &[(Range<usize>, usize, T)])
         let mut wraps = line.wrap_boundaries().iter().map(|b| line.runs()[b.run_ix].glyphs[b.glyph_ix].position.x).peekable();
         let mut glyphs = line.runs().iter().flat_map(|run| run.glyphs.iter()).peekable();
         let mut left = px(0.);
+        let mut adjacent = false;
         while let Some(glyph) = glyphs.next() {
             let x = glyph.position.x;
             while let Some(boundary) = wraps.next_if(|boundary| *boundary <= x) {
                 left = boundary;
                 origin.y += height;
+                adjacent = false;
             }
             let end = glyphs.peek().map_or(line.unwrapped_layout.width, |next| next.position.x);
             let byte = offset + glyph.index;
             let slot = links.partition_point(|(range, ..)| range.end <= byte);
-            if end <= x || !links.get(slot).is_some_and(|(range, ..)| range.contains(&byte)) {
+            if !links.get(slot).is_some_and(|(range, ..)| range.contains(&byte)) {
+                adjacent = false;
                 continue;
             }
-            let start = gpui::point(origin.x + x - left, origin.y);
-            match areas.last_mut() {
-                Some((last, bounds)) if *last == slot && bounds.top() == start.y && bounds.right() == start.x => bounds.size.width += end - x,
-                _ => areas.push((slot, gpui::Bounds::new(start, gpui::size(end - x, height)))),
+            if end <= x {
+                continue;
             }
+            // Consecutive glyphs share an edge. Adding fractional widths can drift away from it.
+            let right = origin.x + (end - left);
+            match areas.last_mut() {
+                Some((last, bounds)) if adjacent && *last == slot => bounds.size.width = right - bounds.left(),
+                _ => {
+                    let start = gpui::point(origin.x + (x - left), origin.y);
+                    areas.push((slot, gpui::Bounds::new(start, gpui::size(right - start.x, height))));
+                }
+            }
+            adjacent = true;
         }
         offset += line.len() + 1;
         origin.y += height;
     }
     areas
+}
+
+/// At 11px the test font advances by 6.6px. A link after a prefix must keep a single hit area.
+#[cfg(test)]
+#[gpui::test]
+fn fractional_advances_keep_each_link_together(cx: &mut gpui::TestAppContext) {
+    let value = format!("PR {} next", "a".repeat(180));
+    let end = value.len() - 5;
+    let text = StyledText::new(value);
+    let layout = text.layout().clone();
+    let space = gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent);
+    cx.add_empty_window().draw(gpui::point(px(100.5), px(0.)), space, |_, _| div().text_size(px(11.)).child(text));
+    let areas = link_bounds(&layout, &[(3..end, 1, ()), (end + 1..end + 5, 2, ())]);
+    assert_eq!(areas.len(), 2);
+    assert!(areas[0].1.right() < areas[1].1.left());
 }
 
 /// The ranges of `inline` in a `<span>` with a background, one per span (`Span::html_box`), with the style of its first

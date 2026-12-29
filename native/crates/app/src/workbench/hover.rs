@@ -902,12 +902,12 @@ impl Workbench {
         Some(element)
     }
 
-    fn set_hovered_link(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn set_hovered_link(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(hover) = &mut self.hovers.shown
             && hover.hovered_link != index
         {
             hover.hovered_link = index;
-            cx.notify();
+            self.redraw_root(cx);
         }
     }
 

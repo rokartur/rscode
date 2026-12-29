@@ -155,6 +155,12 @@ fn a_span_keeps_only_the_styles_the_sanitizer_allows() {
     assert_eq!(styled(value, &Value::Null, true)[0].1, color("#fff"));
 }
 
+#[test]
+fn a_label_title_decodes_character_references_once() {
+    let value = r#"<span title="it&#39;s &#x24;&#X1F600; &amp;lt; &amp;#36; &lt;&gt; &#oops;" style="background-color:#fff;">label</span>"#;
+    assert_eq!(styled(value, &Value::Null, true)[0].1.title.as_deref(), Some("it's $😀 &lt; &#36; <> &#oops;"));
+}
+
 /// `renderer.html` without `supportHtml` keeps `<span …>` and `</span>` of a trusted string only; with it every span
 /// counts. Nested spans take the innermost color, and a span left open ends with its paragraph.
 #[test]

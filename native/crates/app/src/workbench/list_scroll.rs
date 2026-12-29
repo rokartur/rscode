@@ -312,8 +312,10 @@ impl Workbench {
 
     fn list_scrolled(&mut self, list: ListId, cx: &mut Context<Self>) {
         // Chromium's mouse move after a scroll leaves the row the content took from under the pointer; GPUI sends none.
-        // A hover's own contents take no target from under it.
-        if list != ListId::Scrollable(super::hover::HOVER_CONTENTS) {
+        // Scrolling inside the hover keeps its target, but can move a link out from under the pointer.
+        if list == ListId::Scrollable(super::hover::HOVER_CONTENTS) {
+            self.set_hovered_link(0, cx);
+        } else {
             self.leave_hover_target(cx);
         }
         self.reveal_list_scrollbars(list, cx);
