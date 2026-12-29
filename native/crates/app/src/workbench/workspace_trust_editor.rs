@@ -23,6 +23,7 @@ const ROW_HEIGHT: f32 = 24.;
 #[derive(Default)]
 pub struct TrustEditor {
     pub open: bool,
+    shortcut: gpui::SharedString,
     /// The editor's own focus, inside the modal part; the part's handle only places it (key handlers sit below it).
     focus: Option<FocusHandle>,
     part_focus: Option<FocusHandle>,
@@ -57,6 +58,7 @@ impl Workbench {
     fn open_workspace_trust_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_preferences_editor(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH, window, cx);
         self.trust_editor.open = true;
+        self.trust_editor.shortcut = trust_shortcut(crate::keybindings::OS).into();
         if self.trust_editor.sections.is_empty() {
             self.trust_editor.sections = (0..4).map(|_| cx.focus_handle()).collect();
         }
@@ -371,7 +373,6 @@ impl Workbench {
 
     /// `workspaceTrustEditor.ts` `createButtonRow` shows the shortcut below the button label.
     fn trust_button(&self, id: &'static str, label: String, trust: bool, _window: &Window, cx: &mut Context<Self>) -> Div {
-        let shortcut = trust_shortcut(crate::keybindings::OS);
         // Measured against the reference with ui-pair (m12/trust-editor.json): a 77x25 label box over the italic keybinding.
         let button = div()
             .mx(px(4.))
@@ -397,7 +398,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.set_workspace_trust(trust, window, cx)))
                     .child(label),
             )
-            .child(div().px(px(20.)).py(px(4.)).text_size(px(11.)).italic().child(shortcut));
+            .child(div().px(px(20.)).py(px(4.)).text_size(px(11.)).italic().child(self.trust_editor.shortcut.clone()));
         div().mt_auto().pt(px(5.)).pb(px(10.)).flex().items_center().justify_center().child(button)
     }
 
@@ -802,6 +803,8 @@ fn edit_path_replaces_the_trusted_folder_on_enter_and_keeps_it_on_escape(cx: &mu
 #[gpui::test]
 fn up_and_down_move_the_focus_between_the_sections(cx: &mut gpui::TestAppContext) {
     let (dir, workbench, cx) = trust_editor_window("trust-sections", cx);
+    let shortcut = workbench.read_with(cx, |workbench, _| workbench.trust_editor.shortcut.clone());
+    assert_eq!(&*shortcut, if cfg!(target_os = "macos") { "⌘Enter" } else { "Ctrl+Enter" });
     let focused = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.trust_editor.sections.iter().position(|section| section.is_focused(window)));
     cx.simulate_keystrokes("down");
     assert_eq!(focused(cx), Some(HEADER));
