@@ -136,7 +136,7 @@ impl Workbench {
     /// own, as activityaction.css `.profile-text-overlay` draws them with the modern UI's 16px top, smaller with a
     /// 10px top at the compact size.
     pub(super) fn profile_badge(&self) -> Option<gpui::Div> {
-        use gpui::{ParentElement, Styled, div, px};
+        use gpui::{InteractiveElement, ParentElement, Styled, div, px};
         let current = &self.user_data_profiles.state.as_ref()?.current;
         if current.is_default || current.icon.as_deref().is_some_and(|icon| icon != super::icon_select_box::DEFAULT_ICON) {
             return None;
@@ -157,6 +157,7 @@ impl Workbench {
             .text_size(px(font))
             .line_height(px(line_height))
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            .debug_selector(|| "profile-badge".into())
             .child(letters);
         Some(badge)
     }

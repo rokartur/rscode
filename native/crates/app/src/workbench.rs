@@ -2049,6 +2049,7 @@ impl Workbench {
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), metrics.item, metrics.icon, self.activity_item_foreground("global-activity", "manage", window, cx))
                     .id("manage")
+                    .debug_selector(|| "manage".into())
                     .role(gpui::Role::Button)
                     .aria_label(self.manage_activity_title())
                     .cursor_pointer()

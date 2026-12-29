@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::Settings;
 use exthost::scan::scan_extension;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
+use serde_json::{Value, json};
 
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -875,4 +876,109 @@ fn a_moved_contributed_container_in_side_bar_is_laid_out(cx: &mut TestAppContext
         assert!(workbench.panes(container).view.is_some());
         assert!(!workbench.pane_hovered(container, "x"));
     });
+}
+
+/// modernUI activityBar.css `.activitybar .badge .badge-content` and `.activitybar.compact`, tabs.css header badges,
+/// activityaction.css `.activitybar.compact .badge-content { border: none }` and `.profile-text-overlay`: the count
+/// badge, the progress badge and the profile badge take the size and the offset of the rail, the header and the
+/// compact size, and a High Contrast rail drops the badge's `contrastBorder` only at the compact size.
+#[gpui::test]
+fn the_activity_bar_badges_follow_the_size_the_header_and_the_profile(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes.clone()], "Default High Contrast").unwrap();
+    let contrast = theme.color("contrastBorder").expect("High Contrast defines contrastBorder");
+    let dir = std::env::temp_dir().join(format!("rscode-activity-badges-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let data = crate::workbench::user_data_profile::tests::profiles_service("activity-badges", cx);
+    let state = cx.update(|cx| cx.global_mut::<crate::user_data_profile::UserDataProfilesService>().resolve(None, Some("Work"), false, false));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, input];
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.set_part_hidden(Part::SideBar, false, cx);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));
+    });
+    // The badge's height, and its top and right offsets inside the item, as the CSS places `.badge-content`.
+    let placed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let (item, badge) = (cx.debug_bounds("workbench.view.scm").expect("the item"), cx.debug_bounds("badge-workbench.view.scm").expect("the Source Control badge"));
+        (badge.size.height, badge.origin.y - item.origin.y, item.right() - badge.right())
+    };
+    let bordered = |cx: &mut gpui::VisualTestContext| {
+        let badge = cx.debug_bounds("badge-workbench.view.scm").expect("the Source Control badge");
+        let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+        let badge = badge.scale(scale);
+        quads.iter().any(|quad| quad.bounds == badge && quad.border_color == contrast.into() && quad.border_widths.top.0 > 0.)
+    };
+    assert_eq!(placed(cx), (px(16.), px(18.), px(3.)), "default rail");
+    assert!(bordered(cx), "default rail: High Contrast keeps the badge border");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBar.size.compact", Vec::new(), window, cx)));
+    assert_eq!(placed(cx), (px(13.), px(13.), px(3.)), "compact rail");
+    assert!(!bordered(cx), "compact rail: the badge has no border");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.action.activityBar.size.default", Vec::new(), window, cx));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        cx.notify();
+    });
+    assert_eq!(placed(cx), (px(13.), px(13.), px(2.)), "header");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.activityBar.location", json!("default"));
+        workbench.start_activity_progress(1, &json!(3), None, None, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    assert_eq!(placed(cx).0, px(16.), "default rail: the progress badge");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.action.activityBar.size.compact", Vec::new(), window, cx));
+        workbench.end_activity_progress(1, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBar.size.default", Vec::new(), window, cx)));
+
+    workbench.update(cx, |workbench, cx| workbench.set_user_data_profiles(state, cx));
+    let profile = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let manage = cx.debug_bounds("manage").expect("the Manage item");
+        let badge = cx.debug_bounds("profile-badge").expect("the profile badge");
+        (badge.origin.y - manage.origin.y, manage.right() - badge.right())
+    };
+    assert_eq!(profile(cx), (px(16.), px(6.)), "default rail: the profile badge");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBar.size.compact", Vec::new(), window, cx)));
+    assert_eq!(profile(cx), (px(10.), px(2.)), "compact rail: the profile badge");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&data).unwrap();
+}
+
+/// modernUI activityBar.css `:is(.hc-black, .hc-light) .action-item.checked .active-item-indicator`: High Contrast
+/// hides the filled indicator and outlines the checked item, 2px inside each edge, in `contrastActiveBorder`.
+#[gpui::test]
+fn a_checked_activity_item_is_outlined_in_high_contrast(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Default High Contrast").unwrap();
+    let outline = theme.color("contrastActiveBorder").expect("High Contrast defines contrastActiveBorder");
+    let filled = theme.color("modernActivityBarItem.activeBackground");
+    let dir = std::env::temp_dir().join(format!("rscode-activity-hc-outline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_part_hidden(Part::SideBar, false, cx);
+        workbench.side_bar_view = SideBarView::Explorer;
+        cx.notify();
+    });
+    cx.simulate_mouse_move(gpui::point(px(600.), px(300.)), None, gpui::Modifiers::none());
+    for size in ["default", "compact"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&format!("workbench.action.activityBar.size.{size}"), Vec::new(), window, cx)));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let item = cx.debug_bounds("workbench.view.explorer").expect("the Explorer item");
+        let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+        let inset = gpui::Bounds::new(item.origin + gpui::point(px(2.), px(2.)), item.size - gpui::size(px(4.), px(4.))).scale(scale);
+        assert!(quads.iter().any(|quad| quad.bounds == inset && quad.border_color == outline.into() && quad.border_widths.top.0 > 0.), "{size}: the checked item is outlined");
+        assert!(!quads.iter().any(|quad| quad.bounds == inset && filled.is_some_and(|color| quad.background == color.into())), "{size}: High Contrast draws no filled indicator");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
