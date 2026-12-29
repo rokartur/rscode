@@ -89,7 +89,6 @@ export function RaceScene({ run }: { run: number }) {
   return (
     <>
       <Card
-        far
         x={50}
         y={-570}
         z={40}

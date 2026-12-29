@@ -18,7 +18,7 @@ components:
 
 The landing page is an editor window with one world inside it. The sections are tabs in the title bar and the status bar counts lines (`Frame` in `src/landing/frame.tsx`). Between the bars a camera flies along two streams of squares as the page scrolls, and stops at one scene per section. There is no edge between two sections, because they share one stage.
 
-The owner picked the look from the Monocode landing page of December 2026: cards in depth with the near and far ones out of focus, streams of squares, a dotted floor, light from the top left, small calm text with dot icons. What is RSCode's own: the editor frame with tabs, the camera that flies between stops, the cube towers, the race, the coverage field and the warm palette. Keep those, and keep out the navigation notch and neutral graphite.
+The owner picked the look from the Monocode landing page of December 2026: cards in depth, streams of squares, a dotted floor, light from the top left, small calm text with dot icons. What is RSCode's own: the editor frame with tabs, the camera that flies between stops, the cube towers, the race, the coverage plates and the warm palette. Keep those, and keep out the navigation notch and neutral graphite.
 
 The site is dark only. `/sponsors/`, `/branding/` and the 404 page share the tokens in `src/styles.css`.
 
@@ -26,8 +26,7 @@ The site is dark only. `/sponsors/`, `/branding/` and the 404 page share the tok
 
 `Stage` in `src/landing/stage.tsx` is sticky behind the text. Below the `lg` breakpoint it sits above the text, which scrolls under it.
 
-- **Stops**: `stops` holds one camera per section: tilt, turn, the size to keep in frame. A camera rests while its section holds, then moves during the next screen of scroll. Every turn is to the left except at Memory, which turns right, and Coverage, which has none. The camera rises on the way.
-- **Coverage** is the one stop that looks straight down, so its squares can be pointed at. The road dims and the veil fades out there.
+- **Stops**: `stops` holds one camera per section: tilt, turn, the size to keep in frame. A camera rests while its section holds, then moves during the next screen of scroll. Every turn is to the left except at Memory, which turns right. The camera rises on the way.
 - **Road** (`.road`): the dotted floor and two streams that run past every stop. The gaps between the squares are drawn in the page color, so nothing needs a mask, and a lit packet moves one square per step. The status bar counts its lines.
 - **Veil** (`.veil`): page color under the text from `lg` up, so nothing of the world runs behind words. The light (`.stage::before`) lies over the scene and starts below the title bar, so the open tab and the stage meet in one color.
 - **Text** fades while the camera travels, so no scene passes behind readable words.
@@ -36,11 +35,11 @@ The site is dark only. `/sponsors/`, `/branding/` and the 404 page share the tok
 ## Scenes
 
 - `at({ x, y, z })` places an `.item` around its stop, in world pixels.
-- **Card** (`Card` in `src/landing/card.tsx`): a `.slab` with an icon tile, a name, a detail and a state. Two plates below the face make the thickness, right from every angle. `far` puts it out of focus: each stop has one sharp subject, a far card behind it and mostly one in front.
+- **Card** (`Card` in `src/landing/card.tsx`): a `.slab` with an icon tile, a name, a detail and a state. Two plates below the face make the thickness, right from every angle. Every card is sharp: each stop has one subject, a card behind it and mostly one in front.
 - **Meter**, **Line**, **Light**, **Pill** and **Window** (same file): the parts of a card, the label on a stream, and the editor window that stands on the floor.
 - **Race** (`src/landing/speed.tsx`): starts when the camera arrives and runs in real time. VS Code's bar takes 10.11 seconds.
 - **Towers** (`src/landing/memory.tsx`): one cube is 1 MiB, one layer 64 MiB, and the top layer shows the remainder. A tower is only the faces that can be seen (`boxesOf`), and `.cubes` draws the cubes on them, because 1,678 separate cubes would be about 5,000 elements.
-- **Coverage** (`src/landing/coverage.tsx`): 442 squares, one per part, in the slant of the icon's eyes. An outline is a part with open gaps. Hover or focus an area to light its squares.
+- **Coverage** (`src/landing/coverage.tsx`): VS Code taken apart into seven plates, with one square per part, 442 in all. An outline is a part with open gaps. The picked area slides its plate out and lights its squares: hover, focus or tap the list, or hover the stack. One area is always picked.
 
 ## Colors
 
@@ -58,7 +57,7 @@ The site is dark only. `/sponsors/`, `/branding/` and the 404 page share the tok
 
 ## Motion
 
-One frame loop moves the camera, and it stops when the camera has settled. The camera follows the scroll on a time-based spring (`follow` in `src/landing/stage.tsx`), so it moves the same at 60 and 120 Hz, and its speed has a limit: a flick or a tab click never cuts past a scene. A frame writes transforms and opacity, plus the width of the open tab and the line number in the status bar. At rest only the packets on the streams move, as CSS animations on the compositor. The camera turns up to 2.5 degrees toward the mouse, except over Coverage. Under `prefers-reduced-motion` the camera cuts from stop to stop, the race shows its result, the streams stand still and nothing moves on its own.
+One frame loop moves the camera, and it stops when the camera has settled. The camera follows the scroll on a time-based spring (`follow` in `src/landing/stage.tsx`), so it moves the same at 60 and 120 Hz, and its speed has a limit: a flick or a tab click never cuts past a scene. A frame writes transforms and opacity, plus the width of the open tab and the line number in the status bar. At rest only the packets on the streams move, as CSS animations on the compositor. The camera turns up to 2.5 degrees toward the mouse. Under `prefers-reduced-motion` the camera cuts from stop to stop, the race shows its result, the streams stand still and nothing moves on its own.
 
 ## Do's and Don'ts
 

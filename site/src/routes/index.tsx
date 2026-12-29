@@ -28,9 +28,7 @@ export const Route = createFileRoute("/")({
 function Page() {
   const [stop, setStop] = useState(0);
   const [run, setRun] = useState(0);
-  const [hoveredArea, setHoveredArea] = useState<string>();
-  const [focusedArea, setFocusedArea] = useState<string>();
-  const area = hoveredArea ?? focusedArea;
+  const [area, setArea] = useState("Extension API");
   const [resting, setResting] = useState(false);
   const arrive = useCallback((next: number, rests: boolean) => {
     setStop(next);
@@ -44,14 +42,14 @@ function Page() {
     return () => clearTimeout(timer);
   }, [stop, resting, run]);
 
-  // A new stop changes no scene, so React skips the 442 squares while the camera flies.
+  // A new stop changes no scene, so React skips them while the camera flies.
   const scenes = useMemo(
     () => [
       <EditorScene key="editor" />,
       <RaceScene key="race" run={run} />,
       <MemoryScene key="memory" />,
       <HostScene key="host" />,
-      <CoverageScene key="coverage" area={area} onHover={setHoveredArea} />,
+      <CoverageScene key="coverage" area={area} onPick={setArea} />,
       <IconScene key="icon" />,
     ],
     [run, area],
@@ -68,7 +66,7 @@ function Page() {
             <Speed onReplay={() => setRun(run + 1)} />
             <Memory />
             <Extensions />
-            <Coverage area={area} onHover={setHoveredArea} onFocusArea={setFocusedArea} />
+            <Coverage area={area} onPick={setArea} />
             <Install />
           </div>
         </div>

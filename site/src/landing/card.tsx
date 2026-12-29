@@ -5,10 +5,8 @@ import { at } from "./stage";
 
 type Place = { x?: number; y?: number; z?: number; delay?: number };
 
-/** A slab with a header. `far` puts it out of focus, for the cards behind and in front of a stop's subject. */
 export function Card({
   width,
-  far = false,
   icon,
   name,
   detail,
@@ -17,7 +15,6 @@ export function Card({
   ...place
 }: Place & {
   width: number;
-  far?: boolean;
   icon: ReactNode;
   name: string;
   detail: string;
@@ -25,10 +22,7 @@ export function Card({
   children?: ReactNode;
 }) {
   return (
-    <div
-      className={`item slab px-[38px] py-[34px] ${far ? "far" : ""}`}
-      style={{ ...at(place), width }}
-    >
+    <div className="item slab px-[38px] py-[34px]" style={{ ...at(place), width }}>
       <div className="flex items-center gap-5">
         <span className="grid size-[76px] shrink-0 place-items-center rounded-[20px] bg-white/8 ring-1 ring-white/10 ring-inset">
           {icon}
@@ -93,7 +87,7 @@ export function Pill({ children, ...place }: Place & { children: ReactNode }) {
   );
 }
 
-/** The editor window, standing up from the floor and out of focus. */
+/** The editor window, standing up from the floor. */
 export function Window(place: Place) {
   return (
     <div className="item" style={at(place)}>

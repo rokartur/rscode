@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 type Camera = { y: number; tilt: number; turn: number; scale: number; shift: number; rise: number };
-// `fit` is the size in world pixels the camera keeps in frame, `rise` the height it looks at, `beside` leaves room for the text.
-type Stop = { tilt: number; turn: number; fit: [number, number]; beside: boolean; rise?: number };
+// `fit` is the size in world pixels the camera keeps in frame, `rise` the height it looks at.
+type Stop = { tilt: number; turn: number; fit: [number, number]; rise?: number };
 
 const spacing = 1512;
 const line = 14;
@@ -12,12 +12,12 @@ const tile = 1386;
 const settle = 0.26;
 const trail = 0.12;
 const stops: Stop[] = [
-  { tilt: 44, turn: -22, fit: [1090, 940], beside: true },
-  { tilt: 48, turn: -28, fit: [1060, 960], beside: true },
-  { tilt: 56, turn: 24, fit: [980, 980], beside: true, rise: 185 },
-  { tilt: 46, turn: -25, fit: [1020, 940], beside: true },
-  { tilt: 0, turn: 0, fit: [1500, 860], beside: false },
-  { tilt: 48, turn: -28, fit: [980, 900], beside: true },
+  { tilt: 44, turn: -22, fit: [1090, 940] },
+  { tilt: 48, turn: -28, fit: [1060, 960] },
+  { tilt: 56, turn: 24, fit: [980, 980], rise: 185 },
+  { tilt: 46, turn: -25, fit: [1020, 940] },
+  { tilt: 58, turn: -32, fit: [980, 960], rise: 285 },
+  { tilt: 48, turn: -28, fit: [980, 900] },
 ];
 
 export function at({ x = 0, y = 0, z = 0, delay = 0 }) {
@@ -34,11 +34,8 @@ function cameraAt(position: number, width: number, height: number, wide: boolean
   const part = position - from;
   const [a, b] = [stops[from], stops[Math.min(from + 1, stops.length - 1)]].map((stop) => ({
     ...stop,
-    shift: wide && stop.beside ? width * 0.205 : 0,
-    scale: Math.min(
-      (width * (wide && stop.beside ? 0.58 : 0.94)) / stop.fit[0],
-      (height * 0.86) / stop.fit[1],
-    ),
+    shift: wide ? width * 0.205 : 0,
+    scale: Math.min((width * (wide ? 0.58 : 0.94)) / stop.fit[0], (height * 0.86) / stop.fit[1]),
   }));
   const mix = (start: number, stop: number) => start + (stop - start) * part;
   return {
@@ -103,7 +100,6 @@ export function Stage({
   const stage = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const road = useRef<HTMLDivElement>(null);
-  const veil = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(0);
   // A scene rises when the camera first comes near and then stays up behind it.
   const [reached, setReached] = useState(0);
@@ -174,14 +170,9 @@ export function Stage({
       camera =
         camera && !still.matches ? toward(camera, goal, 1 - Math.exp(-seconds / trail)) : goal;
       const { y, tilt, turn, scale, shift, rise } = camera;
-      // Flat over the coverage field, so its squares stay put under the pointer.
-      const sway = Math.min(1, tilt / 30);
-      world.current!.style.transform = `translate(${shift}px, 14px) scale3d(${scale}, ${scale}, ${scale}) rotateX(${tilt - seen.y * 5 * sway}deg) rotateZ(${turn + seen.x * 5 * sway}deg) translate3d(0, ${-y}px, ${-rise}px)`;
+      world.current!.style.transform = `translate(${shift}px, 14px) scale3d(${scale}, ${scale}, ${scale}) rotateX(${tilt - seen.y * 5}deg) rotateZ(${turn + seen.x * 5}deg) translate3d(0, ${-y}px, ${-rise}px)`;
       const start = Math.floor((y - 2100) / tile) * tile;
       road.current!.style.transform = `translateY(${start}px)`;
-      veil.current!.style.opacity = String(sway);
-      // Straight down the streams run behind the text, so they dim to keep its contrast over 4.5:1.
-      road.current!.style.opacity = String(0.2 + 0.8 * sway);
       counter.textContent = `Ln ${1 + Math.round(y / line)}, Col 1`;
       // The hero has no tab, so tab 0 belongs to stop 1.
       const along = Math.max(0, position - 1);
@@ -269,7 +260,7 @@ export function Stage({
           <div
             key={index}
             className="group"
-            data-near={index >= near - 2 && index <= near + 1}
+            data-near={index >= near - 3 && index <= near + 1}
             data-on={index <= reached}
             style={{ "--stop": `${index * spacing}px` } as CSSProperties}
           >
@@ -277,7 +268,7 @@ export function Stage({
           </div>
         ))}
       </div>
-      <div ref={veil} className="veil" />
+      <div className="veil" />
     </div>
   );
 }

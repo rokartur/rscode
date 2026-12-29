@@ -49,7 +49,6 @@ export function EditorScene() {
   return (
     <>
       <Card
-        far
         x={60}
         y={-560}
         z={40}
@@ -80,7 +79,7 @@ export function EditorScene() {
           className="block w-[980px] max-w-none rounded-[22px]"
         />
       </div>
-      <HostCard far x={150} y={570} z={70} />
+      <HostCard x={150} y={570} z={70} />
       <Pill x={-440} y={330} z={20} delay={0.15}>
         <span className="text-subtle">$ </span>rscode .
       </Pill>

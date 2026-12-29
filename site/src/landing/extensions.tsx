@@ -40,7 +40,6 @@ export function HostScene() {
   return (
     <>
       <Card
-        far
         x={40}
         y={-530}
         z={40}
@@ -74,7 +73,7 @@ export function HostScene() {
   );
 }
 
-export function HostCard(place: { far?: boolean; x?: number; y?: number; z?: number }) {
+export function HostCard(place: { x?: number; y?: number; z?: number }) {
   return (
     <Card
       {...place}

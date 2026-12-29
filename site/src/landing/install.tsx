@@ -54,7 +54,6 @@ export function IconScene() {
   return (
     <>
       <Card
-        far
         x={20}
         y={-440}
         z={40}

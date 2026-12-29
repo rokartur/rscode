@@ -43,7 +43,6 @@ export function MemoryScene() {
   return (
     <>
       <Card
-        far
         x={330}
         y={-430}
         z={40}
