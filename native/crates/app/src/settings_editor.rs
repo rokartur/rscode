@@ -1305,6 +1305,7 @@ pub struct Filters<'a> {
 /// `triggerSearch`: the settings found, in result order; `None` without a query or a filter, where the tree browses.
 /// `value_of` reads a setting's current value, `is_language` tells a known language id. `natural_language_search`
 /// gates the local TF-IDF provider (`workbench.settings.enableNaturalLanguageSearch`).
+#[cfg(test)]
 pub fn search(
     model: &Model,
     groups: &[SettingsGroup],

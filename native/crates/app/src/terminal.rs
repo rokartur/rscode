@@ -609,12 +609,17 @@ impl TerminalInstance {
     pub fn input(&mut self, data: &str) {
         self.cursor_initialized = true;
         self.current_mark = marks::CurrentMark::Bottom;
+        self.write_input(data);
+        self.follow_input(data);
+    }
+
+    /// Hover reports still reach the process and recorder without acting as typed text.
+    pub(crate) fn write_input(&mut self, data: &str) {
         if self.recording.is_some() {
             self.record(json!({ "type": "input", "data": data }));
         }
         self.last_input_event = Some(data.to_owned());
         self.write_to_pty(data.as_bytes().to_vec(), Input::User);
-        self.follow_input(data);
     }
 
     /// `record` of Record Terminal Session: the event goes to the recording, if one runs.
