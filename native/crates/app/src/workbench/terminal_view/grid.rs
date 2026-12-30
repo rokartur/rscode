@@ -419,6 +419,7 @@ fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixe
     }
     let decoration_width = cell_bounds.size.width;
     if flags.intersects(Flags::ALL_UNDERLINES) {
+        // shortcut: dashed (every OSC 8 link), dotted and double underlines draw as one solid line; GPUI's underline is solid or wavy.
         let underline_color = cell.underline_color().map_or(fg, |color| resolve(color, false));
         let style = UnderlineStyle { thickness: px(1.), color: Some(Hsla::from(underline_color)), wavy: flags.contains(Flags::UNDERCURL) };
         window.paint_underline(point(cell_bounds.origin.x, cell_bounds.bottom() - px(metrics.descent.max(2.)) + px(1.)), decoration_width, &style);
