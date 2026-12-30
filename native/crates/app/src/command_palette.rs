@@ -304,6 +304,25 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }
     items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: crate::nls::localize_args("rscode/workbench/manageStores#manageStores", "Manage Stores...", &[]), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
+    for (id, title, when) in [
+        ("opencode.open", "Open OpenCode", None),
+        ("opencode.connect", "Connect to OpenCode", None),
+        ("opencode.newSession", "New Session", None),
+        ("opencode.cancel", "Cancel Active Prompt", None),
+        ("opencode.clear", "Clear Conversation", None),
+        ("opencode.openTerminal", "Open in Integrated Terminal", None),
+        ("opencode.addSelectionToChat", "Add File/Selection to Chat", Some("editorTextFocus")),
+    ] {
+        items.push(MenuItem {
+            id: id.into(),
+            title: title.into(),
+            category: Some("OpenCode".into()),
+            description: None,
+            when: when.and_then(Expr::deserialize),
+            precondition: None,
+            source: None,
+        });
+    }
     // layoutActions.ts `ToggleMenubarAction` (f1), registered on Windows and Linux only, so the reference's dump, made on
     // macOS, has no item for it.
     #[cfg(not(target_os = "macos"))]

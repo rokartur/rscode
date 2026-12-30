@@ -59,11 +59,12 @@ pub enum InputId {
     DebugConsoleFilter,
     TestingFilter,
     TrustedPath,
+    OpenCodePrompt,
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 32] = [
+const INPUTS: [InputId; 33] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -96,6 +97,7 @@ const INPUTS: [InputId; 32] = [
     InputId::DebugConsoleFilter,
     InputId::TestingFilter,
     InputId::TrustedPath,
+    InputId::OpenCodePrompt,
 ];
 
 /// The view state of one input element.
@@ -393,6 +395,7 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_view,
             InputId::Rename => &self.rename.view,
             InputId::TrustedPath => &self.trust_editor.path_view,
+            InputId::OpenCodePrompt => &self.opencode.input_view,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -436,6 +439,7 @@ impl Workbench {
             InputId::NotebookReplace => &mut self.notebook_views.find.replace_view,
             InputId::Rename => &mut self.rename.view,
             InputId::TrustedPath => &mut self.trust_editor.path_view,
+            InputId::OpenCodePrompt => &mut self.opencode.input_view,
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                 Some(input) => &mut input.view,
                 None => &mut self.rename.view,
@@ -479,6 +483,7 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_focus,
             InputId::Rename => &self.rename.focus,
             InputId::TrustedPath => self.trust_editor.path_focus.as_ref().unwrap_or(&self.rename.focus),
+            InputId::OpenCodePrompt => &self.opencode.input_focus,
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -519,6 +524,7 @@ impl Workbench {
             InputId::NotebookReplace => Some(&self.notebook_views.find.replace_input),
             InputId::Rename => self.rename.widget.as_ref().map(|widget| &widget.input),
             InputId::TrustedPath => self.trust_editor.edit.as_ref().map(|(_, input)| input),
+            InputId::OpenCodePrompt => Some(&self.opencode.input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -675,6 +681,10 @@ impl Workbench {
                 self.edit_trusted_path_input(edit, cx);
                 Outcome::done()
             }
+            InputId::OpenCodePrompt => {
+                self.edit_opencode_prompt(edit, cx);
+                Outcome::done()
+            }
             InputId::Dialog(index) => {
                 if let Some(input) = self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                     edit(&mut input.input);
@@ -784,6 +794,15 @@ impl Workbench {
         if id == InputId::ScmInput && keystroke.key == "enter" && !modifiers.control && !modifiers.platform && !modifiers.alt && self.input_view(id).marked.is_none() {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
+        if id == InputId::OpenCodePrompt && keystroke.key == "enter" && !modifiers.control && !modifiers.platform && !modifiers.alt && self.input_view(id).marked.is_none() {
+            cx.stop_propagation();
+            if modifiers.shift {
+                self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            } else {
+                self.submit_opencode_prompt(cx);
+            }
             return;
         }
         if self.input_view(id).marked.is_some() {
@@ -1113,6 +1132,7 @@ impl Workbench {
                 InputId::NotebookReplace => "notebook-replace-text".into(),
                 InputId::Rename => "rename-input-text".into(),
                 InputId::TrustedPath => "trusted-path-input-text".into(),
+                InputId::OpenCodePrompt => "opencode-prompt-input-text".into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()

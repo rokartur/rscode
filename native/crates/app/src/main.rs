@@ -73,6 +73,7 @@ mod main_thread_github;
 mod main_thread_errors;
 mod main_thread_message;
 mod main_thread_output;
+mod opencode;
 mod main_thread_progress;
 mod main_thread_quick_open;
 mod main_thread_status_bar;
