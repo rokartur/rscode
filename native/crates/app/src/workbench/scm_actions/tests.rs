@@ -455,6 +455,47 @@ fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut Test
     assert_ne!(graph(&workbench, cx).1, stale);
 }
 
+#[gpui::test]
+fn replacing_the_graph_cancels_pending_history_requests(cx: &mut TestAppContext) {
+    use crate::workbench::scm_graph_view::RefsFilter;
+
+    let (workbench, receiver, cx) = workbench_in("scm-graph-cancel", cx);
+    let reply = |method: &str| {
+        let call = receiver.try_iter().find(|call| call.method == method).unwrap_or_else(|| panic!("missing {method}"));
+        assert!(call.cancellable);
+        call.reply.unwrap()
+    };
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    let current = json!({ "id": "refs/heads/main", "name": "main", "revision": "c0" });
+    let remote = json!({ "id": "refs/remotes/origin/main", "name": "origin/main", "revision": "c0" });
+    request(&workbench, cx, "$onDidChangeHistoryProviderCurrentHistoryItemRefs", vec![json!(0), current.clone(), remote, Value::Null]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let page = reply("$provideHistoryItems");
+    let merge_base = reply("$resolveHistoryItemRefsCommonAncestor");
+    assert!(!page.is_canceled() && !merge_base.is_canceled());
+
+    workbench.update(cx, |workbench, cx| workbench.set_scm_graph_filter(RefsFilter::All, cx));
+    cx.run_until_parked();
+    assert!(page.is_canceled() && merge_base.is_canceled(), "the filter replaced the page and merge-base requests");
+    let refs = reply("$provideHistoryItemRefs");
+    assert!(!refs.is_canceled());
+    workbench.update(cx, |workbench, cx| workbench.refresh_scm_graph(cx));
+    cx.run_until_parked();
+    assert!(refs.is_canceled(), "refresh replaced the filter lookup");
+
+    reply("$provideHistoryItemRefs").send(Ok(json!([current]))).unwrap();
+    cx.run_until_parked();
+    reply("$provideHistoryItems").send(Ok(json!([{ "id": "c0", "parentIds": [] }]))).unwrap();
+    reply("$resolveHistoryItemRefsCommonAncestor").send(Ok(json!("c0"))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.scm_graph.view_models.len(), 1);
+        assert_eq!(workbench.scm_graph.view_models[0].history_item.id, "c0");
+    });
+}
+
 /// scmViewPane.ts `ResourceRenderer` and `onListContextMenu`: a tree mode folder shows
 /// `MenuId.SCMResourceFolderContext`, run with the folder's resources (git's `git.stage` on a folder).
 #[gpui::test]
