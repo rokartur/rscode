@@ -145,6 +145,9 @@
 			"urlPrompt": "Masukkan URL toko atau URL index.json yang ditandatangani",
 			"urlTaken": "Toko '{0}' memiliki URL ini."
 		},
+		"rscode/workbench/problems": {
+			"quickFixStale": "Perbaikan cepat tidak lagi tersedia karena diagnostik telah berubah."
+		},
 		"rscode/workbench/settingsImport": {
 			"command": "Impor dari VS Code (Stable atau Insiders), Cursor atau VSCodium...",
 			"copyFailed": "{0} Gagal menyalinnya dari {1}: {2}",

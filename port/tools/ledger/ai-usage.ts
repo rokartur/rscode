@@ -12,7 +12,8 @@ type Call = { tool: Tool; session: string; id: string; time: number; model: stri
 type Totals = { calls: number; input: number; cacheRead: number; cacheWrite: number; output: number; cost: number };
 type Usage = { until: Record<Tool, number>; sessions: number; cachePaid: number; cacheFull: number; models: Record<string, Totals> };
 type Rates = Partial<Record<'prompt' | 'completion' | 'input_cache_read' | 'input_cache_write' | 'input_cache_write_1h', string>>;
-type AntigravityRow = [time: number, model: number, step: unknown, input: number, cacheRead: number, cacheWrite: number, output: number, reasoning: number, id: string, modelKey: number];
+type AntigravityRow = [time: number, model: number, step: unknown, input: number, cacheRead: number, cacheWrite: number, output: number, reasoning: number, id: string | 0, modelKey: number, modelQuality: number, timeQuality: number, keys: (string | number)[]];
+type AntigravityConversation = { m: [number, number | null][]; c: AntigravityRow[] };
 type Price = { id: string; name: string; pricing: Rates & { overrides?: (Rates & { min_prompt_tokens: number })[] } };
 
 const project = /\/(?:developer|worktrees)\/rscode(?![\w.-])/i;
@@ -196,10 +197,10 @@ function* codexCalls(since: number): Generator<Call> {
 // Antigravity logs protobuf; T3 Code decodes it into this cache whenever its usage page is open.
 function* antigravityCalls(since: number): Generator<Call> {
 	const cache = JSON.parse(readFileSync(join(homedir(), '.t3/userdata/usage-antigravity-cache-v1.json'), 'utf8'));
-	if (cache.version !== 3) {
+	if (cache.version !== 4) {
 		throw new Error(`T3 Code's Antigravity cache is version ${cache.version}; check the columns below before you accept it`);
 	}
-	for (const [file, conversation] of Object.entries<{ m: [number, number | null][]; c: AntigravityRow[] }>(cache.databases)) {
+	for (const [file, conversation] of Object.entries<AntigravityConversation>(cache.databases)) {
 		if (!conversation.c.some(row => row[0] > since) || !existsSync(file)) {
 			continue;
 		}
@@ -211,15 +212,21 @@ function* antigravityCalls(since: number): Generator<Call> {
 		if (!metadata || !project.test(Buffer.from(metadata.data).toString('latin1', 0, 500))) {
 			continue;
 		}
-		const models = new Map(conversation.m);
-		for (const [time, model, , input, cacheRead, cacheWrite, output, , id, modelKey] of conversation.c) {
-			const name = cache.strings[models.get(modelKey) ?? model];
-			// Each call has three rows with one id, and the first may lack the model.
-			if (name) {
-				yield { tool: 'Antigravity', session: basename(file, '.db'), id, time, model: name, input, cacheRead, cacheWrite, cacheWrite1h: 0, output };
-			}
-		}
+		yield* antigravityConversation(basename(file, '.db'), conversation, cache.strings);
 	}
+}
+
+export function antigravityConversation(session: string, { m, c }: AntigravityConversation, strings: string[]) {
+	const models = new Map(m);
+	const calls = new Map<string, Call>();
+	for (const [time, model, , input, cacheRead, cacheWrite, output, , ownId, modelKey, , , keys] of c) {
+		const id = ownId || keys.join(' ');
+		const name = strings[models.get(modelKey) ?? model];
+		// A call can have two rows: one may lack the model, the other has the start of the conversation as its time.
+		const other = calls.get(id);
+		calls.set(id, { tool: 'Antigravity', session, id, time: Math.max(time, other?.time ?? 0), model: name || other?.model || '', input, cacheRead, cacheWrite, cacheWrite1h: 0, output });
+	}
+	return [...calls.values()].filter(call => call.model);
 }
 
 function total({ models }: Usage) {
