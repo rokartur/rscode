@@ -385,17 +385,18 @@ fn answer_suggest_with(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<
 fn completion_list(workbench: &gpui::Entity<Workbench>, suggestions: &[Value], cx: &mut VisualTestContext) -> Value {
     let (head, word) = workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
-        let head = editor.selection().head.column;
-        (head, editor.document().word_at(&workbench.languages, 0, head).unwrap_or(head..head))
+        let head = editor.selection().head;
+        (head, editor.document().word_at(&workbench.languages, head.line, head.column).unwrap_or(head.column..head.column))
     });
-    let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
+    let (line, column) = (head.line as u64 + 1, head.column as u64 + 1);
+    let word_range = range(line, word.start as u64 + 1, line, word.end as u64 + 1);
     let mut items = Vec::new();
     for suggestion in suggestions {
         let mut item = json!({ "b": crate::suggest::KIND_TEXT, "h": suggestion["a"], "k": ".", "j": word_range });
         item.as_object_mut().unwrap().extend(suggestion.as_object().unwrap().clone());
         items.push(item);
     }
-    json!({ "a": range(1, head as u64 + 1, 1, head as u64 + 1), "b": items })
+    json!({ "a": range(line, column, line, column), "b": items })
 }
 
 /// suggestWidgetModel.test.ts "Active" stays unported: upstream skips it, its fix causes microsoft/vscode#166023.
@@ -413,6 +414,24 @@ fn the_focused_suggest_item_previews_as_ghost_text(cx: &mut TestAppContext) {
     assert_eq!(view(&workbench, cx), "hello.[hello]");
     run(&workbench, cx, "hideSuggestWidget");
     assert_eq!(view(&workbench, cx), "hello.");
+}
+
+/// `SuggestModel` cancels on `onDidChangeModel`: switching to a shorter file while the suggest widget shows drops the
+/// focused item, whose range is in the lines of the file before.
+#[gpui::test]
+fn switching_to_a_shorter_file_drops_the_focused_suggest_item(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-switch-file", "one\ntwo\n", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", json!(false))]);
+    type_text(&workbench, cx, "h");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    answer_suggest(&workbench, &receiver, &json!([]), cx);
+    assert_eq!(view(&workbench, cx), "one\ntwo\nh[ello]");
+    let path = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.with_file_name("b.txt"));
+    std::fs::write(&path, "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view(&workbench, cx), "b");
+    let (suggest_item, visible, session) = workbench.read_with(cx, |workbench, _| (workbench.inline_completions.suggest_item.clone(), workbench.suggest_widget_visible(), workbench.suggest.session.is_some()));
+    assert_eq!((suggest_item, visible, session), (None, false, false));
 }
 
 /// "offWhenInlineCompletions: conflicting inline completion does not render over the suggest widget".
@@ -864,4 +883,23 @@ fn the_chars_around_the_ghost_text_and_the_empty_area_after_it_anchor_the_hover(
         assert_eq!(workbench.inline_completions_empty_area_anchor(editor, 0), Some(Anchor { model_id: editor.model_id, line: 0, start: 4, end: 4 }));
         assert_eq!(workbench.inline_completions_empty_area_anchor(editor, 1), None);
     });
+}
+
+/// #1718: a ghost text kept for another model (line 351 of a longer file) must not index the active document of 30
+/// lines while a key press builds the key context, and does not count as visible there.
+#[gpui::test]
+fn a_ghost_text_of_another_model_does_not_reach_past_the_active_document(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "inline-ghost-other-model", &"line\n".repeat(30));
+    let ghost = GhostText { line: 351, parts: vec![crate::ghost_text::GhostTextPart { column: 0, text: "x".into(), preview: false }] };
+    let visible = |model_id: Option<u32>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            workbench.inline_completions.model_id = model_id;
+            workbench.inline_completions.ghosts = vec![ghost.clone()];
+            workbench.key_context(window)["inlineSuggestionVisible"].clone()
+        })
+    };
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    assert_eq!(visible(Some(active + 1), cx), json!(false));
+    // A stale line of the active model itself is not read either.
+    assert_eq!(visible(Some(active), cx), json!(false));
 }

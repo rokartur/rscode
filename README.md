@@ -249,18 +249,15 @@ The Windows release workflow signs the installer and `rscode.exe` in both packag
 
 RSCode implements the VS Code 1.151.0 workbench, editor and services in Rust with [GPUI](https://www.gpui.rs). Extensions run unchanged in VS Code’s extension host on Bun. The default gallery is Open VSX, and you can add other galleries as stores.
 
-This repository contains the port. The build reads the original VS Code source from a separate checkout.
-
-Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
+This repository contains the port. The build reads the original VS Code source from a separate checkout, which `port/tools/setup` fetches and compiles. It first names the tools you miss (Rust, [Bun](https://bun.sh), Node.js, [Zig](https://ziglang.org), CMake, and Xcode on macOS) with their install commands:
 
 ```sh
-git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
-cargo install cargo-gc --version 0.2.0 --locked
-bun port/tools/build/build-exthost
-(cd native && cargo gc build --release -p app)
-native/target/release/rscode
+port/tools/setup
+(cd native && cargo gc build -p app)
+native/target/debug/rscode
 ```
+
+This development build is slower than a release; [CONTRIBUTING.md](CONTRIBUTING.md#setup) has the release build. To work on it with Claude Code, Codex or another coding agent, open the checkout and write the task: the rules and skills load on their own ([CONTRIBUTING.md](CONTRIBUTING.md#work-with-a-coding-agent)).
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.
 
