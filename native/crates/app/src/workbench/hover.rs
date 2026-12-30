@@ -809,8 +809,8 @@ impl Workbench {
             .when(measuring, |panel| panel.invisible())
             .when(!measuring, |panel| panel.w(px(size.width)))
             .when(!update && !measuring, |panel| panel.h(px(size.height)))
-            // The wheel over a scrolling hover moves its contents, not what is under it.
-            .when(scrolls, |panel| panel.occlude())
+            // A covered target must not replace the markdown hover. Only a scrolling hover takes the wheel too.
+            .when(is_markdown && !measuring, |panel| if scrolls { panel.occlude() } else { panel.block_mouse_except_scroll() })
             .px(px(padding_x))
             .py(px(PADDING_Y))
             .border_1()

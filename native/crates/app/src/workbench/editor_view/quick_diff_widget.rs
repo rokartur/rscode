@@ -801,6 +801,35 @@ mod tests {
         assert_eq!(drawn(cx), 0);
     }
 
+    /// hoverWidget.ts tracks the pointer over a linked commit hover, even where it covers the editor gutter.
+    #[gpui::test]
+    fn a_history_item_hover_keeps_the_quick_diff_marker_under_it_inactive(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::hover::{HoverContent, HoverOptions};
+
+        let (workbench, cx) = quick_diff_window(cx, "history-hover", "one\nTWO\nthree", &[("", "one\ntwo\nthree", QuickDiffKind::Primary, "git.quickDiffProvider")]);
+        let marker = workbench.read_with(cx, |workbench, _| workbench.painted_hover_bounds(&"quick-diff-glyph-hover-1".into()).unwrap().center());
+        let target = gpui::Bounds::new(marker - point(px(60.), px(11.)), gpui::size(px(20.), px(22.)));
+        let content = HoverContent::Markdown(json!({ "value": "Commit details\n\n[abc1234](command:git.viewCommit)" }));
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_managed_hover("commit", content, HoverOptions::history_item(), target, window, cx));
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                drop(window.draw(cx));
+            });
+        }
+        assert!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().is_some_and(|text| text.contains("abc1234"))));
+        cx.simulate_mouse_move(marker, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let shown = workbench.hovers.shown_text();
+            assert!(shown.is_some_and(|text| text.contains("abc1234")), "expected the commit hover, got {shown:?}");
+            assert!(workbench.hovers.mouse_in_hover);
+            assert!(workbench.quick_diffs.hovered_glyph.is_none());
+        });
+    }
+
     #[gpui::test]
     fn quick_diff_peek_shows_next_changes_and_closes(cx: &mut gpui::TestAppContext) {
         // The index (primary) has the staged `TWO`; HEAD (secondary) still has `two`. Both have `eight`.
