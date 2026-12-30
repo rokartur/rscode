@@ -479,14 +479,18 @@ impl TerminalInstance {
     fn trim_output(&mut self) {
         let kept: usize = self.commands.iter().map(|command| command.output.len()).sum();
         let mut excess = (kept + self.current.output.len()).saturating_sub(self.output_limit());
-        for command in self.commands.iter_mut().chain([&mut self.current]) {
+        let finished = self.commands.len();
+        for (index, command) in self.commands.iter_mut().chain([&mut self.current]).enumerate() {
             if excess == 0 {
                 break;
             }
             let output = &mut command.output;
             let cut = output.ceil_char_boundary(excess.min(output.len()));
             output.drain(..cut);
-            output.shrink_to_fit();
+            // The running command fills its buffer again, and macOS caches each large block that a shrink frees.
+            if index < finished {
+                output.shrink_to_fit();
+            }
             excess = excess.saturating_sub(cut);
         }
     }

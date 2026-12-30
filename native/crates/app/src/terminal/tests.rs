@@ -587,6 +587,31 @@ fn the_commands_keep_the_end_of_their_output_up_to_the_limit() {
     }
 }
 
+/// The macOS allocator caches the large blocks a process frees: a buffer that each trim gave back and the next output
+/// grew again kept 70 MB of them.
+#[test]
+fn a_running_command_keeps_its_buffer_across_trims() {
+    let colors = dark_colors();
+    let mut instance = small_scrollback_terminal();
+    let line = b"18 characters long\r\n";
+    instance.process(COMMAND_START, &colors);
+    for _ in 0..2 * SMALL_OUTPUT_LIMIT / line.len() {
+        instance.process(line, &colors);
+    }
+    let capacity = instance.current.output.capacity();
+    let mut trims = 0;
+    for _ in 0..1000 {
+        let before = instance.current.output.len();
+        instance.process(line, &colors);
+        trims += usize::from(instance.current.output.len() < before);
+        assert_eq!(instance.current.output.capacity(), capacity, "after {trims} trims");
+    }
+    assert!(trims > 5, "{trims} trims");
+    instance.process(COMMAND_END, &colors);
+    let output = &instance.commands[0].output;
+    assert_eq!(output.capacity(), output.len(), "a finished command gives its spare capacity back");
+}
+
 /// terminalCommand.ts `getOutput` reads the lines the buffer still holds: a trimmed output has each of them, with
 /// a color change per word.
 #[test]
