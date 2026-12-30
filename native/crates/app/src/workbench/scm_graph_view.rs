@@ -33,8 +33,8 @@ pub struct ScmGraph {
     pub(super) filter: RefsFilter,
     /// The refs the filter resolved to (`RepositoryState.historyItemsFilter`), empty while they resolve.
     pub(super) filter_refs: Vec<HistoryItemRef>,
-    /// The provider handle and the `$onDidChangeHistoryProviderCurrentHistoryItemRefs` values the items belong to.
-    pub(super) loaded_for: Option<(u64, [Option<Value>; 3])>,
+    /// The provider handle and current ref ID the items belong to.
+    pub(super) loaded_for: Option<(u64, Option<String>)>,
     /// Bumped on every reload, so answers to an older one are dropped.
     generation: u64,
     loading: bool,
@@ -65,7 +65,7 @@ pub(super) enum RefsFilter {
 }
 
 impl ScmGraph {
-    fn reset(&mut self, loaded_for: Option<(u64, [Option<Value>; 3])>, refs: CurrentRefs) {
+    fn reset(&mut self, loaded_for: Option<(u64, Option<String>)>, refs: CurrentRefs) {
         *self = ScmGraph { generation: self.generation + 1, loaded_for, refs, ..ScmGraph::default() };
     }
 }
@@ -86,9 +86,8 @@ pub(super) struct GraphPath {
 }
 
 impl Workbench {
-    /// Reloads the graph when the active repository or its current history item refs change (the
-    /// `historyItemRef`/`historyItemRemoteRef`/`historyItemBaseRef` autorun of `SCMHistoryViewPane`), only while the
-    /// Graph's body shows (`onDidChangeBodyVisibility`): its `git log --topo-order` walks the whole history.
+    /// SCMHistoryViewPane watches `historyItemRefId` for checkouts while the Graph is visible.
+    /// Revision changes go through `historyItemRefChanges`, which knows whether the fetch was silent.
     pub(super) fn update_scm_graph(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.active_scm_provider().filter(|provider| provider.has_history_provider) else {
             if self.scm_graph.loaded_for.is_some() {
@@ -99,13 +98,13 @@ impl Workbench {
         if !self.is_view_visible(SCM_HISTORY_VIEW) {
             return;
         }
-        let loaded_for = (provider.handle, [provider.history_item_ref.clone(), provider.history_item_remote_ref.clone(), provider.history_item_base_ref.clone()]);
-        if self.scm_graph.loaded_for.as_ref() == Some(&loaded_for) {
+        let current_id = provider.history_item_ref.as_ref().and_then(|reference| reference["id"].as_str());
+        if self.scm_graph.loaded_for.as_ref().is_some_and(|(handle, id)| *handle == provider.handle && id.as_deref() == current_id) {
             return;
         }
         let refs = current_refs(provider);
         let (handle, key) = (provider.handle, provider_key(provider));
-        self.scm_graph.reset(Some(loaded_for), refs);
+        self.scm_graph.reset(Some((handle, current_id.map(str::to_owned))), refs);
         self.scm_graph.filter = self.refs_filter(&key);
         // `_resolveHistoryItemFilter`: 'all' and a list of refs ask the provider for the refs' latest revisions.
         let ids = match &self.scm_graph.filter {
