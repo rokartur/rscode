@@ -356,7 +356,7 @@ pub fn disabled_when_untrusted(extension: &ScannedExtension, workspace: Option<&
         return true;
     }
     let manifest = &extension.description;
-    if manifest["main"].is_null() && manifest["browser"].is_null() {
+    if manifest["main"].is_null() && manifest["browser"].is_null() && manifest["rscodeWasm"].is_null() {
         return false;
     }
     let configured = configured.as_object().into_iter().flatten().find(|(id, _)| id.eq_ignore_ascii_case(&extension.id)).map(|(_, value)| value);

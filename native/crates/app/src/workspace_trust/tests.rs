@@ -181,6 +181,8 @@ fn a_builtin_extension_inside_the_workspace_is_not_disabled_as_inside_workspace(
     assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false })), Some(&workspace), &Value::Null));
     assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": true })), Some(&workspace), &Value::Null));
     assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": false } } })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "rscodeWasm": { "main": "extension.wasm" }, "capabilities": { "untrustedWorkspaces": { "supported": false } } })), Some(&workspace), &Value::Null));
+    assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "rscodeWasm": { "main": "extension.wasm" }, "capabilities": { "untrustedWorkspaces": { "supported": true } } })), Some(&workspace), &Value::Null));
     assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": false })), Some(&workspace), &Value::Null));
 }
 
