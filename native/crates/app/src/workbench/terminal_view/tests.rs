@@ -568,6 +568,36 @@ fn in_tab_focus_mode_tab_leaves_the_terminal(cx: &mut gpui::TestAppContext) {
     assert!(!terminal_focused(cx));
 }
 
+/// terminalTabsList.ts handles AUXCLICK on the row, even for an inactive split pane.
+#[gpui::test]
+fn middle_click_closes_only_the_target_terminal(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    cx.update(|window, _| window.activate_window());
+    let (target, active, last) = workbench.update_in(cx, |w, window, cx| {
+        let launch = || crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() };
+        let target = w.add_terminal(launch(), None, window, cx);
+        let active = w.add_terminal(launch(), Some(target), window, cx);
+        let last = w.add_terminal(launch(), Some(active), window, cx);
+        w.terminal_view.set_active(active);
+        w.show_terminal_tab(window, cx);
+        (target, active, last)
+    });
+    cx.run_until_parked();
+    let row = cx.debug_bounds(format!("terminal-tab-{target}").leak()).unwrap().center();
+    workbench.update_in(cx, |w, window, cx| window.focus(&w.editor_focus, cx));
+    cx.simulate_mouse_down(row, MouseButton::Middle, Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |w, _| w.terminal_view.group_instances()), vec![vec![target, active, last]]);
+    cx.simulate_mouse_up(row, MouseButton::Middle, Modifiers::none());
+    cx.run_until_parked();
+    workbench.update_in(cx, |w, window, _| {
+        assert_eq!(w.terminal_view.group_instances(), vec![vec![active, last]]);
+        assert_eq!(w.terminal_view.active_instance_id(), Some(active));
+        assert!(w.editor_focus.is_focused(window));
+    });
+}
+
 /// rscode#87, #125: hovering a tab row (with a second terminal open) panicked with "must call prepaint before paint"
 /// when gpui's `group_hover` turned the row's hidden actions to flex between prepaint and paint.
 #[gpui::test]

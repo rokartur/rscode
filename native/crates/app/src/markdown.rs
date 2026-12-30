@@ -45,6 +45,8 @@ pub struct Span {
     pub code: bool,
     /// The link target, kept only where `isLinkAllowed` lets it through. The spans and icons of a link share it.
     pub link: Option<Arc<str>>,
+    /// The title of the allowed link, shared by its text and icons.
+    pub link_title: Option<Arc<str>>,
     /// Which `<a>` of the markdown the span belongs to, counted from 1; 0 outside links.
     pub link_index: usize,
     /// The link has the keyboard focus (`a:focus`); the workbench hover sets it, parsing never does.
@@ -61,6 +63,8 @@ pub struct Span {
 /// `border-radius` of the innermost span.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HtmlStyle {
+    /// The full name of a boxed label, before the view truncates it.
+    pub title: Option<Arc<str>>,
     pub color: Option<String>,
     pub background_color: Option<String>,
     pub inline_block: bool,
@@ -179,7 +183,7 @@ enum Style {
     Italic,
     Strike,
     Image,
-    Link(Option<Arc<str>>, usize),
+    Link { target: Option<Arc<str>>, title: Option<Arc<str>>, index: usize },
 }
 
 struct Builder<'a, 'b> {
@@ -232,7 +236,7 @@ impl Builder<'_, '_> {
             Tag::Strikethrough => return self.styles.push(Style::Strike),
             Tag::Image { .. } if self.label_images => return self.image_alt = Some(String::new()),
             Tag::Image { .. } => return self.styles.push(Style::Image),
-            Tag::Link { dest_url, .. } => return self.start_link(&dest_url),
+            Tag::Link { dest_url, title, .. } => return self.start_link(&dest_url, &title),
             _ => return,
         };
         self.stack.push(container);
@@ -287,9 +291,20 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn start_link(&mut self, href: &str) {
+    fn start_link(&mut self, href: &str, title: &str) {
         self.links += 1;
-        self.styles.push(Style::Link(self.allowed_link(href), self.links));
+        let target = self.allowed_link(href);
+        // markdownRenderer.ts effectiveTitle: Git's author and GitHub's issue links have no title.
+        // Show their destination, but never use a command URI as the title of an action.
+        let title = target.as_ref().and_then(|link| {
+            if !title.is_empty() {
+                Some(Arc::from(title))
+            } else {
+                let (scheme, _) = link.split_once(':')?;
+                ["mailto", "https", "http"].iter().any(|name| scheme.eq_ignore_ascii_case(name)).then(|| link.clone())
+            }
+        });
+        self.styles.push(Style::Link { target, title, index: self.links });
     }
 
     /// marked.js `Tokenizer.url`: bare HTTP(S) URLs in ordinary text get the same checks as explicit links.
@@ -297,7 +312,7 @@ impl Builder<'_, '_> {
         if !text.contains("://")
             || self.image_alt.is_some()
             || matches!(self.stack.last(), Some(Container::Code { .. }))
-            || self.styles.iter().any(|style| matches!(style, Style::Link(..) | Style::Image))
+            || self.styles.iter().any(|style| matches!(style, Style::Link { .. } | Style::Image))
         {
             return self.text(text, false);
         }
@@ -308,7 +323,7 @@ impl Builder<'_, '_> {
             if offset < found.start() {
                 self.text(&text[offset..found.start()], false);
             }
-            self.start_link(href);
+            self.start_link(href, "");
             self.text(href, false);
             self.styles.pop();
             offset = found.start() + href.len();
@@ -361,7 +376,7 @@ impl Builder<'_, '_> {
                 Style::Italic => span.italic = true,
                 Style::Strike => span.strike = true,
                 Style::Image => {}
-                Style::Link(link, index) => (span.link, span.link_index) = (link.clone(), *index),
+                Style::Link { target, title, index } => (span.link, span.link_title, span.link_index) = (target.clone(), title.clone(), *index),
             }
         }
         for (number, html) in &self.html_spans {
@@ -370,6 +385,7 @@ impl Builder<'_, '_> {
             }
             if html.background_color.is_some() {
                 span.html.background_color.clone_from(&html.background_color);
+                span.html.title.clone_from(&html.title);
                 span.html_box = *number;
             }
         }
@@ -392,7 +408,7 @@ impl Builder<'_, '_> {
             if let Some(icon) = icon {
                 if span.link.is_some() {
                     let at = inline.text.len();
-                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, link: span.link.clone(), link_index: span.link_index, ..Span::default() }));
+                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, link: span.link.clone(), link_title: span.link_title.clone(), link_index: span.link_index, ..Span::default() }));
                 }
                 inline.icons.push((inline.text.len(), icon.to_owned()));
             }
@@ -485,8 +501,45 @@ fn html_span_tag(html: &str) -> Option<HtmlTag> {
     if !tag[..name_end].eq_ignore_ascii_case("span") {
         return None;
     }
-    let style = html_attribute(&tag[name_end..], "style").and_then(span_style).unwrap_or_default();
+    let mut style = html_attribute(&tag[name_end..], "style").and_then(span_style).unwrap_or_default();
+    if style.background_color.is_some()
+        && let Some(title) = html_attribute(&tag[name_end..], "title").filter(|title| !title.is_empty())
+    {
+        style.title = Some(label_title(title));
+    }
     Some(HtmlTag::Open(style))
+}
+
+/// Decode scmHistory.ts labels and extension-supplied numeric references once, so &amp;lt; stays &lt;.
+fn label_title(title: &str) -> Arc<str> {
+    let Some((head, tail)) = title.split_once('&') else { return title.into() };
+    let mut decoded = String::with_capacity(title.len());
+    decoded.push_str(head);
+    for part in tail.split('&') {
+        let reference = part.split_once(';').and_then(|(name, rest)| {
+            let ch = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let digits = name.strip_prefix('#')?;
+                    let (digits, radix) = digits.strip_prefix(['x', 'X']).map_or((digits, 10), |hex| (hex, 16));
+                    if digits.starts_with('+') {
+                        return None;
+                    }
+                    let code = u32::from_str_radix(digits, radix).ok()?;
+                    char::from_u32(code).filter(|ch| *ch != '\0').unwrap_or(char::REPLACEMENT_CHARACTER)
+                }
+            };
+            Some((ch, rest))
+        });
+        let (ch, rest) = reference.unwrap_or(('&', part));
+        decoded.push(ch);
+        decoded.push_str(rest);
+    }
+    decoded.into()
 }
 
 /// The value of the first attribute named `name` among `attributes`, as the HTML tokenizer reads them.

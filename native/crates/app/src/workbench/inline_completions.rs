@@ -297,11 +297,28 @@ impl Workbench {
 
     /// Another model: the session stops, and the suggest item goes first, as its range is in the lines of the model before.
     pub(super) fn inline_completions_model_changed(&mut self, cx: &mut Context<Self>) {
+        self.clear_ghost_text_of_the_model_before();
         let model_id = self.editors.active().map(|editor| editor.model_id);
         if model_id != self.inline_completions.model_id {
             self.inline_completions.suggest_item = None;
             self.stop_inline_completions(false, cx);
             self.inline_completions.model_id = model_id;
+        }
+    }
+
+    /// ghostTextView.ts removes its decorations and its view zone when its editor gets another model. That is another
+    /// `OpenEditor` here, in any group, so they go by the id of the model they are in.
+    fn clear_ghost_text_of_the_model_before(&mut self) {
+        let Some(model_id) = self.inline_completions.model_id.filter(|id| self.editors.active().map(|editor| editor.model_id) != Some(*id)) else { return };
+        let zones = std::mem::take(&mut self.inline_completions.zones);
+        let clear = |editor: &mut OpenEditor| {
+            editor.remove_view_zones(zones.iter().map(|(zone, _)| *zone));
+            editor.set_injected_text(InjectionOwner::GhostText, Vec::new());
+        };
+        if let Some(editor) = self.editors.code_editor_mut(model_id) {
+            clear(editor);
+        } else if let Some(editor) = self.editors.all_tabs_mut().find(|editor| editor.model_id == model_id) {
+            clear(editor);
         }
     }
 

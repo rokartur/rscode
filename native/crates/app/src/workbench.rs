@@ -65,8 +65,7 @@ mod backup_tracker;
 mod banner;
 mod dialogs;
 mod lifecycle;
-#[cfg(target_os = "macos")]
-pub(crate) use lifecycle::watch_macos_quit;
+pub(crate) use lifecycle::watch_app_quit;
 mod editor_commands;
 mod editor_menus;
 mod add_tab;
@@ -263,6 +262,7 @@ mod language_status;
 mod format;
 mod snippet_completions;
 mod snippet_controller;
+mod snippet_variables;
 mod suggest_controller;
 mod suggest_widget;
 use status_entries::{EDITOR_STATUS_PRIORITY, PROBLEMS_PRIORITY};
@@ -340,7 +340,7 @@ use crate::commands::Commands;
 use crate::contextkey;
 use crate::keybindings::{OS, Os};
 use crate::menus::MenuId;
-use crate::editor::EditorGroup;
+use crate::editor::{EditorGroup, OpenPositioning};
 use crate::explorer::FileTree;
 use explorer_actions::DraggedItems;
 use hover::{HoverContent, HoverOptions, HoverPosition};
@@ -780,6 +780,7 @@ impl Render for Workbench {
         self.track_dirty_text_files(cx);
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
+        self.send_notebook_editor_properties();
         self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
         self.follow_debug_hover_editor(window, cx);
@@ -1391,7 +1392,19 @@ impl Workbench {
         workbench.register_store_searches(&exthost::stores::Stores::default());
         workbench.customize_theme(cx);
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
+        workbench.read_editor_group_settings();
         workbench
+    }
+
+    /// editorGroupModel.ts `onConfigurationUpdated`.
+    fn read_editor_group_settings(&mut self) {
+        self.editors.open_positioning = match self.setting("workbench.editor.openPositioning").as_str() {
+            Some("first") => OpenPositioning::First,
+            Some("last") => OpenPositioning::Last,
+            Some("left") => OpenPositioning::Left,
+            _ => OpenPositioning::Right,
+        };
+        self.editors.close_shows_neighbor = self.setting("workbench.editor.focusRecentEditorAfterClose") == false;
     }
 
     /// Switches to the profile's and the application's storage and reads the command history, the quick input

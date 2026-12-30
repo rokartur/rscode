@@ -19,6 +19,7 @@ use super::extension_features::{self, ColumnWidths, FeatureData};
 use super::list_scroll::ListId;
 use super::opener::{OpenOptions, Target};
 use super::text_selection::TextSurface;
+use super::webview_panels::GpuiFocus;
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
 use crate::webview::{self, Webview};
@@ -61,6 +62,7 @@ pub struct ExtensionEditor {
     header_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the webview of the markdown tab shows the start of its content (`isScrolledToStart`).
     webview_at_start: bool,
+    gpui_focus: GpuiFocus,
 }
 
 /// The page's `ListId::Page`: its scrollbar and its wheel.
@@ -88,7 +90,7 @@ impl Workbench {
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
+            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true, gpui_focus: GpuiFocus::default() });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -218,13 +220,15 @@ impl Workbench {
         self.webview_covered() || self.modal_group_open()
     }
 
-    /// Runs each render: the active extension editor's markdown has its webview, the others none.
+    /// Runs each render: the active extension editor's markdown has its webview, the others none, and the webview gives
+    /// the keyboard back once GPUI focused one of its own elements.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
         let covered = self.extension_editor_webview_covered();
+        let focused = window.focused(cx);
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
@@ -245,9 +249,12 @@ impl Workbench {
                 }
             };
             let Some(Ok(text)) = markdown else { continue };
+            let focus_moved = editor.gpui_focus.moved(&focused);
             if let Some((_, webview)) = &editor.webview {
                 if covered {
                     webview.hide();
+                } else if focus_moved {
+                    webview.release_keyboard();
                 }
                 continue;
             }
