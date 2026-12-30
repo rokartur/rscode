@@ -240,7 +240,7 @@ impl Workbench {
         };
         let cwd = match &config["cwd"] {
             Value::String(cwd) => Some(PathBuf::from(cwd)),
-            Value::Object(uri) => uri.get("path").and_then(Value::as_str).map(PathBuf::from),
+            uri if uri["path"].is_string() => Some(PathBuf::from(crate::uri::json_fs_path(uri))),
             _ => None,
         };
         let cwd = cwd.unwrap_or_else(|| self.terminal_cwd_without_setting());

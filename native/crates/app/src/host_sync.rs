@@ -263,11 +263,15 @@ impl HostSync {
     /// One `$acceptTabOperation` per tab that closed, opened, moved or changed, as mainThreadEditorTabs.ts
     /// sends them: a whole `$acceptEditorTabModel` fires no `onDidChangeTabs`, which TypeScript's
     /// TabResourceTracker needs before it reports diagnostics.
-    /// A change to the groups themselves (added, removed, reordered, another active one) sends the whole model.
+    /// A change to the groups themselves (added, removed, reordered, another active one) sends the whole model, after
+    /// the tabs that closed with their group.
     pub fn send_tabs(&mut self, group: &EditorGroup) {
         let groups: Vec<(u32, Vec<Value>)> = group.column_ids().into_iter().map(|id| (id, self.group_tab_dtos(group, id))).collect();
         let same_groups = groups.iter().map(|(id, _)| *id).eq(self.tabs.iter().map(|(id, _)| *id));
         if !same_groups || self.active_group != group.id {
+            if !same_groups {
+                self.send_closed_tabs(&groups);
+            }
             let model: Vec<Value> = groups.iter().enumerate().map(|(column, (id, tabs))| json!({ "groupId": id, "isActive": *id == group.id, "viewColumn": column, "tabs": tabs })).collect();
             self.send("ExtHostEditorTabs", "$acceptEditorTabModel", vec![Value::Array(model)]);
             self.tabs = groups;
@@ -276,6 +280,31 @@ impl HostSync {
         }
         for (id, tabs) in groups {
             self.send_group_tabs(id, tabs);
+        }
+    }
+
+    /// A TAB_CLOSE per tab that closed with its group, before the model without the group: upstream's last tab closes
+    /// (`_onDidTabClose`) before its group goes (`onDidRemoveGroup`). Without it an extension that waits for the close
+    /// in `onDidChangeTabs` keeps a file whose tab is gone.
+    /// A tab that moved to another group is left to the model: its close without the TAB_OPEN upstream sends first
+    /// would take an open file from TypeScript's TabResourceTracker.
+    fn send_closed_tabs(&self, groups: &[(u32, Vec<Value>)]) {
+        // `_generateTabId` without its group.
+        fn input(tab: &Value) -> &str {
+            tab["id"].as_str().and_then(|id| id.split_once('~')).map_or("", |(_, input)| input)
+        }
+        fn inputs(groups: &[(u32, Vec<Value>)]) -> HashSet<(u32, &str)> {
+            groups.iter().flat_map(|(id, tabs)| tabs.iter().map(|tab| (*id, input(tab)))).collect()
+        }
+        let (before, after) = (inputs(&self.tabs), inputs(groups));
+        for (id, tabs) in self.tabs.iter().filter(|(id, _)| groups.iter().all(|(open, _)| open != id)) {
+            // From the last tab, so that a close leaves the index of the next one as it is.
+            for (index, tab) in tabs.iter().enumerate().rev() {
+                let moved = groups.iter().map(|(open, _)| (*open, input(tab))).any(|tab| after.contains(&tab) && !before.contains(&tab));
+                if !moved {
+                    self.send_tab_operation(*id, TAB_CLOSE, index, tab.clone(), None);
+                }
+            }
         }
     }
 
@@ -1125,9 +1154,59 @@ mod tests {
         group.columns = Vec::new();
         sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1), &|_| false);
         let sent = drain(&receiver);
-        assert_eq!(sent[0].method, "$acceptEditorTabModel");
-        assert_eq!(sent[1].args[0]["removedEditors"].as_array().unwrap().len(), 1);
-        assert!(sent[1].args[0].get("removedDocuments").is_none());
+        let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
+        assert_eq!(methods, ["$acceptTabOperation", "$acceptEditorTabModel", "$acceptDocumentsAndEditorsDelta"]);
+        assert_eq!((sent[0].args[0]["kind"].clone(), sent[0].args[0]["groupId"].clone()), (json!(TAB_CLOSE), json!(second)));
+        assert_eq!(sent[2].args[0]["removedEditors"].as_array().unwrap().len(), 1);
+        assert!(sent[2].args[0].get("removedDocuments").is_none());
+    }
+
+    /// Two groups the host knows: `/w/a.txt` in the first, the custom editor of `/w/b.pdf` in the active second.
+    fn a_custom_editor_in_a_second_group() -> (HostSync, EditorGroup, u32, Receiver<HostMessage>) {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        group.open(document("/w/a.txt", "plaintext"), false);
+        let second = group.add_group(false);
+        group.activate_group(second);
+        group.columns = vec![0, second];
+        group.open(document("/w/b.pdf", "plaintext"), false);
+        let resource = uri_value("file", Path::new("/w/b.pdf"));
+        sync.webview_tabs.insert("/w/b.pdf".into(), WebviewTab { label: "b.pdf".into(), view_type: "vscode.pdfPreview".into(), custom_resource: Some(resource), custom_text: false });
+        sync.send_tabs(&group);
+        drain(&receiver);
+        (sync, group, second, receiver)
+    }
+
+    /// Claude Code drops a closed file from its prompt on the `onDidChangeTabs` that tells the close.
+    #[test]
+    fn a_tab_that_closes_with_its_group_is_closed_before_the_model() {
+        let (mut sync, mut group, second, receiver) = a_custom_editor_in_a_second_group();
+        group.close(0);
+        group.activate_group(0);
+        group.remove_group(second);
+        group.columns = vec![0];
+        sync.send_tabs(&group);
+        let sent = drain(&receiver);
+        let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
+        assert_eq!(methods, ["$acceptTabOperation", "$acceptEditorTabModel"]);
+        let operation = &sent[0].args[0];
+        assert_eq!((operation["kind"].clone(), operation["groupId"].clone(), operation["index"].clone()), (json!(TAB_CLOSE), json!(second), json!(0)));
+        assert_eq!((operation["tabDto"]["input"]["kind"].clone(), operation["tabDto"]["input"]["uri"]["path"].clone()), (json!(6), json!("/w/b.pdf")));
+        assert_eq!(sent[1].args[0].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_tab_that_moves_to_another_group_is_not_closed() {
+        let (mut sync, mut group, second, receiver) = a_custom_editor_in_a_second_group();
+        let moved = group.take_editor(0);
+        group.activate_group(0);
+        group.editors.push(moved);
+        group.remove_group(second);
+        group.columns = vec![0];
+        sync.send_tabs(&group);
+        let methods: Vec<_> = drain(&receiver).iter().map(|message| message.method).collect();
+        assert_eq!(methods, ["$acceptEditorTabModel"]);
     }
 
     /// An edit of the active editor as model_events.rs sends it: the change, then the selection.

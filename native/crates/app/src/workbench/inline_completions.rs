@@ -195,9 +195,14 @@ impl Workbench {
     /// `inlineSuggestionVisible`, `inlineSuggestionHasIndentation`, `inlineSuggestionHasIndentationLessThanTabSize`,
     /// `editor.hasSelection` and `cursorBeforeGhostText`.
     pub(super) fn inline_completions_context(&self, context: &mut crate::contextkey::KeyContext) {
-        let ghost = self.inline_completions.ghosts.first().filter(|ghost| !ghost.is_empty());
+        // The controller of the focused editor: a ghost text of another model (kept until `editors_changed` stops the
+        // session) or past its last line is not this editor's.
+        let editor = self.editors.active();
+        let ghost = self.inline_completions.ghosts.first().filter(|ghost| {
+            !ghost.is_empty() && editor.is_some_and(|editor| self.inline_completions.model_id == Some(editor.model_id) && ghost.line < editor.document().lines.len())
+        });
         context.insert("inlineSuggestionVisible".into(), json!(ghost.is_some()));
-        let Some(editor) = self.editors.active() else { return };
+        let Some(editor) = editor else { return };
         context.insert("editor.hasSelection".into(), json!(editor.selections.iter().any(|selection| !selection.is_empty())));
         // `cursorBeforeGhostText`: the cursor sits where the first ghost text part starts.
         let head = editor.selection().head;
@@ -290,10 +295,11 @@ impl Workbench {
         }
     }
 
-    /// Another model: the session stops.
+    /// Another model: the session stops, and the suggest item goes first, as its range is in the lines of the model before.
     pub(super) fn inline_completions_model_changed(&mut self, cx: &mut Context<Self>) {
         let model_id = self.editors.active().map(|editor| editor.model_id);
         if model_id != self.inline_completions.model_id {
+            self.inline_completions.suggest_item = None;
             self.stop_inline_completions(false, cx);
             self.inline_completions.model_id = model_id;
         }

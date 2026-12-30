@@ -193,6 +193,14 @@ impl Workbench {
         self.clear_suggest();
     }
 
+    /// The `onDidChangeModel` listener of `SuggestModel`: a session of another model ends.
+    pub(super) fn suggest_model_changed(&mut self, cx: &mut Context<Self>) {
+        let model_id = self.editors.active().map(|editor| editor.model_id);
+        if self.suggest.session.as_ref().is_some_and(|session| Some(session.model_id) != model_id) {
+            self.cancel_suggest(false, cx);
+        }
+    }
+
     /// `onDidChangeModelContent` and `onDidChangeCursorSelection` of the model: an edit refilters a running session;
     /// typing forward starts the quick suggest timer; a keyboard move refilters; anything else cancels.
     pub(super) fn suggest_editor_changed(&mut self, content_changed: bool, source: &str, cx: &mut Context<Self>) {
@@ -200,9 +208,7 @@ impl Workbench {
         let selection = editor.selection();
         let model_id = editor.model_id;
         let previous = self.suggest.last_selection.replace((model_id, selection));
-        if self.suggest.session.as_ref().is_some_and(|session| session.model_id != model_id) {
-            self.cancel_suggest(false, cx);
-        }
+        self.suggest_model_changed(cx);
         let composing = self.marked_text.is_some();
         if content_changed && !composing && self.suggest.session.is_some() {
             self.refilter_suggest(true, cx);
