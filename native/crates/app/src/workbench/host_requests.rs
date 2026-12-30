@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use config::configuration::Overrides;
 use config::indentation::creation_options;
+use config::workspace::Workspace;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
 use exthost::settings_file_system;
@@ -17,11 +18,12 @@ use super::Workbench;
 use super::auto_save::SaveReason;
 use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
+use super::snippet_variables::SnippetVariables;
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::{
     CursorEdit, EditReason, OpenEditor, OpenError, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
-    on_disk, selections_after, text_between, uri_string,
+    on_disk, selections_after, split_fragment, split_query, text_between, uri_string,
 };
 use crate::commands::Outcome;
 use crate::editor::decoration_types::TextDecoration;
@@ -795,12 +797,20 @@ impl Workbench {
 
 /// `SnippetSession`: each template, with whitespace adjusted unless kept, replaces its range; the selections are
 /// each copy's first tab stop. The expanded templates come back in the order given.
-pub(super) fn snippet_edits(editor: &OpenEditor, languages: &Languages, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
+pub(super) fn snippet_edits(editor: &OpenEditor, languages: &Languages, workspace: Option<&Workspace>, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
     let mut cursor_edits = Vec::new();
     let mut texts = Vec::new();
-    for &(start, end, template, keep_whitespace) in snippets {
+    let now = chrono::Local::now();
+    let TextDocument { scheme, path, .. } = &*editor.document();
+    let path = split_query(scheme, split_fragment(scheme, path).0).0;
+    for (cursor_index, &(start, end, template, keep_whitespace)) in snippets.iter().enumerate() {
         let line_indent: String = editor.document().lines[start.line].chars().take(start.column).take_while(|c| *c == ' ' || *c == '\t').collect();
-        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| snippet_variable(name, editor, languages, start, end, clipboard));
+        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| {
+            snippet_variable(name, editor, path, languages, start, end, clipboard).or_else(|| {
+                let comments = editor.comments_at(languages, start.line, start.column);
+                SnippetVariables { path: Some(path), comments, cursor_index, workspace, now }.resolve(name)
+            })
+        });
         let prefix = |chars: usize| snippet.text.chars().take(chars).collect::<String>();
         let selection = Selection { anchor: end_of(start, &prefix(snippet.selection.start)), head: end_of(start, &prefix(snippet.selection.end)) };
         cursor_edits.push(CursorEdit::new(vec![Replace::new(start, end, snippet.text.clone())], selection));
@@ -821,10 +831,10 @@ fn css_hex_alpha(color: &str) -> String {
     }
 }
 
-/// snippetVariables.ts: the selection, model and file variables; the rest insert their default.
-fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
+/// snippetVariables.ts: the selection, model and file variables; `SnippetVariables` has the rest. `path` is the model's
+/// `uri.fsPath`.
+fn snippet_variable(name: &str, editor: &OpenEditor, path: &Path, languages: &Languages, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
     let lines = &editor.document().lines;
-    let path = &editor.document().path;
     match name {
         "CLIPBOARD" => clipboard.map(str::to_owned),
         "SELECTION" | "TM_SELECTED_TEXT" => Some(text_between(lines, start, end)).filter(|text| !text.is_empty()),
@@ -832,7 +842,7 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
         "TM_CURRENT_WORD" => editor.document().word_at(languages, end.line, end.column).map(|word| lines[end.line].chars().skip(word.start).take(word.len()).collect()),
         "TM_LINE_INDEX" => Some(end.line.to_string()),
         "TM_LINE_NUMBER" => Some((end.line + 1).to_string()),
-        "TM_FILENAME" => Some(editor.document().name()),
+        "TM_FILENAME" => Some(path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
         "TM_FILENAME_BASE" => path.file_stem().map(|stem| stem.to_string_lossy().into_owned()),
         "TM_DIRECTORY" => path.parent().map(|parent| parent.to_string_lossy().into_owned()),
         "TM_FILEPATH" => Some(path.to_string_lossy().into_owned()),

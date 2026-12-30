@@ -448,7 +448,12 @@ impl TerminalView {
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.instances.remove(index);
-                group.active = group.active.min(group.instances.len().saturating_sub(1));
+                // terminalGroup.ts _removeInstance: closing a pane before the active one shifts its index.
+                if index < group.active {
+                    group.active -= 1;
+                } else {
+                    group.active = group.active.min(group.instances.len().saturating_sub(1));
+                }
             }
         }
         if let Some(empty) = self.groups.iter().position(|group| group.instances.is_empty()) {
@@ -3043,6 +3048,14 @@ impl Workbench {
                         }
                         window.focus(&workbench.terminal_view.focus, cx);
                         cx.notify();
+                    }))
+                    // terminalTabsList.ts: AUXCLICK closes this row without focusing the terminal panel.
+                    .on_mouse_down(MouseButton::Middle, |_, window, _| window.prevent_default())
+                    .on_aux_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            workbench.kill_terminal(id, window, cx);
+                        }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_tab_right_click(id, event.position, window, cx)));
                 // terminalTabsList.ts `TerminalTabsDragAndDrop.onDragStart`: the row drags out as its terminal.

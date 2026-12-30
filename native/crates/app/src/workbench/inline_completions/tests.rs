@@ -399,6 +399,50 @@ fn completion_list(workbench: &gpui::Entity<Workbench>, suggestions: &[Value], c
     json!({ "a": range(line, column, line, column), "b": items })
 }
 
+/// How many ghost text injections and view zones each editor of `name` holds.
+fn laid_out(workbench: &gpui::Entity<Workbench>, cx: &VisualTestContext, name: &str) -> Vec<(usize, usize)> {
+    workbench.read_with(cx, |workbench, _| {
+        let ghosts = |editor: &OpenEditor| editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::GhostText).count();
+        workbench.editors.all_editors().filter(|editor| editor.document().path.ends_with(name)).map(|editor| (ghosts(editor), editor.view_zones.len())).collect()
+    })
+}
+
+/// ghostTextView.ts removes its decorations and its view zone when its editor gets another model: switching files leaves
+/// no ghost text or gap in the file before, and the view zones of the file switched to stay.
+#[gpui::test]
+fn switching_files_takes_the_ghost_text_off_the_file_before(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "ghost-switch-file", "");
+    let a = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone());
+    let b = a.with_file_name("b.txt");
+    std::fs::write(&b, "b").unwrap();
+    let open = |cx: &mut VisualTestContext, path: &std::path::Path| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.to_path_buf(), true, window, cx));
+        cx.run_until_parked();
+    };
+    open(cx, &b);
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().add_view_zone(None, 20.));
+    open(cx, &a);
+    type_text(&workbench, cx, "h");
+    provide(&receiver, json!([{ "insertText": "hello\nworld", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(laid_out(&workbench, cx, "a.txt"), [(1, 1)]);
+    open(cx, &b);
+    assert_eq!((laid_out(&workbench, cx, "a.txt"), laid_out(&workbench, cx, "b.txt")), (vec![(0, 0)], vec![(0, 1)]));
+    open(cx, &a);
+    assert_eq!(laid_out(&workbench, cx, "a.txt"), [(0, 0)]);
+}
+
+/// The same when the editor before stays visible in its own group.
+#[gpui::test]
+fn splitting_takes_the_ghost_text_off_the_group_before(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "ghost-switch-group", "");
+    type_text(&workbench, cx, "h");
+    provide(&receiver, json!([{ "insertText": "hello\nworld", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(laid_out(&workbench, cx, "a.txt"), [(1, 1)]);
+    run(&workbench, cx, "workbench.action.splitEditor");
+    cx.run_until_parked();
+    assert_eq!(laid_out(&workbench, cx, "a.txt"), [(0, 0), (0, 0)]);
+}
+
 /// suggestWidgetModel.test.ts "Active" stays unported: upstream skips it, its fix causes microsoft/vscode#166023.
 /// "Ghost Text": with `editor.suggest.preview` the focused suggest item shows as ghost text.
 #[gpui::test]
