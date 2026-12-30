@@ -559,8 +559,8 @@ impl Workbench {
         self.expression_label_in(variable, highlights, lazy_button, None)
     }
 
-    /// `expression_label` whose name and value take part in `selectable`'s text selection.
-    pub(super) fn expression_label_in(&self, variable: &Variable, highlights: &[std::ops::Range<usize>], lazy_button: Option<gpui::AnyElement>, selectable: Option<super::text_selection::TextSurface>) -> Div {
+    /// `expression_label` whose name and value take part in a surface's text selection, from the text index given.
+    pub(super) fn expression_label_in(&self, variable: &Variable, highlights: &[std::ops::Range<usize>], lazy_button: Option<gpui::AnyElement>, selectable: Option<(super::text_selection::TextSurface, usize)>) -> Div {
         let mut label = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
         if !variable.name.is_empty() {
             // debugExpressionRenderer.ts `renderVariable`: the name label is `name =`; debug.contribution.css puts the value 6px after it.
@@ -576,13 +576,13 @@ impl Workbench {
             let styles: Vec<_> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), gpui::HighlightStyle { color: Some(color.into()), ..Default::default() })).collect();
             let name = gpui::SharedString::from(name);
             let text = gpui::StyledText::new(name.clone()).with_highlights(styles);
-            let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), name, "\n"));
+            let selection = selectable.map(|(surface, index)| self.selectable_text_at(surface, index, text.layout(), name, "\n"));
             label = label.child(div().relative().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).children(selection).child(text));
         }
         let value = gpui::SharedString::from(crate::debug::ansi::truncate_long_lines(&variable.value, crate::debug::ansi::MAX_LINE_RENDER_LENGTH).into_owned());
         let text = gpui::StyledText::new(value.clone());
-        let separator = if variable.name.is_empty() { "\n" } else { "" };
-        let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), value, separator));
+        let (after_name, separator) = if variable.name.is_empty() { (0, "\n") } else { (1, "") };
+        let selection = selectable.map(|(surface, index)| self.selectable_text_at(surface, index + after_name, text.layout(), value, separator));
         label.children(lazy_button).child(div().relative().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().children(selection).child(text))
     }
 
