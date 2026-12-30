@@ -362,6 +362,49 @@ fn close_group_merges_its_editors_into_the_most_recent_group(cx: &mut TestAppCon
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string(), "b.txt".to_string()]], 0));
 }
 
+/// multiEditorTabsControl.ts: a double click on a pinned tab toggles the group sizes per
+/// `workbench.editor.doubleClickTabToToggleEditorGroupSizes` (expand by default), instead of only pinning (rscode#2027).
+#[gpui::test]
+fn a_double_click_on_a_pinned_tab_toggles_the_group_sizes(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("double-click-tab-sizes", &["a.txt", "b.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    });
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
+    let sizes = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let grid = workbench.editor_groups.grid.as_ref().expect("two groups have a grid");
+            (grid.is_expanded(workbench.editors.id), grid.is_maximized())
+        })
+    };
+    let double_click_tab = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // Both groups draw an `editor-tab-0`; the last drawn (the second group, holding b.txt) is the one recorded.
+        let tab = cx.debug_bounds("editor-tab-0").expect("the second group's tab").center();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent { position: tab, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { position: tab, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count });
+        }
+        cx.run_until_parked();
+    };
+    assert_eq!(sizes(cx), (false, false));
+    double_click_tab(cx);
+    assert_eq!(sizes(cx), (true, false), "expand is the default");
+    double_click_tab(cx);
+    assert_eq!(sizes(cx), (false, false), "a second double click evens the groups again");
+    for (value, expected) in [("maximize", (false, true)), ("maximize", (false, false)), ("off", (false, false))] {
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_configuration(&json!({ "target": 2, "key": "workbench.editor.doubleClickTabToToggleEditorGroupSizes", "value": value }), cx).unwrap();
+        });
+        double_click_tab(cx);
+        assert_eq!(sizes(cx), expected, "{value}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn editor_layouts_add_and_merge_groups(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("layouts", &["a.txt"], cx);
@@ -1671,5 +1714,42 @@ fn restore_editors_off_leaves_the_stored_editors_closed(cx: &mut TestAppContext)
     assert_eq!(editors(&workbench, cx), 0, "nothing restored with the setting off");
     workbench.update(cx, |workbench, _| restore(workbench, true));
     assert_eq!(editors(&workbench, cx), 1, "the stored editor is back with the setting on");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A NativeView's hitbox blocks everything behind it, including the group body's capture
+/// handler. The first press must still activate the panel group and reach the view (rscode#414).
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_press_on_a_native_panel_activates_its_group(cx: &mut TestAppContext) {
+    use gpui::{Context, IntoElement, MouseButton, Render, Window, div, point, prelude::*, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Panel(gpui::Entity<Workbench>, u32, Rc<Cell<bool>>);
+    impl Render for Panel {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.2.clone();
+            self.0.update(cx, |workbench, cx| {
+                workbench.swapped_group_body(self.1, |_, _, _| {
+                    div().relative().size_full().child(div().size_full().occlude().on_mouse_down(MouseButton::Left, move |_, _, _| pressed.set(true)))
+                }, window, cx)
+            })
+        }
+    }
+
+    let (dir, workbench, first) = workbench_with("native-panel", &["a.md"], cx);
+    let group = workbench.update_in(first, |workbench, window, cx| {
+        let args = [json!({ "id": "ext" }), json!("panel"), json!("preview"), json!({ "title": "Chat", "panelOptions": {}, "webviewOptions": {} }), json!({ "viewColumn": -2, "preserveFocus": true })];
+        drop(workbench.handle_webview_request("$createWebviewPanel", &args, window, cx));
+        let (group, _) = workbench.webview_editor_group("panel").unwrap();
+        assert_ne!(workbench.editors.id, group);
+        group
+    });
+    let pressed = Rc::new(Cell::new(false));
+    let (_, cx) = cx.add_window_view(|_, _| Panel(workbench.clone(), group, pressed.clone()));
+    cx.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, gpui::Modifiers::none());
+    assert!(pressed.get());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), group);
     std::fs::remove_dir_all(dir).unwrap();
 }

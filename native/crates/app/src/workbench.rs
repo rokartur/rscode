@@ -804,6 +804,7 @@ impl Render for Workbench {
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let native_menu_bar = self.native_menu_bar(window, cx);
+        let native_menu_bar_height = if native_menu_bar.is_some() { menubar::NATIVE_MENU_BAR_HEIGHT } else { 0. };
         let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
         let grid = div()
             .absolute()
@@ -816,7 +817,7 @@ impl Render for Workbench {
             .children(native_menu_bar)
             .children(title_bar)
             .children(self.banner_part(window, cx))
-            .child(self.middle_section(viewport, window, cx))
+            .child(self.middle_section(viewport, native_menu_bar_height, window, cx))
             .children(status_bar);
         self.cancel_hidden_panel_selection();
         let modal_editor = self.modal_group_widget(window, cx);
@@ -865,7 +866,7 @@ impl Render for Workbench {
             .children(hover.map(|hover| gpui::deferred(hover).with_priority(2)))
             .child(self.cross_window_drag(cx))
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
-                workbench.repeat_modifiers_changed(event.modifiers);
+                workbench.keybinding_modifiers_changed(event.modifiers, cx);
                 workbench.keybindings_editor_modifiers_changed(event.modifiers, window, cx);
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
@@ -1355,6 +1356,7 @@ impl Workbench {
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
             workbench.save_pending_comments();
+            workbench.store_scm_input_drafts();
             workbench.persist_terminal_state();
             workbench.flush_environment_collections();
             workbench.store_editor_resolver_cache();
@@ -1535,6 +1537,7 @@ impl Workbench {
         self.update_debug_inline_values(cx);
         self.color_detector_model_changed(cx);
         self.inline_completions_model_changed(cx);
+        self.suggest_model_changed(cx);
         self.language_detection_model_changed(cx);
         self.links_model_changed(cx);
         self.linked_editing_reinitialize(true, cx);
