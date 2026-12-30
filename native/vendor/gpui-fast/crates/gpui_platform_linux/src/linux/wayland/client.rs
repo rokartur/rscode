@@ -915,6 +915,9 @@ impl Drop for WaylandConnection {
         if let Some(wl_pointer) = &state.wl_pointer {
             wl_pointer.release();
         }
+        if let Some(wl_touch) = &state.wl_touch {
+            wl_touch.release();
+        }
         if let Some(cursor_shape_device) = &state.cursor_shape_device {
             cursor_shape_device.destroy();
         }
@@ -2086,6 +2089,13 @@ struct TouchContact {
     event: TouchEvent,
 }
 
+impl TouchContact {
+    fn cancel(mut self) -> (ObjectId, TouchEvent) {
+        self.event.phase = TouchPhase::Cancelled;
+        (self.window, self.event)
+    }
+}
+
 impl TouchContacts {
     fn down(
         &mut self,
@@ -2094,7 +2104,7 @@ impl TouchContacts {
         window: ObjectId,
         origin: Point<Pixels>,
         position: Point<Pixels>,
-    ) -> TouchEvent {
+    ) -> (TouchEvent, Option<(ObjectId, TouchEvent)>) {
         // Wayland can reuse an id immediately after up. GPUI needs a fresh id for every contact.
         self.next_id += 1;
         let now = Instant::now();
@@ -2105,7 +2115,7 @@ impl TouchContacts {
             timestamp: Some(now),
             ..Default::default()
         };
-        self.active.insert(
+        let previous = self.active.insert(
             id,
             TouchContact {
                 window,
@@ -2114,7 +2124,8 @@ impl TouchContacts {
                 event: event.clone(),
             },
         );
-        event
+        // If the previous up never arrived, end that gesture before starting its replacement.
+        (event, previous.map(TouchContact::cancel))
     }
 
     // Only down identifies the surface. A missing position means up, which has no coordinates.
@@ -2140,10 +2151,7 @@ impl TouchContacts {
     }
 
     fn cancel(&mut self) -> impl Iterator<Item = (ObjectId, TouchEvent)> {
-        self.active.drain().map(|(_, mut contact)| {
-            contact.event.phase = TouchPhase::Cancelled;
-            (contact.window, contact.event)
-        })
+        self.active.drain().map(|(_, contact)| contact.cancel())
     }
 }
 
@@ -2191,18 +2199,31 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                     return;
                 };
                 let origin = surface_position(&state, &surface.id(), Point::default());
+                let focused_surface = window.surface();
+                let window_id = focused_surface.id();
                 state.serial_tracker.update_with_focused_surface(
                     SerialKind::MousePress,
                     serial,
-                    Some(surface),
+                    Some(focused_surface),
                 );
-                let event = state.touches.down(
+                let (event, stale) = state.touches.down(
                     id,
                     time,
-                    window.surface().id(),
+                    window_id,
                     origin,
                     point(px(x as f32), px(y as f32)),
                 );
+                if let Some((previous_id, cancelled)) = stale
+                    && let Some(previous) = get_window(&mut state, &previous_id)
+                {
+                    drop(state);
+                    previous.handle_input(PlatformInput::Touch(cancelled));
+                    // The callback can close the window or cancel the new contact.
+                    state = client.borrow_mut();
+                    if state.touches.active.get(&id).map(|c| c.event.id) != Some(event.id) {
+                        return;
+                    }
+                }
                 (window, event)
             }
             wl_touch::Event::Motion { time, id, x, y } => {
@@ -3494,7 +3515,8 @@ mod tests {
         let mut contacts = TouchContacts::default();
         let origin = point(px(50.), px(20.));
         let position = point(px(2.5), px(7.));
-        let down = contacts.down(0, u32::MAX - 4, ObjectId::null(), origin, position);
+        let (down, stale) = contacts.down(0, u32::MAX - 4, ObjectId::null(), origin, position);
+        assert!(stale.is_none());
         assert_eq!(down.phase, TouchPhase::Started);
         assert_eq!(down.position, point(px(52.5), px(27.)));
         let (_, moved) = contacts.update(0, 5, Some(point(px(3.), px(4.)))).unwrap();
@@ -3509,8 +3531,29 @@ mod tests {
         assert_eq!(up.phase, TouchPhase::Ended);
         assert_eq!(up.position, moved.position);
         assert!(contacts.update(0, 10, None).is_none());
-        let next = contacts.down(0, 11, ObjectId::null(), origin, position);
+        let (next, stale) = contacts.down(0, 11, ObjectId::null(), origin, position);
+        assert!(stale.is_none());
         assert_ne!(next.id, down.id);
+    }
+
+    #[test]
+    fn touch_down_reusing_an_active_id_cancels_only_the_previous_contact() {
+        let mut contacts = TouchContacts::default();
+        let origin = Point::default();
+        let (first, _) = contacts.down(2, 1, ObjectId::null(), origin, origin);
+        let (other, _) = contacts.down(8, 2, ObjectId::null(), origin, origin);
+        let position = point(px(3.), px(4.));
+        contacts.update(2, 3, Some(position)).unwrap();
+
+        let (next, stale) = contacts.down(2, 4, ObjectId::null(), origin, origin);
+        let (_, cancelled) = stale.expect("the first contact is still active");
+        assert_eq!(cancelled.phase, TouchPhase::Cancelled);
+        assert_eq!(cancelled.id, first.id);
+        assert_eq!(cancelled.position, position);
+        assert_ne!(next.id, first.id);
+        assert_eq!(next.phase, TouchPhase::Started);
+        assert_eq!(contacts.update(2, 5, None).unwrap().1.id, next.id);
+        assert_eq!(contacts.update(8, 6, None).unwrap().1.id, other.id);
     }
 
     #[test]
