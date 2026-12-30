@@ -125,11 +125,22 @@ pub(crate) fn pointer_position(
     surface: Option<&ObjectId>,
     position: Point<Pixels>,
 ) -> Point<Pixels> {
-    let input = &mut state.fast_composition_input_surfaces;
     if let Some(surface) = surface {
-        input.focused = Some(surface.clone());
+        state.fast_composition_input_surfaces.focused = Some(surface.clone());
     }
-    let Some(surface) = input.focused.as_ref().and_then(|id| input.surfaces.get(id)) else {
+    let Some(id) = &state.fast_composition_input_surfaces.focused else {
+        return position;
+    };
+    surface_position(state, id, position)
+}
+
+/// Touch contacts have their own surface and must not change pointer focus.
+pub(crate) fn surface_position(
+    state: &WaylandClientState,
+    surface: &ObjectId,
+    position: Point<Pixels>,
+) -> Point<Pixels> {
+    let Some(surface) = state.fast_composition_input_surfaces.surfaces.get(surface) else {
         return position;
     };
     surface
