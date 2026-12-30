@@ -582,6 +582,8 @@ fn the_commands_keep_the_end_of_their_output_up_to_the_limit() {
             assert_eq!(instance.commands.len(), finished, "a command stays without its output");
             let kept: String = instance.commands.iter().map(|command| command.output.as_str()).collect();
             assert!(printed.ends_with(&kept));
+            assert_eq!(instance.finished_output, kept.len());
+            assert!(instance.commands[..instance.trimmed_commands].iter().all(|command| command.output.is_empty()));
             assert!(kept.len() <= SMALL_OUTPUT_LIMIT && kept.len() + 3 >= SMALL_OUTPUT_LIMIT.min(printed.len()), "{} bytes", kept.len());
         }
     }

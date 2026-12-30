@@ -133,6 +133,9 @@ pub struct TerminalInstance {
     pub prompt_input: prompt_input::PromptInputModel,
     /// commandDetectionCapability.ts `commands`: the finished commands of this session, oldest first.
     pub commands: Vec<FinishedCommand>,
+    /// The bytes of output that `commands` keep, and how many of the oldest keep none: a trim starts past them.
+    finished_output: usize,
+    trimmed_commands: usize,
     /// cwdDetectionCapability.ts `cwds`: each cwd once, the last one entered last.
     pub cwds: Vec<String>,
     /// The marks and output of the command being entered or run.
@@ -260,6 +263,8 @@ impl TerminalInstance {
             shell_type: None,
             prompt_input: prompt_input::PromptInputModel::default(),
             commands: Vec::new(),
+            finished_output: 0,
+            trimmed_commands: 0,
             cwds: Vec::new(),
             current: FinishedCommand::default(),
             current_mark: marks::CurrentMark::Bottom,
@@ -448,6 +453,7 @@ impl TerminalInstance {
                 finished.timestamp = now_ms();
                 finished.duration = finished.executed_timestamp.map_or(0, |executed| finished.timestamp.saturating_sub(executed));
                 finished.output.shrink_to_fit();
+                self.finished_output += finished.output.len();
                 self.commands.push(finished);
                 self.trim_output();
             }
@@ -477,21 +483,20 @@ impl TerminalInstance {
 
     /// Drops the oldest output over the limit, as the scrollback drops its oldest lines.
     fn trim_output(&mut self) {
-        let kept: usize = self.commands.iter().map(|command| command.output.len()).sum();
-        let mut excess = (kept + self.current.output.len()).saturating_sub(self.output_limit());
-        let finished = self.commands.len();
-        for (index, command) in self.commands.iter_mut().chain([&mut self.current]).enumerate() {
-            if excess == 0 {
-                break;
-            }
-            let output = &mut command.output;
+        let mut excess = (self.finished_output + self.current.output.len()).saturating_sub(self.output_limit());
+        while excess > 0 {
+            let finished = self.commands.get_mut(self.trimmed_commands);
+            let is_finished = finished.is_some();
+            let output = &mut finished.unwrap_or(&mut self.current).output;
             let cut = output.ceil_char_boundary(excess.min(output.len()));
             output.drain(..cut);
-            // The running command fills its buffer again, and macOS caches each large block that a shrink frees.
-            if index < finished {
-                output.shrink_to_fit();
-            }
             excess = excess.saturating_sub(cut);
+            // The running command fills its buffer again, and macOS caches each large block that a shrink frees.
+            if is_finished {
+                output.shrink_to_fit();
+                self.trimmed_commands += usize::from(output.is_empty());
+                self.finished_output -= cut;
+            }
         }
     }
 
