@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::stores::test_support::{VSCODE_YAML, gallery_entry, serve_gallery, vscode_store};
+use crate::allowed_extensions::AllowedExtensions;
 use crate::stores::{Origin, extension_key};
 
 /// The client of the product's Open VSX store.
@@ -140,7 +141,7 @@ fn version_choice_follows_the_requested_kind_and_the_engine() {
     let choose = |kind, compatible, gallery: &Gallery| {
         let mut versions = raw["versions"].as_array().unwrap().clone();
         let criteria = VersionCriteria { target_platform: "darwin-arm64", compatible, version: kind };
-        gallery.valid_version("redhat.vscode-yaml", &mut versions, &criteria, &all).map(|index| versions[index]["version"].clone())
+        gallery.valid_version(&Subject { id: "redhat.vscode-yaml", publisher_display_name: "Red Hat" }, &mut versions, &criteria, &all).map(|index| versions[index]["version"].clone())
     };
     assert_eq!(choose(VersionKind::Release, true, &gallery), Some(json!("2.0.0")));
     assert_eq!(choose(VersionKind::Prerelease, true, &gallery), Some(json!("2.1.2026112008")));
@@ -151,6 +152,56 @@ fn version_choice_follows_the_requested_kind_and_the_engine() {
     assert_eq!(choose(VersionKind::Release, true, &old), None);
     // Without the compatibility check the latest unblocked version is the fallback.
     assert_eq!(choose(VersionKind::Release, false, &old), Some(json!("2.0.0")));
+
+    // extensionGalleryService.ts `isValidVersion`: a compatible version is one `extensions.allowed` allows.
+    let allowing = |value: Value| open_vsx("1.147.0").with_allowed(AllowedExtensions::new(Some(&value), &[]));
+    let stable = allowing(json!({ "redhat.vscode-yaml": "stable" }));
+    assert_eq!(choose(VersionKind::Latest, true, &stable), Some(json!("2.0.0")), "a pre-release is skipped for the release under it");
+    assert_eq!(choose(VersionKind::Prerelease, true, &stable), None);
+    let pinned = allowing(json!({ "redhat.vscode-yaml": ["2.0.0"] }));
+    assert_eq!(choose(VersionKind::Latest, true, &pinned), Some(json!("2.0.0")));
+    assert_eq!(choose(VersionKind::Exact("2.1.2026112008".into()), true, &pinned), None);
+    let other_platform = allowing(json!({ "redhat.vscode-yaml": ["2.0.0@win32-x64"] }));
+    assert_eq!(choose(VersionKind::Release, true, &other_platform), Some(json!("2.0.0")), "a universal package fits a version listed for one platform");
+    let refused = allowing(json!({ "redhat": false, "*": true }));
+    assert_eq!(choose(VersionKind::Latest, true, &refused), None);
+    // Only a compatible lookup asks: the views still show what cannot be installed.
+    assert_eq!(choose(VersionKind::Release, false, &refused), Some(json!("2.0.0")));
+}
+
+/// `getExtensions` with `compatible`, `getCompatibleExtension`, `getAllCompatibleVersions` and `canInstall` against
+/// a list that allows one publisher's stable versions.
+#[test]
+fn the_allowed_list_decides_what_a_gallery_offers_to_install() {
+    let (url, requests) = crate::stores::test_support::serve_logged_gallery(vec![("a.yaml".to_owned(), gallery_entry("a.yaml", &[], &[])), ("b.yaml".to_owned(), gallery_entry("b.yaml", &[], &[]))]);
+    let list = AllowedExtensions::new(Some(&json!({ "a": "stable" })), &[]);
+    let gallery = local(&url, "1.147.0").with_allowed(list.clone());
+    let info = |id: &str| ExtensionInfo { id: id.into(), pre_release: true, ..ExtensionInfo::default() };
+
+    let shown: Vec<(String, String)> = gallery.get_extensions(&[info("a.yaml"), info("b.yaml")], false).unwrap().into_iter().map(|extension| (extension.id, extension.version)).collect();
+    assert_eq!(shown, [("a.yaml".to_owned(), "2.1.2026112008".to_owned()), ("b.yaml".to_owned(), "2.1.2026112008".to_owned())], "a lookup that installs nothing shows every extension");
+    let before = requests.lock().unwrap().len();
+    let offered: Vec<(String, String)> = gallery.get_extensions(&[info("a.yaml"), info("b.yaml")], true).unwrap().into_iter().map(|extension| (extension.id, extension.version)).collect();
+    assert_eq!(offered, [("a.yaml".to_owned(), "2.0.0".to_owned())]);
+    assert!(requests.lock().unwrap().len() > before);
+
+    let versions: Vec<String> = gallery.get_all_compatible_versions("a.yaml", Some("uuid-a.yaml"), true).unwrap().into_iter().map(|version| version.version).collect();
+    assert_eq!(versions, ["2.0.0"]);
+    assert_eq!(gallery.get_all_compatible_versions("b.yaml", Some("uuid-b.yaml"), true).unwrap(), []);
+
+    assert_eq!(gallery.installable_extension("a.yaml", None, true).unwrap().version, "2.0.0");
+    let refused = gallery.installable_extension("b.yaml", None, false).unwrap_err();
+    assert!(matches!(refused.downcast_ref::<InstallError>(), Some(InstallError::NotAllowed(crate::allowed_extensions::NotAllowed::Extension))), "{refused:#}");
+    assert!(refused.to_string().starts_with("This extension cannot be installed because it is not in the [allowed list]("), "{refused}");
+    let pinned = gallery.installable_extension("a.yaml", Some("2.1.2026112008"), true).unwrap_err();
+    assert!(!matches!(pinned.downcast_ref::<InstallError>(), None), "{pinned:#}");
+
+    // An update: the installed pre-release has no allowed version above it but the release.
+    let installed = gallery.get_extensions(&[info("b.yaml")], false).unwrap().remove(0);
+    assert_eq!(gallery.get_compatible_extension(&installed, true).unwrap(), None);
+    // The setting changes under a client that is already made.
+    list.set(Some(&json!({ "b.yaml": true })));
+    assert_eq!(gallery.get_compatible_extension(&installed, true).unwrap().map(|extension| extension.version).as_deref(), Some("2.1.2026112008"));
 }
 
 #[test]

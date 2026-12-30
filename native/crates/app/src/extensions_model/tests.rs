@@ -53,7 +53,7 @@ fn local(name: &str, manifest: Value, builtin: bool, installed: u64, running: bo
     }
     let local = ScannedExtension { id: format!("pub.{name}"), location: Default::default(), description: description.into() };
     let enablement = if running { EnablementState::EnabledGlobally } else { EnablementState::DisabledGlobally };
-    Extension { local: Some(local), gallery: None, state: ExtensionState::Installed, enablement, running, restart_required: false }
+    Extension { local: Some(local), gallery: None, state: ExtensionState::Installed, enablement, running, install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false }
 }
 
 const NOW: u64 = 1_000_000_000_000;

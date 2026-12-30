@@ -113,13 +113,20 @@ impl Workbench {
         self.application_storage.lock().unwrap().set(STORAGE_KEY, Value::Object(trusted).to_string());
     }
 
+    /// After the prompt check, a public publisher without separate consent relies on the list.
+    pub(super) fn requires_publisher_waiver(&self, extension: &GalleryExtension, approved: &[String]) -> bool {
+        !extension.private && !approved.contains(&extension.publisher_trust_key())
+            && !is_publisher_trusted(extension, crate::product::get("trustedExtensionPublishers"), &self.user_trusted_publishers())
+    }
+
     /// `checkForTrustedPublishers` of the extensions, `others` the publishers of one extension's pack and dependencies:
-    /// `None` when every publisher is trusted, else the one dialog's answer, true once "Trust Publisher & Install"
-    /// trusted every publisher it names. While extension tests run, DialogService.prompt refuses the dialog.
-    pub(super) fn check_trusted_publishers(&mut self, extensions: &[GalleryExtension], others: Vec<Publisher>, cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<bool>>> {
-        let user_trusted = self.user_trusted_publishers();
+    /// Only an explicit approval returns trust keys. A waiver never becomes durable consent.
+    /// The caller persists each approved key after its package installs successfully.
+    pub(super) fn check_trusted_publishers(&mut self, extensions: &[GalleryExtension], others: Vec<Publisher>, approved: &[String], cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<Option<Vec<String>>>>> {
+        let mut user_trusted = self.user_trusted_publishers();
+        user_trusted.extend_from_slice(approved);
         let product_trusted = crate::product::get("trustedExtensionPublishers");
-        let untrusted: Vec<&GalleryExtension> = extensions.iter().filter(|extension| !extension.private && !is_publisher_trusted(extension, product_trusted, &user_trusted)).collect();
+        let untrusted: Vec<&GalleryExtension> = extensions.iter().filter(|extension| !extension.private && !self.extensions_viewlet.allowed.waives_publisher_consent(extension) && !is_publisher_trusted(extension, product_trusted, &user_trusted)).collect();
         if untrusted.is_empty() {
             return Ok(None);
         }
@@ -151,13 +158,10 @@ impl Workbench {
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
             let button = answer.await.map_or(2, |result| result.button);
-            let trusted = button == 0;
-            let _ = workbench.update(cx, |workbench, cx| match button {
-                0 => workbench.trust_publishers(&publishers.iter().map(|publisher| (publisher.key.clone(), publisher.display_name.clone())).collect::<Vec<_>>()),
-                1 => cx.open_url(LEARN_MORE),
-                _ => {}
-            });
-            let _ = sender.send(trusted);
+            if button == 1 {
+                let _ = workbench.update(cx, |_, cx| cx.open_url(LEARN_MORE));
+            }
+            let _ = sender.send((button == 0).then(|| publishers.into_iter().map(|publisher| publisher.key).collect()));
         })
         .detach();
         Ok(Some(receiver))
@@ -198,7 +202,7 @@ pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExt
     }
     let mut publishers: Vec<Publisher> = Vec::new();
     for extension in found {
-        if extension.private || is_publisher_trusted(&extension, crate::product::get("trustedExtensionPublishers"), trusted) {
+        if extension.private || stores.allowed().waives_publisher_consent(&extension) || is_publisher_trusted(&extension, crate::product::get("trustedExtensionPublishers"), trusted) {
             continue;
         }
         match publishers.iter_mut().find(|publisher| publisher.display_name == extension.publisher_display_name) {
@@ -209,7 +213,7 @@ pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExt
     publishers
 }
 
-/// `isPublisherTrusted` without allowed extensions, by the publisher's trust key: product.json
+/// The rest of `isPublisherTrusted`, by the publisher's trust key: product.json
 /// `trustedExtensionPublishers` names the key, or the display name of a publisher without an authority, lower-case;
 /// or the user trusted the key.
 fn is_publisher_trusted(extension: &GalleryExtension, product_trusted: &Value, user_trusted: &[String]) -> bool {
@@ -435,6 +439,20 @@ mod tests {
     }
 
     #[test]
+    fn an_extension_the_allowed_list_names_needs_no_trust_dialog() {
+        use exthost::allowed_extensions::AllowedExtensions;
+        let list = |value: Value| AllowedExtensions::new(Some(&value), &[]);
+        let alpha = extension("alpha", "Alpha", None);
+        assert!(list(json!({ "alpha": true })).waives_publisher_consent(&alpha));
+        assert!(list(json!({ "alpha.name": true })).waives_publisher_consent(&GalleryExtension { id: "alpha.name".into(), ..alpha.clone() }));
+        assert!(!list(json!({ "beta": true })).waives_publisher_consent(&alpha));
+        assert!(!AllowedExtensions::default().waives_publisher_consent(&alpha), "without a list nothing is trusted by it");
+        assert!(!list(json!({ "*": true })).waives_publisher_consent(&alpha), "a list that allows everything is no list");
+        let added = GalleryExtension { publisher_authority: Some("gallery.example".into()), ..alpha.clone() };
+        assert!(!list(json!({ "alpha": true })).waives_publisher_consent(&added), "a store the user added is not believed about its publisher's name");
+    }
+
+    #[test]
     fn product_trusted_publishers_name_the_publisher_or_its_display_name() {
         let product_trusted = json!(["redhat", "github inc."]);
         assert!(is_publisher_trusted(&extension("RedHat", "Red Hat", None), &product_trusted, &[]));
@@ -495,7 +513,7 @@ mod tests {
             workbench.skip_dialogs = true;
             workbench
         });
-        let refused = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&[extension("ms-vscode", "ms-vscode", None)], Vec::new(), cx)).unwrap_err();
+        let refused = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&[extension("ms-vscode", "ms-vscode", None)], Vec::new(), &[], cx)).unwrap_err();
         assert_eq!(refused.to_string(), "DialogService: refused to show dialog in tests. Contents: Do you trust the publisher \"ms-vscode\"?");
         workbench.read_with(cx, |workbench, _| assert!(workbench.dialogs.is_empty()));
     }

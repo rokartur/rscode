@@ -611,7 +611,7 @@ fn the_bridge_starts_a_zed_server_with_the_extension_s_options_and_configuration
 
     let without_fixture: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.extensions.iter().filter(|extension| extension.id != "zed.fixture").cloned().collect());
     workbench.update(cx, |workbench, cx| workbench.set_running_extensions(without_fixture, cx));
-    session.delta_extensions(&[], &["zed.fixture".to_owned()]).unwrap();
+    session.delta_extensions(&[], &["zed.fixture".to_owned()], |_| true).unwrap();
     session.send_request("ExtHostCommands", "$executeContributedCommand", vec![Arg::Json(json!(BRIDGE_EXTENSIONS_CHANGED))]);
     until(&mut session, cx, "stopping the extension stops its servers", &|received| roots.iter().all(|root| count(received, root, "exit") == 2));
 }

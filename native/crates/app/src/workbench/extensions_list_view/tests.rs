@@ -54,7 +54,7 @@ fn the_manage_menu_lists_the_extension_context_menu(cx: &mut TestAppContext) {
         state: ExtensionState::Installed,
         enablement: EnablementState::EnabledGlobally,
         running: true,
-        restart_required: false,
+        install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false,
     };
     let builtin = Extension { local: Some(ScannedExtension { id: "vscode.emmet".into(), location: app_root.clone(), description: json!({ "isBuiltin": true }).into() }), ..configured.clone() };
     workbench.update(cx, |workbench, _| {
@@ -133,7 +133,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), store: "open-vsx".into(), ..Default::default() };
-    let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
+    let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false };
     let ids = |extension: &Extension, cx: &mut gpui::VisualTestContext| {
         let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
         actions.into_iter().filter_map(|action| match action {
@@ -258,14 +258,23 @@ fn update_buttons_keep_the_extension_id_and_version(cx: &mut TestAppContext) {
     let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let extension = Extension {
+    let mut extension = Extension {
         local: Some(ScannedExtension { id: "test.pack".into(), location: root, description: json!({"version": "1.0.0"}).into() }),
         gallery: Some(exthost::stores::GalleryExtension { id: "test.pack".into(), version: "2.0.0".into(), ..Default::default() }),
         state: ExtensionState::Installed,
         enablement: EnablementState::EnabledGlobally,
         running: true,
-        restart_required: false,
+        install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false,
     };
+    let allowed = exthost::allowed_extensions::AllowedExtensions::default();
+    allowed.set(Some(&json!({"test.pack": ["1.0.0"]})));
+    extension.update_allowed = extension.allows_update(&allowed);
+    for editor in [false, true] {
+        let buttons = workbench.read_with(cx, |workbench, _| workbench.extension_buttons(&extension, editor));
+        assert!(!buttons.iter().any(|button| button.command == "extensions.update"));
+    }
+    allowed.set(Some(&json!({"test.pack": ["1.0.0", "2.0.0"]})));
+    extension.update_allowed = extension.allows_update(&allowed);
     for (editor, expected) in [(false, "Aktualizuj"), (true, "Zainstaluj wersję 2.0.0")] {
         let buttons = workbench.read_with(cx, |workbench, _| workbench.extension_buttons(&extension, editor));
         assert_eq!(buttons[0].command, "extensions.update");
@@ -311,7 +320,7 @@ fn a_row_caches_the_fallback_icon_under_the_primary_url(cx: &mut TestAppContext)
     workbench.update(cx, |wb, cx| {
         wb.extensions_viewlet.search.set_value("@installed".into());
         wb.show_extensions_views(true, cx);
-        wb.extensions_viewlet.panes[0].extensions = vec![Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false }];
+        wb.extensions_viewlet.panes[0].extensions = vec![Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false }];
         drop(wb.extension_row(0, 0, false, workbench.entity_id(), cx));
     });
     cx.run_until_parked();

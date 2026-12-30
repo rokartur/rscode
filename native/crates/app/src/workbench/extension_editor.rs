@@ -41,6 +41,10 @@ pub struct ExtensionEditor {
     pub path: PathBuf,
     /// The gallery entry the editor was opened with, kept for an extension that is not installed.
     pub gallery: Option<GalleryExtension>,
+    install_allowed: (bool, bool),
+    update_allowed: bool,
+    auto_update_allowed: bool,
+    not_allowed_reason: Option<gpui::SharedString>,
     pub tab: Tab,
     readme: Markdown,
     changelog: Markdown,
@@ -88,7 +92,8 @@ impl Workbench {
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
+            let (install_allowed, auto_update_allowed) = self.editor_install_allowed(&extension);
+            self.extension_editors.push(ExtensionEditor { update_allowed: extension.allows_update(&self.extensions_viewlet.allowed), not_allowed_reason: Self::not_allowed_reason(&self.extensions_viewlet.allowed, &extension), install_allowed, auto_update_allowed, id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default(), webview_at_start: true });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -108,21 +113,41 @@ impl Workbench {
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let Some(gallery) = found.into_iter().next() else { return };
                 let local = workbench.local_extensions();
-                let extension = Extension { local: None, gallery: Some(gallery.clone()), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false };
-                let extension = local.into_iter().find(|local| local.identifier().id.eq_ignore_ascii_case(&gallery.id)).map(|local| Extension { gallery: Some(gallery), ..local }).unwrap_or(extension);
+                let extension = workbench.gallery_extension(&gallery, &local);
                 workbench.open_extension_editor(extension, false, window, cx);
             });
         })
         .detach();
     }
 
+    fn editor_install_allowed(&self, extension: &Extension) -> ((bool, bool), bool) {
+        let allowed = &self.extensions_viewlet.allowed;
+        match &extension.local {
+            Some(local) => {
+                let permitted = allowed.local(local).is_ok();
+                ((permitted, false), permitted)
+            }
+            None => {
+                let install = Self::extension_allowed(allowed, extension);
+                let auto_update = extension.gallery.as_ref().map_or(install.0, |gallery| allowed.gallery(gallery).is_ok());
+                (install, auto_update)
+            }
+        }
+    }
+
     /// The editor's extension as the workbench now knows it.
     fn editor_extension(&self, editor: &ExtensionEditor) -> Option<Extension> {
-        if let Some(gallery) = &editor.gallery {
+        let extension = if let Some(gallery) = &editor.gallery {
             let local = self.local_extensions_where(|installed| installed.id.eq_ignore_ascii_case(&editor.id));
-            return Some(self.gallery_extension(gallery, &local));
-        }
-        self.find_extension(&editor.id)
+            // Installed rows already carry the latest update check from the viewlet.
+            local.into_iter().next().map(|mut installed| {
+                installed.gallery.get_or_insert_with(|| gallery.clone());
+                installed
+            }).unwrap_or_else(|| self.gallery_extension(gallery, &[]))
+        } else {
+            self.find_extension(&editor.id)?
+        };
+        Some(Extension { update_allowed: editor.update_allowed, install_allowed: editor.install_allowed, not_allowed_reason: editor.not_allowed_reason.clone(), ..extension })
     }
 
     /// Selecting the header leaves GPUI logically blurred, so Windows needs the exact pane's WebView2 to return native keyboard focus.
@@ -142,6 +167,15 @@ impl Workbench {
     pub(super) fn refresh_extension_editors(&mut self) {
         let open: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
         self.extension_editors.retain(|editor| open.contains(&editor.path));
+        for index in 0..self.extension_editors.len() {
+            if let Some(extension) = self.editor_extension(&self.extension_editors[index]) {
+                self.extension_editors[index].not_allowed_reason = Self::not_allowed_reason(&self.extensions_viewlet.allowed, &extension);
+                let permissions = self.editor_install_allowed(&extension);
+                let editor = &mut self.extension_editors[index];
+                editor.update_allowed = extension.allows_update(&self.extensions_viewlet.allowed);
+                (editor.install_allowed, editor.auto_update_allowed) = permissions;
+            }
+        }
         self.refresh_extension_changelogs();
     }
 
@@ -327,7 +361,7 @@ impl Workbench {
             finish_selection();
             return div().flex_1();
         };
-        let header = self.extension_editor_header(surface, &extension, cx).relative().child(super::panel::size_tracker(editor.header_bounds.clone()));
+        let header = self.extension_editor_header(surface, &extension, editor.auto_update_allowed, cx).relative().child(super::panel::size_tracker(editor.header_bounds.clone()));
         let manifest = extension.local.as_ref().map(|local| local.description.clone());
         let has_changelog = editor.has_local_changelog || extension.gallery.as_ref().is_some_and(|gallery| gallery.changelog.is_some());
         let mut tabs = vec![(Tab::Details, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#details"), "Details"))];
@@ -399,7 +433,7 @@ impl Workbench {
         .size_full()
     }
 
-    fn extension_editor_header(&self, surface: TextSurface, extension: &Extension, cx: &mut Context<Self>) -> Div {
+    fn extension_editor_header(&self, surface: TextSurface, extension: &Extension, auto_update_allowed: bool, cx: &mut Context<Self>) -> Div {
         let description_color = self.foreground_or("foreground");
         let mut title = div().flex().items_center().child(self.extension_selectable(surface, div().text_size(px(26.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap(), extension.display_name().to_owned(), "\n"));
         let mut subtitle = div().pt(px(6.)).line_height(px(20.)).flex().flex_wrap().items_center();
@@ -434,7 +468,7 @@ impl Workbench {
             actions = actions.child(self.extension_button(button, 22., cx).mr(px(6.)));
         }
         // `ToggleAutoUpdateForExtensionAction.update`: not for built-ins, nor for a disabled one while auto update is on.
-        if !extension.is_builtin() && !(self.auto_update_on() && !extension.enablement.is_enabled()) {
+        if !extension.is_builtin() && auto_update_allowed && !(self.auto_update_on() && !extension.enablement.is_enabled()) {
             let checked = self.is_auto_update_enabled_for(extension);
             let id = extension.identifier().id;
             let checkbox = div().id("extension-auto-update");
@@ -495,7 +529,7 @@ impl Workbench {
             .overflow_hidden()
             .text_size(px(14.))
             .child(self.extension_icon(extension, 128.))
-            .child(div().pl(px(12.)).overflow_hidden().child(title).child(subtitle).child(self.extension_selectable(surface, div().mt(px(10.)).debug_selector(|| "extension-description".into()), extension.description().to_owned(), "\n")).when_some(not_available(extension), |header, line| header.child(div().mt(px(4.)).child(line))).child(actions))
+            .child(div().pl(px(12.)).overflow_hidden().child(title).child(subtitle).child(self.extension_selectable(surface, div().mt(px(10.)).debug_selector(|| "extension-description".into()), extension.description().to_owned(), "\n")).when_some(extension.not_allowed_reason.clone(), |header, reason| header.child(div().mt(px(4.)).debug_selector(|| "extension-policy-status".into()).child(reason))).when_some(not_available(extension), |header, line| header.child(div().mt(px(4.)).child(line))).child(actions))
     }
 
     /// The navbar: 36px, the tabs in panel title colors, the checked one underlined.
@@ -959,6 +993,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn open_editor_offers_the_latest_permitted_update(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let gallery = |version: &str| GalleryExtension { id: "pub.ext".into(), name: "ext".into(), version: version.into(), ..Default::default() };
+            workbench.extensions_viewlet.installed.push(exthost::scan::ScannedExtension {
+                id: "pub.ext".into(), location: PathBuf::new(),
+                description: json!({"name":"ext","publisher":"pub","version":"1.0.0"}).into(),
+            });
+            workbench.extensions_viewlet.gallery.insert("pub.ext".into(), gallery("2.0.0"));
+            workbench.open_extension_editor(workbench.find_extension("pub.ext").unwrap(), false, window, cx);
+            assert_eq!(workbench.extension_editors[0].gallery.as_ref().unwrap().version, "2.0.0");
+            workbench.extensions_viewlet.allowed.set(Some(&json!({"pub.ext": ["1.0.0", "3.0.0"]})));
+            workbench.extensions_viewlet.gallery.insert("pub.ext".into(), gallery("3.0.0"));
+            workbench.refresh_extension_editors();
+            let editor = &workbench.extension_editors[0];
+            assert!(editor.update_allowed);
+            let extension = workbench.editor_extension(editor).unwrap();
+            assert!(workbench.extension_buttons(&extension, true).iter().any(|button| button.command == "extensions.update" && button.label == "Update to v3.0.0"));
+        });
+    }
+
+    #[gpui::test]
     fn a_builtin_readme_link_runs_only_show_release_notes(cx: &mut gpui::TestAppContext) {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -1341,7 +1399,7 @@ mod tests {
     #[test]
     fn a_zed_page_names_its_authors_and_the_parts_left_out() {
         let gallery = GalleryExtension { authors: vec!["Jane Doe <jane@example.com>".into(), "Max".into()], provides: vec!["grammars".into(), "slash-commands".into(), "context-servers".into()], ..GalleryExtension::default() };
-        let row = Extension { local: None, gallery: Some(gallery), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false };
+        let row = Extension { local: None, gallery: Some(gallery), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false };
         assert_eq!(authors(&row).as_deref(), Some("Jane Doe, Max"));
         assert_eq!(not_available(&row).as_deref(), Some("Not available in RSCode: Context Servers, Slash Commands"));
         let manifest = json!({ "authors": ["Jane Doe <jane@example.com>"], "grammars": { "toml": {} } });

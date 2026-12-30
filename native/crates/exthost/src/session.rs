@@ -366,14 +366,15 @@ impl Session {
     }
 
     /// `_updateExtensionsOnExtHosts` with a delta from `applicable_delta`, then `_activateAddedExtensionIfNeeded`.
-    pub fn delta_extensions(&mut self, to_add: &[&ScannedExtension], to_remove: &[String]) -> anyhow::Result<()> {
+    /// Returns additions revoked while the host was updating, so the caller can immediately remove them.
+    pub fn delta_extensions(&mut self, to_add: &[&ScannedExtension], to_remove: &[String], can_activate: impl Fn(&ScannedExtension) -> bool) -> anyhow::Result<Vec<String>> {
+        let mut revoked = Vec::new();
         if to_add.is_empty() && to_remove.is_empty() {
-            return Ok(());
+            return Ok(revoked);
         }
-        let removed: Vec<Value> = to_remove.iter().map(|id| self.extensions.remove(id).expect("applicable_delta keeps known ids")["identifier"].clone()).collect();
+        let removed: Vec<Value> = to_remove.iter().map(|id| self.extensions.get(id).expect("applicable_delta keeps known ids")["identifier"].clone()).collect();
         let mut activation_events = serde_json::Map::new();
         for extension in to_add {
-            self.extensions.insert(extension.id.to_lowercase(), extension.description.clone());
             let events = crate::activation_events::read_activation_events(&extension.id, &extension.description);
             if !events.is_empty() {
                 activation_events.insert(extension.id.to_lowercase(), json!(events));
@@ -387,13 +388,23 @@ impl Session {
             "myToRemove": removed, "myToAdd": added,
         });
         self.call("ExtHostExtensionService", "$deltaExtensions", vec![Arg::Json(delta)], Duration::from_secs(60))?;
+        for id in to_remove {
+            self.extensions.remove(id);
+        }
         for extension in to_add {
+            self.extensions.insert(extension.id.to_lowercase(), extension.description.clone());
+        }
+        for extension in to_add {
+            if !can_activate(extension) {
+                revoked.push(extension.id.to_lowercase());
+                continue;
+            }
             if let Some(event) = self.activation_event_of_added(extension) {
                 let reason = json!({ "startup": false, "extensionId": extension_identifier(&extension.id), "activationEvent": event });
                 self.notify("ExtHostExtensionService", "$activate", vec![extension_identifier(&extension.id), reason]);
             }
         }
-        Ok(())
+        Ok(revoked)
     }
 
     /// `_activateAddedExtensionIfNeeded` with workspaceContains.ts `checkActivateWorkspaceContainsExtension`.

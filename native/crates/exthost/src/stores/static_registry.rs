@@ -318,6 +318,7 @@ pub(super) fn probe(url: &str, _product_version: &str, public_key: &str) -> Resu
 }
 
 pub(super) struct Registry {
+    allowed: crate::allowed_extensions::AllowedExtensions,
     store: Store,
     build: Option<[u64; 4]>,
     cache: Cache,
@@ -392,8 +393,8 @@ impl ActiveCache {
 }
 
 impl Registry {
-    pub fn new(store: &Store, product: &str, cache: &Cache) -> Self {
-        Self { store: store.clone(), build: product_version(product), cache: cache.clone() }
+    pub fn new(store: &Store, product: &str, cache: &Cache, allowed: crate::allowed_extensions::AllowedExtensions) -> Self {
+        Self { allowed, store: store.clone(), build: product_version(product), cache: cache.clone() }
     }
 
     fn snapshot(&self, refresh: bool) -> Result<Arc<Snapshot>> {
@@ -416,16 +417,27 @@ impl Registry {
         Ok(snapshot)
     }
 
-    fn compatible(&self, release: &Release, preview: bool) -> bool {
+    fn compatible(&self, entry: &Entry, release: &Release, preview: bool, enforce_policy: bool) -> bool {
         release.package_type == "vsix"
             && (preview || !release.pre_release)
             && matches!(release.target_platform.as_str(), UNIVERSAL | CURRENT_TARGET_PLATFORM)
             && self.build.is_some_and(|build| build >= release.minimum)
             && matches!(release.runtime.as_deref(), None | Some("javascript" | "wasm"))
+            && (!enforce_policy || self.check_allowed(entry, release).is_ok())
     }
 
-    fn select<'a>(&self, entry: &'a Entry, exact: Option<&str>, preview: bool) -> Option<&'a Release> {
-        entry.versions.iter().find(|r| self.compatible(r, preview || exact.is_some()) && exact.is_none_or(|v| v == r.version))
+    fn check_allowed(&self, entry: &Entry, release: &Release) -> Result<(), crate::allowed_extensions::NotAllowed> {
+        self.allowed.is_allowed(&crate::allowed_extensions::Candidate {
+            id: &entry.id,
+            publisher_display_name: entry.id.split_once('.').map(|(publisher, _)| publisher),
+            version: Some(&release.version),
+            pre_release: release.pre_release,
+            target_platform: Some(release.platform()),
+        })
+    }
+
+    fn select<'a>(&self, entry: &'a Entry, exact: Option<&str>, preview: bool, enforce_policy: bool) -> Option<&'a Release> {
+        entry.versions.iter().find(|r| self.compatible(entry, r, preview || exact.is_some(), enforce_policy) && exact.is_none_or(|v| v == r.version))
     }
 
     fn row(&self, snapshot: &Snapshot, entry: &Entry, release: &Release) -> GalleryExtension {
@@ -446,7 +458,7 @@ impl Registry {
             target_platform: release.platform(),
             all_target_platforms: vec![release.platform()],
             is_pre_release_version: release.pre_release,
-            has_pre_release_version: entry.versions.iter().any(|r| r.pre_release && self.compatible(r, true)),
+            has_pre_release_version: entry.versions.iter().any(|r| r.pre_release && self.compatible(entry, r, true, true)),
             engine: release.engines.rscode.clone(),
             dependencies: release.dependencies.clone(),
             extension_pack: release.extension_pack.clone(),
@@ -489,7 +501,7 @@ impl Registry {
                 filters.iter().all(|(kind, value)| *kind == filter::CATEGORY && value.as_ref().is_some_and(|v| e.categories.iter().any(|c| c.eq_ignore_ascii_case(v))))
                     && (text.is_empty() || [&e.id, &e.display_name, &e.description].iter().any(|s| s.to_lowercase().contains(&text)))
             })
-            .filter_map(|e| self.select(e, None, options.include_pre_release).map(|r| (e, r)))
+            .filter_map(|e| self.select(e, None, options.include_pre_release, false).map(|r| (e, r)))
             .collect();
         match options.sort_by {
             Some(SortBy::Title) => entries.sort_by_cached_key(|(e, _)| e.display_name.to_lowercase()),
@@ -506,13 +518,13 @@ impl Registry {
         Ok((entries.into_iter().skip(start).take(size).map(|(e, r)| self.row(&snapshot, e, r)).collect(), total))
     }
 
-    pub fn get_extensions(&self, infos: &[ExtensionInfo]) -> Result<Vec<GalleryExtension>> {
+    pub fn get_extensions(&self, infos: &[ExtensionInfo], compatible: bool) -> Result<Vec<GalleryExtension>> {
         let snapshot = self.snapshot(true)?;
         Ok(infos
             .iter()
             .filter_map(|info| {
                 let entry = snapshot.catalog.entry(&info.id)?;
-                self.select(entry, info.version.as_deref(), info.pre_release).map(|r| self.row(&snapshot, entry, r))
+                self.select(entry, info.version.as_deref(), info.pre_release, compatible).map(|r| self.row(&snapshot, entry, r))
             })
             .collect())
     }
@@ -520,7 +532,11 @@ impl Registry {
     pub fn installable(&self, id: &str, exact: Option<&str>, preview: bool) -> Result<GalleryExtension> {
         let snapshot = self.snapshot(true)?;
         let entry = snapshot.catalog.entry(id).with_context(|| format!("Extension '{id}' not found"))?;
-        let release = self.select(entry, exact, preview).with_context(|| format!("No compatible release of '{id}'"))?;
+        if let Some(release) = self.select(entry, exact, preview, true) {
+            return Ok(self.row(&snapshot, entry, release));
+        }
+        let release = self.select(entry, exact, preview, false).with_context(|| format!("No compatible release of '{id}'"))?;
+        self.check_allowed(entry, release).map_err(crate::stores::vscode::InstallError::NotAllowed)?;
         Ok(self.row(&snapshot, entry, release))
     }
 
@@ -528,7 +544,7 @@ impl Registry {
         let snapshot = self.snapshot(true)?;
         let mut versions: Vec<GalleryVersion> = Vec::new();
         if let Some(entry) = snapshot.catalog.entry(id) {
-            for release in entry.versions.iter().filter(|r| self.compatible(r, preview)) {
+            for release in entry.versions.iter().filter(|r| self.compatible(entry, r, preview, true)) {
                 if let Some(version) = versions.last_mut().filter(|v| v.version == release.version) {
                     version.target_platforms.push(release.platform());
                 } else {
@@ -548,15 +564,27 @@ impl Registry {
         let snapshot = self.snapshot(false)?;
         let mut seen: HashSet<_> = installed.iter().map(|e| e.id.to_ascii_lowercase()).collect();
         seen.insert(id.to_ascii_lowercase());
-        let mut queue: VecDeque<_> = deps.iter().chain(pack).collect();
+        fn members<'a>(required: &'a [String], optional: &'a [String]) -> impl Iterator<Item = (&'a String, bool)> {
+            required.iter().map(|id| (id, true)).chain(optional.iter().map(|id| (id, false)))
+        }
+        let mut queue: VecDeque<_> = members(deps, pack).collect();
         let mut rows = Vec::new();
-        while let Some(id) = queue.pop_front() {
-            if !seen.insert(id.to_ascii_lowercase()) {
+        while let Some((id, required)) = queue.pop_front() {
+            let key = id.to_ascii_lowercase();
+            if seen.contains(&key) {
                 continue;
             }
-            let entry = snapshot.catalog.entry(id).with_context(|| format!("Missing dependency '{id}'"))?;
-            let release = self.select(entry, None, preview).with_context(|| format!("Incompatible dependency '{id}'"))?;
-            queue.extend(release.dependencies.iter().chain(&release.extension_pack));
+            let Some(entry) = snapshot.catalog.entry(id) else {
+                ensure!(!required, "Missing dependency '{id}'");
+                continue;
+            };
+            let Some(release) = self.select(entry, None, preview, true) else {
+                ensure!(!required, "Incompatible dependency '{id}'");
+                continue;
+            };
+            // A skipped pack member can still be required by another release.
+            seen.insert(key);
+            queue.extend(members(&release.dependencies, &release.extension_pack));
             rows.push(self.row(&snapshot, entry, release));
         }
         Ok(rows)
@@ -565,7 +593,7 @@ impl Registry {
     pub fn details(&self, row: &GalleryExtension, changelog: bool) -> Result<String> {
         let snapshot = self.snapshot(false)?;
         let entry = snapshot.catalog.entry(&row.id).context("Extension removed")?;
-        let release = self.select(entry, Some(&row.version), true).context("Release removed")?;
+        let release = self.select(entry, Some(&row.version), true, false).context("Release removed")?;
         let text = if changelog { release.changelog.as_ref().or(entry.changelog.as_ref()) } else { release.readme.as_ref().or(entry.readme.as_ref()) };
         Ok(text.cloned().unwrap_or_default())
     }
@@ -579,8 +607,12 @@ impl Registry {
     pub fn save(&self, row: &GalleryExtension, location: &Path) -> Result<()> {
         let snapshot = self.snapshot(true)?;
         let entry = snapshot.catalog.entry(&row.id).context("Extension removed")?;
-        let release = self.select(entry, Some(&row.version), true).context("Release removed")?;
-        ensure!(self.row(&snapshot, entry, release) == *row, "Registry release changed");
+        let release = entry.versions.iter()
+            .find(|r| r.version == row.version && r.platform() == row.target_platform && self.compatible(entry, r, true, true))
+            .context("Release removed")?;
+        let mut current = self.row(&snapshot, entry, release);
+        current.has_pre_release_version = row.has_pre_release_version;
+        ensure!(current == *row, "Registry release changed");
         let mut response = get(&release.url, None, VSIX_LIMIT)?;
         ensure!(response.status() == 200, "Package returned {}", response.status());
         let bytes = response.body_mut().with_config().limit(VSIX_LIMIT).read_to_vec()?;

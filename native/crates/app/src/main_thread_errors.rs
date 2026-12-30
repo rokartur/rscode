@@ -95,8 +95,9 @@ impl Workbench {
     fn missing_installed_dependency(&mut self, name: &str, dependency: &Extension) {
         let local = dependency.local.as_ref().expect("an installed extension");
         let dependency_name = display_name(&local.description);
-        // `DisabledByTrustRequirement` is computed for a user-enabled extension only (`_computeEnablementState`).
-        let user_enabled = !matches!(dependency.enablement, EnablementState::DisabledByEnvironment | EnablementState::DisabledByInvalidExtension | EnablementState::DisabledGlobally | EnablementState::DisabledWorkspace);
+        // `DisabledByTrustRequirement` is computed for a user-enabled extension only, and after the states that come
+        // before it (`_computeEnablementState`): one `extensions.allowed` disables is not disabled by trust.
+        let user_enabled = !matches!(dependency.enablement, EnablementState::DisabledByAllowlist | EnablementState::DisabledByEnvironment | EnablementState::DisabledByInvalidExtension | EnablementState::DisabledGlobally | EnablementState::DisabledWorkspace);
         let disabled_by_trust = user_enabled && !self.workspace_trust.is_trusted() && {
             let configured = self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &config::configuration::Overrides::default()).unwrap_or_default();
             crate::workspace_trust::disabled_when_untrusted(local, self.workspace(), &configured)

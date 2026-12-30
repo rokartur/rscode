@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::test_support::{closed_url, gallery_entry, serve_gallery, serve_logged_gallery, serve_zed, vscode_store, zed_package, zed_row};
 use super::*;
+use crate::allowed_extensions::AllowedExtensions;
 use crate::extension_management::UserExtensions;
 
 const VERSION: &str = "1.147.0";
@@ -279,6 +280,25 @@ fn a_store_that_fails_leaves_the_others_standing() {
 }
 
 #[test]
+fn a_later_store_can_satisfy_but_not_hide_a_policy_refusal() {
+    let first = serve_gallery(entries(&["pub.ext"]));
+    let mut allowed = gallery_entry("pub.ext", &[], &[]);
+    for version in allowed["versions"].as_array_mut().unwrap() {
+        version["version"] = json!("9.0.0");
+    }
+    let list = AllowedExtensions::new(Some(&json!({"pub.ext": false})), &[]);
+    let stores = |second: &str| Stores::new(vec![vscode_store("first", &first), vscode_store("second", second)], VERSION).with_allowed(list.clone());
+    let missing = serve_gallery(Vec::new());
+    let error = stores(&missing).installable_extension("pub.ext", None, false, None).unwrap_err();
+    assert!(matches!(error.downcast_ref::<InstallError>(), Some(InstallError::NotAllowed(_))), "{error:#}");
+    list.set(Some(&json!({"pub.ext": ["9.0.0"]})));
+    let second = serve_gallery(vec![("pub.ext".into(), allowed)]);
+    let found = stores(&second).installable_extension("pub.ext", None, false, None).unwrap();
+    assert_eq!(found.store, "second");
+    assert_eq!(found.version, "9.0.0");
+}
+
+#[test]
 fn ids_resolve_in_the_stores_in_their_order() {
     let (first, first_requests) = serve_logged_gallery(entries(&["a.html"]));
     let second = serve_gallery(entries(&["a.html", "a.toml"]));
@@ -309,6 +329,32 @@ fn updates_ask_only_the_store_an_extension_came_from() {
     assert_eq!(found, [("a.html", "second"), ("a.toml", "first")]);
     assert!(!first_requests.lock().unwrap().iter().any(|body| body.contains("a.html")), "an extension of the second store is not asked of the first");
     assert!(!second_requests.lock().unwrap().iter().any(|body| body.contains("a.toml") || body.contains("a.css")));
+}
+
+/// extensionGalleryService.ts `isValidVersion`, for the stores of a window: an update and an install leave out what
+/// `extensions.allowed` refuses, and a dependency it refuses fails the install.
+#[test]
+fn the_allowed_list_bounds_updates_installs_and_dependencies() {
+    let mut served = entries(&["a.html", "b.css"]);
+    served.push(("a.pack".to_owned(), gallery_entry("a.pack", &["b.css"], &[])));
+    let url = serve_gallery(served);
+    let list = AllowedExtensions::new(Some(&json!({ "a": true })), &[]);
+    let stores = Stores::new(vec![vscode_store("first", &url)], VERSION).with_allowed(list.clone());
+    let installed = [installed("a.html", Some("first")), installed("b.css", Some("first"))];
+    let queries = installed.iter().map(update_query).collect::<Vec<_>>();
+    let updated = |stores: &Stores| stores.updates(&queries).unwrap().into_iter().map(|extension| extension.id).collect::<Vec<_>>();
+    assert_eq!(updated(&stores), ["a.html"]);
+    assert_eq!(updated(&stores.only("first")), ["a.html"], "the stores of `@store:` keep the list");
+
+    assert_eq!(stores.installable_extension("a.html", None, false, None).unwrap().id, "a.html");
+    let refused = stores.installable_extension("b.css", None, false, None).unwrap_err();
+    assert!(refused.to_string().starts_with("This extension cannot be installed because it is not in the [allowed list]("), "{refused:#}");
+    let dependency = stores.dependencies_and_packs(Some("first"), "a.pack", &["b.css".into()], &[], &[], false).unwrap_err();
+    assert!(dependency.to_string().starts_with("This extension cannot be installed because"), "{dependency:#}");
+
+    list.set(Some(&json!({ "*": true })));
+    assert_eq!(updated(&stores), ["a.html", "b.css"]);
+    assert_eq!(stores.dependencies_and_packs(Some("first"), "a.pack", &["b.css".into()], &[], &[], false).unwrap().len(), 1);
 }
 
 /// A store answers only for the ids it was asked: its row for another store's extension is no update.
@@ -521,6 +567,39 @@ fn a_zed_package_installs_and_uninstalls() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A Zed store answers its newest version: with versions named in `extensions.allowed`, the install takes the newest
+/// of those the store has, as does an update without an exact version.
+#[test]
+fn a_zed_store_installs_the_version_the_allowed_list_names() {
+    let (url, _) = serve_zed(vec![zed_row("toml", "1.0.0", &["grammars"], None), zed_row("toml", "1.1.0", &["grammars"], None), zed_row("toml", "1.2.0", &["grammars"], None)], Vec::new());
+    let list = AllowedExtensions::new(Some(&json!({ "zed.toml": ["1.0.0", "1.1.0", "9.9.9"] })), &[]);
+    let stores = Stores::new(vec![zed_store(&url)], VERSION).with_allowed(list.clone());
+    assert_eq!(stores.installable_extension("zed.toml", None, false, None).unwrap().version, "1.1.0");
+    assert!(stores.installable_extension("zed.toml", Some("1.2.0"), false, None).is_err());
+    let offered: Vec<String> = stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().into_iter().map(|version| version.version).collect();
+    assert_eq!(offered, ["1.1.0", "1.0.0"], "Install Specific Version offers what the list allows");
+    list.set(Some(&json!({"zed.toml": ["1.0.0", "1.1.0"]})));
+    let mut local = installed("zed.toml", Some("zed-local"));
+    Arc::make_mut(&mut local.description)["version"] = json!("1.0.0");
+    let mut query = update_query(&local);
+    let updates = stores.updates(&[query.clone()]).unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].version, "1.1.0");
+    query.0.version = Some("1.2.0".into());
+    assert!(stores.updates(&[query]).unwrap().is_empty());
+    // A version listed for one platform does not allow a Zed package, which has none: it is neither offered nor installed.
+    list.set(Some(&json!({ "zed.toml": ["1.1.0@linux-x64"] })));
+    assert!(stores.get_all_compatible_versions("zed.toml", None, false, None).unwrap().is_empty());
+    assert!(stores.installable_extension("zed.toml", Some("1.1.0"), false, None).is_err());
+    list.set(Some(&json!({ "zed.toml": ["9.9.9"] })));
+    let refused = stores.installable_extension("zed.toml", None, false, None).unwrap_err();
+    assert!(refused.to_string().starts_with("This extension cannot be installed because the version 1.2.0 of this extension is not in the [allowed list]("), "{refused:#}");
+    list.set(Some(&json!({ "zed": false, "*": true })));
+    assert!(stores.installable_extension("zed.toml", None, false, None).unwrap_err().to_string().contains("the extensions from this publisher are not in the"));
+    list.set(None);
+    assert_eq!(stores.installable_extension("zed.toml", None, false, None).unwrap().version, "1.2.0");
+}
+
 #[test]
 fn zed_registry_rejects_invalid_versions_and_updates_only_from_its_recorded_store() {
     let (url, _) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], None), zed_row("bad", "1.0.0\\bad", &["grammars"], None)], Vec::new());
@@ -541,4 +620,26 @@ fn static_store_requires_a_pin_and_cannot_disable_verification() {
     assert_eq!(stores.all()[0].to_value()["publicKey"], entry["publicKey"]);
     entry["verify"] = json!("none");
     assert_eq!(merged(&json!([]), &json!([entry])).1.len(), 1);
+}
+
+#[test]
+fn zed_skips_only_optional_disallowed_members() {
+    let (url, _) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], Some("0.7.0"))], Vec::new());
+    let stores = Stores::new(vec![zed_store(&url)], VERSION);
+    let members = ["zed.toml".to_owned()];
+    let resolve = |deps: &[String], pack: &[String]| stores.dependencies_and_packs(Some("zed-local"), "zed.root", deps, pack, &[], false);
+    assert_eq!(resolve(&members, &[]).unwrap()[0].id, "zed.toml");
+    stores.allowed().set(Some(&json!({"zed.toml": false, "*": true})));
+    assert!(resolve(&[], &members).unwrap().is_empty());
+    assert!(resolve(&members, &[]).unwrap_err().to_string().contains("allowed list"));
+}
+
+#[test]
+fn zed_dependencies_select_listed_versions_and_skip_refused_pack_members() {
+    let (url, _) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], None), zed_row("toml", "1.2.0", &["grammars"], None), zed_row("other", "1.0.0", &["grammars"], None)], Vec::new());
+    let list = AllowedExtensions::new(Some(&json!({"zed.root": true, "zed.toml": ["1.1.0"]})), &[]);
+    let stores = Stores::new(vec![zed_store(&url)], VERSION).with_allowed(list);
+    let found = stores.dependencies_and_packs(Some("zed-local"), "zed.root", &["zed.toml".into()], &["zed.other".into()], &[], false).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].id.as_str(), found[0].version.as_str()), ("zed.toml", "1.1.0"));
 }

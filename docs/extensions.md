@@ -9,6 +9,7 @@ How an extension gets on disk and into a window: the folders, the scan, the stor
 | `exthost/src/scan.rs` | One folder to one `ScannedExtension`: `package.json` with its `%key%` strings replaced. The built-in scan. |
 | `exthost/src/extension_management.rs` | The user folder (`UserExtensions`), the disk jobs (`Job`), and the step that applies a job to the running host (`WindowExtensions`). |
 | `exthost/src/extension_validator.rs` | `extensionValidator.ts`: `engines.vscode` and the manifest checks. |
+| `exthost/src/allowed_extensions.rs` | `allowedExtensionsService.ts`: the `extensions.allowed` setting and its `AllowedExtensions` policy (`AllowedExtensions`), asked by every install, the store lookups and the enablement. |
 | `exthost/src/zip.rs` | The VSIX reader, a port of `base/node/zip.ts`. |
 | `exthost/src/stores/mod.rs` | The stores of `extensions.stores` (`Stores`) and the model every store answers in (`GalleryExtension`). |
 | `exthost/src/stores/vscode.rs` | `extensionGalleryService.ts` for a vscode store (Open VSX), and the download of `extensionDownloader.ts`. |
@@ -72,7 +73,9 @@ A VSIX and a store response are untrusted input. A VSIX is a zip an attacker can
 | Download | The cache file's name, the extension's key, is one plain file name: not empty, no `/`, `\`, `:`, `..` or control character, no leading `.`, no trailing `.` or space. | `exthost/src/stores/mod.rs::download_location`, `is_folder_name` |
 | Download | The bytes are a zip with `extension/package.json`, two attempts. | `exthost/src/stores/vscode.rs::download_vsix` |
 | Download | The signature, unless `extensions.verifySignature` is false or the store's `verify` is `none`. Anything but `Success` deletes the file and refuses the install; `NotSigned` passes only for a private extension of a store the product or a policy configured. | `exthost/src/stores/vscode.rs::check_verification`, `exthost/src/stores/mod.rs::Store::signing` |
+| Lookup | `extensions.allowed` allows the extension, and the version picked for an install or an update is one it allows. | `exthost/src/stores/vscode.rs::Gallery::is_valid_version`, `exthost/src/stores/mod.rs::Stores::installable_extension` |
 | Install | The manifest's id and version are the ones the gallery named. | `exthost/src/extension_management.rs::install` |
+| Install | `extensions.allowed` allows the id and the version, whatever the install came from: a VSIX, a store, another editor's folder, a window or the CLI. | the same function |
 | Install | `engines.vscode` accepts this version. | the same function |
 | Install | The folder name built from the manifest has no `/`, `\`, `..` or leading `.`. | the same function |
 | Extract | Each entry stays inside the target; its size and CRC match. Encrypted entries and unknown compression methods are refused. | `exthost/src/zip.rs::open`, `exthost/src/zip.rs::extract`, `exthost/src/zip.rs::read` |
@@ -84,6 +87,8 @@ The signature is not upstream's scheme. Upstream checks a PKCS#7 signature chain
 - A VSIX from disk has no signature. It gets the install and extract checks only, as upstream.
 - Install Anyway, the prompt of Install on a gallery extension that has no signature (`install_unsigned`), runs the same path with verification off (`install_from_gallery_verifying`). It shows only where the store requires a signature (`exthost/src/stores/mod.rs::Stores::requires_signature`).
 - A file already in the store's folder of `CachedExtensionVSIXs` under the right key is used instead of a download. With verification on it is verified again; the zip check of `download_vsix` does not run for it. The port never empties that folder.
+
+**Invariant:** nothing reaches the profile without asking `extensions.allowed`: `UserExtensions::install` is the one function every install ends in, and it asks the list the process holds (`UserExtensions::allowed`). A new install path goes through it; a new copy of `UserExtensions` or `Stores` keeps the list of the one it came from (`clone_for_profile`, `Stores::with_allowed`), never a fresh one. An extension that is already installed and no longer allowed stays on disk and is disabled (`app/src/extension_enablement.rs::EnablementState::DisabledByAllowlist`), at startup and when the setting or its policy changes.
 
 **Invariant:** a string from a VSIX or from a store is checked before it names a folder or file that an install or a download writes (`install`, `download_location`, `vsix_file_name`, `extract`). New code that joins such a string to a folder makes the same check.
 
@@ -177,6 +182,7 @@ The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src
 
 - `port/tools/checks/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
 - `port/tools/checks/cargo-test -p exthost stores`: the stores of the settings, merge by id, store URLs, trust keys, routing, updates, the per-store download folders; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
+- `port/tools/checks/cargo-test -p exthost allowed`: upstream's table of `allowedExtensionsService.test.ts`, the version choice under a list, `refuses_a_vsix_the_allowed_list_leaves_out`; `port/tools/checks/cargo-test -p app allowed`: startup, a change in a running window, the CLI, the trust dialog.
 - `port/tools/checks/cargo-test -p exthost sign` and `port/tools/checks/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
 - `port/tools/checks/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.
 - `port/tools/checks/cargo-test -p app extension_management`: the workbench path against a local gallery server, the watcher (`extensions_installed_by_another_source_start_and_stop`).

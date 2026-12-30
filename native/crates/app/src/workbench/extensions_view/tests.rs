@@ -293,7 +293,7 @@ fn copied_extension_info_names_its_store_and_skips_a_missing_link() {
     mirror.name = "Company Mirror".into();
     let stores = exthost::stores::Stores::new(vec![exthost::stores::test_support::vscode_store("open-vsx", "https://open-vsx.org/vscode/gallery"), mirror], "1.148.0");
     let gallery = GalleryExtension { id: "pub.ext".into(), name: "ext".into(), version: "1.0.0".into(), publisher_display_name: "Pub".into(), detail_link: "https://mirror.example/item?itemName=pub.ext".into(), store: "mirror".into(), ..Default::default() };
-    let extension = Extension { local: None, gallery: Some(gallery.clone()), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
+    let extension = Extension { local: None, gallery: Some(gallery.clone()), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, install_allowed: (true, true), update_allowed: true, not_allowed_reason: None, restart_required: false };
     let last_line = |extension: &Extension| copy_text(&stores, extension).lines().last().unwrap_or_default().to_owned();
     assert_eq!(last_line(&extension), "Company Mirror Link: https://mirror.example/item?itemName=pub.ext");
     let linkless = Extension { gallery: Some(GalleryExtension { detail_link: String::new(), ..gallery }), ..extension };
@@ -316,10 +316,98 @@ fn the_command_line_flags_disable_extensions_at_startup() {
         exthost::scan::scan_extension(&folder, is_builtin).unwrap()
     };
     let extensions = [scan("one", false), scan("two", false), scan("builtin", true)];
-    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None);
+    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None, &AllowedExtensions::default());
     assert!(disabled(&[], false).is_empty(), "no flag leaves every extension enabled");
     assert_eq!(disabled(&[], true), ["test.one", "test.two"], "--disable-extensions keeps the built-in extensions");
     assert_eq!(disabled(&["test.TWO".to_owned()], false), ["test.two"], "--disable-extension matches the id ignoring case");
     assert_eq!(disabled(&["test.builtin".to_owned()], false), ["test.builtin"], "--disable-extension names a built-in extension too");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// extensionEnablementService.ts `DisabledByAllowlist`: a user extension `extensions.allowed` leaves out stays out of
+/// the host at startup; a built-in extension and the one under development are never asked about, and the version
+/// and the pre-release flag of the installed copy are what the list is asked.
+#[test]
+fn the_allowed_list_disables_user_extensions_at_startup() {
+    let dir = std::env::temp_dir().join(format!("rscode-allowed-at-startup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let scan = |name: &str, version: &str, is_builtin: bool| {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({ "name": name, "publisher": "test", "version": version, "engines": { "vscode": "*" } });
+        std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+        exthost::scan::scan_extension(&folder, is_builtin).unwrap()
+    };
+    let mut legacy = scan("legacy", "1.0.0", true);
+    Arc::make_mut(&mut legacy.description)["isUserBuiltin"] = json!(true);
+    let legacy = [legacy];
+    let denied = disallowed_ids(&legacy, &AllowedExtensions::new(Some(&json!({})), &[]));
+    assert!(denied.contains("test.legacy"));
+    let inputs = enablement_inputs(&legacy, &[], false, &[], None, None, &denied);
+    let enablement = Enablement { profile: &mut storage::Storage::in_memory(), workspace: None, virtual_workspace: false };
+    assert_eq!(enablement.state(&inputs, 0), EnablementState::DisabledByAllowlist);
+    let mut pre_release = scan("pre", "2.0.0", false);
+    Arc::make_mut(&mut pre_release.description)["preRelease"] = json!(true);
+    let extensions = [scan("one", "1.0.0", false), scan("two", "1.0.0", false), scan("builtin", "1.0.0", true), scan("dev", "1.0.0", false), pre_release];
+    let disabled = |value: Value| {
+        let allowed = AllowedExtensions::new(Some(&value), &[]);
+        disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, &[], false, &["test.dev".to_owned()], None, None, &allowed)
+    };
+    assert!(disabled(json!("*")).is_empty(), "the setting's default allows every extension");
+    assert!(disabled(json!({ "*": true })).is_empty());
+    assert_eq!(disabled(json!({})), ["test.one", "test.two", "test.pre"], "an empty list allows no user extension");
+    assert_eq!(disabled(json!({ "test.one": true })), ["test.two", "test.pre"]);
+    assert_eq!(disabled(json!({ "test": true, "test.TWO": false })), ["test.two"], "the extension's entry wins over its publisher's");
+    assert_eq!(disabled(json!({ "test": "stable" })), ["test.pre"], "an installed pre-release is not a stable version");
+    assert_eq!(disabled(json!({ "test": true, "test.one": ["1.0.1"] })), ["test.one"], "the installed version is not in the list");
+    assert!(disabled(json!({ "test": true, "test.one": ["1.0.0"] })).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn enable_all_skips_a_pack_with_a_denied_member_and_starts_other_extensions(cx: &mut gpui::TestAppContext) {
+    let extension = |name: &str, pack: &[&str]| ScannedExtension {
+        id: format!("test.{name}"),
+        location: name.into(),
+        description: Arc::new(json!({"name": name, "publisher": "test", "version": "1.0.0", "extensionPack": pack})),
+    };
+    let p = extension("p", &["test.q"]);
+    let q = extension("q", &[]);
+    let r = extension("r", &[]);
+    for (installed, explicit) in [
+        (vec![r.clone(), p.clone(), q.clone()], false),
+        (vec![p.clone(), q.clone(), r.clone()], false),
+        (vec![r, p, q], true),
+    ] {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, messages) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx)
+        });
+        workbench.update(cx, |workbench, cx| {
+            workbench.extensions_viewlet.builtins = installed;
+            workbench.rescan_installed_extensions();
+            workbench.extensions_viewlet.set_allowed(Some(&json!({"test.q": false, "*": true})));
+            let ids = ["test.r".to_owned(), "test.p".to_owned()];
+            drop(workbench.set_all_enablement(EnablementState::DisabledGlobally, cx));
+            let root = workbench.find_extension("test.r").unwrap().identifier();
+            assert!(workbench.is_disabled_globally(&root));
+            let outcome = if explicit {
+                workbench.set_extension_enablement(&ids, EnablementState::EnabledGlobally, cx)
+            } else {
+                workbench.set_all_enablement(EnablementState::EnabledGlobally, cx)
+            };
+            assert_eq!(matches!(outcome, Outcome::Ready(Err(_))), explicit);
+            assert!(!workbench.is_disabled_globally(&root));
+            assert!(workbench.is_disabled_globally(&workbench.find_extension("test.p").unwrap().identifier()));
+        });
+        let (Job::Delta(add, remove), reply) = messages.try_iter().find_map(|message| message.extensions).expect("start test.r") else { panic!("expected a delta") };
+        assert_eq!(add.iter().map(|extension| extension.id.as_str()).collect::<Vec<_>>(), ["test.r"]);
+        assert!(remove.is_empty());
+        reply.send(Ok(add)).unwrap();
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert!(workbench.find_extension("test.r").unwrap().running));
+    }
 }

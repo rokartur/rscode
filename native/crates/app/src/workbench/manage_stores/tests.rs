@@ -401,7 +401,7 @@ fn adding_a_store_that_signs_nothing_warns_first(cx: &mut gpui::TestAppContext) 
 /// The extensions of the gallery installs sent to the host, with the store each came from.
 fn installs(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<(String, String)> {
     messages.try_iter().filter_map(|message| match message.extensions {
-        Some((exthost::extension_management::Job::InstallGallery(_, extension), _)) => Some((extension.id, extension.store)),
+        Some((exthost::extension_management::Job::InstallGallery { gallery: extension, .. }, _)) => Some((extension.id, extension.store)),
         _ => None,
     }).collect()
 }
@@ -745,7 +745,7 @@ fn a_local_theme_keeps_store_priority_and_updates_from_its_details(cx: &mut gpui
     });
     cx.run_until_parked();
     let (path, gallery) = fixture.messages.try_iter().find_map(|message| match message.extensions {
-        Some((Job::InstallGallery(path, gallery), _)) => Some((path, gallery)),
+        Some((Job::InstallGallery { path, gallery, .. }, _)) => Some((path, gallery)),
         _ => None,
     }).expect("the update reaches the extension host");
     let updated = user.install_gallery(&path, &gallery).unwrap();
