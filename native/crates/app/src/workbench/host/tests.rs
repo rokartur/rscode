@@ -215,7 +215,7 @@ pub(crate) fn load_request_in_window(handle: gpui::AnyWindowHandle, request: cra
 }
 
 /// main.rs `build_workbench` for a test: an empty workbench with the request's folder, files, development flags,
-/// profile and title bar style.
+/// profile, title bar style and zoom level.
 fn build_request_workbench(request: crate::WindowRequest, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>) -> Workbench {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
@@ -223,6 +223,7 @@ fn build_request_workbench(request: crate::WindowRequest, window: &mut gpui::Win
     if let Some(native_title_bar) = request.native_title_bar {
         workbench.native_title_bar = native_title_bar;
     }
+    workbench.restore_zoom_level(request.ui.and_then(|ui| ui.zoom_level), window);
     workbench.open_command_line_files(request.files, None, window, cx);
     workbench.extension_development = request.development.is_some();
     workbench.development = request.development;
@@ -457,6 +458,20 @@ fn a_reloaded_window_keeps_its_title_bar_style(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let handle = workbenches(cx)[0];
     assert!(cx.update(|cx| handle.read(cx).unwrap().native_title_bar), "the window's native title bar is kept");
+}
+
+/// windowImpl.ts `getZoomLevel`: a reload keeps the level Zoom In gave the window, which the setting does not say.
+#[gpui::test]
+fn a_reloaded_window_keeps_its_own_zoom_level(cx: &mut TestAppContext) {
+    drop(empty_window(cx));
+    for command in ["workbench.action.zoomIn", "workbench.action.reloadWindow"] {
+        let handle = workbenches(cx)[0];
+        handle.update(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx))).unwrap();
+        cx.run_until_parked();
+    }
+    let handle = workbenches(cx)[0];
+    let zoom = handle.update(cx, |workbench, window, _| (workbench.current_zoom_level(), window.zoom_factor())).unwrap();
+    assert_eq!(zoom, (1., crate::windows_state::zoom_level_to_factor(1.)));
 }
 
 /// A scratch dir holding `p/sub/deep.txt`, a local folder on `p`, and a `vscode-vfs` folder at the same path.

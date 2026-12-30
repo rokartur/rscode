@@ -362,6 +362,8 @@ pub(super) fn update_background(state: &mut MacWindowState, scene: &Scene) {
             setBackgroundColor: &*background_color(background)
         ];
     }
+    // AppKit lays the standard traffic light buttons out again with the new color.
+    state.move_traffic_light();
 }
 
 /// The background of an opaque window, which is black unless a native view asks for a color.

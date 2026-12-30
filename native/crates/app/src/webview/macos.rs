@@ -301,13 +301,27 @@ impl Drop for Native {
     }
 }
 
+/// Zooms the page with its window (window_zoom.rs), as Chromium zooms an iframe: a CSS pixel stays a GPUI pixel.
+pub fn zoom_page(view: &WKWebView, window: &Window) {
+    let zoom = f64::from(window.zoom_factor());
+    // SAFETY: `pageZoom` is a plain number property of a live WKWebView (macOS 11+); the view is MainThreadOnly.
+    unsafe {
+        if view.pageZoom() != zoom {
+            view.setPageZoom(zoom);
+        }
+    }
+}
+
 /// Shows `view` over `bounds`, in GPUI window coordinates.
 pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>, _cx: &mut App) {
     let parent = gpui_view(window);
-    let (x, width, height) = (f64::from(f32::from(bounds.origin.x)), f64::from(f32::from(bounds.size.width)), f64::from(f32::from(bounds.size.height)));
-    let top = f64::from(f32::from(bounds.origin.y));
-    let y = if parent.isFlipped() { top } else { parent.bounds().size.height - top - height };
-    let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+    let mut frame = ns_rect(bounds, window.zoom_factor());
+    if !parent.isFlipped() {
+        frame.origin.y = parent.bounds().size.height - frame.origin.y - frame.size.height;
+    }
+    if let Some(webview) = view.downcast_ref::<WKWebView>() {
+        zoom_page(webview, window);
+    }
     if view.frame() != frame {
         view.setFrame(frame);
     }
@@ -381,12 +395,14 @@ impl ClipView {
     /// origin, as `hit_rects` are).
     pub fn place(&self, webview: &WKWebView, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
         place(self, window, bounds, cx);
-        let frame = ns_rect(webview_frame);
+        zoom_page(webview, window);
+        let zoom = window.zoom_factor();
+        let frame = ns_rect(webview_frame, zoom);
         if webview.frame() != frame {
             webview.setFrame(frame);
         }
-        *self.ivars().hit_rects.borrow_mut() = hit_rects.into_iter().map(ns_rect).collect();
-        self.set_hole(hole.map(|hole| (ns_rect(hole), self.frame().size)));
+        *self.ivars().hit_rects.borrow_mut() = hit_rects.into_iter().map(|rect| ns_rect(rect, zoom)).collect();
+        self.set_hole(hole.map(|hole| (ns_rect(hole, zoom), self.frame().size)));
     }
 
     /// Masks the clip's layer to all of it but `hole`: the part above the hole's bottom left and right of it, and the
@@ -443,8 +459,9 @@ unsafe impl objc2::Encode for CGColorRef {
     const ENCODING: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[]));
 }
 
-fn ns_rect(bounds: Bounds<Pixels>) -> NSRect {
-    let value = |pixels: Pixels| f64::from(f32::from(pixels));
+/// `bounds` in GPUI's pixels as AppKit's points, which a window zoom (window_zoom.rs) does not scale.
+fn ns_rect(bounds: Bounds<Pixels>, zoom: f32) -> NSRect {
+    let value = |pixels: Pixels| f64::from(f32::from(pixels) * zoom);
     NSRect::new(NSPoint::new(value(bounds.origin.x), value(bounds.origin.y)), NSSize::new(value(bounds.size.width), value(bounds.size.height)))
 }
 
@@ -639,7 +656,17 @@ mod tests {
     use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
     use objc2_web_kit::WKWebView;
 
-    use super::set_inspectable;
+    use super::{ns_rect, set_inspectable};
+
+    /// A zoomed window lays out in larger pixels than AppKit's points: a webview's frame goes back to points.
+    #[test]
+    fn a_zoomed_windows_bounds_are_placed_in_points() {
+        use gpui::{Bounds, point, px, size};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let bounds = Bounds::new(point(px(100.), px(40.)), size(px(300.), px(200.)));
+        assert_eq!(ns_rect(bounds, 1.), NSRect::new(NSPoint::new(100., 40.), NSSize::new(300., 200.)));
+        assert_eq!(ns_rect(bounds, 1.5), NSRect::new(NSPoint::new(150., 60.), NSSize::new(450., 300.)));
+    }
 
     /// WKWebView on macOS 13.0 to 13.2 has no `setInspectable:`, as a plain NSObject has none: the message would raise
     /// and abort the test (rscode#351, rscode#353).

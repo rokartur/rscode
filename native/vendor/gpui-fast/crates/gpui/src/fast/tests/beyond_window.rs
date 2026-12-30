@@ -348,6 +348,77 @@ fn a_popup_draws_in_its_band_and_is_shown_beyond_the_window(cx: &mut TestAppCont
 }
 
 #[crate::test]
+fn a_zoomed_windows_popup_is_handed_over_in_the_platforms_pixels(cx: &mut TestAppContext) {
+    let shown_at = |zoom: f32, cx: &mut TestAppContext| {
+        let fixture = fixture(cx, true, Placement::Beyond, Nested::No);
+        fixture.read(cx, |window| window.set_zoom_factor(zoom));
+        fixture.set_open(cx, true);
+        let bottom = fixture.read(cx, |window| window.viewport_size().height);
+        let frame = fixture.read(cx, |window| {
+            with_host(window, |host| host.shown.values().next().unwrap().0.clone())
+        });
+        (frame, bottom)
+    };
+    let (frame, bottom) = shown_at(2., cx);
+    // The menu is 100 by 200 at (20, bottom - 60) in the window's pixels.
+    assert_eq!(
+        frame.input_regions(),
+        [Bounds::new(
+            point(px(40.), (bottom - px(60.)) * 2.),
+            size(px(200.), px(400.))
+        )]
+    );
+    assert!(frame.bounds().contains(&frame.input_regions()[0].origin));
+    assert!(frame.bounds().size.height >= px(400.));
+}
+
+/// Through the platform's input path, which divides positions by the zoom.
+#[crate::test]
+fn a_press_a_zoomed_window_cannot_see_reaches_only_the_popups(cx: &mut TestAppContext) {
+    let fixture = fixture(cx, true, Placement::Beyond, Nested::No);
+    fixture.read(cx, |window| window.set_zoom_factor(2.));
+    fixture.set_open(cx, true);
+    let position = fixture.read(cx, |window| window.mouse_position());
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.dispatch_platform_input(crate::PopupFrame::outside_press(), cx);
+    })
+    .unwrap();
+    assert_eq!(fixture.menu_downs_out.get(), 1);
+    assert_eq!(fixture.window_downs.get(), 0);
+    assert_eq!(fixture.read(cx, |window| window.mouse_position()), position);
+}
+
+#[crate::test]
+fn a_zoomed_windows_popup_follows_where_the_platform_places_it(cx: &mut TestAppContext) {
+    let fixture = fixture(cx, false, Placement::Beyond, Nested::No);
+    fixture.read(cx, place_popups);
+    fixture.read(cx, |window| window.set_zoom_factor(2.));
+    fixture.set_open(cx, true);
+    let (id, _, bounds, _) = fixture.shown(cx)[0];
+    let bottom = fixture.read(cx, |window| window.viewport_size().height);
+    let anchored = |cx: &mut TestAppContext| {
+        fixture.read(cx, |window| {
+            with_host(window, |host| *host.shown[&id].0.anchored().unwrap())
+        })
+    };
+    assert_eq!(
+        anchored(cx).bounds,
+        Bounds::new(
+            point(px(40.), (bottom - px(60.)) * 2.),
+            size(px(200.), px(400.))
+        )
+    );
+    let up = point(px(0.), px(-300.));
+    fixture.read(cx, |window| {
+        simulate_placement(window, id, Bounds::new(bounds.origin + up, bounds.size));
+        window.refresh();
+    });
+    fixture.frame(cx);
+    assert_eq!(anchored(cx).shift, up);
+    assert_eq!(fixture.shown(cx)[0].2.origin, bounds.origin + up);
+}
+
+#[crate::test]
 fn without_a_host_the_layer_stays_in_the_window(cx: &mut TestAppContext) {
     let fixture = fixture(cx, false, Placement::Beyond, Nested::No);
     fixture.set_open(cx, true);

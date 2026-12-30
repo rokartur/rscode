@@ -1545,7 +1545,14 @@ pub(super) fn keystroke_from_xkb(
         _ => {
             let name = xkb::keysym_get_name(key_sym).to_lowercase();
             if key_sym.is_keypad_key() {
-                name.replace("kp_", "")
+                let name = name.replace("kp_", "");
+                // As on Windows (`parse_normal_key`): with Ctrl/Alt/Super a numpad digit is `numpadN`; plain it still types.
+                let command = modifiers.control || modifiers.alt || modifiers.platform;
+                if command && matches!(name.as_bytes(), [b'0'..=b'9']) {
+                    format!("numpad{name}")
+                } else {
+                    name
+                }
             } else if let Some(key) = key_utf8.chars().next()
                 && key_utf8.len() == 1
                 && key.is_ascii()

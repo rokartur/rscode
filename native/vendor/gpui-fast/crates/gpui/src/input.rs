@@ -529,6 +529,41 @@ mod tests {
         );
     }
 
+    /// An input method's window goes by the platform's pixels, whatever the window's UI zoom.
+    #[gpui::test]
+    fn a_zoomed_window_gives_the_platform_text_positions_in_its_pixels(cx: &mut TestAppContext) {
+        use crate::{PlatformWindow as _, point, px, size};
+        let window = cx.add_window(|_, cx| ConfigurationTestView {
+            focus_handle: cx.focus_handle(),
+            configuration: TextInputConfiguration::default(),
+            accepts_text_input: true,
+        });
+        let focus = window
+            .read_with(cx, |view, _| view.focus_handle.clone())
+            .unwrap();
+        let mut test_window = cx.test_window(window.into());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.set_zoom_factor(2.);
+            window.focus(&focus, cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        // The view's caret is 2 by 16 at (10, 20), and its characters are 1 wide.
+        let mut handler = test_window.take_input_handler().unwrap();
+        assert_eq!(
+            handler.bounds_for_range(0..0),
+            Some(Bounds::new(
+                point(px(20.), px(40.)),
+                size(px(4.), px(32.))
+            ))
+        );
+        assert_eq!(
+            handler.character_index_for_point(point(px(20.), px(40.))),
+            Some(10)
+        );
+    }
+
     struct ConfigurationTestView {
         focus_handle: FocusHandle,
         configuration: TextInputConfiguration,
@@ -615,16 +650,19 @@ mod tests {
             _window: &mut Window,
             _cx: &mut Context<Self>,
         ) -> Option<Bounds<Pixels>> {
-            None
+            Some(Bounds::new(
+                crate::point(crate::px(10.), crate::px(20.)),
+                crate::size(crate::px(2.), crate::px(16.)),
+            ))
         }
 
         fn character_index_for_point(
             &mut self,
-            _point: crate::Point<Pixels>,
+            point: crate::Point<Pixels>,
             _window: &mut Window,
             _cx: &mut Context<Self>,
         ) -> Option<usize> {
-            None
+            Some(f32::from(point.x) as usize)
         }
 
         fn text_input_configuration(

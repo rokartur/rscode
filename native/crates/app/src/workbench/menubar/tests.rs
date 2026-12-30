@@ -337,9 +337,9 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
     assert_eq!(port.join("\n"), expected.join("\n"));
     let labels = |id: &str| reference["keybindings"][id].as_str().map(str::to_string);
     for (id, chords) in &menubar.keybindings {
-        // menubarControl.ts: one chord as its Electron accelerator, a chord sequence as its label.
+        // menubarControl.ts: one chord as its Electron accelerator; a chord sequence or a numpad key as its label.
         let label = match chords.as_slice() {
-            [chord] => chord.user_settings_label().split('+').map(|part| part[..1].to_uppercase() + &part[1..]).collect::<Vec<_>>().join("+"),
+            [chord] if chord.menu_keystroke().is_some() => chord.user_settings_label().split('+').map(|part| part[..1].to_uppercase() + &part[1..]).collect::<Vec<_>>().join("+"),
             _ => crate::keybindings::label(chords),
         };
         assert_eq!(Some(label), labels(id), "{id}");

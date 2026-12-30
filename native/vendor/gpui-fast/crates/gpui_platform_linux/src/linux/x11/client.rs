@@ -3103,6 +3103,26 @@ mod tests {
     }
 
     #[test]
+    fn a_keypad_digit_with_a_command_modifier_is_its_own_key() {
+        use xproto::KeyButMask as Mask;
+        let keymap = test_keymap("us");
+        let state = xkbc::State::new(&keymap);
+        let keystroke = |key: &str, mask: Mask| {
+            let keycode = keymap.key_by_name(key).expect("test key should exist in the keymap");
+            keystroke_from_xkb(&xkb_state_for_key_event(&state, mask), modifiers_from_state(mask), keycode)
+        };
+        // Mod2 is Num Lock.
+        for modifier in [Mask::CONTROL, Mask::MOD1, Mask::MOD4] {
+            assert_eq!(keystroke("KP0", Mask::MOD2 | modifier).key, "numpad0");
+            assert_eq!(keystroke("AE10", Mask::MOD2 | modifier).key, "0");
+        }
+        let plain = keystroke("KP7", Mask::MOD2);
+        assert_eq!((plain.key.as_str(), plain.key_char.as_deref()), ("7", Some("7")));
+        assert_eq!(keystroke("KP0", Mask::CONTROL).key, "insert");
+        assert_eq!(keystroke("KPAD", Mask::MOD2 | Mask::CONTROL).key, "add");
+    }
+
+    #[test]
     fn key_event_state_ignores_pointer_button_bits() {
         let keymap = test_keymap("us");
         let server_state = xkbc::State::new(&keymap);
