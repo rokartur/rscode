@@ -22,7 +22,7 @@ use super::input_box_view::InputId;
 use super::search_view::{MessagePart, RowAction, RowKey, RowKind, SEARCH_FIELDS, SearchField, SearchOption, SearchUiState, SearchView, SideBarView};
 use crate::anything_quick_access::TextRange;
 use crate::commands::Outcome;
-use crate::editor::{TextDocument, char_column};
+use crate::editor::{ContentChanged, SharedModel, TextDocument, char_column};
 use crate::editor::find::search::SearchParams;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
@@ -1110,16 +1110,27 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A model with results changed: its file's matches are found again in it (`FileMatchImpl.updateMatchesForModel`).
-    /// Returns whether it had results, which the Search view shows.
-    pub(super) fn search_model_changed(&mut self, scheme: &str, path: &Path) -> bool {
+    /// A model with results changed: its file's matches are found again in it at once (`FileMatchImpl.updateMatchesForModel`).
+    /// Only the Search view's part shows them, so it draws again with the editor when they changed (their ranges or the
+    /// lines they show), and no other part does.
+    pub(super) fn search_model_changed(&mut self, change: &ContentChanged, path: &Path, cx: &mut Context<Self>) {
+        if !self.update_search_model(path, &change.model) {
+            return;
+        }
+        let part = self.scm_view_part(super::view_locations::SEARCH_VIEW, super::view_panes::PaneContainer::Search);
+        self.notify_parts(&[super::part_view::CachedPart::Grid(part)], cx);
+    }
+
+    /// The file's matches are found again in `model`. Returns whether the file had results and they changed.
+    fn update_search_model(&mut self, path: &Path, model: &SharedModel) -> bool {
         let Some(pattern) = self.search.pattern.as_ref() else { return false };
         let Some(file) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
-        let Some(model) = self.editors.model(scheme, path) else { return false };
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &pattern.pattern, is_regex: pattern.is_reg_exp, match_case: pattern.is_case_sensitive, word_separators: pattern.is_word_match.then_some(word_separators.as_str()) };
         let folder = file.folder;
-        self.search.result.set_model_matches(folder, path, &model.document().lines, &params);
+        if !self.search.result.set_model_matches(folder, path, &model.borrow().document.lines, &params) {
+            return false;
+        }
         self.update_result_count_message();
         true
     }
@@ -1365,10 +1376,13 @@ impl Workbench {
                 if !self.search.replace_active {
                     return;
                 }
+                let paths: Vec<PathBuf> = targets.iter().map(|&(file, _)| self.search.result.files[file].path.clone()).collect();
+                // A file or folder replaced leaves the results; a replaced match follows its model. The replace found
+                // the files' matches again, which drops a file left without any and moves the indexes of the others.
                 self.replace_search_targets(&targets, cx);
-                // A file or folder replaced leaves the results; a replaced match follows its model.
                 if !matches!(key, RowKey::Match(..)) {
-                    self.dismiss_search_targets(&targets, cx);
+                    self.search.result.files.retain(|file| !paths.contains(&file.path));
+                    self.update_replace_previews(cx);
                 }
             }
         }

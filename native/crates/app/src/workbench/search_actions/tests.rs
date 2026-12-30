@@ -18,6 +18,7 @@ use crate::workbench::Workbench;
 #[cfg(not(target_os = "macos"))]
 use crate::workbench::input_box_view::InputId;
 use crate::workbench::layout::Part;
+use crate::workbench::part_view::CachedPart;
 use crate::workbench::search_view::{MessagePart, RowKey, SearchField, SideBarView, keep_before_ellipsis};
 
 fn search<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
@@ -42,6 +43,9 @@ fn search<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<
     cx.run_until_parked();
     (dir, workbench, cx)
 }
+
+/// A key's time with Search view results, run by hand in release.
+mod latency;
 
 fn run(workbench: &gpui::Entity<Workbench>, command: &str, args: Vec<Value>, cx: &mut VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| {
@@ -474,6 +478,67 @@ fn search_finds_the_text_of_an_unsaved_editor_instead_of_the_file(cx: &mut TestA
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// fileMatch.ts `updateMatchesForModel`: an edited file's matches are found again with each edit, and the keystroke
+/// draws the editor and the Search view's part, not the other parts.
+#[gpui::test]
+fn an_edited_files_matches_are_found_again_and_draw_only_the_search_view(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-model-update", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
+    let ranges = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let file = workbench.search.result.files.iter().find(|file| file.path == dir.join("a.txt")).unwrap();
+            file.matches.iter().map(|found| (found.range.start_line, found.range.start_column, found.range.end_column)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(ranges(cx), [(0, 0, 5), (1, 0, 5)]);
+    let renders = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        [Part::SideBar, Part::ActivityBar].map(|part| workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(CachedPart::Grid(part)).expect("the part draws").read(cx).renders))
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 0))]);
+        window.focus(&workbench.editor_focus.clone(), cx);
+    });
+    cx.run_until_parked();
+    // The first key makes the file dirty, which every part that shows the editor's dirty mark draws.
+    cx.simulate_input("alpha");
+    let before = renders(cx);
+    cx.simulate_input(" ");
+    assert_eq!(ranges(cx), [(0, 0, 5), (0, 6, 11), (1, 0, 5)], "found again with the edit");
+    assert_eq!(message(&workbench, cx), "5 results in 2 files - [Open in editor]");
+    let after = renders(cx);
+    assert!(after[0] > before[0], "the Search view draws its rows again");
+    assert_eq!(after[1], before[1], "the activity bar keeps its frame");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A key that leaves the matches as they were, their ranges and the lines they show, draws no part but the editor's.
+#[gpui::test]
+fn an_edit_that_keeps_the_matches_does_not_draw_the_search_view(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-model-unchanged", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
+    let renders = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(CachedPart::Grid(Part::SideBar)).expect("the part draws").read(cx).renders)
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(2, 0))]);
+        window.focus(&workbench.editor_focus.clone(), cx);
+    });
+    cx.run_until_parked();
+    // The first key makes the file dirty, which every part that shows the editor's dirty mark draws.
+    cx.simulate_input("x");
+    let before = renders(cx);
+    cx.simulate_input("y");
+    assert_eq!(renders(cx), before, "the last line has no match, so the rows are the same");
+    cx.simulate_input(" alpha");
+    assert!(renders(cx) > before, "a new match draws the rows again");
+    assert_eq!(message(&workbench, cx), "5 results in 2 files - [Open in editor]");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// listCommands.ts on the results (`multipleSelectionSupport: true`): Shift+Down and Up grow and shrink the selection,
 /// `focusParent`, `selectAll` of the top level, `toggleSelection`, and a Shift click selecting from the anchor.
 #[gpui::test]
@@ -831,5 +896,41 @@ fn a_middle_click_opens_the_match_pinned_and_keeps_the_focus(cx: &mut TestAppCon
     let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.preview)));
     assert_eq!(active, Some((dir.join("a.txt"), false)), "open and pinned");
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.focus.is_focused(window)), "the Search view keeps the focus");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `ReplaceAllAction` on a file row: the file's matches are replaced, the file leaves the results and no other file
+/// does, also when it is the last one.
+#[gpui::test]
+fn replacing_a_file_row_drops_only_that_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-replace-file-row", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "replace": "omega", "triggerSearch": true })], cx);
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2), ("sub/b.txt".to_string(), 2)]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.search.focused = Some(RowKey::File(dir.join("sub/b.txt")));
+        window.focus(&workbench.search.focus.clone(), cx);
+    });
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-1"));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("sub/b.txt")).unwrap(), "omegabet omega\n");
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An edit while the Replace All prompt is open: the replace writes the matches of the text as it is.
+#[gpui::test]
+fn replace_all_finds_the_matches_again_once_confirmed(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-replace-all-after-edit", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "replace": "omega", "triggerSearch": true })], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("search.action.replaceAll", Vec::new(), window, cx));
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 0))]);
+        window.focus(&workbench.editor_focus.clone(), cx);
+        drop(workbench.execute_command("type", vec![json!({ "text": "alpha " })], window, cx));
+    });
+    cx.run_until_parked();
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().lines.clone());
+    assert_eq!(lines, ["omega omega beta", "omega", ""]);
     std::fs::remove_dir_all(dir).unwrap();
 }
