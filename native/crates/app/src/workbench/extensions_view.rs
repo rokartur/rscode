@@ -432,6 +432,9 @@ impl Workbench {
         viewlet.development = development;
         viewlet.bisect = BisectState::read(&self.application_storage.lock().unwrap());
         self.rescan_installed_extensions();
+        if self.extensions_view_is_active() {
+            self.show_extensions_views(true, cx);
+        }
         self.show_extension_bisect_prompt();
         self.eventually_check_for_updates(UpdateScope::Immediate, cx);
         self.schedule_workspace_recommendations_prompt(cx);
@@ -876,22 +879,45 @@ impl Workbench {
 
     /// `openExtensionsViewlet`: the view shows and its search box takes the focus.
     pub(super) fn open_extensions_viewlet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let first_open = self.extensions_viewlet.panes.is_empty();
         self.show_view_container(VIEWLET_ID, cx);
-        if first_open {
-            self.show_extensions_views(false, cx);
-        }
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
         cx.notify();
     }
 
+    /// A reload restores the Extensions container without its panes, and a container moved to the panel or the
+    /// secondary side bar has the same state until it shows again.
+    pub(super) fn ensure_extensions_views(&mut self, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.panes.is_empty() {
+            self.show_extensions_views(false, cx);
+        }
+    }
+
+    /// Rebuild the visible Extensions views once the installed-extension scan has run.
+    pub(super) fn ensure_extensions_views_when_ready(&mut self, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.user.is_some() && self.extensions_view_is_active() {
+            self.ensure_extensions_views(cx);
+        }
+    }
+
+    /// Whether the Extensions container is the visible view of its part.
+    fn extensions_view_is_active(&self) -> bool {
+        match self.container_location(VIEWLET_ID) {
+            super::layout::Part::SideBar => self.is_part_visible(super::layout::Part::SideBar) && self.side_bar_view == super::search_view::SideBarView::Extensions,
+            part @ (super::layout::Part::Panel | super::layout::Part::AuxiliaryBar) => self.is_part_visible(part) && self.active_container_in(part) == Some(VIEWLET_ID),
+            _ => false,
+        }
+    }
+
     /// `search(value)`: the box takes the text and the views show it at once.
     pub(super) fn search_extensions(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_view_container(VIEWLET_ID, cx);
+        let had_views = !self.extensions_viewlet.panes.is_empty();
         self.extensions_viewlet.search.set_value(value.to_owned());
         self.extensions_viewlet.search.select(value.chars().count(), value.chars().count());
+        self.show_view_container(VIEWLET_ID, cx);
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
-        self.show_extensions_views(true, cx);
+        if had_views || self.extensions_viewlet.panes.is_empty() {
+            self.show_extensions_views(true, cx);
+        }
     }
 
     /// The search box changed: `triggerSearch` waits 500 ms while the box has text, an empty box shows at once.
@@ -1604,25 +1630,28 @@ impl Workbench {
         Some((count, message))
     }
 
-    /// Downloads a gallery icon once; the row shows it when it arrives, drawn again by `view`.
-    pub(super) fn request_extension_icon(&mut self, url: &str, view: gpui::EntityId, cx: &mut Context<Self>) {
-        if self.extensions_viewlet.icons.contains_key(url) {
+    /// extensionsWidgets.ts `ExtensionIconWidget`: try the fallback on error, caching either image under the primary URL.
+    pub(super) fn request_extension_icon(&mut self, icon: &exthost::stores::Asset, view: gpui::EntityId, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.icons.contains_key(&icon.uri) {
             return;
         }
-        self.extensions_viewlet.icons.insert(url.to_owned(), None);
-        let url = url.to_owned();
-        let fetch = {
-            let url = url.clone();
-            cx.background_executor().spawn(async move {
-                let response = exthost::request::request(&exthost::request::Request { url: &url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) })?;
-                anyhow::ensure!(response.status == 200, "status {}", response.status);
-                Ok(response.body)
-            })
-        };
+        self.extensions_viewlet.icons.insert(icon.uri.clone(), None);
+        let icon = icon.clone();
+        let fetch = cx.background_executor().spawn(async move {
+            let get = |url: &str| {
+                let response = exthost::request::request(&exthost::request::Request { url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) }).ok()?;
+                if response.status != 200 {
+                    return None;
+                }
+                Some(Arc::new(Image::from_bytes(image_format(&response.body)?, response.body)))
+            };
+            let fallback = (!icon.fallback_uri.is_empty() && icon.fallback_uri != icon.uri).then_some(icon.fallback_uri.as_str());
+            let image = get(&icon.uri).or_else(|| fallback.and_then(get));
+            (icon.uri, image)
+        });
         cx.spawn(async move |workbench, cx| {
-            let bytes: anyhow::Result<Vec<u8>> = fetch.await;
+            let (url, image) = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let image = bytes.ok().and_then(|bytes| image_format(&bytes).map(|format| Arc::new(Image::from_bytes(format, bytes))));
                 workbench.extensions_viewlet.icons.insert(url, image);
                 App::notify(cx, view);
             });

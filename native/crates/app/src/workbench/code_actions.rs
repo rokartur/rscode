@@ -1409,4 +1409,4 @@ fn keybinding_for_action(bindings: &[(String, bool, String)], action: &Value) ->
 
 mod on_save;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

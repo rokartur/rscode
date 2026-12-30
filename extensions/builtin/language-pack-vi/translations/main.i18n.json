@@ -145,6 +145,9 @@
 			"urlPrompt": "Nhập URL của cửa hàng hoặc URL của tệp index.json đã ký",
 			"urlTaken": "Cửa hàng '{0}' có URL này."
 		},
+		"rscode/workbench/problems": {
+			"quickFixStale": "Sửa nhanh không còn khả dụng vì chẩn đoán đã thay đổi."
+		},
 		"rscode/workbench/settingsImport": {
 			"command": "Nhập từ VS Code (Stable hoặc Insiders), Cursor hoặc VSCodium...",
 			"copyFailed": "{0} Sao chép từ {1} không thành công: {2}",

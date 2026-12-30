@@ -195,14 +195,15 @@ pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<Color
     Ok(entries)
 }
 
-/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast light falls back to light.
+/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast falls back to dark, high contrast
+/// light to light.
 fn extension_colors(extensions: &[ScannedExtension]) -> ExtensionColors {
     let mut colors = HashMap::new();
     for extension in extensions {
         for color in extension.description["contributes"]["colors"].as_array().into_iter().flatten() {
             let Some(id) = color["id"].as_str() else { continue };
             let value = |key: &str| color["defaults"][key].as_str().map(str::to_owned);
-            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast"), value("highContrastLight").or_else(|| value("light"))]);
+            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast").or_else(|| value("dark")), value("highContrastLight").or_else(|| value("light"))]);
         }
     }
     colors
@@ -2269,6 +2270,27 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
+    }
+
+    /// colorExtensionPoint.ts: `defaults.highContrast ?? defaults.dark` and `defaults.highContrastLight ?? defaults.light`.
+    #[test]
+    fn a_contributed_color_without_high_contrast_defaults_takes_the_dark_and_light_ones() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        extension.description = Arc::new(json!({ "contributes": { "colors": [
+            { "id": "ext.plain", "description": "", "defaults": { "dark": "#010203", "light": "#040506" } },
+            { "id": "ext.own", "description": "", "defaults": { "dark": "#010203", "light": "#040506", "highContrast": "#070809", "highContrastLight": "#0a0b0c" } },
+        ] } }));
+        for (id, plain, own) in [
+            ("Dark Modern", "#010203ff", "#010203ff"),
+            ("Light Modern", "#040506ff", "#040506ff"),
+            ("Default High Contrast", "#010203ff", "#070809ff"),
+            ("Default High Contrast Light", "#040506ff", "#0a0b0cff"),
+        ] {
+            let theme = load_theme(&[defaults.clone(), extension.clone()], id).unwrap();
+            assert_eq!(theme.color("ext.plain").map(hex).as_deref(), Some(plain), "{id}");
+            assert_eq!(theme.color("ext.own").map(hex).as_deref(), Some(own), "{id}");
+        }
     }
 
     // Solarized Light relies on the defaults in workbench/common/theme.ts (port/fixtures/theme-colors/slight.json).

@@ -254,9 +254,9 @@ impl Workbench {
     /// extensionsList.ts `Renderer`: the row of one extension.
     fn extension_row(&mut self, pane_index: usize, row: usize, list_focused: bool, view: gpui::EntityId, cx: &mut Context<Self>) -> AnyElement {
         let extension = self.extensions_viewlet.panes[pane_index].extensions[row].clone();
-        let icon_url = extension.gallery.as_ref().and_then(|gallery| gallery.icon.as_ref()).map(|icon| icon.uri.clone());
-        if let (None, Some(url)) = (extension_local_icon(&extension), &icon_url) {
-            self.request_extension_icon(url, view, cx);
+        let icon = extension.gallery.as_ref().and_then(|gallery| gallery.icon.as_ref());
+        if let (None, Some(icon)) = (extension_local_icon(&extension), icon) {
+            self.request_extension_icon(icon, view, cx);
         }
         let key = (pane_index, row);
         let viewlet = &self.extensions_viewlet;

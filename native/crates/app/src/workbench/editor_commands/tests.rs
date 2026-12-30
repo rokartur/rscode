@@ -257,3 +257,19 @@ fn select_all_keeps_the_viewport_where_it_was(cx: &mut TestAppContext) {
     assert_eq!(scroll_top, middle, "select all does not scroll to the head at the end of the file");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// viewController.ts `dispatchMouse`: four clicks run `SelectAll` (rscode#1784), which does not reveal its head, and a
+/// drag after them does not either.
+#[gpui::test]
+fn four_clicks_select_everything_and_keep_the_viewport(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, _page, line_height) = long_file("four-clicks-viewport", cx);
+    let middle = 100. * line_height;
+    let last_line = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.len() - 1);
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().scroll.top = middle);
+    for select in [false, true] {
+        workbench.update(cx, |workbench, cx| workbench.click_text(101, 0., gpui::Modifiers::none(), select, 4, cx));
+        cx.run_until_parked();
+        assert_eq!(cursor_and_scroll(&workbench, cx), ((0, 0), (last_line, 0), middle));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

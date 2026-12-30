@@ -560,6 +560,41 @@ fn find_in_files_seeds_the_query_from_the_editor_word(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// searchView.ts `focus`: with `search.seedOnFocus`, focusing the view takes the editor's selection as the query without
+/// searching for it, even with search on type.
+#[gpui::test]
+fn focusing_the_view_seeds_the_query_with_seed_on_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-seed-on-focus", cx);
+    let select_line = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+        cx.run_until_parked();
+        run(&workbench, "cursorTop", vec![], cx);
+        run(&workbench, "cursorEndSelect", vec![], cx);
+    };
+    let query = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.search.value(SearchField::Query).to_string());
+    let clear = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.search.input_mut(SearchField::Query).value.set_value(String::new()));
+
+    select_line(cx);
+    run(&workbench, "workbench.view.search", vec![], cx);
+    assert_eq!(query(cx), "", "search.seedOnFocus is off by default");
+
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("search.seedOnFocus", Some(&json!(true))).unwrap());
+    for command in ["workbench.view.search", "workbench.view.search.focus"] {
+        select_line(cx);
+        clear(cx);
+        run(&workbench, command, vec![], cx);
+        assert_eq!(query(cx), "alpha beta", "{command}");
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(result_files(&workbench, &dir, cx), [], "{command} does not search");
+    }
+
+    clear(cx);
+    run(&workbench, "workbench.view.search", vec![], cx);
+    assert_eq!(query(cx), "", "nothing is seeded while the focus is in the Search view");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
     workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("a context menu shows");
