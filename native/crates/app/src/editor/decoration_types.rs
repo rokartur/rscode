@@ -960,6 +960,11 @@ impl super::OpenEditor {
     /// by index, so they follow the indices the others move to; `decorations` get no content: a built-in key has none,
     /// and a removed type passes none.
     pub fn replace_decorations(&mut self, key: &str, decorations: Vec<TextDecoration>) {
+        self.replace_decorations_from(key, 0, decorations);
+    }
+
+    /// `replace_decorations` that keeps the ones starting above `line`.
+    pub fn replace_decorations_from(&mut self, key: &str, line: usize, decorations: Vec<TextDecoration>) {
         let mut moved_to = Vec::with_capacity(self.text_decorations.len());
         let mut kept = 0;
         for decoration in &self.text_decorations {
@@ -970,7 +975,9 @@ impl super::OpenEditor {
                 kept += 1;
             }
         }
-        self.text_decorations.retain(|decoration| decoration.key != key);
+        self.text_decorations.retain(|decoration| decoration.key != key || decoration.start.line < line);
+        // `moved_to` counts the others alone, so they come first.
+        self.text_decorations.sort_by_key(|decoration| decoration.key == key);
         self.text_decorations.extend(decorations);
         let injections = self
             .injected_text
