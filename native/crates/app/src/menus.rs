@@ -588,6 +588,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EditorContext, None, "editor.action.clipboardCopyAction", "Copy", "9_cutcopypaste", 2., None, None),
     (MenuId::EditorContext, None, "editor.action.clipboardPasteAction", "Paste", "9_cutcopypaste", 4., Some("!editorReadonly"), None),
     // webview.contribution.ts.
+    // mediaPreviewActions.ts `CopyImageAction`: the image viewer lives in a webview here.
+    (MenuId::WebviewContext, None, "imagePreview.copyImage", "Copy", "navigation", 1., Some("webviewId == 'imagePreview.previewEditor' && webviewSection == 'image'"), None),
     (MenuId::WebviewContext, None, "editor.action.clipboardCutAction", "Cut", "5_cutcopypaste", 1., Some("!preventDefaultContextMenuItems"), None),
     (MenuId::WebviewContext, None, "editor.action.clipboardCopyAction", "Copy", "5_cutcopypaste", 2., Some("!preventDefaultContextMenuItems"), None),
     (MenuId::WebviewContext, None, "editor.action.clipboardPasteAction", "Paste", "5_cutcopypaste", 3., Some("!preventDefaultContextMenuItems"), None),
@@ -1263,6 +1265,10 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                     item.title = title.into_owned();
                 }
             }
+            continue;
+        }
+        if matches!(&item.entry, Entry::Command { id, .. } if id == "imagePreview.copyImage") {
+            item.title = crate::nls::localize_key(Some("vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions#imagePreview.copyImage"), &item.title).into_owned();
             continue;
         }
         let scope = format!("{:?}", item.menu);
