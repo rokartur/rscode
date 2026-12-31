@@ -4,6 +4,7 @@ use std::sync::mpsc::Receiver;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+use super::ScmRowKind;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::workbench::Workbench;
 
@@ -1545,4 +1546,120 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
     let seti_child_icon = cx.debug_bounds("scm-resource-icon-0-1-1").unwrap();
     assert_eq!(seti_child_icon.origin.x - seti_sibling_icon.origin.x, gpui::px(8.));
     assert!(seti_sibling_icon.origin.x < sibling_file_icon.origin.x, "Seti aligns file icon into the twistie column");
+}
+
+fn click(cx: &mut VisualTestContext, row: &'static str, modifiers: gpui::Modifiers) {
+    let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("no {row}"));
+    cx.simulate_click(bounds.center(), modifiers);
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+}
+
+/// The selected resource handles in the order the Changes tree draws them.
+fn selected_resources(workbench: &Workbench) -> Vec<u64> {
+    let rows = workbench.scm_tree_row_keys().into_iter().filter(|row| workbench.scm_row_selected(row));
+    rows.filter_map(|(_, _, row)| match row {
+        ScmRowKind::Resource(handle) => Some(handle),
+        _ => None,
+    })
+    .collect()
+}
+
+/// The resource handles an action of `row` gets.
+fn action_resources(workbench: &Workbench, group: u64, row: ScmRowKind) -> Vec<u64> {
+    workbench.scm_action_args(&(0, group, row)).iter().filter_map(|arg| arg["handle"].as_u64()).collect()
+}
+
+fn modified(handle: u64, path: &str) -> Value {
+    json!([handle, { "scheme": "file", "path": format!("/w/repo/{path}") }, [null, null], "Modified", false, false, "", null, null, null])
+}
+
+/// listWidget.ts `changeSelection` and scmViewPane.ts `RepositoryPaneActionRunner`: Shift selects from the anchor, the
+/// multi-select modifier toggles a row, neither opens it, and an action of a selected row gets the whole selection.
+#[gpui::test]
+fn scm_changes_take_shift_and_modifier_clicks(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-multi-select", cx);
+    let none = gpui::Modifiers::none();
+    let shift = gpui::Modifiers { shift: true, ..Default::default() };
+    let toggle = crate::workbench::explorer_actions::list_multi_select_key();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        let groups = json!([[1, "index", "Staged Changes", {}, false], [2, "workingTree", "Changes", {}, false]]);
+        let resources = json!([[1, [[0, 0, [modified(10, "a.txt")]]]], [2, [[0, 0, [modified(20, "b.txt"), modified(21, "c.txt"), modified(22, "d.txt")]]]]]);
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), groups, resources], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let opened = || receiver.try_iter().filter(|message| message.method == "$executeResourceCommand").count();
+    let selected = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| selected_resources(workbench));
+    opened();
+
+    click(cx, "scm-resource-0-2-20", none);
+    assert_eq!((selected(cx), opened()), (vec![20], 1));
+    click(cx, "scm-resource-0-2-22", shift);
+    assert_eq!((selected(cx), opened()), (vec![20, 21, 22], 0));
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(action_resources(workbench, 2, ScmRowKind::Resource(21)), [21, 20, 22], "the whole selection, the row's own first");
+        assert_eq!(action_resources(workbench, 1, ScmRowKind::Resource(10)), [10], "a row outside the selection acts alone");
+    });
+    click(cx, "scm-resource-0-2-21", toggle);
+    assert_eq!((selected(cx), opened()), (vec![20, 22], 0));
+    click(cx, "scm-resource-0-1-10", toggle);
+    assert_eq!(selected(cx), [10, 20, 22]);
+    click(cx, "scm-resource-0-2-21", shift);
+    assert_eq!(selected(cx), [10, 20, 21, 22]);
+    // A second Shift click replaces the anchor's run, across the group header.
+    click(cx, "scm-resource-0-2-20", shift);
+    assert_eq!(selected(cx), [10, 20]);
+    click(cx, "scm-resource-0-2-22", none);
+    assert_eq!((selected(cx), opened()), (vec![22], 1));
+}
+
+/// A splice takes the rows it removes out of the selection: a folder that fills again does not come back selected.
+#[gpui::test]
+fn scm_changes_selection_drops_a_folder_that_empties(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-multi-select-prune", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        let resources = [modified(1, "src/x.rs"), modified(2, "src/y.rs"), modified(3, "z.rs")];
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    click(cx, "scm-folder-0-1-src", gpui::Modifiers::none());
+    click(cx, "scm-resource-0-1-3", gpui::Modifiers { shift: true, ..Default::default() });
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        // The files under `src` go, then a new one comes.
+        drop(workbench.handle_scm_request("$spliceResourceStates", &[json!(0), json!([[1, [[0, 2, []]]]])], window, cx));
+        drop(workbench.handle_scm_request("$spliceResourceStates", &[json!(0), json!([[1, [[0, 0, [modified(4, "src/new.rs")]]]]])], window, cx));
+    });
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(action_resources(workbench, 1, ScmRowKind::Resource(3)), [3]);
+        assert_eq!(selected_resources(workbench), [3]);
+    });
+}
+
+/// `ResourceTree.collect`: a selected folder stands for its resources, hidden ones included.
+#[gpui::test]
+fn scm_changes_selection_takes_a_folders_resources(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-multi-select-tree", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        let resources = [modified(1, "src/x.rs"), modified(2, "src/y.rs"), modified(3, "z.rs")];
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[1, "workingTree", "Changes", {}, false]]), json!([[1, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+
+    // A plain click selects the folder and collapses it.
+    click(cx, "scm-folder-0-1-src", gpui::Modifiers::none());
+    workbench.read_with(cx, |workbench, _| assert_eq!(action_resources(workbench, 1, ScmRowKind::Folder("src".into())), [1, 2]));
+    click(cx, "scm-resource-0-1-3", gpui::Modifiers { shift: true, ..Default::default() });
+    workbench.read_with(cx, |workbench, _| assert_eq!(action_resources(workbench, 1, ScmRowKind::Resource(3)), [3, 1, 2]));
 }

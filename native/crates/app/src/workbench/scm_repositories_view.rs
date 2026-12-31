@@ -116,8 +116,10 @@ enum RowKind {
 
 /// listWidget.ts `changeSelection` with Shift: the range from the anchor to the clicked row, in place of the run of
 /// selected rows the anchor is in.
-fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<usize> {
-    let selected = |index: usize| index == anchor || selection.contains(&index);
+pub(super) fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<usize> {
+    // A set: the run scan asks once per selected row, and a selection can hold the whole tree.
+    let picked: std::collections::HashSet<usize> = selection.iter().copied().collect();
+    let selected = |index: usize| index == anchor || picked.contains(&index);
     let first = (0..=anchor).rev().take_while(|index| selected(*index)).last().unwrap_or(anchor);
     let last = (anchor..).take_while(|index| selected(*index)).last().unwrap_or(anchor);
     let mut result: Vec<usize> = selection.iter().copied().filter(|index| !(first..=last).contains(index)).collect();

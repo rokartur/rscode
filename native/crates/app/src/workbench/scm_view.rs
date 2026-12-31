@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView, WordWrap, input_preview_wheel};
+use super::scm_repositories_view::range_selection;
 use super::scm_tree::TreeRow;
 use super::view_panes::{PaneContainer, SCM_CHANGES_VIEW, ViewPane};
 use crate::commands::Outcome;
@@ -162,6 +163,38 @@ struct ActiveResource {
     has_changes: bool,
 }
 
+/// A row of the Changes tree that can be selected, within its repository and group.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ScmRowKind {
+    Group,
+    /// A tree-mode folder, relative to the repository root.
+    Folder(std::path::PathBuf),
+    Resource(u64),
+}
+
+/// A selectable row: provider handle, group handle and the row.
+pub type ScmRowKey = (u64, u64, ScmRowKind);
+
+/// What a toolbar button's command gets.
+#[derive(Clone)]
+enum ActionArgs {
+    /// Known when the button draws.
+    Fixed(Vec<Value>),
+    /// A Changes row's (`RepositoryPaneActionRunner`), read when the action runs: a row draws in every frame and a
+    /// selection can hold the whole tree.
+    ScmRow(ScmRowKey),
+}
+
+impl ActionArgs {
+    /// What tells the buttons of one command apart.
+    fn id(&self) -> String {
+        match self {
+            ActionArgs::Fixed(args) => args.first().map(Value::to_string).unwrap_or_default(),
+            ActionArgs::ScmRow(row) => format!("{row:?}"),
+        }
+    }
+}
+
 /// The view's state besides the model.
 pub struct ScmView {
     pub model: Scm,
@@ -175,8 +208,13 @@ pub struct ScmView {
     preview_scroll_tops: std::cell::RefCell<HashMap<u64, Rc<std::cell::Cell<f32>>>>,
     /// Collapsed groups, by provider and group handle.
     collapsed: HashSet<(u64, u64)>,
-    /// The selected row: provider, group, resource handle (`None` for the group row).
+    /// The focused row: provider, group, resource handle (`None` for the group row).
     pub selected: Option<(u64, u64, Option<u64>)>,
+    /// The tree's selection once a folder click or a click with Shift or the multi-select modifier made it; `None`
+    /// while it is the focused row alone.
+    pub(super) selection: Option<HashSet<ScmRowKey>>,
+    /// Where a Shift range starts (listWidget.ts `anchor`).
+    anchor: Option<ScmRowKey>,
     /// The Changes view row under the pointer, so its inline actions render only while hovered (`scm.css .actions
     /// display: none` until `:hover`).
     pub(super) hovered_row: Option<gpui::SharedString>,
@@ -227,6 +265,8 @@ impl ScmView {
             preview_scroll_tops: Default::default(),
             collapsed: HashSet::new(),
             selected: None,
+            selection: None,
+            anchor: None,
             hovered_row: None,
             shown_input: None,
             collapsed_folders: HashSet::new(),
@@ -291,6 +331,10 @@ impl Workbench {
             return Outcome::done();
         }
         let change = self.scm.model.apply(method, args);
+        // The calls that can take a row away.
+        if change == ScmChange::Changed && matches!(method, "$spliceResourceStates" | "$unregisterGroup" | "$unregisterSourceControl" | "$updateGroup" | "$updateSourceControl") {
+            self.prune_scm_selection();
+        }
         if method == "$onDidChangeHistoryProviderCurrentHistoryItemRefs"
             && let Some(handle) = args.first().and_then(Value::as_u64)
         {
@@ -495,6 +539,8 @@ impl Workbench {
         self.scm.shown_input = None;
         self.scm.preview_scroll_tops.borrow_mut().clear();
         self.scm.selected = None;
+        self.scm.selection = None;
+        self.scm.anchor = None;
         self.scm.hovered_row = None;
         self.scm.collapsed.clear();
         self.scm.collapsed_folders.clear();
@@ -724,7 +770,9 @@ impl Workbench {
             let is_uri = |value: &Value| uri_parts(value).is_ok_and(|(scheme, path)| scheme == uri.0 && path == uri.1);
             is_uri(&resource.uri) || resource.multi_diff_modified.as_ref().is_some_and(is_uri)
         };
+        // `revealActiveEditorResource`: a resource that is focused and selected is left as is.
         if let Some((provider, group, Some(resource))) = self.scm.selected
+            && self.scm_row_selected(&(provider, group, ScmRowKind::Resource(resource)))
             && self.scm.model.provider(provider).and_then(|provider| provider.groups.iter().find(|other| other.handle == group)).and_then(|group| group.resources.iter().find(|other| other.handle == resource)).is_some_and(matches)
         {
             return;
@@ -760,7 +808,155 @@ impl Workbench {
             self.scm.collapsed_folders.remove(&folder);
         }
         self.scm.selected = Some((provider, group, Some(resource)));
+        self.scm.selection = None;
+        self.scm.anchor = None;
         self.scm.reveal_selected.set(true);
+    }
+
+    fn scm_focused_row(&self) -> Option<ScmRowKey> {
+        self.scm.selected.map(|(provider, group, resource)| (provider, group, resource.map_or(ScmRowKind::Group, ScmRowKind::Resource)))
+    }
+
+    /// Whether the Changes tree's selection holds the row.
+    pub(super) fn scm_row_selected(&self, key: &ScmRowKey) -> bool {
+        match &self.scm.selection {
+            Some(selection) => selection.contains(key),
+            None => self.scm_focused_row().as_ref() == Some(key),
+        }
+    }
+
+    /// Takes out of the selection and the anchor the rows the model no longer has, as upstream's tree does on a splice:
+    /// else a folder or a group that empties and fills again comes back selected, and an action takes files nobody
+    /// picked. The check is against the model, so the rows below a collapsed one stay.
+    fn prune_scm_selection(&mut self) {
+        // The resource handles and the folders of a group, each read once for all of its selected rows.
+        let mut handles: HashMap<(u64, u64), HashSet<u64>> = HashMap::new();
+        let mut folders: HashMap<(u64, u64), HashSet<std::path::PathBuf>> = HashMap::new();
+        let mut exists = |(provider_handle, group_handle, row): &ScmRowKey| {
+            let Some(provider) = self.scm.model.provider(*provider_handle) else { return false };
+            let Some(group) = provider.groups.iter().find(|group| group.handle == *group_handle) else { return false };
+            let key = (*provider_handle, *group_handle);
+            match row {
+                ScmRowKind::Group => self.scm_group_shown(provider, group),
+                ScmRowKind::Resource(handle) => handles.entry(key).or_insert_with(|| group.resources.iter().map(|resource| resource.handle).collect()).contains(handle),
+                ScmRowKind::Folder(path) => {
+                    let root = uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+                    let present = folders.entry(key).or_insert_with(|| group.resources.iter().flat_map(|resource| super::scm_tree::resource_path(resource).ancestors().skip(1).map(std::path::Path::to_path_buf).collect::<Vec<_>>()).collect());
+                    present.contains(&root.join(path))
+                }
+            }
+        };
+        let selection: Option<HashSet<ScmRowKey>> = self.scm.selection.as_ref().map(|selection| selection.iter().filter(|&row| exists(row)).cloned().collect());
+        let anchor = self.scm.anchor.clone().filter(|row| exists(row));
+        self.scm.selection = selection;
+        self.scm.anchor = anchor;
+    }
+
+    /// The selectable rows of the Changes tree in the order `push_scm_repository_children` draws them.
+    fn scm_tree_row_keys(&self) -> Vec<ScmRowKey> {
+        let providers = self.visible_scm_providers();
+        let show_repositories = providers.len() > 1 || self.setting("scm.alwaysShowRepositories") == json!(true);
+        let view_mode = self.scm_view_mode();
+        let mut keys = Vec::new();
+        for provider in providers {
+            if show_repositories && self.scm.collapsed_repositories.contains(&provider.handle) {
+                continue;
+            }
+            let root = uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+            for group in provider.groups.iter().filter(|group| self.scm_group_shown(provider, group)) {
+                keys.push((provider.handle, group.handle, ScmRowKind::Group));
+                if self.scm.collapsed.contains(&(provider.handle, group.handle)) {
+                    continue;
+                }
+                let collapsed = |folder: &std::path::Path| self.scm.collapsed_folders.contains(&(provider.handle, group.handle, folder.to_path_buf()));
+                let rows = self.scm_rows(provider.handle, group, &root, &view_mode);
+                keys.extend(super::scm_tree::visible_rows(&rows, &collapsed).map(|row| {
+                    let row = match row {
+                        TreeRow::Folder { path, .. } => ScmRowKind::Folder(path.clone()),
+                        TreeRow::Resource { index, .. } => ScmRowKind::Resource(group.resources[*index].handle),
+                    };
+                    (provider.handle, group.handle, row)
+                }));
+            }
+        }
+        keys
+    }
+
+    /// listWidget.ts `onViewPointer` and `changeSelection`: Shift selects from the anchor to the clicked row, else
+    /// the multi-select modifier toggles it; neither opens nor folds the row. False for a plain click, which the row
+    /// handles itself.
+    pub(super) fn scm_selection_click(&mut self, key: &ScmRowKey, modifiers: gpui::Modifiers, refocused: bool, cx: &mut Context<Self>) -> bool {
+        if !modifiers.shift && !self.list_click_mode().multi_select(modifiers) {
+            self.scm.selection = None;
+            self.scm.anchor = Some(key.clone());
+            return false;
+        }
+        let rows = self.scm_tree_row_keys();
+        let position = |row: &ScmRowKey| rows.iter().position(|other| other == row);
+        let Some(clicked) = position(key) else { return true };
+        let selected: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| self.scm_row_selected(row)).map(|(index, _)| index).collect();
+        let (anchor, selected) = if modifiers.shift {
+            let anchor = self.scm.anchor.as_ref().and_then(position).or_else(|| self.scm_focused_row().as_ref().and_then(position)).unwrap_or(clicked);
+            (anchor, range_selection(&selected, anchor, clicked))
+        } else if selected.contains(&clicked) {
+            (clicked, selected.into_iter().filter(|&index| index != clicked).collect())
+        } else {
+            (clicked, selected.into_iter().chain([clicked]).collect())
+        };
+        self.scm.anchor = Some(rows[anchor].clone());
+        self.scm.selection = Some(selected.into_iter().map(|index| rows[index].clone()).collect());
+        self.scm.selected = match key {
+            (provider, group, ScmRowKind::Group) => Some((*provider, *group, None)),
+            (provider, group, ScmRowKind::Resource(resource)) => Some((*provider, *group, Some(*resource))),
+            (_, _, ScmRowKind::Folder(_)) => None,
+        };
+        // Another focused repository changes the input box and the status bar; the selection alone only these rows.
+        if refocused {
+            cx.notify();
+        } else {
+            let part = self.scm_view_part(SCM_CHANGES_VIEW, PaneContainer::Scm);
+            self.notify_parts(&[super::part_view::CachedPart::Grid(part)], cx);
+        }
+        true
+    }
+
+    /// `RepositoryPaneActionRunner.runAction`: an action of a selected row gets every selected row of its kind (groups,
+    /// or resources and folders with theirs), the row's own first; an action of any other row gets that row's.
+    pub(super) fn scm_action_args(&self, key: &ScmRowKey) -> Vec<Value> {
+        let group_row = key.2 == ScmRowKind::Group;
+        let mut rows = vec![key.clone()];
+        if let Some(selection) = self.scm.selection.as_ref().filter(|selection| selection.contains(key)) {
+            rows.extend(self.scm_tree_row_keys().into_iter().filter(|other| other != key && (other.2 == ScmRowKind::Group) == group_row && selection.contains(other)));
+        }
+        let mut args = Vec::new();
+        // A folder and a resource below it can both be selected.
+        let mut seen = HashSet::new();
+        // A group's resources by handle, built once: a large selection would else search the group for each.
+        let mut groups_by_handle: HashMap<(u64, u64), HashMap<u64, usize>> = HashMap::new();
+        for (provider_handle, group_handle, row) in rows {
+            let Some(provider) = self.scm.model.provider(provider_handle) else { continue };
+            let Some(group) = provider.groups.iter().find(|group| group.handle == group_handle) else { continue };
+            match row {
+                ScmRowKind::Group => args.push(Self::group_arg(provider, group)),
+                ScmRowKind::Resource(handle) => {
+                    let indices = groups_by_handle.entry((provider_handle, group_handle)).or_insert_with(|| group.resources.iter().enumerate().map(|(index, resource)| (resource.handle, index)).collect());
+                    if let Some(&index) = indices.get(&handle)
+                        && seen.insert((provider_handle, group_handle, handle))
+                    {
+                        args.push(Self::resource_arg(provider, group, &group.resources[index]));
+                    }
+                }
+                ScmRowKind::Folder(path) => {
+                    let root = uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+                    for arg in Self::folder_args(provider, group, &root.join(path)) {
+                        if seen.insert((provider_handle, group_handle, arg["handle"].as_u64().unwrap_or_default())) {
+                            args.push(arg);
+                        }
+                    }
+                }
+            }
+        }
+        args
     }
 
     /// `scmService.getRepository`: the deepest repository root holding the resource. The root is the extension host's
@@ -1121,7 +1317,7 @@ impl Workbench {
         let tree = frame.view_mode.tree;
         let list_focused = self.scm.list_focus.is_focused(window);
         for group in provider.groups.iter().filter(|group| !(group.hide_when_empty && group.resources.is_empty())) {
-            let selected = self.scm.selected == Some((provider.handle, group.handle, None));
+            let selected = self.scm_row_selected(&(provider.handle, group.handle, ScmRowKind::Group));
             if rows.next_row_in_view() {
                 let context = rows.context(provider, Some(group), None);
                 rows.push(1 + level, selected, ROW_HEIGHT, self.scm_group_row(provider, group, level, frame.tree_indent, context, window, cx).into_any_element());
@@ -1135,14 +1331,18 @@ impl Workbench {
             let group_rows = self.scm_rows(provider.handle, group, &root, &frame.view_mode);
             for row in super::scm_tree::visible_rows(&group_rows, &collapsed) {
                 match row {
-                    TreeRow::Folder { depth, .. } if !rows.next_row_in_view() => rows.push_out_of_view(2 + level + *depth, false, ROW_HEIGHT),
                     TreeRow::Folder { path, label, depth } => {
+                        let selected = self.scm_row_selected(&(provider.handle, group.handle, ScmRowKind::Folder(path.clone())));
+                        if !rows.next_row_in_view() {
+                            rows.push_out_of_view(2 + level + *depth, selected, ROW_HEIGHT);
+                            continue;
+                        }
                         let context = rows.context(provider, Some(group), None);
-                        rows.push(2 + level + depth, false, ROW_HEIGHT, self.scm_folder_row(provider, group, path.clone(), label.clone(), *depth + level, frame.tree_indent, context, cx).into_any_element());
+                        rows.push(2 + level + depth, selected, ROW_HEIGHT, self.scm_folder_row(provider, group, path.clone(), label.clone(), *depth + level, frame.tree_indent, context, cx).into_any_element());
                     }
                     TreeRow::Resource { index, depth } => {
                         let resource = &group.resources[*index];
-                        let selected = self.scm.selected == Some((provider.handle, group.handle, Some(resource.handle)));
+                        let selected = self.scm_row_selected(&(provider.handle, group.handle, ScmRowKind::Resource(resource.handle)));
                         let row_depth = 2 + level + if tree { *depth } else { 0 };
                         if !rows.next_row_in_view() {
                             rows.push_out_of_view(row_depth, selected, ROW_HEIGHT);
@@ -1575,7 +1775,9 @@ impl Workbench {
         let foreground = self.foreground_or("sideBar.foreground");
         let collapsed = self.scm.collapsed.contains(&(provider.handle, group.handle));
         let key = (provider.handle, group.handle);
-        let selected = self.scm.selected == Some((provider.handle, group.handle, None));
+        let row_key = (provider.handle, group.handle, ScmRowKind::Group);
+        let selected = self.scm_row_selected(&row_key);
+        let focused = self.scm.selected == Some((provider.handle, group.handle, None));
         let list_focused = self.scm.list_focus.is_focused(window);
         // countBadge.css under fontRamp.css: 19px high, 10px text, 6px after the actions; scm.css 1.148.0: a box of
         // `padding-inline: calc((spacing-size160 - 1ch) / 2)` around tabular digits, with a circle at least 19px wide
@@ -1608,9 +1810,10 @@ impl Workbench {
         let hovered = self.scm.hovered_row.as_ref() == Some(&id);
         let hover_id = id.clone();
         // modernUI padding.css: 2px between a row's inline actions.
-        let actions = self.scm_inline_actions_row(hovered || (selected && list_focused), || self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx).gap(px(2.)));
+        // scm.css: the actions show on the hovered and the focused row, not on the rest of a selection.
+        let actions = self.scm_inline_actions_row(hovered || (focused && list_focused), || self.scm_row_actions(MenuId::ScmResourceGroupContext, &context, &row_key, foreground, cx).gap(px(2.)));
         let menu_context = context.clone();
-        let menu_args = vec![Self::group_arg(provider, group)];
+        let menu_row = row_key.clone();
         div()
             .id(id.clone())
             .debug_selector(|| id.to_string())
@@ -1627,8 +1830,13 @@ impl Workbench {
             .cursor_pointer()
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| {
+                let focused = workbench.scm.focused;
                 workbench.focus_scm_repository(Some(key.0));
+                let refocused = workbench.scm.focused != focused;
+                if workbench.scm_selection_click(&row_key, event.modifiers(), refocused, cx) {
+                    return;
+                }
                 workbench.scm.selected = Some((key.0, key.1, None));
                 if !workbench.scm.collapsed.remove(&key) {
                     workbench.scm.collapsed.insert(key);
@@ -1637,7 +1845,8 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceGroupContext, &*menu_context, |group| group != "inline");
-                workbench.show_context_menu_actions(actions, &menu_context, Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
+                let args = workbench.scm_action_args(&menu_row);
+                workbench.show_context_menu_actions(actions, &menu_context, Bounds::new(event.position, Default::default()), args, window, cx);
             }))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
             .child(div().flex_1().min_w_0().ml(px(3.)).truncate().child(group.label.clone()))
@@ -1658,7 +1867,6 @@ impl Workbench {
             Some(_) => String::new(),
             None => path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default(),
         };
-        let args = vec![Self::resource_arg(provider, group, resource)];
         let decoration = self.file_decoration(&path, false);
         // labels.ts titles the label with its path, then the decoration's tooltip.
         let title = match decoration.as_ref().and_then(|decoration| decoration.tooltip.as_deref()) {
@@ -1675,11 +1883,14 @@ impl Workbench {
         let indent = (1 + level + tree_depth.unwrap_or(0)) as f32 * frame.tree_indent;
         let icon_selector = format!("scm-resource-icon-{}-{}-{}", provider.handle, group.handle, resource.handle);
         let key = (provider.handle, group.handle, Some(resource.handle));
-        let selected = self.scm.selected == Some(key);
+        let row_key = (provider.handle, group.handle, ScmRowKind::Resource(resource.handle));
+        let selected = self.scm_row_selected(&row_key);
+        let focused = self.scm.selected == Some(key);
         let id = gpui::SharedString::from(format!("scm-resource-{}-{}-{}", provider.handle, group.handle, resource.handle));
         let hovered = self.scm.hovered_row.as_ref() == Some(&id);
         let hover_id = id.clone();
-        let actions = self.scm_inline_actions_row(hovered || (selected && list_focused), || self.inline_actions(MenuId::ScmResourceStateContext, None, &context, args.clone(), foreground, cx).gap(px(2.)));
+        let actions = self.scm_inline_actions_row(hovered || (focused && list_focused), || self.scm_row_actions(MenuId::ScmResourceStateContext, &context, &row_key, foreground, cx).gap(px(2.)));
+        let menu_row = row_key.clone();
         let handles = (provider.handle, group.handle, resource.handle);
         let editor_command = resource.command.clone().filter(|command| matches!(command["id"].as_str(), Some("_workbench.open" | "_workbench.diff")));
         let label = div()
@@ -1706,7 +1917,12 @@ impl Workbench {
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                let focused = workbench.scm.focused;
                 workbench.focus_scm_repository(Some(key.0));
+                let refocused = workbench.scm.focused != focused;
+                if workbench.scm_selection_click(&row_key, event.modifiers(), refocused, cx) {
+                    return;
+                }
                 workbench.scm.selected = Some(key);
                 // workbench.list.openMode: in doubleClick mode a single click selects without opening the resource.
                 if workbench.setting("workbench.list.openMode").as_str() != Some("doubleClick") || event.click_count() >= 2 {
@@ -1723,7 +1939,8 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceStateContext, &*context, |group| group != "inline");
-                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                let args = workbench.scm_action_args(&menu_row);
+                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args, window, cx);
             }))
             .child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Text(title), HoverOptions::mouse()))
             .map(|row| match (icon, align_icons) {
@@ -1767,12 +1984,28 @@ impl Workbench {
     /// navigation): a command's icon, else its title.
     /// In a title, `bar` names the view whose action bar (actionbar.ts) the buttons are items of.
     pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
+        self.inline_actions_for(menu, bar, context, ActionArgs::Fixed(args), foreground, cx)
+    }
+
+    /// The inline actions of a Changes row. Their arguments are read when one of them runs.
+    pub(super) fn scm_row_actions(&self, menu: MenuId, context: &crate::contextkey::KeyContext, row: &ScmRowKey, foreground: Rgba, cx: &mut Context<Self>) -> Div {
+        self.inline_actions_for(menu, None, context, ActionArgs::ScmRow(row.clone()), foreground, cx)
+    }
+
+    fn action_args(&self, args: &ActionArgs) -> Vec<Value> {
+        match args {
+            ActionArgs::Fixed(args) => args.clone(),
+            ActionArgs::ScmRow(row) => self.scm_action_args(row),
+        }
+    }
+
+    fn inline_actions_for(&self, menu: MenuId, bar: Option<&'static str>, context: &crate::contextkey::KeyContext, args: ActionArgs, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let mut buttons = div().flex().items_center();
         for item in self.toolbar_primary_items(menu, context).into_iter().filter(|item| !self.is_menu_item_hidden(item)) {
             let (id, button) = match &item.entry {
-                crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.clone(), foreground, cx)),
+                crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button_for(id, self.command_icons.get(id), item.title.clone(), args.clone(), foreground, cx)),
                 crate::menus::Entry::Submenu { submenu, .. } => {
-                    let button = self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.clone(), foreground, cx);
+                    let button = self.submenu_button_for(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.clone(), foreground, cx);
                     (format!("{submenu:?}"), button)
                 }
             };
@@ -1800,9 +2033,13 @@ impl Workbench {
     /// A submenu as a toolbar button (`SubmenuEntryActionViewItem`): its icon opens the submenu below it, whose
     /// commands get `args`.
     pub(in crate::workbench) fn submenu_button(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        self.submenu_button_for(submenu, icon, title, context, ActionArgs::Fixed(args), foreground, cx)
+    }
+
+    fn submenu_button_for(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: crate::contextkey::KeyContext, args: ActionArgs, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
         let measured = bounds.clone();
-        let key = format!("{submenu:?}-{}", args.first().map(Value::to_string).unwrap_or_default());
+        let key = format!("{submenu:?}-{}", args.id());
         self.command_icon(icon, &title, foreground)
             .id(gpui::SharedString::from(format!("submenu-button-{key}")))
             .debug_selector(move || format!("submenu-button-{submenu:?}"))
@@ -1813,7 +2050,8 @@ impl Workbench {
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
-                workbench.show_context_menu_actions(actions, &context, bounds.get(), args.clone(), window, cx);
+                let args = workbench.action_args(&args);
+                workbench.show_context_menu_actions(actions, &context, bounds.get(), args, window, cx);
             }))
             .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target(gpui::SharedString::from(format!("submenu-button-hover-{key}")), HoverContent::Text(title), HoverOptions::action_item()))
@@ -1825,16 +2063,21 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn command_button_with_icon(&self, id: &str, icon: Option<&crate::menus::CommandIcon>, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        self.command_button_for(id, icon, title, ActionArgs::Fixed(args), foreground, cx)
+    }
+
+    fn command_button_for(&self, id: &str, icon: Option<&crate::menus::CommandIcon>, title: String, args: ActionArgs, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let icon = self.command_icon(icon, &title, foreground);
         let command = id.to_string();
-        icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
+        icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.id())))
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                drop(workbench.execute_command(&command, args.clone(), window, cx));
+                let args = workbench.action_args(&args);
+                drop(workbench.execute_command(&command, args, window, cx));
             }))
             .child(self.hover_target(gpui::SharedString::from(format!("command-button-hover-{id}")), HoverContent::Text(title), HoverOptions::action_item()))
     }

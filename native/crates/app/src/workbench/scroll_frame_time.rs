@@ -324,6 +324,27 @@ fn scm_scroll_frame_time() {
     fixture.measure("Source Control, 750 changes", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("scm-list").offset().y));
 }
 
+/// Every change selected and every row showing its actions: a row must not read the selection while it draws.
+#[test]
+#[ignore]
+fn scm_selection_scroll_frame_time() {
+    let mut fixture = fixture("scm-selection", r#"{ "scm.alwaysShowActions": true }"#);
+    register_repositories(&mut fixture);
+    fixture.run("workbench.view.scm", Vec::new());
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, _, cx| {
+            use super::scm_view::ScmRowKind;
+            workbench.scm.selection = Some((0..5u64).flat_map(|handle| (1..=150u64).map(move |resource| (handle, 2, ScmRowKind::Resource(resource)))).collect());
+            cx.notify();
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.scrollable_handle("scm-list").bounds().center()).unwrap();
+    fixture.measure("Source Control, 750 changes selected with actions shown", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("scm-list").offset().y));
+}
+
 /// The focused Explorer scrolled beside Source Control in the secondary side bar, which must not draw again.
 #[test]
 #[ignore]

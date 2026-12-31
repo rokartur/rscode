@@ -42,6 +42,8 @@ scmViewService.ts has three notions, and the port keeps them apart in `app/src/w
 
 Which repositories show after a restart is `scm:view:visibleRepositories` in workspace storage. `store_scm_view_state` writes it only after `finished_loading` turned true, 5 s after the last repository came or went, as upstream's `eventuallyFinishLoading`. Stored earlier, a window that closes while git still registers repositories forgets the ones not yet there.
 
+**The Changes tree's selection.** `ScmView::selected` is the focused row. A folder click, Shift or the multi-select modifier make `ScmView::selection`, a set of rows (`app/src/workbench/scm_view.rs::ScmRowKey`), and a Shift range starts at `anchor`. An action of a selected row gets the selected rows of its kind (groups, or files and folders, a folder standing for its files) and one of any other row that row alone (`scm_view.rs::scm_action_args`, scmViewPane.ts `RepositoryPaneActionRunner`). A row reads them when the action runs, not while it draws. A row the model drops leaves the selection (`scm_view.rs::prune_scm_selection`). Only clicks select: the list's keyboard selection commands do not reach this tree.
+
 ## The editor and the diff
 
 **The input box is a text model.** `$registerSourceControl` carries `inputBoxDocumentUri`, and `scm_registered` opens a text model there with language `scminput`, so the host sees the commit message as a document. The model has no tab and no host reference: `app/src/workbench/host_requests.rs::release_host_models` keeps the ones `scm_input_models` lists. Without that it dropped them on its first run and the next commit panicked. A change of the input goes through `edit_scm_input`, which updates the provider, the host and the model together.

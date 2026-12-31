@@ -2,7 +2,7 @@
 //! `ResourceTree` folders, compressed with `scm.compactFolders`, folders before files. The mode is `scm.viewMode` in
 //! workspace storage, `scm.defaultViewMode` when unset.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -10,7 +10,7 @@ use gpui::{Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Statef
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::scm_view::{INDENT, ROW_HEIGHT, TWISTIE};
+use super::scm_view::{INDENT, ROW_HEIGHT, ScmRowKind, TWISTIE};
 use crate::commands::Outcome;
 use crate::explorer::compare_file_names;
 use crate::file_icons::FolderIcon;
@@ -68,6 +68,9 @@ impl Workbench {
         let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
         let hovered = self.scm.hovered_row.as_ref() == Some(&id);
         let hover_id = id.clone();
+        let row_key = (provider.handle, group.handle, ScmRowKind::Folder(key.2.clone()));
+        let selected = self.scm_row_selected(&row_key);
+        let menu_row = row_key.clone();
         let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
         let folder = root.join(&key.2);
         // renderCompressedElements: `fileDecorations: { colors: false, badges: true }`; labels.ts titles the label with
@@ -79,8 +82,7 @@ impl Workbench {
             None => crate::quick_input::path_label(&folder, None),
         };
         let hover = self.hover_target(gpui::SharedString::from(format!("{id}-hover")), super::hover::HoverContent::Text(title), super::hover::HoverOptions::mouse());
-        let actions = self.scm_inline_actions_row(hovered, || self.inline_actions(MenuId::ScmResourceFolderContext, None, &context, Self::folder_args(provider, group, &folder), foreground, cx));
-        let (provider_handle, group_handle) = (provider.handle, group.handle);
+        let actions = self.scm_inline_actions_row(hovered, || self.scm_row_actions(MenuId::ScmResourceFolderContext, &context, &row_key, foreground, cx));
         let selector = id.to_string();
         // iconLabel.ts with a compressed label array: the folder segments joined by a half-opaque `/` with 2px on
         // each side (iconlabel.css `.label-separator`).
@@ -114,17 +116,22 @@ impl Workbench {
             .items_center()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(|row| row.bg(self.color("list.hoverBackground")))
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+            .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
+            .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| {
+                if workbench.scm_selection_click(&row_key, event.modifiers(), false, cx) {
+                    return;
+                }
+                // `selected` holds no folder, so the selection alone keeps the clicked one.
+                workbench.scm.selected = None;
+                workbench.scm.selection = Some(HashSet::from([row_key.clone()]));
                 if !workbench.scm.collapsed_folders.remove(&key) {
                     workbench.scm.collapsed_folders.insert(key.clone());
                 }
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let Some(provider) = workbench.scm.model.provider(provider_handle) else { return };
-                let Some(group) = provider.groups.iter().find(|group| group.handle == group_handle) else { return };
-                let args = Self::folder_args(provider, group, &folder);
+                let args = workbench.scm_action_args(&menu_row);
                 let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceFolderContext, &*context, |group| group != "inline");
                 workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args, window, cx);
             }))
@@ -141,8 +148,8 @@ impl Workbench {
     }
 
     /// `RepositoryPaneActionRunner.runAction`: a folder's resources. It reads every change of the group, so a row asks
-    /// for them when its actions show or its menu opens, not in each frame.
-    fn folder_args(provider: &Provider, group: &Group, folder: &Path) -> Vec<Value> {
+    /// for them when an action runs or its menu opens, not while it draws.
+    pub(super) fn folder_args(provider: &Provider, group: &Group, folder: &Path) -> Vec<Value> {
         let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
         folder_resources(folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect()
     }
@@ -252,7 +259,7 @@ pub fn visible_rows<'a>(rows: &'a [TreeRow], collapsed: &'a dyn Fn(&Path) -> boo
     })
 }
 
-fn resource_path(resource: &Resource) -> PathBuf {
+pub(super) fn resource_path(resource: &Resource) -> PathBuf {
     super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default()
 }
 

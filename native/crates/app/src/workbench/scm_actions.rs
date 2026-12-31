@@ -369,12 +369,13 @@ impl Workbench {
         let Some(group) = next else { return };
         self.scm.collapsed_repositories.remove(&handle);
         self.scm.selected = Some((handle, group, None));
+        self.scm.selection = None;
         let focus = self.scm.list_focus.clone();
         window.focus(&focus, cx);
     }
 
     /// Whether the view shows a group's row (`tree.hasNode`), as `push_scm_repository_children` decides.
-    fn scm_group_shown(&self, provider: &Provider, group: &crate::scm::Group) -> bool {
+    pub(super) fn scm_group_shown(&self, provider: &Provider, group: &crate::scm::Group) -> bool {
         let has_some_changes = provider.groups.iter().any(|group| !group.resources.is_empty());
         let button = provider.action_button.as_ref().filter(|button| button["command"].is_object() && self.setting("scm.showActionButton") != json!(false));
         let only_repository = self.visible_scm_providers().len() == 1 && button.is_none();
