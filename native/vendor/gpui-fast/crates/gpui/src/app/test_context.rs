@@ -577,6 +577,11 @@ impl TestAppContext {
         self.test_platform.did_quit.get()
     }
 
+    /// Returns whether the app asked the platform to hide its windows.
+    pub fn did_hide(&self) -> bool {
+        self.test_platform.did_hide.get()
+    }
+
     /// Returns all windows open in the test.
     pub fn windows(&self) -> Vec<AnyWindowHandle> {
         self.app.borrow().windows()

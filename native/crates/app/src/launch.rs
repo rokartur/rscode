@@ -2,14 +2,15 @@
 //! (on Windows the pipe `\\.\pipe\<hash>-<version>-main-sock`); a later start with the same user data hands its
 //! arguments and working directory to it and exits.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[cfg(windows)]
 use exthost::pipe::{Listener, Stream};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::App;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 /// (`isLaunchedFromCli` of its `userEnv`), or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
 pub enum Launch {
-    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool },
+    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool, reply: futures::channel::oneshot::Sender<()> },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
 }
 
@@ -73,14 +74,19 @@ fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
-/// A second instance: true once the running one took the arguments. False when no instance listens (a stale socket is
-/// removed then, as main.ts does on `ECONNREFUSED`).
-pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> bool {
-    let Ok(mut stream) = Stream::connect(socket) else {
-        #[cfg(unix)]
+/// None when no peer is reachable; otherwise whether it acknowledged dispatch. A timeout must not trigger recovery.
+pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> io::Result<Option<bool>> {
+    let stream = Stream::connect(socket);
+    // WaitNamedPipeW timed out with every instance busy. The primary still owns the pipe.
+    #[cfg(windows)]
+    if stream.as_ref().is_err_and(|e| e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_SEM_TIMEOUT as i32)) {
+        return Ok(Some(false));
+    }
+    #[cfg(unix)]
+    if stream.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) {
         let _ = std::fs::remove_file(socket);
-        return false;
-    };
+    }
+    let Ok(mut stream) = stream else { return Ok(None) };
     // main.ts `windowsAllowSetForegroundWindow`: the running instance may bring its window to the front.
     #[cfg(windows)]
     if let Ok(pid) = stream.server_process_id() {
@@ -90,10 +96,36 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> b
     let launched_from_cli = std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1");
     let message = json!({ "args": args, "cwd": cwd, "launchedFromCli": launched_from_cli });
     if writeln!(stream, "{message}").is_err() {
-        return false;
+        return Ok(Some(false));
     }
-    let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer).is_ok_and(|read| read > 0)
+    // Startup can spend up to 120 s resolving the shell environment before it dispatches launches.
+    launch_acknowledged(stream, Duration::from_secs(180)).map(Some)
+}
+
+fn launch_acknowledged(mut stream: Stream, timeout: Duration) -> io::Result<bool> {
+    stream.set_read_timeout(Some(timeout))?;
+    let mut answer = [0; 3];
+    match stream.read_exact(&mut answer) {
+        Ok(()) => Ok(&answer == b"ok\n"),
+        // A slow instance can still open this request. Retrying it could open the same file twice.
+        Err(error) if matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+            Err(io::Error::new(io::ErrorKind::TimedOut, "the running instance did not acknowledge the launch in time"))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+/// A replacement may already own the retiring instance's socket. None means it accepted the launch.
+pub fn retry_launch(socket: &Path, args: &[String], cwd: &Path) -> anyhow::Result<Option<UnboundedReceiver<Launch>>> {
+    let peer = send_to_running_instance(socket, args, cwd)?;
+    if peer == Some(true) {
+        return Ok(None);
+    }
+    // The probe may just have removed a stale Unix socket. Only a successful bind permits local startup.
+    if peer.is_none() && let Some(launches) = listen(socket) {
+        return Ok(Some(launches));
+    }
+    anyhow::bail!("launch was not acknowledged by the replacement instance")
 }
 
 /// `diagnosticsMainService.getMainDiagnostics` of the instance listening on `socket`; None when none listens.
@@ -105,7 +137,7 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
     serde_json::from_str(&answer).ok()
 }
 
-/// The first instance: each second instance's launch, answered once it is read.
+/// Acknowledge dispatch by the main-thread consumer, not enqueueing or eventual window creation.
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
     if handle_too_long(socket) {
         eprintln!("[launch] the main socket path is longer than a unix socket allows, try a shorter --user-data-dir: {}", socket.display());
@@ -116,11 +148,28 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
     std::thread::Builder::new()
         .name("launch".into())
         .spawn(move || {
+            let mut pending = std::collections::VecDeque::<(Stream, futures::future::LocalBoxFuture<'static, Option<String>>)>::new();
             loop {
+                // A later status request or a closed receiver must not lose an earlier dispatch acknowledgement.
+                while let Some((stream, answer)) = pending.front_mut() {
+                    #[cfg(unix)]
+                    let line = futures::executor::block_on(answer);
+                    #[cfg(windows)]
+                    let Some(line) = answer.now_or_never() else { break };
+                    if let Some(line) = line {
+                        let _ = writeln!(stream, "{line}");
+                    } else if sender.is_closed() {
+                        drop(listener); // Release the pipe name before EOF lets the caller claim it.
+                        return;
+                    }
+                    pending.pop_front();
+                }
                 #[cfg(unix)]
                 let accepted = listener.accept().map(|(stream, _)| stream);
+                // Each accept creates the next Windows pipe instance. Keep accepting during startup,
+                // checking for replies only while the main thread has outstanding work.
                 #[cfg(windows)]
-                let accepted = listener.accept(None);
+                let accepted = listener.accept((!pending.is_empty()).then_some(std::time::Duration::from_millis(10)));
                 let Ok(stream) = accepted else { continue };
                 let mut line = String::new();
                 let mut reader = BufReader::new(&stream);
@@ -128,23 +177,19 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
                     continue;
                 }
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                // A send to a closed receiver drops the reply. Process that cancellation in order too.
                 if message["status"] == true {
                     let (reply, answer) = futures::channel::oneshot::channel();
-                    if sender.unbounded_send(Launch::Status(reply)).is_err() {
-                        return;
-                    }
-                    if let Ok(diagnostics) = futures::executor::block_on(answer) {
-                        let _ = writeln!(&stream, "{}", json!(diagnostics));
-                    }
+                    let _ = sender.unbounded_send(Launch::Status(reply));
+                    pending.push_back((stream, async move { answer.await.ok().map(|value| json!(value).to_string()) }.boxed_local()));
                     continue;
                 }
                 let args = message["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
                 let cwd = PathBuf::from(message["cwd"].as_str().unwrap_or_default());
                 let launched_from_cli = message["launchedFromCli"] == true;
-                if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli }).is_err() {
-                    return;
-                }
-                let _ = (&stream).write_all(b"ok\n");
+                let (reply, handled) = futures::channel::oneshot::channel();
+                let _ = sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli, reply });
+                pending.push_back((stream, async move { handled.await.ok().map(|()| "ok".to_owned()) }.boxed_local()));
             }
         })
         .expect("spawn the launch thread");
@@ -152,16 +197,18 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
 }
 
 /// Opens each launch until the app quits.
-pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
+pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) -> gpui::Task<()> {
     cx.spawn(async move |cx| {
         while let Some(launch) = launches.next().await {
-            let _ = cx.update(|cx| match launch {
-                Launch::Open { args, cwd, launched_from_cli } => crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx),
-                Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
-            });
+            match launch {
+                Launch::Open { args, cwd, launched_from_cli, reply } => {
+                    cx.update(|cx| crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx));
+                    let _ = reply.send(());
+                }
+                Launch::Status(reply) => drop(reply.send(cx.update(main_diagnostics))),
+            }
         }
     })
-    .detach();
 }
 
 /// `getMainDiagnostics`: the open windows with their titles and folders, and the extension hosts by name.
@@ -227,22 +274,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_launch_is_not_a_rejection_to_retry() {
+        let (client, peer) = Stream::pair().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || send.send(launch_acknowledged(client, Duration::from_millis(50))).unwrap());
+        let reply = receive.recv_timeout(Duration::from_secs(5));
+        drop(peer);
+        reader.join().unwrap();
+        assert_eq!(reply.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn a_second_instance_hands_its_arguments_to_the_first() {
         let dir = std::env::temp_dir().join(format!("rscode-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
-        assert!(!send_to_running_instance(&socket, &[], &dir), "nothing listens yet");
+        assert_eq!(send_to_running_instance(&socket, &[], &dir).unwrap(), None, "nothing listens yet");
         #[cfg(unix)]
         {
-            std::fs::write(&socket, "").unwrap();
-            assert!(!send_to_running_instance(&socket, &[], &dir));
+            drop(Listener::bind(&socket).unwrap());
+            assert_eq!(send_to_running_instance(&socket, &[], &dir).unwrap(), None);
             assert!(!socket.exists(), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
-        let args = vec!["rscode".to_owned(), "folder".to_owned()];
-        assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
-        assert_eq!((sent, cwd), (args, PathBuf::from("/tmp")));
         let request = std::thread::spawn({
             let socket = socket.clone();
             move || request_main_diagnostics(&socket)
@@ -250,8 +304,55 @@ mod tests {
         let Some(Launch::Status(reply)) = futures::executor::block_on(launches.next()) else { panic!("a status request") };
         reply.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
+        let args = vec!["rscode".to_owned(), "folder".to_owned()];
+        #[cfg(windows)]
+        {
+            // A slow startup can delay dispatch beyond WaitNamedPipeW's timeout for a third client.
+            let connect = |message: Value| {
+                let mut stream = Stream::connect(&socket).unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                writeln!(stream, "{message}").unwrap();
+                BufReader::new(stream).lines()
+            };
+            let mut first = connect(json!({ "args": ["first"] }));
+            let mut status = connect(json!({ "status": true }));
+            let mut last = connect(json!({ "args": ["last"] }));
+            let Some(Launch::Open { reply, .. }) = futures::executor::block_on(launches.next()) else { panic!("first launch") };
+            let Some(Launch::Status(diagnostics)) = futures::executor::block_on(launches.next()) else { panic!("status") };
+            reply.send(()).unwrap();
+            assert_eq!(first.next().unwrap().unwrap(), "ok", "status cannot delay an earlier acknowledgement");
+            diagnostics.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
+            assert_eq!(serde_json::from_str::<crate::diagnostics::MainDiagnostics>(&status.next().unwrap().unwrap()).unwrap().main_pid, 7);
+            let Some(Launch::Open { args, reply, .. }) = futures::executor::block_on(launches.next()) else { panic!("last launch") };
+            assert_eq!(args, ["last"]);
+            reply.send(()).unwrap();
+            assert_eq!(last.next().unwrap().unwrap(), "ok");
+        }
+        std::thread::scope(|scope| {
+            for handled in [true, false] {
+                let client = scope.spawn(|| send_to_running_instance(&socket, &args, Path::new("/tmp")).unwrap());
+                let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+                assert_eq!((&sent, cwd), (&args, PathBuf::from("/tmp")));
+                if handled {
+                    reply.send(()).unwrap();
+                } else {
+                    #[cfg(unix)]
+                    std::fs::remove_file(&socket).unwrap();
+                    launches.close();
+                    drop(reply);
+                }
+                assert_eq!(client.join().unwrap(), Some(handled), "a discarded launch is not acknowledged");
+            }
+        });
+        drop(Listener::bind(&socket).expect("the caller can take over the retired listener"));
         #[cfg(unix)]
-        std::fs::remove_file(&socket).unwrap();
+        {
+            // A primary that exits before acknowledging can leave its socket file behind.
+            assert!(listen(&socket).is_none());
+            drop(retry_launch(&socket, &args, &dir).unwrap().expect("claim the stale socket"));
+            assert_eq!(send_to_running_instance(&socket, &args, &dir).unwrap(), Some(false));
+            std::fs::remove_file(&socket).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -48,6 +48,7 @@ pub(crate) struct TestPlatform {
     pub(crate) expect_restart:
         RefCell<Option<oneshot::Sender<(Option<PathBuf>, Vec<std::ffi::OsString>)>>>,
     pub(crate) did_quit: Cell<bool>,
+    pub(crate) did_hide: Cell<bool>,
     idle_sleep_prevention_count: Arc<AtomicUsize>,
     idle_sleep_prevention_delay: Cell<Duration>,
     idle_sleep_prevention_fails: Cell<bool>,
@@ -206,6 +207,7 @@ impl TestPlatform {
             active_window: Default::default(),
             expect_restart: Default::default(),
             did_quit: Cell::new(false),
+            did_hide: Cell::new(false),
             current_clipboard_item: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
             clipboard_read_count: Cell::new(0),
@@ -496,7 +498,7 @@ impl Platform for TestPlatform {
     }
 
     fn hide(&self) {
-        unimplemented!()
+        self.did_hide.set(true);
     }
 
     fn hide_other_apps(&self) {

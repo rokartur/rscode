@@ -139,6 +139,7 @@ fn app_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
     assert_eq!(storage::read_item(&state, "pub.ext").as_deref(), Some("last change"), "a storage nobody drops is flushed");
     drop(storage);
 
+    assert_eq!(cx.did_hide(), cfg!(target_os = "macos"));
     let restored = crate::last_session_windows(&dir, false, false);
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].folder, Some(Uri::file(&dir.to_string_lossy())));

@@ -425,7 +425,7 @@ pub const GRACE_TIME: Duration = Duration::from_millis(6000);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a host can take from its drop to its reaping: its grace, the kill's wait, and a margin.
-const EXIT_BOUND: Duration = GRACE_TIME.saturating_add(KILL_WAIT).saturating_add(Duration::from_millis(500));
+pub const EXIT_BOUND: Duration = GRACE_TIME.saturating_add(KILL_WAIT).saturating_add(Duration::from_millis(500));
 
 /// A started extension host. Dropping it sends Terminate and returns at once; a thread of its own then gives the
 /// process `GRACE_TIME` to exit, as utilityProcess.ts `waitForExit` does, then kills it (SIGTERM, as Electron's

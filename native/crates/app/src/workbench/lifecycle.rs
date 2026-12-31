@@ -245,6 +245,9 @@ pub(crate) fn watch_app_quit(cx: &App) {
     cx.on_app_quit(|cx| {
         if cx.windows().into_iter().any(|handle| handle.downcast::<Workbench>().is_some()) {
             save_windows_state(cx);
+            // AppKit waits for the extension hosts on its main thread after the final quit decision.
+            #[cfg(target_os = "macos")]
+            cx.hide();
         }
         async { storage::flush_all() }
     }).detach();
