@@ -503,7 +503,15 @@ impl WindowsWindowInner {
     }
 
     fn handle_paste_msg(self: &Rc<Self>) -> Option<isize> {
-        let focus_id = self.with_input_handler(|handler| handler.focus_id())??;
+        let (focus_id, accepts) = self.with_input_handler(|handler| {
+            (handler.focus_id(), handler.accepts_platform_paste())
+        })?;
+        // A handler that takes no platform paste (a terminal pane: its paste is its Paste command's) leaves
+        // WM_PASTE to DefWindowProc, the clipboard unread.
+        if !accepts {
+            return None;
+        }
+        let focus_id = focus_id?;
         let item = read_from_clipboard()?;
 
         // WM_PASTE can be sent while App is mutably borrowed, so defer both the query and the edit
@@ -1426,7 +1434,7 @@ impl WindowsWindowInner {
             )
             .log_err();
         }
-        Some(0)
+        None
     }
 
     fn handle_window_visibility_changed(
@@ -1689,13 +1697,13 @@ impl WindowsWindowInner {
     }
 }
 
-struct ImeContext {
+pub(crate) struct ImeContext {
     hwnd: HWND,
     himc: HIMC,
 }
 
 impl ImeContext {
-    fn get(hwnd: HWND) -> Option<Self> {
+    pub(crate) fn get(hwnd: HWND) -> Option<Self> {
         let himc = unsafe { ImmGetContext(hwnd) };
         if himc.is_invalid() {
             return None;

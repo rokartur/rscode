@@ -210,7 +210,7 @@ impl EntityInputHandler for Workbench {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            return self.input_replace(id, range, text, false, window, cx);
+            return self.input_replace(id, range, text, None, false, window, cx);
         }
         if self.edit_blocked(true, cx) {
             self.marked_text = None;
@@ -238,7 +238,7 @@ impl EntityInputHandler for Workbench {
     /// moves each cursor back from the marked text's end (`positionDelta` of `compositionType`).
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            return self.input_replace(id, range, new_text, true, window, cx);
+            return self.input_replace(id, range, new_text, new_selected_range, true, window, cx);
         }
         if self.edit_blocked(true, cx) {
             return;
