@@ -11,12 +11,13 @@ use crate::workbench::auto_save::SaveReason;
 use crate::workbench::editor_options::CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE;
 use crate::workbench::text_input::SavePhase;
 use crate::workbench::actions::CloseOrigin;
+use crate::workbench::text_files::SaveAsStaging;
 
 const SOURCE_FIX_ALL: &str = "source.fixAll";
 
 impl Workbench {
     /// `participate`: `None` when the setting asks for nothing on this save.
-    pub(in crate::workbench) fn code_actions_on_save(&mut self, scheme: &str, path: &Path, reason: SaveReason, close: Option<Rc<CloseOrigin>>, cx: &mut Context<Self>) -> Option<Task<()>> {
+    pub(in crate::workbench) fn code_actions_on_save(&mut self, scheme: &str, path: &Path, reason: SaveReason, close: Option<Rc<CloseOrigin>>, save_as: Option<Rc<SaveAsStaging>>, cx: &mut Context<Self>) -> Option<Task<()>> {
         // A save on window change runs while no window is active; the port has one window per process.
         let window = cx.active_window().or_else(|| cx.windows().first().copied())?;
         let editor = self.editors.model(scheme, path)?;
@@ -24,9 +25,11 @@ impl Workbench {
         if kinds.is_empty() {
             return None;
         }
-        self.run_save_participants(scheme, path, reason, SavePhase::BeforeFormat, cx);
+        if !self.run_guarded_save_participants(scheme, path, reason, SavePhase::BeforeFormat, save_as.as_ref(), cx) {
+            return Some(Task::ready(()));
+        }
         if let Some(guard) = &close { guard.changed(self); }
-        Some(self.apply_on_save_actions((scheme, path), kinds, excludes, window, close, cx))
+        Some(self.apply_on_save_actions((scheme, path), kinds, excludes, window, close, save_as, cx))
     }
 
     /// `triggerCodeActionsCommand` on window focus and active editor changes: with
@@ -43,19 +46,19 @@ impl Workbench {
         let excludes = excluded_actions(&setting);
         let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
         let pending = crate::editor::on_disk(&scheme).then(|| self.track_file_save(&path));
-        let actions = self.apply_on_save_actions((&scheme, &path), kinds, excludes, window, None, cx);
+        let actions = self.apply_on_save_actions((&scheme, &path), kinds, excludes, window, None, None, cx);
         cx.spawn(async move |_, _| { actions.await; drop(pending); }).detach();
     }
 
     /// `applyOnSaveActions`: each kind's actions over the whole file, one kind after the other.
-    fn apply_on_save_actions(&mut self, (scheme, path): (&str, &Path), kinds: Vec<String>, excludes: Vec<String>, window: AnyWindowHandle, close: Option<Rc<CloseOrigin>>, cx: &mut Context<Self>) -> Task<()> {
+    fn apply_on_save_actions(&mut self, (scheme, path): (&str, &Path), kinds: Vec<String>, excludes: Vec<String>, window: AnyWindowHandle, close: Option<Rc<CloseOrigin>>, save_as: Option<Rc<SaveAsStaging>>, cx: &mut Context<Self>) -> Task<()> {
         let (scheme, path) = (scheme.to_owned(), path.to_owned());
         cx.spawn(async move |workbench, cx| {
             for kind in kinds {
                 let filter = Filter { include: Some(kind), excludes: excludes.clone(), include_source_actions: true, only_preferred: false };
                 let trigger = Trigger { kind: AUTO, source: Source::Default, filter: filter.clone(), auto_apply: None, not_available: None, window: Some(window) };
                 let calls = workbench.update(cx, |workbench, _| {
-                    if close.as_ref().is_some_and(|guard| !guard.is_current(workbench)) { return None }
+                    if close.as_ref().is_some_and(|guard| !guard.is_current(workbench)) || save_as.as_ref().is_some_and(|staging| !staging.is_current(workbench)) { return None }
                     let editor = workbench.editors.model(&scheme, &path)?;
                     Some(workbench.code_action_calls(editor, full_range(&editor.document().lines), &trigger))
                 });
@@ -64,8 +67,8 @@ impl Workbench {
                 // A failing action does not stop the others.
                 for item in set.valid.clone() {
                     let Ok(Some(apply)) = workbench.update(cx, |w, cx| {
-                        if close.as_ref().is_some_and(|guard| !guard.is_current(w)) { return None }
-                        Some(w.apply_code_action_in_save(item, set.clone(), (false, false), window, close.clone(), cx))
+                        if close.as_ref().is_some_and(|guard| !guard.is_current(w)) || save_as.as_ref().is_some_and(|staging| !staging.is_current(w)) { return None }
+                        Some(w.apply_code_action_in_save(item, set.clone(), (false, false), window, close.clone(), save_as.clone(), cx))
                     }) else { break };
                     apply.await;
                 }

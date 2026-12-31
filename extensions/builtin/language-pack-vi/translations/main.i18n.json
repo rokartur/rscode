@@ -174,8 +174,11 @@
 			"couldNotSave": "Không thể lưu '{0}'. {1}",
 			"destinationChanged": "Đích đã thay đổi trên đĩa.",
 			"destinationNotWritable": "Không thể ghi vào đích.",
+			"destinationReadonly": "Đích được đánh dấu là chỉ đọc.",
 			"destinationUnavailable": "Không thể lưu '{0}' một cách an toàn khi đang đóng. Đích đang mở, chỉ đọc hoặc đã thay đổi. Hãy thử Lưu dưới dạng hoặc chọn một đích khác.",
 			"draftSaving": "Bản nháp này đang được lưu.",
+			"saveAsPending": "Tệp này đang được lưu.",
+			"saveAsSourceChanged": "Nguồn đã thay đổi kể từ khi Lưu dưới dạng thất bại. Hãy chạy lại Lưu dưới dạng để chọn nguồn và đích.",
 			"sourceActionStopped": "Lưu dưới dạng đã dừng vì không thể áp dụng một hành động nguồn cho bản nháp này một cách an toàn."
 		},
 		"vs/base/browser/ui/button/button": {

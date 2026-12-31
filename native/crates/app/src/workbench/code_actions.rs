@@ -461,10 +461,10 @@ impl Workbench {
     /// Preview with `preview` or an edit that needs confirmation), then its command runs unless the edit was not
     /// applied; a failed command is an error notification. With `retrigger` an automatic request follows.
     pub(super) fn apply_code_action(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, preview: bool, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
-        self.apply_code_action_in_save(item, set, (retrigger, preview), window, None, cx)
+        self.apply_code_action_in_save(item, set, (retrigger, preview), window, None, None, cx)
     }
 
-    fn apply_code_action_in_save(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, (retrigger, preview): (bool, bool), window: AnyWindowHandle, close: Option<Rc<super::actions::CloseOrigin>>, cx: &mut Context<Self>) -> Task<()> {
+    fn apply_code_action_in_save(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, (retrigger, preview): (bool, bool), window: AnyWindowHandle, close: Option<Rc<super::actions::CloseOrigin>>, save_as: Option<Rc<super::text_files::SaveAsStaging>>, cx: &mut Context<Self>) -> Task<()> {
         let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
             true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
@@ -482,21 +482,42 @@ impl Workbench {
                     action["command"] = resolved["command"].clone();
                 }
             }
-            let applied = if let Some(guard) = &close {
+            let applied = if let Some(staging) = &save_as {
+                workbench.update(cx, |w, cx| {
+                    if !staging.is_current(w) { return false }
+                    let edit = &action["edit"];
+                    // Only edits of the staged destination may run on this path, after
+                    // resolution: anything else, or a command, could change the destination
+                    // (or the source) outside the staging, and the write would then
+                    // acknowledge content that is not the staged draft.
+                    let allowed = action["command"].is_null() && (edit.is_null() || edit["edits"].as_array().is_some_and(|edits| {
+                        edits.iter().all(|edit| edit["textEdit"].is_object() && edit["metadata"]["needsConfirmation"] != true && edit["textEdit"]["insertAsSnippet"] != true
+                            && super::host_requests::uri_parts(&edit["resource"]).is_ok_and(|(scheme, path)| scheme == "file" && path == staging.target()))
+                    }));
+                    if allowed && (edit.is_null() || w.apply_workspace_text_edits(&edit["edits"], &Value::Null, files::operations::new_undo_group(), action["title"].as_str(), cx).is_ok()) {
+                        staging.participant_done(w);
+                        true
+                    } else {
+                        staging.reject();
+                        w.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#sourceActionStopped", "Save As stopped because a source action could not be applied safely.", &[]));
+                        false
+                    }
+                }).unwrap_or(false)
+            } else if let Some(guard) = &close {
                 workbench.update(cx, |w, cx| {
                     if !guard.is_current(w) { return false }
                     let edit = &action["edit"];
-                    // Only edits of the closing draft may run on this path, after resolution.
-                    let allowed = action["command"].is_null() && (edit.is_null() || edit["edits"].as_array().is_some_and(|edits| {
+                    // Only edits of the named working copy may run on this path, after resolution.
+                    let allowed = (action["command"].is_null() || guard.scheme != "untitled") && (edit.is_null() || edit["edits"].as_array().is_some_and(|edits| {
                         edits.iter().all(|edit| edit["textEdit"].is_object() && edit["metadata"]["needsConfirmation"] != true && edit["textEdit"]["insertAsSnippet"] != true
-                            && super::host_requests::uri_parts(&edit["resource"]).is_ok_and(|(scheme, path)| scheme == "untitled" && path == guard.path))
+                            && super::host_requests::uri_parts(&edit["resource"]).is_ok_and(|(scheme, path)| scheme == guard.scheme && path == guard.path))
                     }));
                     if allowed && (edit.is_null() || w.apply_workspace_text_edits(&edit["edits"], &Value::Null, files::operations::new_undo_group(), action["title"].as_str(), cx).is_ok()) {
                         guard.changed(w);
                         true
                     } else {
                         guard.rejected.set(true);
-                        w.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#sourceActionStopped", "Save As stopped because a source action could not be applied to this draft safely.", &[]));
+                        w.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#sourceActionStopped", "Save As stopped because a source action could not be applied safely.", &[]));
                         false
                     }
                 }).unwrap_or(false)
@@ -508,20 +529,27 @@ impl Workbench {
             };
             let command = window.update(cx, |_, window, cx| {
                 workbench.update(cx, |workbench, cx| {
-                    if !applied || close.is_some() {
+                    if !applied || close.as_ref().is_some_and(|guard| guard.scheme == "untitled") || save_as.is_some() {
                         return None;
                     }
                     let command = action["command"]["id"].as_str()?;
+                    if let Some(guard) = &close { guard.begin_command(); }
                     let args = action["command"]["arguments"].as_array().cloned().unwrap_or_default();
                     Some(workbench.execute_command(command, args, window, cx))
                 })
             });
-            let result = match command {
-                Ok(Ok(Some(Outcome::Ready(result)))) => result,
-                Ok(Ok(Some(Outcome::Pending(pending)))) => pending.await.unwrap_or(Ok(Value::Null)),
-                _ => Ok(Value::Null),
+            let (result, waited) = match command {
+                Ok(Ok(Some(Outcome::Ready(result)))) => (result, false),
+                Ok(Ok(Some(Outcome::Pending(pending)))) => (pending.await.unwrap_or(Ok(Value::Null)), true),
+                _ => (Ok(Value::Null), false),
             };
             let _ = workbench.update(cx, |workbench, cx| {
+                // The command's own host edits advanced the guard as they landed, even
+                // across a pending wait; an independent editor edit rejects it.
+                if applied && let Some(guard) = &close {
+                    let _ = waited;
+                    guard.finish_command(workbench);
+                }
                 if let Err(error) = result {
                     let message = error["message"].as_str().or(error.as_str()).map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(Some("vs/editor/contrib/codeAction/browser/codeAction#applyCodeActionFailed"), "An unknown error occurred while applying the code action").into_owned());
                     workbench.notify_error(message);

@@ -325,7 +325,7 @@ impl HostSync {
         }
     }
 
-    fn group_tab_dtos(&self, group: &EditorGroup, id: u32) -> Vec<Value> {
+    pub(crate) fn group_tab_dtos(&self, group: &EditorGroup, id: u32) -> Vec<Value> {
         let (editors, active) = group.group_tabs(id);
         let dirty = |editor: &OpenEditor, diff: &DiffInput| group.model(&diff.modified.scheme, &diff.modified.path).unwrap_or(editor).is_dirty();
         editors
@@ -350,14 +350,29 @@ impl HostSync {
     fn send_group_tabs(&mut self, group: u32, tabs: Vec<Value>) {
         let slot = self.tabs.iter().position(|(id, _)| *id == group).expect("the host has the group");
         let mut sent = std::mem::take(&mut self.tabs[slot].1);
-        for index in (0..sent.len()).rev() {
-            if !tabs.iter().any(|tab| tab["id"] == sent[index]["id"]) {
-                let closed = sent.remove(index);
-                self.send_tab_operation(group, TAB_CLOSE, index, closed, None);
+        // Two tabs can share an id (the same diff opened twice); each sent tab stands for one occurrence of its id,
+        // so an occurrence past the ones `tabs` holds closes and the match below takes the next occurrence in order.
+        let mut wanted: Vec<(&Value, usize)> = Vec::new();
+        for tab in &tabs {
+            match wanted.iter_mut().find(|(id, _)| **id == tab["id"]) {
+                Some((_, count)) => *count += 1,
+                None => wanted.push((&tab["id"], 1)),
             }
         }
+        // The first occurrences stay; excess ones close from the end, so the host's indices stay valid.
+        let mut excess = Vec::new();
+        for (index, tab) in sent.iter().enumerate() {
+            match wanted.iter_mut().find(|(id, _)| **id == tab["id"]) {
+                Some((_, count)) if *count > 0 => *count -= 1,
+                _ => excess.push(index),
+            }
+        }
+        for index in excess.into_iter().rev() {
+            let closed = sent.remove(index);
+            self.send_tab_operation(group, TAB_CLOSE, index, closed, None);
+        }
         for (index, tab) in tabs.iter().enumerate() {
-            match sent.iter().position(|old| old["id"] == tab["id"]) {
+            match sent[index..].iter().position(|old| old["id"] == tab["id"]).map(|at| at + index) {
                 None => {
                     sent.insert(index, tab.clone());
                     self.send_tab_operation(group, TAB_OPEN, index, tab.clone(), None);
@@ -1041,6 +1056,26 @@ mod tests {
         assert_eq!(group.find("file", std::path::Path::new("/w/Readme.md")), Some(0));
         assert_eq!(group.find("file", std::path::Path::new("/W2/readme.md")), None);
         assert_eq!(group.find(files::user_data::SCHEME, std::path::Path::new("/w/Readme.md")), None);
+    }
+
+    /// The same diff opened twice gives two tabs one id; the second opens as its own occurrence and one of them
+    /// closing closes one occurrence, where matching the first id again inserted past the end and panicked.
+    #[test]
+    fn two_tabs_with_the_same_id_open_and_close_by_occurrence() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let tab = json!({ "id": "0~default-workbench.editors.diffEditorInput-file:///w/b.txt-file:///w/a.txt ", "label": "a.txt" });
+        sync.tabs = vec![(0, vec![tab.clone()])];
+        sync.send_group_tabs(0, vec![tab.clone(), tab.clone()]);
+        assert_eq!(sync.tabs[0].1.len(), 2);
+        let sent = drain(&receiver);
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].args[0]["kind"].clone(), sent[0].args[0]["index"].clone()), (json!(TAB_OPEN), json!(1)));
+        sync.send_group_tabs(0, vec![tab]);
+        assert_eq!(sync.tabs[0].1.len(), 1);
+        let sent = drain(&receiver);
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].args[0]["kind"].clone(), sent[0].args[0]["index"].clone()), (json!(TAB_CLOSE), json!(1)));
     }
 
     #[test]

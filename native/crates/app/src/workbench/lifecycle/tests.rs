@@ -69,7 +69,7 @@ fn quit(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> bool
 }
 
 fn a_is_dirty(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, dir: &Path) -> bool {
-    workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().is_dirty())
+    workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).is_some_and(|model| model.is_dirty()))
 }
 
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - auto save is ON'.
@@ -91,6 +91,280 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     assert!(quit(&workbench, cx));
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
     assert!(!a_is_dirty(&workbench, cx, &dir));
+}
+
+/// The shutdown prompt names a.txt; b.txt dirtied while it waits was never asked about, so Don't Save
+/// vetoes instead of reverting either file, and the next shutdown asks about both.
+#[gpui::test]
+fn a_copy_dirtied_while_the_shutdown_prompt_waits_vetoes_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    let shut_down = Rc::new(Cell::new(false));
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        _ = workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx);
+        workbench.close_custom_dialog(1, cx); // Don't Save, asked about a.txt only
+    });
+    cx.run_until_parked();
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().is_dirty()));
+    // The next shutdown asks about both copies in one dialog; Cancel leaves both dirty.
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        assert_eq!(workbench.dialogs.len(), 1);
+        let detail = workbench.dialogs[0].dialog.detail.clone().unwrap_or_default();
+        assert!(detail.contains("a.txt") && detail.contains("b.txt"), "{detail}");
+        workbench.close_custom_dialog(2, cx); // Cancel
+    });
+    cx.run_until_parked();
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+}
+
+/// A notebook whose URI differs from a named one only in its query (`?q=a/./b` beside
+/// `?q=a/b`) is a distinct copy: dirtying it while the shutdown prompt waits vetoes the
+/// shutdown instead of Don't Save reverting it unnamed.
+#[gpui::test]
+fn a_notebook_dirtied_while_the_shutdown_prompt_waits_vetoes_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#);
+    let notebook = |query: &str, dirty: bool| {
+        let mut model = crate::notebook::NotebookModel::new(json!({ "scheme": "file", "path": "/a.ipynb", "query": query }), "test", &json!({}), json!({})).0;
+        model.dirty = dirty;
+        model
+    };
+    workbench.update(cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.host.notebooks.models.push(notebook("q=a/b", true));
+        workbench.host.notebooks.models.push(notebook("q=a/./b", false));
+    });
+    let shut_down = Rc::new(Cell::new(false));
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update(cx, |workbench, cx| {
+        workbench.host.notebooks.models[1].dirty = true;
+        workbench.close_custom_dialog(1, cx); // Don't Save, asked about a.txt and the first notebook only
+    });
+    cx.run_until_parked();
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.host.notebooks.models.iter().all(|model| model.dirty)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The prompt names a.txt; that copy is reverted and closed while it waits and a new copy at the
+/// same path is edited, so Don't Save vetoes instead of reverting edits it never named.
+#[gpui::test]
+fn a_copy_swapped_in_while_the_shutdown_prompt_waits_vetoes_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#);
+    let shut_down = Rc::new(Cell::new(false));
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.revert_editor(0, cx);
+        workbench.editors.close(0);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        _ = workbench.execute_command("type", vec![json!({ "text": "y" })], window, cx);
+        workbench.close_custom_dialog(1, cx); // Don't Save, asked about the first copy only
+    });
+    cx.run_until_parked();
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Closing a diff whose modified side is an untitled model with an associated file and choosing
+/// Save writes that file through the draft-close guards and closes the diff tab.
+#[gpui::test]
+fn saving_an_untitled_diff_on_close_writes_its_associated_file(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    let target = dir.join("c.txt");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.revert_editor(0, cx);
+        let document = crate::editor::TextDocument::untitled(&target, "draft\n", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_model(document);
+        workbench.editors.model_mut("untitled", &target).unwrap().text_model_mut().associated_file = true;
+        let side = |scheme: &str, path: &Path| crate::diff_editor::Side { scheme: scheme.into(), path: path.to_path_buf() };
+        workbench.show_diff_editor(side("file", &dir.join("a.txt")), side("untitled", &target), None, None, &serde_json::Value::Null, window, cx);
+        let index = workbench.editors.editors.iter().position(|editor| workbench.editors.diffs.contains_key(&editor.model_id)).expect("the diff tab");
+        assert!(workbench.tab_is_dirty(index));
+        drop(workbench.close_editors(vec![index], window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx)); // Save
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft\n");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.diffs.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Saving and closing the named copy while the shutdown prompt waits, then cancelling, keeps its
+/// reopen undo state: the prompt's asked set holds the model weakly, so the clean closed copy still
+/// reaches the disposed models instead of being retained past disposal.
+#[gpui::test]
+fn saving_and_closing_a_named_copy_during_the_shutdown_prompt_keeps_its_undo(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#);
+    let shut_down = Rc::new(Cell::new(false));
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update(cx, |workbench, cx| drop(workbench.save_editor(0, cx)));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.close(0);
+        workbench.close_custom_dialog(2, cx); // Cancel
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        _ = workbench.execute_command("undo", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.editors[0].document().lines, vec!["a".to_string()]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Two diff tabs editing one untitled model close together on Save: the working copy is saved once,
+/// so the first save's draft reservation does not block the second tab and leave both open. The
+/// save participant's final newline advances both tabs' revision guards, not only the saved one's.
+#[gpui::test]
+fn closing_two_diffs_of_one_untitled_model_saves_once_and_closes_both(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom", "files.insertFinalNewline": true }"#);
+    let target = dir.join("c.txt");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.revert_editor(0, cx);
+        let document = crate::editor::TextDocument::untitled(&target, "draft", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_model(document);
+        workbench.editors.model_mut("untitled", &target).unwrap().text_model_mut().associated_file = true;
+        let side = |scheme: &str, path: &Path| crate::diff_editor::Side { scheme: scheme.into(), path: path.to_path_buf() };
+        workbench.show_diff_editor(side("file", &dir.join("a.txt")), side("untitled", &target), None, None, &serde_json::Value::Null, window, cx);
+        let entry = crate::editor::TextDocument::from_text(crate::diff_editor::DIFF_EDITOR_SCHEME, Path::new("/duplicate"), "", "utf8".into(), Some("plaintext"), &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_diff(entry, crate::diff_editor::DiffInput::new(side("file", &dir.join("a.txt")), side("untitled", &target), None), false);
+        let indices: Vec<usize> = workbench.editors.editors.iter().enumerate().filter(|(_, editor)| workbench.editors.diffs.contains_key(&editor.model_id)).map(|(index, _)| index).collect();
+        assert_eq!(indices.len(), 2);
+        drop(workbench.close_editors(indices, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx)); // Save
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft\n");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.diffs.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Two diff tabs editing one untitled model close together on Save, and the first tab is a
+/// preview replaced while the prompt waits: it issued no save, so the second origin still
+/// saves the copy instead of the first marking it saved.
+#[gpui::test]
+fn closing_two_diffs_saves_through_the_second_when_the_first_preview_is_replaced(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    let target = dir.join("c.txt");
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.revert_editor(0, cx);
+        let document = crate::editor::TextDocument::untitled(&target, "draft\n", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_model(document);
+        workbench.editors.model_mut("untitled", &target).unwrap().text_model_mut().associated_file = true;
+        let side = |scheme: &str, path: &Path| crate::diff_editor::Side { scheme: scheme.into(), path: path.to_path_buf() };
+        workbench.show_diff_editor(side("file", &dir.join("a.txt")), side("untitled", &target), None, None, &serde_json::Value::Null, window, cx);
+        let entry = crate::editor::TextDocument::from_text(crate::diff_editor::DIFF_EDITOR_SCHEME, Path::new("/duplicate"), "", "utf8".into(), Some("plaintext"), &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_diff(entry, crate::diff_editor::DiffInput::new(side("file", &dir.join("a.txt")), side("untitled", &target), None), false);
+        let indices: Vec<usize> = workbench.editors.editors.iter().enumerate().filter(|(_, editor)| workbench.editors.diffs.contains_key(&editor.model_id)).map(|(index, _)| index).collect();
+        assert_eq!(indices.len(), 2);
+        drop(workbench.close_editors(indices, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let first = workbench.editors.editors.iter().position(|editor| workbench.editors.diffs.contains_key(&editor.model_id)).expect("the first diff tab");
+        workbench.editors.editors[first].preview = true;
+        workbench.open_file(dir.join("b.txt"), false, window, cx);
+        assert_eq!(workbench.editors.diffs.len(), 1, "the preview diff was replaced");
+        workbench.close_custom_dialog(0, cx); // Save
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft\n");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.diffs.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A named file edited again while a diff-only draft's Save As replace dialog waits still holds
+/// unsaved edits after every save answers true: Save vetoes the shutdown instead of exiting on
+/// edits made after that file's own write.
+#[gpui::test]
+fn a_file_edited_while_a_draft_save_as_waits_vetoes_the_shutdown(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#);
+    let target = dir.join("c.txt");
+    std::fs::write(&target, "old").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        let document = crate::editor::TextDocument::untitled(&target, "draft\n", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_model(document);
+        workbench.editors.model_mut("untitled", &target).unwrap().text_model_mut().associated_file = true;
+        let side = |scheme: &str, path: &Path| crate::diff_editor::Side { scheme: scheme.into(), path: path.to_path_buf() };
+        workbench.show_diff_editor(side("file", &dir.join("a.txt")), side("untitled", &target), None, None, &serde_json::Value::Null, window, cx);
+    });
+    cx.run_until_parked();
+    let shut_down = Rc::new(Cell::new(false));
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx)); // Save
+    cx.run_until_parked();
+    // a.txt wrote; the draft's replace confirmation waits.
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.activate(0);
+        _ = workbench.execute_command("type", vec![json!({ "text": "y" })], window, cx);
+        workbench.close_custom_dialog(0, cx); // Replace c.txt
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft\n");
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A dirty custom document's placeholder model reads dirty without its tab, so the shutdown
+/// asked set still sees the copy after the placeholder tab disappears.
+#[gpui::test]
+fn a_dirty_custom_document_placeholder_reads_dirty_without_a_tab(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    let path = dir.join("panel");
+    workbench.update(cx, |workbench, _| {
+        let document = crate::editor::TextDocument::from_text(crate::workbench::webview_panels::WEBVIEW_PANEL_SCHEME, &path, "", "utf8".into(), None, &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open_model(document);
+        workbench.editors.model_mut(crate::workbench::webview_panels::WEBVIEW_PANEL_SCHEME, &path).unwrap().text_model_mut().custom_document_dirty = true;
+        assert!(workbench.editors.model(crate::workbench::webview_panels::WEBVIEW_PANEL_SCHEME, &path).unwrap().text_model().is_dirty());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// rscode#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
@@ -321,6 +595,55 @@ fn save_on_close_follows_a_tab_moved_while_the_prompt_is_open(cx: &mut TestAppCo
         assert_eq!(workbench.editors.editors.len(), 1);
         assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
     });
+}
+
+/// mainThreadEditorTabs.ts `$closeTab` of a dirty tab moved to another group while its own
+/// save prompt waits: Don't Save closes it where it is now and answers true.
+#[gpui::test]
+fn dont_save_closes_a_tab_moved_to_another_group_while_its_prompt_waits(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    let mut closed = pending_tab_close(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+        workbench.close_custom_dialog(1, cx); // Don't Save
+    });
+    cx.run_until_parked();
+    assert_eq!(closed.try_recv().unwrap(), Some(Ok(json!(true))));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.groups_in_grid_order().iter().map(|group| workbench.editors.group_tabs(*group).0.len()).sum::<usize>(), 0));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same move answered with Cancel leaves the tab open in its new group and answers false.
+#[gpui::test]
+fn cancel_keeps_a_tab_moved_to_another_group_while_its_prompt_waits(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    let mut closed = pending_tab_close(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
+        workbench.close_custom_dialog(2, cx); // Cancel
+    });
+    cx.run_until_parked();
+    assert_eq!(closed.try_recv().unwrap(), Some(Ok(json!(false))));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.groups_in_grid_order().iter().map(|group| workbench.editors.group_tabs(*group).0.len()).sum::<usize>(), 1));
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `$closeTab` of the dirty a.txt tab, its save prompt open; the answer receiver.
+fn pending_tab_close(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> futures::channel::oneshot::Receiver<Result<serde_json::Value, serde_json::Value>> {
+    let id = workbench.read_with(cx, |workbench, _| workbench.host.group_tab_dtos(&workbench.editors, workbench.editors.id)[0]["id"].clone());
+    let closed = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        match workbench.close_tabs(&[id], window, cx) {
+            crate::commands::Outcome::Pending(closed) => closed,
+            crate::commands::Outcome::Ready(_) => panic!("a dirty tab asks first"),
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    closed
 }
 
 #[gpui::test]

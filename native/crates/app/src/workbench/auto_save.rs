@@ -129,6 +129,11 @@ pub(super) struct AutoSave {
     /// Each dirty model's version when its delayed save was scheduled, and that timer's generation: a later
     /// content change schedules again and the older timer does nothing (`scheduleAutoSave` clears it).
     scheduled: HashMap<Key, (u32, u64)>,
+    /// Saves refused by a pending file save, owed under their own reason: the
+    /// retry timer's generation and the reason. Kept
+    /// apart from `scheduled`, whose delayed-save rescheduling on a new edit
+    /// would drop a focus or window change save that has no delay of its own.
+    deferred: HashMap<Key, (u64, SaveReason)>,
     generation: u64,
     /// The global mode last seen: a change saves every dirty model (`onDidChangeAutoSaveConfiguration`).
     mode: Option<AutoSaveMode>,
@@ -209,6 +214,7 @@ impl Workbench {
             .map(|model| ((model.document().scheme.clone(), model.document().path.clone()), model.text_model().version_id))
             .collect();
         self.auto_save.scheduled.retain(|key, _| dirty.iter().any(|(dirty, _)| dirty == key));
+        self.auto_save.deferred.retain(|key, _| dirty.iter().any(|(dirty, _)| dirty == key));
         self.auto_save.waiting.retain(|key, _| dirty.iter().any(|(dirty, _)| dirty == key));
         for (key, version) in dirty {
             if self.auto_save.scheduled.get(&key).is_none_or(|(scheduled, _)| *scheduled != version) {
@@ -224,6 +230,10 @@ impl Workbench {
             self.auto_save.scheduled.remove(&key);
             return;
         };
+        self.schedule_auto_save_after(key, version, delay, cx);
+    }
+
+    fn schedule_auto_save_after(&mut self, key: Key, version: u32, delay: u64, cx: &mut Context<Self>) {
         self.auto_save.generation += 1;
         let generation = self.auto_save.generation;
         self.auto_save.scheduled.insert(key.clone(), (version, generation));
@@ -241,6 +251,14 @@ impl Workbench {
     /// Saves the model if it is dirty and its mode allows `reason`; a save held back by errors waits for them to go.
     fn auto_save_model(&mut self, key: Key, reason: SaveReason, cx: &mut Context<Self>) {
         let Some(model) = self.editors.model(&key.0, &key.1).filter(|model| model.is_dirty()) else { return };
+        if key.0 == "file" && self.save_as_pending(&key.1) {
+            // Deferred, not dropped: the release resumes it. A reason the mode would
+            // not save under is not owed and must not replace a save that is.
+            if !matches!(self.auto_save_mode(Some(model), Some(reason)), AutoSaveMode::Off(Disabled::Settings)) {
+                self.auto_save.waiting.insert(key, reason);
+            }
+            return;
+        }
         // textFileEditorModel.ts `doSave` ignores a save request of a read-only model.
         if self.readonly(&key.0, &key.1).is_some() {
             return;
@@ -257,6 +275,14 @@ impl Workbench {
         let Some(key) = editor else { return self.save_all_dirty_auto_saveables(reason, cx) };
         let Some(model) = self.editors.model(&key.0, &key.1) else { return };
         if !model.is_dirty() || self.readonly(&key.0, &key.1).is_some() || self.untitled_working_copy(model) {
+            return;
+        }
+        if key.0 == "file" && self.save_as_pending(&key.1) {
+            // Deferred, not dropped: the release resumes it. A reason the mode would
+            // not save under is not owed and must not replace a save that is.
+            if !matches!(self.auto_save_mode(Some(model), Some(reason)), AutoSaveMode::Off(Disabled::Settings)) {
+                self.auto_save.waiting.insert(key, reason);
+            }
             return;
         }
         let saves = match self.auto_save_mode(Some(model), Some(reason)) {
@@ -312,11 +338,55 @@ impl Workbench {
             if !resources.contains(&model.document().uri_string()) {
                 continue;
             }
+            if key.0 == "file" && self.save_as_pending(&key.1) {
+                continue;
+            }
             self.auto_save.waiting.remove(&key);
             if model.is_dirty() && !matches!(self.auto_save_mode(Some(model), Some(reason)), AutoSaveMode::Off(_)) {
                 drop(self.save_model(key.0, key.1, reason, cx));
             }
         }
+    }
+
+    /// An auto save refused by a pending file save is not dropped: it
+    /// retries on a bounded timer under its own reason, so it lands once
+    /// the pending save releases the file instead of waiting for another
+    /// edit, focus change or unrelated notification. The floor keeps a zero
+    /// `files.autoSaveDelay` from retrying every frame, and the timer is
+    /// the wakeup an ordinary save's completion does not send.
+    pub(super) fn defer_auto_save(&mut self, key: Key, reason: SaveReason, cx: &mut Context<Self>) {
+        let Some(model) = self.editors.model(&key.0, &key.1).filter(|model| model.is_dirty()) else {
+            self.auto_save.deferred.remove(&key);
+            return;
+        };
+        let delay = self.auto_save_configuration(Some(model)).delay.unwrap_or_default().clamp(50, DEFAULT_AUTO_SAVE_DELAY);
+        self.auto_save.generation += 1;
+        let generation = self.auto_save.generation;
+        self.auto_save.deferred.insert(key.clone(), (generation, reason));
+        cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(Duration::from_millis(delay)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                if workbench.auto_save.deferred.get(&key).is_some_and(|(deferred, _)| *deferred == generation) {
+                    workbench.auto_save.deferred.remove(&key);
+                    workbench.auto_save_model(key, reason, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A pending Save As released its destination: deferred saves run, and a delayed
+    /// save whose timer expired during the wait is scheduled again for the same version.
+    pub(super) fn resume_auto_save(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let key = ("file".to_string(), path.to_path_buf());
+        self.auto_save.scheduled.remove(&key);
+        if let Some(reason) = self.auto_save.waiting.remove(&key) {
+            self.auto_save_model(key, reason, cx);
+        } else if let Some(model) = self.editors.model("file", path).filter(|model| model.is_dirty() && !self.untitled_working_copy(model)) {
+            let version = model.text_model().version_id;
+            self.schedule_auto_save(key, version, cx);
+        }
+        cx.notify();
     }
 
     /// `toggleAutoSave`: `afterDelay` when off, else off.

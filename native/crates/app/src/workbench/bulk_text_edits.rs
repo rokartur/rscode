@@ -113,6 +113,8 @@ impl Workbench {
             undo_redo.borrow_mut().push(label.map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/bulkEditService#workspaceEdit"), "Workspace Edit").into_owned(), str::to_owned), element.resources(), undo_group, 0, false, element);
         }
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        // Provenance for a pending on-save command's close guard.
+        let previous_origin = self.text_files.host_edit_origin.replace(super::text_files::HostEditOrigin::WorkspaceEdit);
         for (scheme, ref path, replaces, eol) in tasks {
             let in_active_editor = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
             let model = self.editors.model_mut(scheme, path).expect("resolved above");
@@ -157,6 +159,7 @@ impl Workbench {
                 self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
         }
+        self.text_files.host_edit_origin = previous_origin;
         if stops.after
             && let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key)
         {

@@ -597,7 +597,7 @@ impl Workbench {
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(saved_already(false)) };
         // textFileService.ts `save`: an untitled model saves as its associated file, or as the path the save dialog picks.
         if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
-            return Ok(saved_already(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
+            return Ok(self.save_as_to(scheme.to_string(), path.clone(), path.clone(), Default::default(), cx));
         }
         Ok(self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx))
     }
@@ -882,6 +882,9 @@ impl Workbench {
         if version.as_u64() != Some(editor.text_model().version_id.into()) {
             return Ok(json!(false));
         }
+        // Provenance for a pending on-save command's close guard: this edit, text
+        // or end of line, targeted this editor.
+        let previous_origin = self.text_files.host_edit_origin.replace(super::text_files::HostEditOrigin::TextEditor(editor.model_id));
         if let Some(eol_change) = options["setEndOfLine"].as_u64().and_then(|sequence| editor.push_eol(sequence)) {
             self.editor_content_changed(Some(eol_change), Cursor::model_change(), cx);
         }
@@ -905,6 +908,7 @@ impl Workbench {
         if change.is_some() {
             self.editor_content_changed(change, Cursor { moved: true, source: "MainThreadTextEditor", reveal: Reveal::All }, cx);
         }
+        self.text_files.host_edit_origin = previous_origin;
         Ok(json!(true))
     }
 

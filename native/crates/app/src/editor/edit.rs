@@ -158,20 +158,27 @@ impl CursorEdit {
     }
 }
 
-impl OpenEditor {
-    pub fn is_dirty(&self) -> bool {
-        // untitledTextEditorModel.ts: dirty with an associated file path or any text.
-        if self.document().scheme == "untitled" {
-            return self.text_model().associated_file || self.document().lines != [""];
+impl crate::editor::TextModel {
+    /// Whether the model holds unsaved edits, as `OpenEditor::is_dirty` reads it without an editor.
+    pub(crate) fn is_dirty(&self) -> bool {
+        if self.document.scheme == "untitled" {
+            return self.associated_file || self.document.lines != [""];
         }
-        // A notebook cell's text is no working copy: its notebook is the one dirty. Nor is a playground snippet's or a comment input's.
-        if matches!(self.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::workbench::interactive::INPUT_SCHEME | crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME) {
+        // A notebook cell's text is no working copy, nor is a playground snippet's or a comment input's.
+        if matches!(self.document.scheme.as_str(), crate::notebook::CELL_SCHEME | crate::workbench::interactive::INPUT_SCHEME | crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME) {
             return false;
         }
-        if self.document().scheme == crate::workbench::webview_panels::WEBVIEW_PANEL_SCHEME {
-            return self.text_model().custom_document_dirty;
+        // A custom document's placeholder carries its dirty state: it stays dirty after its tab goes.
+        if self.document.scheme == crate::workbench::webview_panels::WEBVIEW_PANEL_SCHEME {
+            return self.custom_document_dirty;
         }
-        self.text_model().history.alternative_version_id != self.text_model().history.saved_alternative_version_id
+        self.history.alternative_version_id != self.history.saved_alternative_version_id
+    }
+}
+
+impl OpenEditor {
+    pub fn is_dirty(&self) -> bool {
+        self.text_model().is_dirty()
     }
 
     /// The primary cursor's selection (`getSelection`).

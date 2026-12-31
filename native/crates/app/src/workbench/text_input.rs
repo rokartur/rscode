@@ -12,7 +12,7 @@ use futures::channel::oneshot;
 
 use super::Workbench;
 use super::auto_save::SaveReason;
-use super::text_files::SaveOptions;
+use super::text_files::{SaveAsStaging, SaveOptions};
 use serde_json::json;
 
 use super::model_events::Cursor;
@@ -62,6 +62,20 @@ impl Workbench {
     /// `textFileService.save` of any open model, one without an editor too.
     pub(super) fn save_model(&mut self, scheme: String, path: PathBuf, reason: SaveReason, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         self.save_model_with(scheme, path, reason, SaveOptions::default(), cx)
+    }
+
+    /// The synchronous save participants of a Save As staging: they run only while the staging
+    /// is still current, and the version they leave is adopted in the same update. False when
+    /// the source or the destination moved on, so the participants edit nothing.
+    pub(super) fn run_guarded_save_participants(&mut self, scheme: &str, path: &Path, reason: SaveReason, phase: SavePhase, staging: Option<&std::rc::Rc<SaveAsStaging>>, cx: &mut Context<Self>) -> bool {
+        if staging.is_some_and(|staging| !staging.is_current(self)) {
+            return false;
+        }
+        self.run_save_participants(scheme, path, reason, phase, cx);
+        if let Some(staging) = staging {
+            staging.participant_done(self);
+        }
+        true
     }
 
     /// saveParticipants.ts: the text participants of the model's language and resource, their changes sent to the host.

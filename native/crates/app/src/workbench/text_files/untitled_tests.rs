@@ -171,6 +171,301 @@ fn a_close_waits_for_save_as_to_succeed(cx: &mut TestAppContext) {
     assert!(s.is_dirty(&associated));
 }
 
+/// A code action provider whose reply the test holds, so a save participant stays pending.
+fn hold_code_actions(s: &mut Untitled<'_>) {
+    s.workbench.update(s.cx, |w, _| w.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({ "providedKinds": ["source.organizeImports"] }), json!("test"), json!("test.ext"), json!(true)]));
+}
+
+fn answer_code_actions(s: &mut Untitled<'_>) {
+    let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions").expect("the save participant asks");
+    request.reply.unwrap().send(Ok(json!({ "actions": [] }))).unwrap();
+    s.cx.run_until_parked();
+}
+
+/// A second Save As to a destination whose first Save As still waits on a participant stages
+/// nothing and answers false: the first writes its own draft, the second source stays dirty
+/// and can save once the first lands.
+#[gpui::test]
+fn a_second_save_as_to_a_pending_destination_does_not_stage(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-pending-destination", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    hold_code_actions(&mut s);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "first");
+    s.new_untitled_file(None);
+    s.set_value("Untitled-2", "second");
+    let target = s.dir.join("saved.txt");
+    let mut first = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(!target.exists(), "the participant still waits");
+    let mut second = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-2"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(second.try_recv(), Ok(Some(false))));
+    assert_eq!(s.read(|w| w.editors.model("file", &target).unwrap().document().lines[0].clone()), "first", "the second draft did not stage over the first");
+    assert!(s.is_dirty("Untitled-2"));
+    answer_code_actions(&mut s);
+    assert!(matches!(first.try_recv(), Ok(Some(true))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "first");
+    assert!(!s.exists("Untitled-1") && s.is_dirty("Untitled-2"));
+    let mut second = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-2"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    answer_code_actions(&mut s);
+    assert!(matches!(second.try_recv(), Ok(Some(true))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
+}
+
+/// The source draft is replaced by a successor at the same name and version while the Save As
+/// participant waits: the save answers false, writes nothing and leaves the successor dirty.
+#[gpui::test]
+fn save_as_does_not_clear_a_successor_draft(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-successor", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    hold_code_actions(&mut s);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let version = s.read(|w| w.editors.model("untitled", Path::new("Untitled-1")).unwrap().text_model().version_id);
+    let target = s.dir.join("saved.txt");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    s.workbench.update(s.cx, |w, cx| {
+        let index = w.editors.editors.iter().position(|editor| editor.document().is("untitled", Path::new("Untitled-1"))).expect("the draft tab");
+        w.editors.close(index);
+        w.editors.models.retain(|model| !model.document().is("untitled", Path::new("Untitled-1")));
+        let document = crate::editor::TextDocument::untitled(Path::new("Untitled-1"), "", None, &w.languages, &w.settings.lock().unwrap());
+        w.editors.open_model(document);
+        w.update_model("untitled", Path::new("Untitled-1"), "draft", false, cx);
+        assert_eq!(w.editors.model("untitled", Path::new("Untitled-1")).unwrap().text_model().version_id, version, "same name, same version");
+    });
+    answer_code_actions(&mut s);
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert!(!target.exists());
+    assert!(s.exists("Untitled-1") && s.is_dirty("Untitled-1"));
+    assert_eq!(s.read(|w| w.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().lines[0].clone()), "draft");
+}
+
+/// The source indentation changes while the Save As participant waits:
+/// indentation does not advance the version, but it is not in the staged
+/// write, so the save answers false and keeps the source and its setting.
+#[gpui::test]
+fn save_as_keeps_a_source_whose_indentation_changed_while_it_waited(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-source-indentation", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    hold_code_actions(&mut s);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let target = s.dir.join("saved.txt");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    let staged_tab_size = s.read(|w| w.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().indentation.tab_size);
+    s.workbench.update(s.cx, |w, _| {
+        let model = w.editors.model_mut("untitled", Path::new("Untitled-1")).unwrap();
+        let indentation = model.document().indentation;
+        model.set_indentation(crate::editor::Indentation { tab_size: indentation.tab_size + 1, ..indentation });
+    });
+    answer_code_actions(&mut s);
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert!(!target.exists(), "nothing was written");
+    assert!(s.exists("Untitled-1") && s.is_dirty("Untitled-1"), "the source draft stays");
+    let tab_size = s.read(|w| w.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().indentation.tab_size);
+    assert_eq!(tab_size, staged_tab_size + 1, "the newer indentation stays on the source");
+}
+
+/// The source cannot be read back after the destination was written: the
+/// save answers false, the user is notified, and the dirty source keeps
+/// its tab instead of being replaced away unnoticed.
+#[gpui::test]
+fn save_as_keeps_the_source_tab_when_it_cannot_be_read_back(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-source-unreadable", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    hold_code_actions(&mut s);
+    let (source, target) = (s.dir.join("a.txt"), s.dir.join("b.txt"));
+    std::fs::write(&source, "old\n").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| {
+        w.open_file(source.clone(), true, window, cx);
+        w.update_model("file", &source, "draft\n", false, cx);
+    });
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("file", &source, target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    answer_code_actions(&mut s);
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft\n", "the destination was written");
+    s.read(|w| {
+        let model = w.editors.model("file", &source).unwrap();
+        assert!(model.is_dirty(), "the source copy stays dirty");
+        assert_eq!(model.document().lines[0], "draft");
+        assert!(w.editors.editors.iter().any(|editor| editor.document().is("file", &source)), "the source tab stays");
+        assert!(!w.notifications.model.items.is_empty(), "the user is notified");
+    });
+}
+
+/// The destination buffer is edited independently while the Save As participant waits: the
+/// save answers false and writes nothing, instead of adopting the independent edit as the
+/// participant's own, writing it and clearing the source draft.
+#[gpui::test]
+fn save_as_does_not_adopt_an_independent_destination_edit(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-destination-edit", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+    hold_code_actions(&mut s);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let target = s.dir.join("saved.txt");
+    std::fs::write(&target, "old\n").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert_eq!(s.read(|w| w.editors.model("file", &target).unwrap().document().lines[0].clone()), "draft", "the draft is staged");
+    s.workbench.update(s.cx, |w, cx| w.update_model("file", &target, "independent", false, cx));
+    answer_code_actions(&mut s);
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old\n", "nothing was written");
+    assert!(s.exists("Untitled-1") && s.is_dirty("Untitled-1"), "the source draft stays");
+    s.read(|w| {
+        let destination = w.editors.model("file", &target).unwrap();
+        assert!(destination.is_dirty());
+        assert_eq!(destination.document().lines[0], "independent", "the independent edit stays in its buffer");
+    });
+}
+
+/// A configured on-save action with a command is refused on the staged path: the
+/// destination buffer goes back to what it held before staging, not the source text.
+#[gpui::test]
+fn a_refused_save_as_action_restores_the_destination_buffer(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-refused-action", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" }, "editor.detectIndentation": false, "[typescript]": { "editor.tabSize": 2 }, "[plaintext]": { "editor.tabSize": 4 } }"#, cx);
+    hold_code_actions(&mut s);
+    let (source, target) = (s.dir.join("a.ts"), s.dir.join("b.txt"));
+    std::fs::write(&source, "source\n").unwrap();
+    std::fs::write(&target, "old\n").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| {
+        w.open_file(target.clone(), true, window, cx);
+        w.update_model("file", &target, "prior edit\n", false, cx);
+        w.open_file(source.clone(), true, window, cx);
+        w.update_model("file", &source, "changed source\n", false, cx);
+    });
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("file", &source, target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert_eq!(s.read(|w| w.editors.model("file", &target).unwrap().document().lines[0].clone()), "changed source", "the source is staged");
+    let staged_tab_size = s.read(|w| w.editors.model("file", &target).unwrap().document().indentation.tab_size);
+    s.workbench.update(s.cx, |w, _| {
+        let model = w.editors.model_mut("file", &target).unwrap();
+        let indentation = model.document().indentation;
+        model.set_indentation(crate::editor::Indentation { tab_size: indentation.tab_size + 1, ..indentation });
+    });
+    let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions").expect("the save participant asks");
+    request.reply.unwrap().send(Ok(json!({ "actions": [{ "title": "Organize", "kind": "source.organizeImports", "command": { "id": "test.organize", "title": "Organize" } }] }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old\n", "nothing was written");
+    s.read(|w| {
+        let destination = w.editors.model("file", &target).unwrap();
+        assert!(destination.is_dirty(), "the prior destination edit stays dirty");
+        assert_eq!(destination.document().lines[0], "prior edit");
+        assert_eq!(destination.document().indentation.tab_size, staged_tab_size + 1, "the indentation changed during the wait stays");
+        assert!(w.editors.model("file", &source).unwrap().is_dirty(), "the source stays dirty");
+    });
+}
+
+/// The Save As write fails after the clean destination was staged: rollback
+/// restores the prior text dirty, since the failed write may have truncated
+/// the file and the restored text may no longer match disk.
+#[gpui::test]
+fn a_failed_save_as_write_restores_the_destination_dirty(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-failed-write", "{}", cx);
+    let target = s.dir.join("b.txt");
+    std::fs::write(&target, "old\n").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    s.cx.run_until_parked();
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft\n");
+    std::fs::remove_file(&target).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))), "the write to a directory fails");
+    s.read(|w| {
+        let destination = w.editors.model("file", &target).unwrap();
+        assert_eq!(destination.document().lines[0], "old", "the prior text is restored");
+        assert!(destination.is_dirty(), "the restored destination stays dirty after the failed write");
+    });
+    assert!(s.exists("Untitled-1") && s.is_dirty("Untitled-1"), "the source draft stays");
+}
+
+/// A window-change save owed by a Save As destination survives a later focus change
+/// away from it, and the refused Save As release saves the restored destination edit.
+#[gpui::test]
+fn a_refused_save_as_release_saves_the_owed_window_change(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-refused-window-change", r#"{ "editor.codeActionsOnSave": { "source.organizeImports": "explicit" }, "files.autoSave": "onWindowChange" }"#, cx);
+    hold_code_actions(&mut s);
+    let (target, other) = (s.dir.join("b.txt"), s.dir.join("c.txt"));
+    std::fs::write(&target, "old\n").unwrap();
+    std::fs::write(&other, "other\n").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| {
+        w.open_file(target.clone(), true, window, cx);
+        w.update_model("file", &target, "prior edit\n", false, cx);
+    });
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft\n");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    s.workbench.update(s.cx, |w, cx| w.window_lost_focus_auto_save(cx));
+    // Separate updates with a render between: the destination becomes the
+    // active editor first, so switching away really queues the focus change
+    // that must not overwrite the owed window change.
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    s.cx.run_until_parked();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(other.clone(), true, window, cx));
+    s.cx.run_until_parked();
+    let request = s.host.try_iter().find(|m| m.method == "$provideCodeActions").expect("the save participant asks");
+    request.reply.unwrap().send(Ok(json!({ "actions": [{ "title": "Organize", "kind": "source.organizeImports", "command": { "id": "test.organize", "title": "Organize" } }] }))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "prior edit\n", "the owed window-change save lands on release");
+    assert!(!s.read(|w| w.editors.model("file", &target).unwrap().is_dirty()), "the restored destination edit is saved");
+}
+
+/// The source draft changes while the formatter waits: the Save As is rejected before the
+/// AfterFormat participants edit the destination, so the staged buffer is left as staged.
+#[gpui::test]
+fn save_as_rejects_a_stale_source_before_after_format_participants(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-stale-source-format", r#"{ "editor.formatOnSave": true, "files.insertFinalNewline": true }"#, cx);
+    s.workbench.update(s.cx, |w, _| w.language_features.register("$registerDocumentFormattingSupport", vec![json!(9), json!("*"), json!({ "value": "test.ext" }), json!("Formatter")]));
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let target = s.dir.join("saved.txt");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    let formatter = s.host.try_iter().find(|m| m.method == "$provideDocumentFormattingEdits").expect("the write waits for formatting");
+    s.set_value("Untitled-1", "changed");
+    formatter.reply.unwrap().send(Ok(json!([]))).unwrap();
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert!(!target.exists(), "nothing was written");
+    assert!(s.exists("Untitled-1") && s.is_dirty("Untitled-1"), "the source draft stays");
+    assert_eq!(s.read(|w| w.editors.model("file", &target).unwrap().document().lines.clone()), vec![String::new()], "the refused staging restores the empty prior buffer");
+}
+
+/// Save As of a draft whose tab is in another group replaces that tab in its own group; the
+/// active group keeps its tabs.
+#[gpui::test]
+fn save_as_replaces_the_source_tab_in_its_own_group(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-other-group", r#"{ "workbench.editor.closeEmptyGroups": false }"#, cx);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    s.run("workbench.action.moveEditorToNextGroup", vec![]);
+    s.run("workbench.action.focusPreviousGroup", vec![]);
+    let (active, other) = s.read(|w| (w.editors.id, w.groups_in_grid_order().into_iter().find(|&group| group != w.editors.id).expect("the draft's group")));
+    assert!(s.read(|w| w.editors.group_tabs(other).0.iter().any(|editor| editor.document().is("untitled", Path::new("Untitled-1")))));
+    let target = s.dir.join("saved.txt");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(true))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
+    s.read(|w| {
+        assert_eq!(w.editors.id, active);
+        assert!(w.editors.group_tabs(active).0.is_empty(), "the active group gained no tab");
+        let tabs = w.editors.group_tabs(other).0;
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].document().is("file", &target), "the target took the draft's place in its group");
+    });
+    assert!(!s.exists("Untitled-1"));
+}
+
 fn close_save_as(s: &mut Untitled<'_>, destination: Option<PathBuf>) {
     s.run("workbench.action.closeActiveEditor", vec![]);
     s.workbench.update(s.cx, |w, cx| w.close_custom_dialog(0, cx)); // Save
@@ -206,7 +501,7 @@ fn close_save_as_checks_target_and_waits_for_the_standard_participants(cx: &mut 
     s.workbench.update_in(s.cx, |w, window, cx| {
         w.open_file(target.clone(), true, window, cx);
         w.skip_dialogs = false;
-        w.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+        w.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({ "providedKinds": ["source.organizeImports"] }), json!("test"), json!("test.ext"), json!(true)]);
         let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("test.unrelatedCommand")] };
         drop(w.handle_host_request(register, window, cx));
     });
@@ -552,4 +847,286 @@ fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
     untitled.cx.run_until_parked();
     assert_eq!(saved.try_recv(), Ok(Some(false)), "Cancel keeps the file");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+}
+
+/// A Save As that fails with ModifiedSince: Compare shows the source draft against the
+/// target on disk (not the restored destination buffer), Keep writes that draft, and a
+/// source edited after the failure is not retried under the old recovery.
+#[gpui::test]
+fn save_as_conflict_compare_and_keep_use_the_source_draft(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-conflict-recovery", "{}", cx);
+    let target = s.dir.join("target.txt");
+    std::fs::write(&target, "one").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&target, "changed elsewhere").unwrap();
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "changed elsewhere");
+    let actions = s.read(|w| w.notifications.model.items.iter().flat_map(|item| item.primary.clone()).collect::<Vec<_>>());
+    assert_eq!(actions.iter().map(|action| action.label.as_str()).collect::<Vec<_>>(), ["Compare", "Overwrite"]);
+    let run_action = |s: &mut Untitled<'_>, action: &crate::notifications::Action| {
+        let crate::notifications::Run::Command(id, args) = &action.run else { panic!("command action") };
+        s.run(id, args.clone());
+    };
+    run_action(&mut s, &actions[0]);
+    s.read(|w| {
+        let diff = w.editors.active_diff().expect("the conflict editor");
+        assert_eq!((diff.original.scheme.as_str(), diff.modified.scheme.as_str()), ("conflictResolution", "untitled"));
+        assert_eq!(w.editors.model("conflictResolution", &target).unwrap().document().lines.join("\n"), "changed elsewhere");
+        assert_eq!(w.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().lines.join("\n"), "draft");
+    });
+    // Split Editor copies the conflict tab: Keep in the copy still writes the
+    // recorded draft to the target, not the source over itself.
+    s.run("workbench.action.splitEditor", vec![]);
+    s.run("workbench.files.action.acceptLocalChanges", vec![]);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft", "Keep writes the displayed draft");
+}
+
+
+/// Revert in a failed Save As message acts on the recorded copy: a source
+/// edited since the failure keeps its newer text, and a current untitled
+/// draft is emptied with its error message closed.
+#[gpui::test]
+fn revert_in_a_failed_save_as_message_acts_on_the_recorded_copy(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-revert-recovery", "{}", cx);
+    // A destination under a missing parent stages, then its write fails:
+    // that failure is what creates the recovery with its Revert action. A
+    // read-only destination is refused before staging and creates none.
+    let target = s.dir.join("missing").join("target.txt");
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let revert_action = |s: &mut Untitled<'_>| s.read(|w| w.notifications.model.items.iter().flat_map(|item| item.primary.clone()).filter(|action| action.label == "Revert").last().expect("Revert"));
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    let revert = revert_action(&mut s);
+    s.set_value("Untitled-1", "newer draft");
+    let crate::notifications::Run::Command(id, args) = &revert.run else { panic!("command action") };
+    s.run(id, args.clone());
+    assert_eq!(s.read(|w| w.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().lines.join("\n")), "newer draft", "a stale Revert keeps the newer text");
+    assert!(s.is_dirty("Untitled-1"));
+
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    let revert = revert_action(&mut s);
+    let crate::notifications::Run::Command(id, args) = &revert.run else { panic!("command action") };
+    s.run(id, args.clone());
+    s.cx.run_until_parked();
+    assert!(!s.is_dirty("Untitled-1"), "Revert empties the untitled draft");
+    assert_eq!(s.read(|w| w.editors.model("untitled", Path::new("Untitled-1")).map(|model| model.document().lines.join("\n"))), Some(String::new()));
+    assert!(s.read(|w| !w.notifications.model.items.iter().flat_map(|item| item.primary.clone()).any(|action| action.label == "Revert")), "the save error message closes");
+}
+
+/// A destination with a save already in flight refuses Save As: the
+/// pending write captured older text and would land after the Save As,
+/// overwriting it while Save As reports success. Once it finishes, the
+/// same Save As goes through.
+#[gpui::test]
+fn save_as_refuses_a_destination_with_a_save_in_flight(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-refuses-pending-destination", "{}", cx);
+    let target = s.dir.join("target.txt");
+    std::fs::write(&target, "old").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    s.cx.run_until_parked();
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    // The reservation an elevated destination save holds while it writes.
+    let pending = s.workbench.update(s.cx, |w, _| w.track_file_save(&target));
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))), "Save As refuses while the destination save is in flight");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    assert!(s.is_dirty("Untitled-1"), "the draft stays dirty");
+    assert_eq!(s.read(|w| w.editors.model("file", &target).unwrap().document().lines.join("\n")), "old", "nothing is staged into the destination");
+    drop(pending);
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(true))), "Save As goes through once the destination save finishes");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
+}
+
+/// Revert in a failed Save As message whose source cannot be read back
+/// keeps the recovery and its error message; once the source is readable,
+/// the same Revert succeeds and closes the message.
+#[gpui::test]
+fn revert_keeps_the_recovery_when_the_source_cannot_be_read(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-revert-unreadable", "{}", cx);
+    let source = s.dir.join("source.txt");
+    std::fs::write(&source, "old").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(source.clone(), true, window, cx));
+    s.cx.run_until_parked();
+    s.workbench.update(s.cx, |w, cx| w.update_model("file", &source, "draft", false, cx));
+    let target = s.dir.join("missing").join("target.txt");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("file", &source, target, super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    let revert_action = |s: &mut Untitled<'_>| s.read(|w| w.notifications.model.items.iter().flat_map(|item| item.primary.clone()).filter(|action| action.label == "Revert").last());
+    let revert = revert_action(&mut s).expect("Revert");
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    let crate::notifications::Run::Command(id, args) = &revert.run else { panic!("command action") };
+    s.run(id, args.clone());
+    assert_eq!(s.read(|w| w.editors.model("file", &source).unwrap().document().lines.join("\n")), "draft", "the unreadable source keeps its draft");
+    assert!(s.read(|w| w.editors.model("file", &source).unwrap().is_dirty()));
+    assert!(revert_action(&mut s).is_some(), "the recovery and its message survive the failed revert");
+    std::fs::remove_dir(&source).unwrap();
+    std::fs::write(&source, "old").unwrap();
+    let revert = revert_action(&mut s).expect("Revert");
+    let crate::notifications::Run::Command(id, args) = &revert.run else { panic!("command action") };
+    s.run(id, args.clone());
+    s.cx.run_until_parked();
+    assert_eq!(s.read(|w| w.editors.model("file", &source).unwrap().document().lines.join("\n")), "old");
+    assert!(!s.read(|w| w.editors.model("file", &source).unwrap().is_dirty()));
+    assert!(revert_action(&mut s).is_none(), "the save error message closes");
+}
+
+/// An edit landing while an on-save command waits has no command-scoped
+/// provenance: it is saved, the tab stays open clean showing it, and a
+/// second close succeeds. Covers a `TextEditor.edit` end-of-line change, a
+/// workspace edit from another extension, and typing.
+#[gpui::test]
+fn an_edit_while_an_on_save_command_waits_is_saved_but_keeps_the_tab(cx: &mut TestAppContext) {
+    for edit in ["eol", "workspace", "typing"] {
+        let mut s = untitled(&format!("close-command-{edit}"), r#"{ "window.dialogStyle": "custom", "editor.codeActionsOnSave": { "source.organizeImports": "explicit" } }"#, cx);
+        let target = s.dir.join("a.txt");
+        std::fs::write(&target, "one\ntwo\n").unwrap();
+        s.workbench.update_in(s.cx, |w, window, cx| {
+            w.skip_dialogs = false;
+            w.open_file(target.clone(), true, window, cx);
+            w.language_features.register("$registerCodeActionSupport", vec![json!(7), json!("*"), json!({ "providedKinds": ["source.organizeImports"] }), json!("test"), json!("test.ext"), json!(true)]);
+            let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("test.organize")] };
+            drop(w.handle_host_request(register, window, cx));
+        });
+        s.run("type", vec![json!({ "text": "x" })]);
+        s.run("workbench.action.closeActiveEditor", vec![]);
+        s.workbench.update(s.cx, |w, cx| w.close_custom_dialog(0, cx)); // Save
+        s.cx.run_until_parked();
+        let provider = s.host.try_iter().find(|m| m.method == "$provideCodeActions").expect("the save participant asks");
+        provider.reply.unwrap().send(Ok(json!({ "actions": [{ "title": "Organize", "kind": "source.organizeImports", "command": { "id": "test.organize", "title": "Organize" } }] }))).unwrap();
+        s.cx.run_until_parked();
+        let command = s.host.try_iter().find(|m| m.method == "$executeContributedCommand").expect("the on-save command runs");
+        match edit {
+            "eol" => {
+                let version = s.read(|w| w.editors.active().unwrap().text_model().version_id);
+                s.workbench.update(s.cx, |w, cx| w.apply_host_edits(&json!(version), &json!([]), &json!({ "setEndOfLine": 1 }), cx)).unwrap();
+            }
+            "workspace" => {
+                let edits = json!([{ "resource": { "scheme": "file", "path": target.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "y" } }]);
+                s.workbench.update(s.cx, |w, cx| w.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx)).unwrap();
+            }
+            _ => s.run("type", vec![json!({ "text": "y" })]),
+        }
+        command.reply.unwrap().send(Ok(Value::Null)).unwrap();
+        s.cx.run_until_parked();
+        let expected = match edit { "eol" => "xone\r\ntwo\r\n", "workspace" => "yxone\ntwo\n", _ => "xyone\ntwo\n" };
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), expected, "{edit}: the edit is saved");
+        assert!(s.read(|w| w.editors.active().is_some_and(|e| !e.is_dirty() && e.document().is("file", &target))), "{edit}: the tab stays open, clean");
+        s.run("workbench.action.closeActiveEditor", vec![]);
+        assert!(s.read(|w| w.editors.editors.is_empty()), "{edit}: a second close succeeds");
+    }
+}
+
+/// A direct staged Save As to a session read-only destination writes nothing: staging
+/// is not the user's override.
+#[gpui::test]
+fn staged_save_as_does_not_override_readonly(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-readonly", "{}", cx);
+    let target = s.dir.join("readonly.txt");
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    s.workbench.update(s.cx, |w, _| {
+        w.readonly_overrides.insert(("file".into(), target.clone()), true);
+    });
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert!(!target.exists());
+    assert!(s.is_dirty("Untitled-1"));
+}
+
+/// Discard in an ordinary conflict editor acts on that editor's file, not on a
+/// Save As recovery an earlier Compare bound to its own conflict editor.
+#[gpui::test]
+fn discard_in_an_ordinary_conflict_editor_keeps_the_save_as_draft(cx: &mut TestAppContext) {
+    let mut s = untitled("conflict-discard-binding", "{}", cx);
+    let target = s.dir.join("target.txt");
+    std::fs::write(&target, "one").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&target, "changed elsewhere").unwrap();
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    let compare = s.read(|w| w.notifications.model.items.iter().flat_map(|item| item.primary.clone()).next().expect("Compare"));
+    let crate::notifications::Run::Command(id, args) = &compare.run else { panic!("command action") };
+    s.run(id, args.clone());
+    // An ordinary save conflict for another file, opened after the Compare.
+    let other = s.dir.join("other.txt");
+    std::fs::write(&other, "one").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(other.clone(), true, window, cx));
+    s.run("type", vec![json!({ "text": "x" })]);
+    std::fs::write(&other, "changed other").unwrap();
+    let uri = s.read(|w| w.editors.model("file", &other).unwrap().document().uri());
+    s.run("workbench.files.action.resolveConflict", vec![uri]);
+    s.read(|w| assert_eq!(w.editors.active_diff().expect("the ordinary conflict editor").modified.path, other));
+    s.run("workbench.files.action.revertLocalChanges", vec![]);
+    s.read(|w| {
+        assert_eq!(w.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().lines.join("\n"), "draft", "the Save As draft is not discarded");
+        assert_eq!(w.editors.model("file", &other).unwrap().document().lines.join("\n"), "changed other", "the displayed conflict is discarded");
+    });
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "changed elsewhere");
+}
+
+/// Overwrite revalidates the recovery at staging: a source edited while the
+/// retry waited is not written under the recovery options.
+#[gpui::test]
+fn overwrite_refuses_a_source_changed_while_it_waited(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-overwrite-wait", "{}", cx);
+    let target = s.dir.join("target.txt");
+    std::fs::write(&target, "one").unwrap();
+    s.workbench.update_in(s.cx, |w, window, cx| w.open_file(target.clone(), true, window, cx));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&target, "changed elsewhere").unwrap();
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    let overwrite = s.read(|w| w.notifications.model.items.iter().flat_map(|item| item.primary.clone()).nth(1).expect("Overwrite"));
+    let crate::notifications::Run::Command(id, args) = &overwrite.run else { panic!("command action") };
+    let (id, args) = (id.clone(), args.clone());
+    s.workbench.update_in(s.cx, |w, window, cx| drop(w.execute_command(&id, args, window, cx)));
+    s.set_value("Untitled-1", "draft edited while waiting");
+    s.cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "changed elsewhere", "the newer revision is not overwritten in");
+    assert!(s.is_dirty("Untitled-1"));
+}
+
+/// A staged Save As to a permission-locked destination writes nothing without
+/// the user's override, like a configured read-only one.
+#[gpui::test]
+fn staged_save_as_does_not_override_locked_readonly(cx: &mut TestAppContext) {
+    let mut s = untitled("save-as-locked-readonly", r#"{ "files.readonlyFromPermissions": true }"#, cx);
+    let target = s.dir.join("locked.txt");
+    std::fs::write(&target, "old").unwrap();
+    let mut permissions = std::fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&target, permissions.clone()).unwrap();
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "draft");
+    let mut saved = s.workbench.update(s.cx, |w, cx| w.do_save_as("untitled", Path::new("Untitled-1"), target.clone(), super::SaveOptions::default(), cx));
+    s.cx.run_until_parked();
+    assert!(matches!(saved.try_recv(), Ok(Some(false))));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    assert!(s.is_dirty("Untitled-1"));
+    #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&target, permissions).unwrap();
 }

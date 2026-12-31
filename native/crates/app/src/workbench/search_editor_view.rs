@@ -376,8 +376,8 @@ impl Workbench {
     }
 
     /// `SearchEditorInput.revert`: the backing file read again, or the results emptied; the editor is clean.
-    pub(super) fn revert_search_editor(&mut self, index: usize, cx: &mut Context<Self>) {
-        let path = self.editors.editors[index].document().path.clone();
+    pub(super) fn revert_search_editor(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let path = path.to_path_buf();
         let editor = self.search_editors.get_mut(&path).expect("an open search editor has its state");
         let text = match &editor.backing_file {
             None => String::new(),

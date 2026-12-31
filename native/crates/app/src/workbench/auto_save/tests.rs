@@ -221,3 +221,99 @@ fn workspace_files_only_leaves_out_a_file_outside_the_folders(cx: &mut TestAppCo
     std::fs::remove_file(outside).unwrap();
     cleanup(dir);
 }
+
+/// A delayed save refused by a pending file save is scheduled again for
+/// the same version: once the pending save releases the file it lands
+/// without another edit.
+#[gpui::test]
+fn a_delayed_save_refused_by_a_pending_save_is_scheduled_again(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 50 }"#);
+    let pending = workbench.update(cx, |workbench, _| workbench.track_file_save(&dir.join("a.txt")));
+    type_text(&workbench, cx, "x");
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(a_is_dirty(&workbench, cx, &dir), "the pending save refuses the delayed one");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    workbench.update(cx, |workbench, _| {
+        workbench.auto_save.waiting.insert(("file".to_string(), dir.join("a.txt")), SaveReason::FocusChange);
+    });
+    drop(pending);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir), "the rescheduled save lands");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    cleanup(dir);
+}
+
+/// A zero-delay save refused by a pending file save retries on the bounded
+/// timer, not every frame, and still lands after the release with no edit.
+#[gpui::test]
+fn a_zero_delay_save_refused_by_a_pending_save_retries_on_a_timer(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 0 }"#);
+    let pending = workbench.update(cx, |workbench, _| workbench.track_file_save(&dir.join("a.txt")));
+    type_text(&workbench, cx, "x");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(a_is_dirty(&workbench, cx, &dir), "the pending save refuses the zero-delay one");
+    let generation = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.auto_save.deferred.get(&("file".to_string(), dir.join("a.txt"))).map(|(generation, _)| *generation));
+    let deferred = generation(cx).expect("the refused save is scheduled again");
+    for _ in 0..3 {
+        cx.run_until_parked();
+    }
+    assert_eq!(generation(cx), Some(deferred), "frames alone do not retry the save");
+    cx.executor().advance_clock(Duration::from_millis(48));
+    cx.run_until_parked();
+    assert_eq!(generation(cx), Some(deferred), "the retry waits for its timer");
+    cx.executor().advance_clock(Duration::from_millis(10));
+    cx.run_until_parked();
+    assert_ne!(generation(cx), Some(deferred), "the timer retries once");
+    assert!(a_is_dirty(&workbench, cx, &dir), "the pending save still refuses it");
+    drop(pending);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir), "the retry lands after the release");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    cleanup(dir);
+}
+
+/// A window-change save refused by a pending file save is owed under its
+/// own reason: once the pending save releases the file it lands without
+/// another window change, edit included.
+#[gpui::test]
+fn a_window_change_save_refused_by_a_pending_save_lands_after_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "onWindowChange" }"#);
+    let pending = workbench.update(cx, |workbench, _| workbench.track_file_save(&dir.join("a.txt")));
+    type_text(&workbench, cx, "x");
+    workbench.update(cx, |workbench, cx| workbench.window_lost_focus_auto_save(cx));
+    cx.run_until_parked();
+    assert!(a_is_dirty(&workbench, cx, &dir), "the pending save refuses the window-change one");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    type_text(&workbench, cx, "y");
+    drop(pending);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir), "the owed window-change save lands");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xya");
+    cleanup(dir);
+}
+
+/// A focus-change save refused by a pending file save is owed under its
+/// own reason: once the pending save releases the file it lands without
+/// another focus change.
+#[gpui::test]
+fn a_focus_change_save_refused_by_a_pending_save_lands_after_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "onFocusChange" }"#);
+    let pending = workbench.update(cx, |workbench, _| workbench.track_file_save(&dir.join("a.txt")));
+    type_text(&workbench, cx, "x");
+    workbench.update(cx, |workbench, cx| workbench.editor_blurred_auto_save(cx));
+    cx.run_until_parked();
+    assert!(a_is_dirty(&workbench, cx, &dir), "the pending save refuses the focus-change one");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    drop(pending);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir), "the owed focus-change save lands");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    cleanup(dir);
+}

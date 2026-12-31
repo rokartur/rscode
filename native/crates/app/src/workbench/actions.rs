@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use futures::channel::oneshot;
 use gpui::{Context, Window};
@@ -16,7 +16,6 @@ use super::host_requests::uri_parts;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::text_files::SaveOptions;
 use crate::commands::Outcome;
-use crate::host_sync::tab_id;
 
 /// `MAX_CONFIRM_FILES` of platform/dialogs/common/dialogs.ts.
 const MAX_CONFIRM_FILES: usize = 10;
@@ -135,7 +134,7 @@ impl Workbench {
         });
         // `closeEditors({ savedOnly: true })`: dirty editors stay, so nothing asks.
         self.commands.register("workbench.action.closeUnmodifiedEditors", |workbench, _, window, cx| {
-            let saved = workbench.non_sticky_editors().into_iter().filter(|index| !workbench.editors.editors[*index].is_dirty()).collect();
+            let saved = workbench.non_sticky_editors().into_iter().filter(|index| !workbench.tab_is_dirty(*index)).collect();
             workbench.close_editors(saved, window, cx)
         });
         // breadcrumbsControl.ts `CopyBreadcrumbPath`: the active editor's symbol path, `breadcrumbs.symbolPathSeparator` between.
@@ -190,14 +189,14 @@ impl Workbench {
 
     /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
-        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
+        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.editors.editor_model(&self.group_editors(group)[index]).document().scheme != "untitled").collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));
         saves
     }
 
     pub(super) fn dirty_editors(&self) -> Vec<usize> {
-        (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].is_dirty()).collect()
+        (0..self.editors.editors.len()).filter(|index| self.editors.editor_model(&self.editors.editors[*index]).is_dirty()).collect()
     }
 
     /// The dirty editors of every group as (group, index in the group), each working copy once: a file open in two
@@ -206,8 +205,9 @@ impl Workbench {
         let mut seen = Vec::new();
         let mut dirty = Vec::new();
         for group in self.editors.group_ids_mru() {
-            for (index, editor) in self.group_editors(group).iter().enumerate().filter(|(_, editor)| editor.is_dirty()) {
-                let key = (editor.document().scheme.clone(), editor.document().path.clone());
+            for (index, editor) in self.group_editors(group).iter().enumerate().filter(|(_, editor)| self.editors.editor_model(editor).is_dirty()) {
+                let document = self.editors.editor_model(editor).document();
+                let key = (document.scheme.clone(), document.path.clone());
                 if !seen.contains(&key) {
                     seen.push(key);
                     dirty.push((group, index));
@@ -274,7 +274,7 @@ impl Workbench {
     /// mainThreadEditorTabs.ts `$moveTab`: the tab moves inside its group and is pinned; `index` past the tabs
     /// moves it last.
     pub(crate) fn move_tab(&mut self, id: &str, index: i64, view_column: i64, cx: &mut Context<Self>) -> Outcome {
-        let Some((group, from)) = self.find_tab(id) else {
+        let Some((group, from)) = self.find_tab(id, &[]) else {
             return Outcome::error(format!("Attempted to close tab with id {id} which does not exist"));
         };
         let columns = self.groups_in_grid_order();
@@ -310,26 +310,34 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// The group and index of the tab the host names `id`.
-    fn find_tab(&self, id: &str) -> Option<(u32, usize)> {
-        self.groups_in_grid_order().into_iter().find_map(|group| {
-            let (editors, _) = self.editors.group_tabs(group);
-            editors.iter().position(|editor| tab_id(group, editor) == id).map(|index| (group, index))
-        })
+    /// The group and index of the tab the host names `id`: the id the tab's dto was sent with, which for a diff,
+    /// multi-diff, merge, webview, notebook, terminal or search tab is not the file editor id (mainThreadEditorTabs.ts
+    /// looks a tab up in the same `_tabInfoLookup` it sent).
+    /// `taken` holds the (group, index) pairs one request already matched, so a repeated id in one `$closeTab`
+    /// consumes each matching tab once instead of resolving every entry to the first tab.
+    fn find_tab(&self, id: &str, taken: &[(u32, usize)]) -> Option<(u32, usize)> {
+        self.groups_in_grid_order().into_iter().find_map(|group| self.host.group_tab_dtos(&self.editors, group).iter().enumerate().find(|(index, tab)| tab["id"].as_str() == Some(id) && !taken.contains(&(group, *index))).map(|(index, _)| (group, index)))
     }
 
     /// mainThreadEditorTabs.ts `$closeTab`: the tabs named by `tab_ids` close group by group as `closeEditors` closes
     /// them, dirty ones after the save prompt; true when every group closed all of its.
     pub(crate) fn close_tabs(&mut self, tab_ids: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let mut closes: Vec<(u32, Vec<u32>)> = Vec::new();
-        for (group, index) in tab_ids.iter().filter_map(|id| self.find_tab(id.as_str()?)) {
+        let mut taken: Vec<(u32, usize)> = Vec::new();
+        let mut all_found = true;
+        for id in tab_ids {
+            let Some((group, index)) = id.as_str().and_then(|id| self.find_tab(id, &taken)) else {
+                all_found = false;
+                continue;
+            };
+            taken.push((group, index));
             let tab = self.editors.group_tabs(group).0[index].model_id;
             match closes.iter_mut().find(|(found, _)| *found == group) {
                 Some((_, tabs)) => tabs.push(tab),
                 None => closes.push((group, vec![tab])),
             }
         }
-        self.close_in_each_group(closes.into(), true, window, cx)
+        self.close_in_each_group(closes.into(), all_found, window, cx)
     }
 
     /// mainThreadEditorTabs.ts `$closeGroup`: each group closes all its editors, then closes as an empty group does.
@@ -342,7 +350,20 @@ impl Workbench {
     /// The groups in `closes` one after another, each waiting for the previous one's save prompt.
     fn close_in_each_group(&mut self, mut closes: VecDeque<(u32, Vec<u32>)>, all_closed: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some((group, tabs)) = closes.pop_front() else { return Outcome::Ready(Ok(Value::Bool(all_closed))) };
-        let indices: Vec<_> = tabs.iter().filter_map(|&tab| self.close_tab_index(group, tab)).collect();
+        // A tab can move to another group while an earlier group's save prompt waits: close it where it is
+        // now instead of treating its absence from the original group as already closed. A tab in no group
+        // is already closed.
+        let mut indices = Vec::new();
+        for tab in tabs {
+            if let Some(index) = self.close_tab_index(group, tab) {
+                indices.push(index);
+            } else if let Some(now) = self.groups_in_grid_order().into_iter().find(|&other| other != group && self.close_tab_index(other, tab).is_some()) {
+                match closes.iter_mut().find(|(found, _)| *found == now) {
+                    Some((_, queued)) => queued.push(tab),
+                    None => closes.push_back((now, vec![tab])),
+                }
+            }
+        }
         if indices.is_empty() {
             return self.close_in_each_group(closes, all_closed, window, cx);
         }
@@ -372,16 +393,17 @@ impl Workbench {
         editors.iter().position(|editor| editor.model_id == tab)
     }
 
+    /// The group and index a tab is in now, wherever a save prompt found it moved to.
+    fn find_tab_group(&self, tab: u32) -> Option<(u32, usize)> {
+        self.groups_including_modal().find_map(|group| self.close_tab_index(group, tab).map(|index| (group, index)))
+    }
+
     /// `close_editors`, answering whether every editor at `indices` closed (a Cancel keeps them).
     fn close_and_report(&mut self, indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let group = self.editors.id;
         let models: Vec<u32> = indices.iter().filter_map(|&index| self.editors.editors.get(index).map(|editor| editor.model_id)).collect();
-        let all_closed = move |workbench: &Workbench| {
-            if group != workbench.editors.id && workbench.editors.group(group).is_none() {
-                return true;
-            }
-            !workbench.editors.group_tabs(group).0.iter().any(|editor| models.contains(&editor.model_id))
-        };
+        // A tab moved to another group while its own save prompt waited is still open there:
+        // Cancel answers false, acceptance closes it where it is (close_editors).
+        let all_closed = move |workbench: &Workbench| models.iter().all(|tab| workbench.find_tab_group(*tab).is_none());
         match self.close_editors(indices, window, cx) {
             Outcome::Ready(_) => Outcome::Ready(Ok(Value::Bool(all_closed(self)))),
             Outcome::Pending(closing) => {
@@ -411,71 +433,155 @@ impl Workbench {
             self.discard_and_close(&dirty, &indices, cx);
             return Outcome::done();
         }
-        let names: Vec<String> = dirty.iter().map(|index| self.editor_name(&self.editors.editors[*index])).collect();
+        // A multi diff tab names its dirty files; any other tab names itself.
+        let mut named: Vec<Weak<std::cell::RefCell<crate::editor::TextModel>>> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for index in &dirty {
+            let editor = &self.editors.editors[*index];
+            if self.editors.multi_diffs.contains_key(&editor.model_id) {
+                for model in self.dirty_tab_models(*index) {
+                    let weak = Rc::downgrade(&model.model);
+                    if !named.iter().any(|known| known.ptr_eq(&weak)) {
+                        named.push(weak);
+                        names.push(self.editor_name(model));
+                    }
+                }
+            } else {
+                names.push(self.editor_name(editor));
+            }
+        }
         // editorGroupView.ts keeps the inputs across handleCloseConfirmation. A tab's
         // position can belong to another editor by the time the answer arrives.
-        let group = self.editors.id;
         let targets: Vec<_> = indices.iter().map(|&index| self.editors.editors[index].model_id).collect();
-        let prompted: Vec<_> = dirty.iter().map(|&index| {
+        // Tabs editing one working copy share its revision guard: a save participant's edit
+        // advances every origin of that copy, not only the tab whose save ran it.
+        let mut revisions: Vec<(Weak<std::cell::RefCell<crate::editor::TextModel>>, Rc<Cell<u32>>)> = Vec::new();
+        // One origin per dirty working copy: a multi diff tab can hold several, and each
+        // is saved, reverted and checked on its own.
+        let mut prompted: Vec<Rc<CloseOrigin>> = Vec::new();
+        for &index in &dirty {
             let editor = &self.editors.editors[index];
-            Rc::new(CloseOrigin { group, tab: editor.model_id, revision: Cell::new(editor.text_model().version_id), path: editor.document().path.clone(), rejected: Cell::new(false) })
-        }).collect();
+            for model in self.prompted_tab_models(index) {
+                let weak = Rc::downgrade(&model.model);
+                let revision = match revisions.iter().find(|(known, _)| known.ptr_eq(&weak)) {
+                    Some((_, revision)) => revision.clone(),
+                    None => {
+                        let revision = Rc::new(Cell::new(model.text_model().version_id));
+                        revisions.push((weak.clone(), revision.clone()));
+                        revision
+                    }
+                };
+                let document = model.document();
+                prompted.push(Rc::new(CloseOrigin { tab: editor.model_id, model: weak, revision, scheme: document.scheme.clone(), path: document.path.clone(), rejected: Cell::new(false), command_pending: Cell::new(false), close_vetoed: Cell::new(false) }));
+            }
+        }
         let answer = self.show_save_confirm(&names, window, cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let answer = answer.await.unwrap_or(ConfirmResult::Cancel);
             let mut accepted = answer != ConfirmResult::Cancel;
             if answer == ConfirmResult::Save {
+                // Two requested tabs can edit one working copy (the same untitled diff twice): save it
+                // once, or the first save's draft reservation blocks the second tab's close.
+                let mut saved_models: Vec<Weak<std::cell::RefCell<crate::editor::TextModel>>> = Vec::new();
                 for origin in &prompted {
+                    if saved_models.iter().any(|model| model.ptr_eq(&origin.model)) {
+                        continue;
+                    }
                     let save = workbench.update(cx, |w, cx| {
-                        let Some(index) = w.close_tab_index(group, origin.tab) else { return Ok(None) };
-                        let untitled = w.editors.group_tabs(group).0[index].document().scheme == "untitled";
-                        if untitled && (!origin.is_current(w) || !w.reserve_draft_close(origin)) {
+                        let Some((group, index)) = w.find_tab_group(origin.tab) else { return Ok(None) };
+                        // The prompt named one working copy: a diff side swapped in while it waited is a
+                        // different copy, and saving it would answer for edits never named.
+                        if !origin.same_model(w) {
                             return Err(());
                         }
-                        Ok(Some(w.save_group_editor(group, index, SaveOptions { close: untitled.then(|| origin.clone()), ..Default::default() }, cx)))
+                        let untitled = origin.scheme == "untitled";
+                        if !origin.is_current(w) || (untitled && !w.reserve_draft_close(origin)) {
+                            return Err(());
+                        }
+                        // Every named copy saves under its origin: a participant that waits
+                        // must not write a replacement model at the same path.
+                        let options = SaveOptions { force: true, close: Some(origin.clone()), ..Default::default() };
+                        Ok(Some(match origin.scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
+                            true => w.save_group_editor(group, index, options, cx),
+                            false => w.save_model_with(origin.scheme.clone(), origin.path.clone(), super::auto_save::SaveReason::Explicit, options, cx),
+                        }))
                     });
                     match save {
-                        Ok(Ok(Some(saved))) => if saved.await != Ok(true) { accepted = false; break },
+                        // Only a save actually issued marks the copy saved: a first tab replaced
+                        // while the prompt waited issued none, so the second origin still saves.
+                        Ok(Ok(Some(saved))) => {
+                            saved_models.push(origin.model.clone());
+                            if saved.await != Ok(true) { accepted = false; break }
+                        }
                         Ok(Ok(None)) => {}
                         _ => { accepted = false; break }
                     }
                 }
             }
+            // An edit that landed while an on-save command waited is saved, but
+            // it was never named by the prompt: the tab stays open showing it.
+            if prompted.iter().any(|origin| origin.close_vetoed.get()) {
+                accepted = false;
+            }
             if accepted {
-                let _ = workbench.update(cx, |w, cx| {
-                    if group != w.editors.id && w.editors.group(group).is_none() {
-                        return;
-                    }
-                    let targets = |w: &mut Workbench| {
-                        let (mut close, mut discard, mut drafts) = (Vec::new(), Vec::new(), Vec::new());
-                        for (index, editor) in w.editors.editors.iter().enumerate() {
-                            if !targets.contains(&editor.model_id) { continue }
-                            if w.tab_is_dirty(index) && !w.tab_is_opened_in_other_group(index) {
-                                let Some(origin) = prompted.iter().find(|o| o.tab == editor.model_id) else { return None };
-                                if (answer == ConfirmResult::Save && editor.document().scheme != "untitled") || !origin.is_current(w) {
-                                    return None;
-                                }
-                                if editor.document().scheme == "untitled" {
-                                    drafts.push(editor.document().path.clone());
-                                } else {
-                                    discard.push(index);
-                                }
+                let _ = workbench.update_in(cx, |w, window, cx| {
+                    // A target can move to another group while its own save prompt waits: locate
+                    // each one where it is now and close it there, not in the prompt's group.
+                    let mut by_group: Vec<(u32, Vec<u32>)> = Vec::new();
+                    for tab in &targets {
+                        if let Some((group, _)) = w.find_tab_group(*tab) {
+                            match by_group.iter_mut().find(|(found, _)| *found == group) {
+                                Some((_, tabs)) => tabs.push(*tab),
+                                None => by_group.push((group, vec![*tab])),
                             }
-                            close.push(index);
                         }
-                        Some((close, discard, drafts))
-                    };
-                    let Some((close, discard, drafts)) = (if group == w.editors.id { targets(w) } else { w.with_group(group, targets) }) else { return };
-                    // Do not synchronize the extension host with a temporarily active group.
-                    if w.editors.id != group && !discard.is_empty() { return }
-                    for path in drafts { w.revert_untitled(&path, cx); }
-                    let mut finish = |w: &mut Workbench| {
-                        w.close_confirmed(&discard, &close, cx);
-                        std::mem::take(&mut w.editors.closed_last_editor)
-                    };
-                    let last = if group == w.editors.id { finish(w) } else { w.with_group(group, finish) };
-                    if last { w.close_group_if_empty(group); }
+                    }
+                    // Validate every group before closing any: a target dirtied since the prompt
+                    // keeps every editor open, as in one group.
+                    let mut plans = Vec::new();
+                    for (group, tabs) in by_group {
+                        let plan = |w: &mut Workbench| {
+                            let (mut close, mut discard, mut drafts) = (Vec::new(), Vec::new(), Vec::new());
+                            for (index, editor) in w.editors.editors.iter().enumerate() {
+                                if !tabs.contains(&editor.model_id) { continue }
+                                if w.tab_is_dirty(index) && !w.tab_is_opened_in_other_group(index) {
+                                    for model in w.prompted_tab_models(index) {
+                                        let Some(origin) = prompted.iter().find(|o| o.tab == editor.model_id && o.model.upgrade().is_some_and(|known| Rc::ptr_eq(&known, &model.model))) else { return None };
+                                        let document = model.document();
+                                        if (answer == ConfirmResult::Save && document.scheme != "untitled") || !origin.is_current(w) {
+                                            return None;
+                                        }
+                                        if document.scheme == "untitled" {
+                                            if !drafts.contains(&document.path) {
+                                                drafts.push(document.path.clone());
+                                            }
+                                        } else if !discard.contains(&index) {
+                                            discard.push(index);
+                                        }
+                                    }
+                                }
+                                close.push(index);
+                            }
+                            Some((close, discard, drafts))
+                        };
+                        let Some(plan) = (if group == w.editors.id { plan(w) } else { w.with_group(group, plan) }) else { return };
+                        plans.push((group, plan));
+                    }
+                    for (group, (close, discard, drafts)) in plans {
+                        for path in drafts { w.revert_untitled(&path, cx); }
+                        // Reverting synchronizes the extension host, so the group a discard
+                        // belongs to is focused first instead of only temporarily active.
+                        if !discard.is_empty() && w.editors.id != group {
+                            w.focus_group(group, window, cx);
+                        }
+                        let mut finish = |w: &mut Workbench| {
+                            w.close_confirmed(&discard, &close, cx);
+                            std::mem::take(&mut w.editors.closed_last_editor)
+                        };
+                        let last = if group == w.editors.id { finish(w) } else { w.with_group(group, finish) };
+                        if last { w.close_group_if_empty(group); }
+                    }
                     w.editors_changed(cx);
                 });
             }
@@ -503,21 +609,58 @@ impl Workbench {
     /// editorGroupView.ts `isOpenedInOtherGroup`: another group has a tab of the same document, a diff or merge
     /// editor only matching itself.
     fn tab_is_opened_in_other_group(&self, index: usize) -> bool {
-        let compound = |editor: &crate::editor::OpenEditor| self.editors.diffs.contains_key(&editor.model_id) || self.editors.merges.contains_key(&editor.model_id);
+        let compound = |editor: &crate::editor::OpenEditor| self.editors.diffs.contains_key(&editor.model_id) || self.editors.merges.contains_key(&editor.model_id) || self.editors.multi_diffs.contains_key(&editor.model_id);
         let editor = &self.editors.editors[index];
         let document = editor.document();
         !compound(editor) && self.editors.other_groups.iter().flat_map(|group| &group.editors).any(|other| !compound(other) && other.document().is(&document.scheme, &document.path))
     }
 
-    /// The tab's working copy is dirty: its text model, or a notebook tab's notebook.
-    fn tab_is_dirty(&self, index: usize) -> bool {
+    /// The working copies a tab edits: a multi diff tab's file sides, each once, else the
+    /// model it edits (a diff tab's modified side, a merge tab's result, not the tab's own
+    /// text-less entry).
+    pub(super) fn tab_models<'a>(&'a self, tab: &'a crate::editor::OpenEditor) -> Vec<&'a crate::editor::OpenEditor> {
+        match self.editors.multi_diffs.get(&tab.model_id) {
+            Some(input) => {
+                let mut models: Vec<&crate::editor::OpenEditor> = Vec::new();
+                for side in input.files.iter().flat_map(|file| [(true, &file.original), (false, &file.modified)]).filter_map(|(original, side)| side.as_ref().filter(|side| !(original && side.scheme == "untitled")))  {
+                    if let Some(model) = self.editors.model(&side.scheme, &side.path)
+                        && !models.iter().any(|known| Rc::ptr_eq(&known.model, &model.model))
+                    {
+                        models.push(model);
+                    }
+                }
+                models
+            }
+            None => vec![self.editors.editor_model(tab)],
+        }
+    }
+
+    /// The tab's dirty working copies, each once.
+    fn dirty_tab_models(&self, index: usize) -> Vec<&crate::editor::OpenEditor> {
+        self.tab_models(&self.editors.editors[index]).into_iter().filter(|model| model.is_dirty()).collect()
+    }
+
+    /// The copies a save prompt for the tab names: its dirty ones, or a notebook tab's own
+    /// entry while its notebook is dirty.
+    fn prompted_tab_models(&self, index: usize) -> Vec<&crate::editor::OpenEditor> {
+        let editor = &self.editors.editors[index];
+        match editor.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME && self.tab_is_dirty(index) {
+            true => vec![self.editors.editor_model(editor)],
+            false => self.dirty_tab_models(index),
+        }
+    }
+
+    /// The tab's working copy is dirty: any model it edits (a diff tab's modified side, a
+    /// merge tab's result, a multi diff tab's file sides, not the tab's own text-less
+    /// entry), or a notebook tab's notebook.
+    pub(super) fn tab_is_dirty(&self, index: usize) -> bool {
         let editor = &self.editors.editors[index];
         match editor.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             true => {
                 let key = editor.document().path.to_string_lossy().into_owned();
                 self.host.notebooks.model(&key).is_some_and(|model| model.dirty) && !self.is_scratchpad_repl(&key)
             }
-            false => editor.is_dirty(),
+            false => !self.dirty_tab_models(index).is_empty(),
         }
     }
 
@@ -539,49 +682,55 @@ impl Workbench {
     /// `editorService.revert` of one editor: a file's model reads its file again and is clean; an untitled model
     /// is emptied and answers true: its input is disposed (untitledTextEditorInput.ts), so the caller closes it.
     pub(super) fn revert_editor(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
-        let document = self.editors.editors[index].document();
-        let (scheme, path) = (document.scheme.clone(), document.path.clone());
-        drop(document);
-        match scheme.as_str() {
-            SEARCH_EDITOR_SCHEME => {
-                self.revert_search_editor(index, cx);
-                false
-            }
-            "untitled" => {
-                self.revert_untitled(&path, cx);
-                true
-            }
-            super::webview_panels::WEBVIEW_PANEL_SCHEME => {
-                self.revert_custom_document(&path, cx);
-                false
-            }
-            crate::notebook::NOTEBOOK_EDITOR_SCHEME => {
-                self.revert_notebook(&path.to_string_lossy(), cx);
-                false
-            }
-            _ => {
-                if let Err(error) = self.revert_text_file(&scheme, &path, cx) {
-                    self.notify_error(error);
+        // The models the tab edits: discarding a diff tab reverts its modified side, a multi
+        // diff tab every dirty file side, not the tab's text-less entry.
+        let multi = self.editors.multi_diffs.contains_key(&self.editors.editors[index].model_id);
+        let models: Vec<(String, PathBuf)> = self.tab_models(&self.editors.editors[index]).iter().filter(|model| !multi || model.is_dirty()).map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
+        let mut untitled = false;
+        for (scheme, path) in models {
+            match scheme.as_str() {
+                SEARCH_EDITOR_SCHEME => self.revert_search_editor(&path, cx),
+                "untitled" => {
+                    self.revert_untitled(&path, cx);
+                    untitled = true;
                 }
-                false
+                super::webview_panels::WEBVIEW_PANEL_SCHEME => self.revert_custom_document(&path, cx),
+                crate::notebook::NOTEBOOK_EDITOR_SCHEME => self.revert_notebook(&path.to_string_lossy(), cx),
+                _ => {
+                    if let Err(error) = self.revert_text_file(&scheme, &path, cx) {
+                        self.notify_error(error);
+                    }
+                }
             }
         }
+        untitled
     }
 }
 
-/// A close confirmation is for one tab and revision, not the current group, slot or URI.
+/// A close confirmation is for one tab, working copy and revision, not the current group, slot or URI:
+/// swapping a diff's sides under the same tab replaces the edited copy and invalidates the answer.
 pub(super) struct CloseOrigin {
-    group: u32,
     tab: u32,
-    revision: Cell<u32>,
+    model: Weak<std::cell::RefCell<crate::editor::TextModel>>,
+    revision: Rc<Cell<u32>>,
+    pub(super) scheme: String,
     pub(super) path: PathBuf,
     pub(super) rejected: Cell<bool>,
+    command_pending: Cell<bool>,
+    /// An edit landed while an on-save command waited: saved, never closed over.
+    pub(super) close_vetoed: Cell<bool>,
 }
 
 impl CloseOrigin {
+    /// Whether the tab still edits the working copy the prompt named.
+    fn same_model(&self, w: &Workbench) -> bool {
+        self.revision_in(w).is_some()
+    }
+
     fn revision_in(&self, w: &Workbench) -> Option<u32> {
-        let index = w.close_tab_index(self.group, self.tab)?;
-        Some(w.editors.group_tabs(self.group).0[index].text_model().version_id)
+        let (group, index) = w.find_tab_group(self.tab)?;
+        let model = self.model.upgrade()?;
+        w.tab_models(&w.editors.group_tabs(group).0[index]).into_iter().find(|known| Rc::ptr_eq(&known.model, &model)).map(|known| known.text_model().version_id)
     }
 
     pub(super) fn is_current(&self, w: &Workbench) -> bool {
@@ -591,6 +740,41 @@ impl CloseOrigin {
     /// Called in the same update as a participant's own edit, never after waiting for a reply.
     pub(super) fn changed(&self, w: &Workbench) {
         if let Some(version) = self.revision_in(w) { self.revision.set(version); }
+    }
+
+    pub(super) fn begin_command(&self) {
+        self.command_pending.set(true);
+    }
+
+    /// While an on-save command waits, an edit of the named copy has no
+    /// command-scoped provenance: the extension host protocol carries no
+    /// extension identity, so the command's own `TextEditor.edit` or workspace
+    /// edit cannot be told from another extension's, or from typing. The edit
+    /// is adopted for the save the user asked for, and closure is vetoed: the
+    /// tab stays open, clean, showing text the prompt never named, and a
+    /// second close needs no prompt. Adopting it for closure would save and
+    /// close over an unseen edit; rejecting the save would leave the copy
+    /// dirty for a command that edits on every run to block every retry.
+    pub(super) fn model_changed(&self, change: &crate::editor::ContentChanged, _origin: Option<super::text_files::HostEditOrigin>) {
+        if !self.command_pending.get() || !self.model.upgrade().is_some_and(|model| Rc::ptr_eq(&model, &change.model)) {
+            return;
+        }
+        self.revision.set(change.version_id);
+        self.close_vetoed.set(true);
+    }
+
+    pub(super) fn finish_command(&self, w: &Workbench) {
+        self.command_pending.set(false);
+        match self.revision_in(w) {
+            // A version the guard did not advance is an edit it never saw:
+            // adopt it for the save, veto the closure, as in `model_changed`.
+            Some(version) if version != self.revision.get() => {
+                self.revision.set(version);
+                self.close_vetoed.set(true);
+            }
+            Some(_) => {}
+            None => self.rejected.set(true),
+        }
     }
 }
 
@@ -661,7 +845,135 @@ pub(super) fn file_names_message(names: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{retain_close_targets, save_confirm_text};
+    use super::*;
+    use crate::commands::Outcome;
+    use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, Side};
+    use crate::editor::TextDocument;
+    use crate::host_sync::HostSync;
+    use crate::languages::Languages;
+    use crate::theme::load_theme;
+    use exthost::scan::scan_extension;
+
+    /// mainThreadEditorTabs.ts `$closeTab` names a diff tab by its diff id, not a file editor id: closing it by that
+    /// id closes the tab, and an id no tab was sent with answers false instead of true. A dirty modified side makes
+    /// the tab dirty (its own entry is text-less), so closing asks, and Don't Save reverts the modified model.
+    #[gpui::test]
+    fn close_tab_finds_a_diff_tab_by_the_id_it_was_sent_with(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-close-diff-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+        let side = |path: &std::path::Path| Side { scheme: "file".into(), path: path.to_path_buf() };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(a.clone(), true, window, cx);
+            // The normal diff opener loads both models first; show_diff_editor alone does not,
+            // and editor_model expects the modified side's model to stay open.
+            workbench.try_open_document(&crate::editor::uri_value("file", &b), &Value::Null, &Value::Null, false, cx).unwrap();
+            workbench.show_diff_editor(side(&a), side(&b), None, None, &Value::Null, window, cx);
+        });
+        let id = workbench.read_with(cx, |workbench, _| {
+            let tabs = workbench.host.group_tab_dtos(&workbench.editors, workbench.editors.id);
+            let diff = tabs.iter().find(|tab| tab["input"]["kind"] == 2).expect("a diff tab");
+            assert!(workbench.find_tab(diff["id"].as_str().unwrap(), &[]).is_some());
+            diff["id"].clone()
+        });
+        let close = |ids: Vec<Value>, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| match workbench.close_tabs(&ids, window, cx) {
+            Outcome::Ready(result) => result,
+            Outcome::Pending(_) => panic!("no save prompt for a clean diff"),
+        });
+        assert_eq!(close(vec![json!("0~no-such-tab ")], cx), Ok(json!(false)));
+        // The same diff open twice shares one sent id: one request naming it twice closes both tabs, each once.
+        workbench.update(cx, |workbench, _| {
+            let entry = TextDocument::from_text(DIFF_EDITOR_SCHEME, std::path::Path::new("/duplicate"), "", "utf8".into(), Some("plaintext"), &workbench.languages, &workbench.settings.lock().unwrap());
+            workbench.editors.open_diff(entry, DiffInput::new(side(&a), side(&b), None), false);
+            assert_eq!(workbench.editors.diffs.len(), 2);
+        });
+        assert_eq!(close(vec![id.clone(), id.clone()], cx), Ok(json!(true)));
+        workbench.read_with(cx, |workbench, _| assert!(workbench.editors.diffs.is_empty()));
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_diff_editor(side(&a), side(&b), None, None, &Value::Null, window, cx));
+        // Dirty the modified side, which has no tab of its own; without dialogs the close answers Don't Save.
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_model("file", &b, "changed\n", false, cx);
+            workbench.skip_dialogs = true;
+            let index = workbench.editors.editors.iter().position(|editor| workbench.editors.diffs.contains_key(&editor.model_id)).expect("the diff tab");
+            assert!(workbench.tab_is_dirty(index));
+        });
+        assert_eq!(close(vec![id], cx), Ok(json!(true)));
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.editors.diffs.is_empty());
+            let modified = workbench.editors.model("file", &b).expect("the modified model stays open");
+            assert!(!modified.is_dirty());
+            assert_eq!(modified.document().lines, vec!["two".to_string(), String::new()]);
+        });
+        // A tab that moved to another group while an earlier save prompt waited is closed where it is now,
+        // not reported closed from its original group: here the batch names a group the tab is no longer in.
+        let (group, model) = workbench.read_with(cx, |workbench, _| (workbench.editors.id, workbench.editors.editors[0].model_id));
+        let closed = workbench.update_in(cx, |workbench, window, cx| match workbench.close_in_each_group([(group + 100, vec![model])].into(), true, window, cx) {
+            Outcome::Ready(result) => result,
+            Outcome::Pending(_) => panic!("no save prompt for a clean tab"),
+        });
+        assert_eq!(closed, Ok(json!(true)));
+        workbench.read_with(cx, |workbench, _| assert!(workbench.editors.editors.is_empty()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// mainThreadEditorTabs.ts `$closeTab` names a multi diff tab by its multi diff id: a
+    /// dirty file side makes the tab dirty (its own entry is text-less), so closing asks,
+    /// and Don't Save reverts the side instead of dropping its edits silently.
+    #[gpui::test]
+    fn close_tab_reverts_a_dirty_multi_diff_side_and_keeps_an_untitled_original(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-close-multi-diff-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.files.newUntitledFile", vec![], window, cx)));
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| workbench.update_model("untitled", std::path::Path::new("Untitled-1"), "draft\n", false, cx));
+        let options = json!({
+            "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/1..2" },
+            "title": "Changes",
+            "resources": [{ "originalUri": { "scheme": "untitled", "path": "Untitled-1" }, "modifiedUri": crate::editor::uri_value("file", &b) }],
+        });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+        cx.run_until_parked();
+        let id = workbench.read_with(cx, |workbench, _| {
+            let tabs = workbench.host.group_tab_dtos(&workbench.editors, workbench.editors.id);
+            tabs.iter().find(|tab| tab["input"]["kind"] == 11).expect("a multi diff tab")["id"].clone()
+        });
+        // Dirty the modified side, which has no tab of its own; without dialogs the close
+        // answers Don't Save and reverts it.
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_model("file", &b, "changed\n", false, cx);
+            workbench.skip_dialogs = true;
+            let index = workbench.editors.editors.iter().position(|editor| workbench.editors.multi_diffs.contains_key(&editor.model_id)).expect("the multi diff tab");
+            assert!(workbench.tab_is_dirty(index), "a dirty file side makes the multi diff tab dirty");
+        });
+        let closed = workbench.update_in(cx, |workbench, window, cx| match workbench.close_tabs(&[id], window, cx) {
+            Outcome::Ready(result) => result,
+            Outcome::Pending(_) => panic!("no save prompt without dialogs"),
+        });
+        assert_eq!(closed, Ok(json!(true)));
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.editors.multi_diffs.is_empty());
+            let modified = workbench.editors.model("file", &b).expect("the modified model stays open");
+            assert!(!modified.is_dirty(), "Don't Save reverted the dirty side");
+            assert_eq!(modified.document().lines, vec!["two".to_string(), String::new()]);
+            let draft = workbench.editors.model("untitled", std::path::Path::new("Untitled-1")).expect("the untitled original stays open");
+            assert!(draft.is_dirty(), "discarding the multi diff keeps its untitled original");
+            assert_eq!(draft.document().lines, vec!["draft".to_string(), String::new()]);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn close_targets_keep_the_requested_save_order() {

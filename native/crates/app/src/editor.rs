@@ -1346,9 +1346,11 @@ impl EditorGroup {
     }
 
     /// The model an editor of any group edits: a diff or merge editor's edited side, else the editor's own.
+    /// A side model Save As removed (an untitled modified side saved while its diff tab closes) leaves the
+    /// tab's own clean entry, so the close plan reads it as not dirty instead of panicking.
     pub fn editor_model<'a>(&'a self, tab: &'a OpenEditor) -> &'a OpenEditor {
         match self.edited_side(tab.model_id) {
-            Some(side) => self.model(&side.scheme, &side.path).expect("a diff or merge editor's models stay open"),
+            Some(side) => self.model(&side.scheme, &side.path).unwrap_or(tab),
             None => tab,
         }
     }

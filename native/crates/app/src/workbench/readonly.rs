@@ -165,6 +165,11 @@ impl Workbench {
             return Some(Readonly::Editor);
         }
         let editor = self.editors.active()?;
+        // A Save As destination is staged text, not the owner's buffer: editing it
+        // while the save waits would strand the draft under the edit on refusal.
+        if editor.document().scheme == "file" && self.save_as_pending(&editor.document().path) {
+            return Some(Readonly::Editor);
+        }
         // callStackWidget.ts `editorOptions`: `readOnly: true`.
         if self.call_stack_frame(editor).is_some() {
             return Some(Readonly::Editor);

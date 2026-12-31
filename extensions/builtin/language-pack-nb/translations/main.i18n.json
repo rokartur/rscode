@@ -172,8 +172,11 @@
 			"couldNotSave": "Kunne ikke lagre «{0}». {1}",
 			"destinationChanged": "Målet er endret på disken.",
 			"destinationNotWritable": "Målet er ikke skrivbart.",
+			"destinationReadonly": "Målet er merket som skrivebeskyttet.",
 			"destinationUnavailable": "Kan ikke lagre «{0}» på en sikker måte under lukking. Målet er åpent, skrivebeskyttet eller endret. Prøv Lagre som, eller velg et annet mål.",
 			"draftSaving": "Dette utkastet blir allerede lagret.",
+			"saveAsPending": "Denne filen blir allerede lagret.",
+			"saveAsSourceChanged": "Kilden er endret siden Lagre som mislyktes. Kjør Lagre som på nytt for å velge kilde og mål.",
 			"sourceActionStopped": "Lagre som stoppet fordi en kildehandling ikke kunne brukes på en sikker måte på dette utkastet."
 		},
 		"vs/base/browser/ui/button/button": {

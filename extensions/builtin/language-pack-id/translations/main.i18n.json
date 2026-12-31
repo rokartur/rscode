@@ -174,8 +174,11 @@
 			"couldNotSave": "Tidak dapat menyimpan '{0}'. {1}",
 			"destinationChanged": "Tujuan berubah di disk.",
 			"destinationNotWritable": "Tujuan tidak dapat ditulisi.",
+			"destinationReadonly": "Tujuan ditandai sebagai baca-saja.",
 			"destinationUnavailable": "Tidak dapat menyimpan '{0}' dengan aman saat menutup. Tujuan sedang terbuka, baca-saja, atau telah berubah. Coba Simpan Sebagai atau pilih tujuan lain.",
 			"draftSaving": "Draf ini sedang disimpan.",
+			"saveAsPending": "File ini sedang disimpan.",
+			"saveAsSourceChanged": "Sumber berubah sejak Simpan Sebagai gagal. Jalankan Simpan Sebagai lagi untuk memilih sumber dan tujuan.",
 			"sourceActionStopped": "Simpan Sebagai dihentikan karena tindakan sumber tidak dapat diterapkan dengan aman ke draf ini."
 		},
 		"vs/base/browser/ui/button/button": {

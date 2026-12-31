@@ -49,6 +49,35 @@ pub enum ConfirmResult {
     Cancel,
 }
 
+/// One modified working copy by identity, for the shutdown prompt's asked set. A text copy is a weak
+/// reference to its shared model: identity without ownership, so saving and closing a named copy while
+/// the prompt waits still lets it reach the disposed models and keep its reopen undo state.
+enum WorkingCopy {
+    Text(std::rc::Weak<std::cell::RefCell<crate::editor::TextModel>>),
+    Notebook(String),
+}
+
+impl PartialEq for WorkingCopy {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (WorkingCopy::Text(model), WorkingCopy::Text(other)) => model.ptr_eq(other),
+            (WorkingCopy::Notebook(uri), WorkingCopy::Notebook(other)) => uri == other,
+            _ => false,
+        }
+    }
+}
+
+impl WorkingCopy {
+    /// Whether this copy still holds unsaved edits, even when no tab enumerates it any more: a diff
+    /// side swapped out from under its tab, or a notebook removed from the dirty list.
+    fn is_dirty(&self, workbench: &Workbench) -> bool {
+        match self {
+            WorkingCopy::Text(model) => model.upgrade().is_some_and(|model| model.borrow().is_dirty()),
+            WorkingCopy::Notebook(uri) => workbench.host.notebooks.models.iter().any(|model| model.dirty && &model.uri_string() == uri),
+        }
+    }
+}
+
 impl Workbench {
     /// The names of the modified working copies (`workingCopyService.modifiedWorkingCopies`): dirty editors, then
     /// dirty notebooks, whose tabs are not dirty editors.
@@ -56,6 +85,17 @@ impl Workbench {
         let mut names: Vec<String> = self.dirty_editors_in_groups().into_iter().map(|(group, index)| self.editor_name(&self.group_editors(group)[index])).collect();
         names.extend(self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| crate::notebook::label(&model.uri)));
         names
+    }
+
+    /// The modified working copies by identity, as `modified_working_copy_names` lists them: a shutdown answer
+    /// applies only to the copies its prompt named, so a copy dirtied or swapped in while the prompt waits
+    /// vetoes the shutdown instead of being saved or reverted unseen. A text copy is its shared model by weak
+    /// identity, so a closed and reopened copy at the same path is a different one; a notebook is its exact URI
+    /// string, so URIs differing only in a query such as `?q=a/b` and `?q=a/./b` stay distinct.
+    fn modified_working_copies(&self) -> Vec<WorkingCopy> {
+        let mut copies: Vec<WorkingCopy> = self.dirty_editors_in_groups().into_iter().map(|(group, index)| WorkingCopy::Text(std::rc::Rc::downgrade(&self.editors.editor_model(&self.group_editors(group)[index]).model))).collect();
+        copies.extend(self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| WorkingCopy::Notebook(model.uri_string())));
+        copies
     }
     pub(super) fn register_lifecycle_commands(&mut self) {
         // menubar.ts: the Quit item asks first with `window.confirmBeforeClose`; the command itself does not.
@@ -360,7 +400,7 @@ fn asks_before_close(setting: &Value, keyboard: bool) -> bool {
 /// up for hot exit or asks about it; without modified editors the window's backups go.
 async fn backup_tracker_before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReason, cx: &mut AsyncWindowContext) -> bool {
     let Ok(auto_saves) = workbench.update(cx, |workbench, cx| {
-        let dirty: Vec<(u32, usize)> = workbench.dirty_editors_in_groups().into_iter().filter(|&(group, index)| workbench.auto_saved_on_shutdown(&workbench.group_editors(group)[index])).collect();
+        let dirty: Vec<(u32, usize)> = workbench.dirty_editors_in_groups().into_iter().filter(|&(group, index)| workbench.auto_saved_on_shutdown(workbench.editors.editor_model(&workbench.group_editors(group)[index]))).collect();
         dirty.into_iter().map(|(group, index)| workbench.with_group(group, |workbench| workbench.save_editor(index, cx))).collect::<Vec<_>>()
     }) else {
         return false;
@@ -434,13 +474,24 @@ async fn backup_failed(workbench: &WeakEntity<Workbench>, reason: ShutdownReason
 /// `confirmBeforeShutdown`: Save saves every modified editor and vetoes unless all saved, Don't Save reverts them,
 /// Cancel vetoes.
 async fn confirm_before_shutdown(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> bool {
-    let Ok(confirm) = workbench.update_in(cx, |workbench, window, cx| {
+    let Ok((confirm, asked)) = workbench.update_in(cx, |workbench, window, cx| {
         let names = workbench.modified_working_copy_names();
-        workbench.show_save_confirm(&names, window, cx)
+        (workbench.show_save_confirm(&names, window, cx), workbench.modified_working_copies())
     }) else {
         return false;
     };
-    match confirm.await.unwrap_or(ConfirmResult::Cancel) {
+    let answer = confirm.await.unwrap_or(ConfirmResult::Cancel);
+    // The answer covers the copies the prompt named: one dirtied or swapped in while it waited was never
+    // asked about, and a named copy still dirty but no longer enumerated (its diff side swapped out) would
+    // be left unhandled, so either vetoes and asks again with the new set.
+    let unhandled = |workbench: &Workbench| {
+        let current = workbench.modified_working_copies();
+        current.iter().any(|copy| !asked.contains(copy)) || asked.iter().any(|copy| !current.contains(copy) && copy.is_dirty(workbench))
+    };
+    if answer != ConfirmResult::Cancel && workbench.update(cx, |workbench, _| unhandled(workbench)).unwrap_or(false) {
+        return true;
+    }
+    match answer {
         ConfirmResult::Save => {
             let Ok(saves) = workbench.update(cx, |workbench, cx| {
                 let dirty = workbench.dirty_editors_in_groups();
@@ -451,7 +502,13 @@ async fn confirm_before_shutdown(workbench: &WeakEntity<Workbench>, cx: &mut Asy
                 return false;
             };
             let saved = futures::future::join_all(saves).await;
-            !saved.into_iter().all(|saved| saved == Ok(true))
+            // A copy dirtied while the saves ran was never asked about either, and a named copy
+            // edited again after its own save wrote (a notebook whose version moved under its
+            // write, a file edited while a draft's Save As waited) still holds unsaved edits
+            // the Save answer was meant to write: either vetoes and asks again. A Save As
+            // source reverts clean, so a retained untitled model does not veto.
+            let still_dirty = |workbench: &Workbench| unhandled(workbench) || !workbench.modified_working_copies().is_empty() || asked.iter().any(|copy| copy.is_dirty(workbench));
+            !saved.into_iter().all(|saved| saved == Ok(true)) || workbench.update(cx, |workbench, _| still_dirty(workbench)).unwrap_or(false)
         }
         ConfirmResult::DontSave => {
             let _ = workbench.update(cx, |workbench, cx| {

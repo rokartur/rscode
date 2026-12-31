@@ -1268,6 +1268,13 @@ impl Workbench {
 
     /// customEditorInput.ts `copy`: the copy of a custom text editor's tab that a split makes gets a webview of its own.
     pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        // A copied Save As conflict editor keeps its recovery binding, so Keep
+        // and Discard in the copy act on the recorded draft and target, not on
+        // the source file the displayed diff would otherwise name.
+        if let Some(recovery) = self.text_files.conflict_recoveries.iter().find(|(bound, _)| *bound == source).map(|(_, recovery)| recovery.clone()) {
+            self.text_files.conflict_recoveries.retain(|(bound, _)| *bound != copy);
+            self.text_files.conflict_recoveries.push((copy, recovery));
+        }
         self.copy_custom_editor_diff(source, copy, cx);
         let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
         let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
