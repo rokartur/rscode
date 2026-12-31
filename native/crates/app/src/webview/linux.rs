@@ -48,6 +48,8 @@ mod pump;
 
 thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
+    /// The single event pump, if it started waiting before the first webview or dialog requested GTK.
+    static GTK_READY: Cell<Option<oneshot::Sender<bool>>> = const { Cell::new(None) };
     /// GPUI receives the physical events, so GTK may never see a touchpad of its own.
     static TOUCHPAD: Option<gdk::Device> = touchpad_source();
     /// Every live view, for `pump_gtk` to upload what GTK painted and to hand keys to the one with the keyboard.
@@ -63,7 +65,29 @@ thread_local! {
 
 /// GTK lives on the thread that initialized it: GPUI's main thread, which unit tests do not run on.
 pub fn supported() -> bool {
-    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && init_gtk()))
+    init_gtk_once(|| std::thread::current().name() == Some("main") && init_gtk())
+}
+
+fn init_gtk_once(init: impl FnOnce() -> bool) -> bool {
+    SUPPORTED.with(|supported| {
+        *supported.get_or_init(|| {
+            let ready = init();
+            if let Some(pump) = GTK_READY.take() {
+                let _ = pump.send(ready);
+            }
+            ready
+        })
+    })
+}
+
+/// Wait without polling or starting GTK. The first request can precede the pump's first poll.
+async fn wait_for_gtk() -> bool {
+    if let Some(ready) = SUPPORTED.with(|supported| supported.get().copied()) {
+        return ready;
+    }
+    let (sender, receiver) = oneshot::channel();
+    GTK_READY.set(Some(sender));
+    receiver.await.unwrap_or(false)
 }
 
 /// `gtk::init` with the backends of `gdk_backends`, set before GTK opens a display.
@@ -255,20 +279,21 @@ pub fn pump_gtk(cx: &mut App) {
     // GTK's events run as soon as one of GLib's poll fds is ready, a GLib timeout is due, or GPUI hands
     // GTK something (`pump::nudge_pump`); at least every 50 ms, and every 8 ms while there is no doorbell.
     cx.spawn(async move |cx| {
+        if !wait_for_gtk().await {
+            return;
+        }
         let mut pump = pump::Pump::new(Duration::from_millis(8));
         loop {
-            if SUPPORTED.with(|supported| supported.get() == Some(&true)) {
-                let context = glib::MainContext::default();
-                let mut dispatched = false;
-                while context.iteration(false) {
-                    dispatched = true;
-                }
-                cx.update(upload_painted);
-                if clipboard::bridged() {
-                    cx.update(clipboard::sync);
-                }
-                pump.ran(&context, dispatched);
+            let context = glib::MainContext::default();
+            let mut dispatched = false;
+            while context.iteration(false) {
+                dispatched = true;
             }
+            cx.update(upload_painted);
+            if clipboard::bridged() {
+                cx.update(clipboard::sync);
+            }
+            pump.ran(&context, dispatched);
             pump.wait(cx.background_executor()).await;
         }
     })
@@ -1880,6 +1905,28 @@ mod tests {
     use gtk::gdk;
 
     use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
+
+    #[gpui::test]
+    fn the_pump_sets_no_timer_before_gtk_starts_or_when_it_fails(cx: &mut gpui::TestAppContext) {
+        cx.update(super::pump_gtk);
+        cx.run_until_parked();
+        assert!(!cx.dispatcher.advance_clock_to_next_timer(), "GTK has not been requested");
+
+        assert!(!super::supported(), "test threads cannot start GTK");
+        cx.run_until_parked();
+        assert!(!cx.dispatcher.advance_clock_to_next_timer(), "GTK is unavailable");
+    }
+
+    #[test]
+    fn the_pump_observes_gtk_starting_before_or_after_it_waits() {
+        use futures::FutureExt;
+
+        let mut waiting = std::pin::pin!(super::wait_for_gtk());
+        assert_eq!(waiting.as_mut().now_or_never(), None);
+        assert!(super::init_gtk_once(|| true));
+        assert_eq!(waiting.now_or_never(), Some(true));
+        assert_eq!(super::wait_for_gtk().now_or_never(), Some(true));
+    }
 
     /// A pinch reaches the page as Chromium's Ctrl+wheel: zooming in by 10% is a `deltaY` of -100 * ln 1.1, whatever the
     /// view's height, which WebKitGTK scales a GDK unit by (44 pixels in a view 300 high, 106 in one 1100 high).
