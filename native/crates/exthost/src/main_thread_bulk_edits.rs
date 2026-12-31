@@ -162,7 +162,7 @@ fn provider_files<'a>(fs: &mut Providers, edits: impl IntoIterator<Item = &'a Va
             continue;
         }
         if let Ok(bytes) = files::read_file(fs, &resource(uri)) {
-            provider_files.push(json!({ "uri": uri, "bytes": bytes }));
+            provider_files.push(json!({ "uri": uri, "bytes": crate::rpc::encode_buffer(&bytes) }));
         }
     }
     provider_files
@@ -282,5 +282,24 @@ mod tests {
             assert_eq!(replied(super::serve(&mut session, 2, "$tryApplyWorkspaceEditSequence", &[Arg::Json(steps)])), json!(false));
         }
         assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    /// rscode#1624: the file of a provider goes with its text edits as one string, not an array with a number for each byte.
+    #[test]
+    fn text_edits_of_a_provider_file_send_it_as_a_buffer() {
+        let (mut session, _peer, asked) = session(json!(true));
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), "/nonexistent/User".into(), None);
+        session.files = Some(crate::main_thread_files::MainThreadFiles::new(&files::watcher::FileChanges::default(), &[], Arc::new(Mutex::new(settings)), crate::Inbox::default().waker(), Arc::new(|_: &_| {})));
+        let file = std::env::temp_dir().join(format!("bulk-provider-file-{}.txt", std::process::id()));
+        std::fs::write(&file, "hi").unwrap();
+        // `vscode-userdata`: a scheme other than `file` that needs no extension.
+        let mut edit = insert(&files::Resource::file(file.to_string_lossy()).path, "a");
+        edit["resource"]["scheme"] = json!("vscode-userdata");
+        super::serve(&mut session, 1, "$tryApplyWorkspaceEdit", &[Arg::Json(json!({ "edits": [edit] }))]);
+        super::serve(&mut session, 2, "$tryApplyWorkspaceEditSequence", &[Arg::Json(json!([{ "edit": { "edits": [edit] } }]))]);
+        std::fs::remove_file(&file).unwrap();
+        let sent: Vec<_> = asked.lock().unwrap().iter().map(|(method, args)| (method.clone(), args[1][0]["bytes"].clone())).collect();
+        let buffer = json!({ "$vsbuffer": "aGk=" });
+        assert_eq!(sent, [("applyTextEdits".to_owned(), buffer.clone()), ("applyTextEditSequence".to_owned(), buffer)]);
     }
 }

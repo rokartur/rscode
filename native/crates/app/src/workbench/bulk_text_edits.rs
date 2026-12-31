@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_bulk_edits::UndoStops;
+use exthost::rpc::decode_buffer;
 use gpui::Context;
 use serde_json::{Value, json};
 
@@ -180,7 +181,7 @@ impl Workbench {
         let Some(file) = file else {
             return Err(serialized_error(&format!("Unable to resolve resource {}", uri_string(scheme, path))));
         };
-        let bytes: Vec<u8> = serde_json::from_value(file["bytes"].clone()).expect("bytes from main_thread_bulk_edits.rs");
+        let bytes = decode_buffer(&file["bytes"]).expect("bytes from main_thread_bulk_edits.rs");
         Ok(TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &settings))
     }
 
@@ -194,8 +195,10 @@ impl Workbench {
             match operation {
                 // FileOperation.Create
                 0 => {
-                    if let Ok(bytes) = serde_json::from_value::<Vec<u8>>(pair["bytes"].clone()) {
+                    if let Some(bytes) = decode_buffer(&pair["bytes"]) {
                         changed |= self.revert_model(scheme, target, &bytes, cx);
+                    } else if pair.get("bytes").is_none() {
+                        self.reload_provider_model(&pair["target"], cx);
                     }
                 }
                 // FileOperation.Delete
@@ -207,10 +210,14 @@ impl Workbench {
                 // FileOperation.Copy: workingCopyFileService.ts soft-reverts the target's dirty models, which then
                 // reload the copied file.
                 3 => {
-                    let bytes = serde_json::from_value::<Vec<u8>>(pair["bytes"].clone()).ok();
+                    let bytes = decode_buffer(&pair["bytes"]);
                     for path in self.model_paths_under(scheme, target) {
-                        match bytes.as_deref().filter(|_| path == *target) {
+                        match bytes.as_deref() {
+                            _ if path != *target => self.soft_revert_model(scheme, &path),
                             Some(bytes) => changed |= self.revert_model(scheme, &path, bytes, cx),
+                            // No model when the session asked, after the copy: unsaved text of this one is the user's. A
+                            // provider's text can be from a read before the copy (`with_host_text`), so a clean one reloads.
+                            None if pair.get("bytes").is_none() => self.reload_provider_model(&pair["target"], cx),
                             None => self.soft_revert_model(scheme, &path),
                         }
                     }
@@ -331,6 +338,7 @@ impl Workbench {
     /// `TextFileEditorModel.revert`: the model takes the text of `bytes` and is clean.
     pub(super) fn revert_model(&mut self, scheme: &str, path: &Path, bytes: &[u8], cx: &mut Context<Self>) -> bool {
         let document = TextDocument::from_bytes(scheme, path, bytes, None, &self.languages, &self.settings.lock().unwrap());
+        self.cancel_provider_reload(scheme, path);
         let Some(model) = self.editors.model_mut(scheme, path) else { return false };
         let end = document_end(&model.document().lines);
         model.push_undo_stop();

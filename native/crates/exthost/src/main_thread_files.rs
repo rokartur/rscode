@@ -17,7 +17,7 @@ use files::watcher::{Change, ChangeType, FileChanges, FileChangesSubscription, O
 use files::{FileError, FileSystem, Mode, Resource, Stat};
 use serde_json::{Value, json};
 
-use crate::rpc::{Arg, Message, Reply};
+use crate::rpc::{Arg, Message, Reply, encode_buffer};
 use crate::{Waker, WakingSender};
 use crate::scan::{ScannedExtension, file_uri};
 use crate::session::{CallResult, Session};
@@ -118,6 +118,22 @@ impl MainThreadFiles {
             settings,
             on_error,
         }
+    }
+
+    /// The capabilities of the registered provider of `scheme`.
+    fn registered(&self, scheme: &str) -> Option<u32> {
+        match scheme {
+            "file" | files::user_data::SCHEME => Some(files::disk::CAPABILITIES),
+            "vscode" => Some(settings_file_system::CAPABILITIES),
+            LAYOUT_SETTINGS_SCHEME => Some(LAYOUT_CAPABILITIES),
+            DEBUG_MEMORY_SCHEME => Some(files::PATH_CASE_SENSITIVE | files::FILE_OPEN_READ_WRITE_CLOSE),
+            _ => self.providers.get(scheme).map(|provider| provider.capabilities),
+        }
+    }
+
+    /// `FileService.hasProvider`: activates nothing.
+    pub fn has_provider(&self, scheme: &str) -> bool {
+        self.registered(scheme).is_some()
     }
 
     /// The `$onFileEvent` arguments of the disk changes seen since the last call.
@@ -407,23 +423,16 @@ impl FileSystem for Providers<'_> {
     /// `FileService.activateProvider`: asks the host to activate `onFileSystem:<scheme>` extensions once, and waits
     /// for them only while the scheme has no provider yet.
     fn capabilities(&mut self, scheme: &str) -> Option<u32> {
-        let registered = |main_thread: &MainThreadFiles| match scheme {
-            "file" | files::user_data::SCHEME => Some(files::disk::CAPABILITIES),
-            "vscode" => Some(settings_file_system::CAPABILITIES),
-            LAYOUT_SETTINGS_SCHEME => Some(LAYOUT_CAPABILITIES),
-            DEBUG_MEMORY_SCHEME => Some(files::PATH_CASE_SENSITIVE | files::FILE_OPEN_READ_WRITE_CLOSE),
-            _ => main_thread.providers.get(scheme).map(|provider| provider.capabilities),
-        };
         let main_thread = files(self.session);
         if main_thread.activation_schemes.contains(scheme) && main_thread.activated_schemes.insert(scheme.to_owned()) {
             let event = json!(format!("onFileSystem:{scheme}"));
-            if registered(main_thread).is_some() {
+            if main_thread.has_provider(scheme) {
                 self.session.notify("ExtHostExtensionService", "$activateByEvent", vec![event, json!(0)]);
             } else if let Err(err) = self.session.request("ExtHostExtensionService", "$activateByEvent", vec![Arg::Json(event), Arg::Json(json!(0))], None) {
                 eprintln!("[exthost] activating onFileSystem:{scheme} failed: {err}");
             }
         }
-        registered(files(self.session))
+        files(self.session).registered(scheme)
     }
 
     fn stat(&mut self, resource: &Resource) -> files::Result<Stat> {
@@ -626,12 +635,16 @@ impl WorkingCopyFiles for Providers<'_> {
 
     fn did_run(&mut self, operation: FileOperation, files: &[SourceTarget]) {
         // TextFileEditorModelManager listens first: a moved model continues at its target, a created or copied file's model
-        // reverts to its new contents, which the session reads since the GPUI thread cannot call a provider.
+        // reverts to its new contents, which the session reads since the GPUI thread cannot call a provider. Only a target
+        // with a model is read: any other file can be of any size and nobody uses its contents. Its pair has no `bytes`;
+        // `null` is a failed read.
         let mut pairs = source_targets(files);
         if matches!(operation, FileOperation::Create | FileOperation::Copy) {
-            for (pair, file) in pairs.as_array_mut().expect("source_targets is an array").iter_mut().zip(files) {
-                if let Ok(bytes) = files::read_file(self, &file.target) {
-                    pair["bytes"] = json!(bytes);
+            let targets = files.iter().map(|file| uri(&file.target)).collect();
+            let has_models = self.session.ask_workbench("workbench", "hasModels", vec![Value::Array(targets)]).and_then(Result::ok).unwrap_or_default();
+            for (index, (pair, file)) in pairs.as_array_mut().expect("source_targets is an array").iter_mut().zip(files).enumerate() {
+                if has_models[index] == true {
+                    pair["bytes"] = files::read_file(self, &file.target).map_or(Value::Null, |bytes| encode_buffer(&bytes));
                 }
             }
         }
@@ -673,6 +686,49 @@ mod tests {
     use config::registry::Registry;
 
     use super::*;
+
+    /// The `didRunFileOperation` pairs the workbench gets for `operation` on `targets` when it answers `hasModels` with `open`.
+    fn pairs_after(operation: FileOperation, targets: &[&Path], open: Value) -> Value {
+        let (host, _peer) = crate::ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        session.files = Some(MainThreadFiles::new(&FileChanges::default(), &[], settings, crate::Inbox::default().waker(), Arc::new(|_: &_| {})));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (replies, workbench_replies) = std::sync::mpsc::channel();
+        let record = asked.clone();
+        session.forward(
+            |_, _| None,
+            move |request: crate::session::ForwardedRequest| {
+                let answer = if request.method == "hasModels" { open.clone() } else { Value::Null };
+                record.lock().unwrap().push((request.method, request.args));
+                replies.send((request.req, Ok(answer))).unwrap();
+            },
+            workbench_replies,
+        );
+        let files: Vec<_> = targets.iter().map(|target| SourceTarget { source: None, target: Resource::file(target.to_string_lossy()) }).collect();
+        Providers { session: &mut session }.did_run(operation, &files);
+        let asked = asked.lock().unwrap();
+        let (_, args) = asked.iter().find(|(method, _)| method == "didRunFileOperation").expect("the workbench hears of the operation");
+        args[1].clone()
+    }
+
+    /// rscode#1624: the contents of a created or copied file go to the workbench only for a model it has open, as one string.
+    #[test]
+    fn only_an_open_target_sends_its_contents() {
+        let folder = std::env::temp_dir().join(format!("did-run-contents-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (open, closed) = (folder.join("open.txt"), folder.join("closed.txt"));
+        std::fs::write(&open, "hi").unwrap();
+        std::fs::write(&closed, "large").unwrap();
+        for operation in [FileOperation::Create, FileOperation::Copy] {
+            let pairs = pairs_after(operation, &[&closed, &open], json!([false, true]));
+            assert_eq!(pairs[0].get("bytes"), None);
+            assert_eq!(pairs[1]["bytes"], json!({ "$vsbuffer": "aGk=" }));
+            let unreadable = pairs_after(operation, &[&folder.join("missing.txt")], json!([true]));
+            assert_eq!(unreadable[0].get("bytes"), Some(&Value::Null), "a failed read is not a target without a model");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     /// fileUserDataProvider.test.ts 'file added change event': a disk change under a watched user data resource
     /// reaches the extensions as a `vscode-userdata` change.
