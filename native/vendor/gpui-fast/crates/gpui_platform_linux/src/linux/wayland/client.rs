@@ -2084,12 +2084,17 @@ struct TouchContacts {
 
 struct TouchContact {
     window: ObjectId,
+    surface: ObjectId,
     origin: Point<Pixels>,
     started: (u32, Instant),
     event: TouchEvent,
 }
 
 impl TouchContact {
+    fn sample_time(&self, time: u32) -> Instant {
+        self.started.1 + Duration::from_millis(time.wrapping_sub(self.started.0).into())
+    }
+
     fn cancel(mut self) -> (ObjectId, TouchEvent) {
         self.event.phase = TouchPhase::Cancelled;
         (self.window, self.event)
@@ -2102,25 +2107,30 @@ impl TouchContacts {
         id: i32,
         time: u32,
         window: ObjectId,
+        surface: ObjectId,
         origin: Point<Pixels>,
         position: Point<Pixels>,
     ) -> (TouchEvent, Option<(ObjectId, TouchEvent)>) {
         // Wayland can reuse an id immediately after up. GPUI needs a fresh id for every contact.
         self.next_id += 1;
-        let now = Instant::now();
+        // wl_touch has an unspecified clock epoch. GPUI uses only sample intervals
+        // for velocity, but clamps future samples to dispatch time. Reserve the full
+        // u32 millisecond range so even a queued swipe fits before its first dispatch.
+        let start = Instant::now() - Duration::from_millis(u32::MAX.into());
         let event = TouchEvent {
             id: TouchId(self.next_id),
             phase: TouchPhase::Started,
             position: origin + position,
-            timestamp: Some(now),
+            timestamp: Some(start),
             ..Default::default()
         };
         let previous = self.active.insert(
             id,
             TouchContact {
                 window,
+                surface,
                 origin,
-                started: (time, now),
+                started: (time, start),
                 event: event.clone(),
             },
         );
@@ -2128,26 +2138,29 @@ impl TouchContacts {
         (event, previous.map(TouchContact::cancel))
     }
 
-    // Only down identifies the surface. A missing position means up, which has no coordinates.
-    fn update(
+    fn motion(
         &mut self,
         id: i32,
         time: u32,
-        position: Option<Point<Pixels>>,
+        position: Point<Pixels>,
+        origin: impl FnOnce(&ObjectId) -> Option<Point<Pixels>>,
     ) -> Option<(ObjectId, TouchEvent)> {
         let contact = self.active.get_mut(&id)?;
-        // Preserve the sample intervals for fling velocity even when several motions arrive together.
-        let elapsed = time.wrapping_sub(contact.started.0);
-        contact.event.timestamp = Some(contact.started.1 + Duration::from_millis(elapsed.into()));
-        if let Some(position) = position {
-            contact.event.phase = TouchPhase::Moved;
-            contact.event.position = contact.origin + position;
-            Some((contact.window.clone(), contact.event.clone()))
-        } else {
-            let mut contact = self.active.remove(&id)?;
-            contact.event.phase = TouchPhase::Ended;
-            Some((contact.window, contact.event))
+        // Only down identifies the surface. Keep its last offset if it disappeared.
+        if let Some(current) = origin(&contact.surface) {
+            contact.origin = current;
         }
+        contact.event.timestamp = Some(contact.sample_time(time));
+        contact.event.phase = TouchPhase::Moved;
+        contact.event.position = contact.origin + position;
+        Some((contact.window.clone(), contact.event.clone()))
+    }
+
+    fn up(&mut self, id: i32, time: u32) -> Option<(ObjectId, TouchEvent)> {
+        let mut contact = self.active.remove(&id)?;
+        contact.event.timestamp = Some(contact.sample_time(time));
+        contact.event.phase = TouchPhase::Ended;
+        Some((contact.window, contact.event))
     }
 
     fn cancel(&mut self) -> impl Iterator<Item = (ObjectId, TouchEvent)> {
@@ -2179,7 +2192,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use crate::fast::composition::wayland::{get_pointer_window, surface_position};
+        use crate::fast::composition::wayland::get_pointer_window;
 
         let client = this.get_client();
         let mut state = client.borrow_mut();
@@ -2198,7 +2211,10 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 let Some(window) = get_pointer_window(&mut state, &surface.id()) else {
                     return;
                 };
-                let origin = surface_position(&state, &surface.id(), Point::default());
+                let origin = state
+                    .fast_composition_input_surfaces
+                    .origin(&surface.id())
+                    .unwrap_or_default();
                 let focused_surface = window.surface();
                 let window_id = focused_surface.id();
                 state.serial_tracker.update_with_focused_surface(
@@ -2210,6 +2226,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                     id,
                     time,
                     window_id,
+                    surface.id(),
                     origin,
                     point(px(x as f32), px(y as f32)),
                 );
@@ -2228,7 +2245,14 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
             }
             wl_touch::Event::Motion { time, id, x, y } => {
                 let position = point(px(x as f32), px(y as f32));
-                let Some((id, event)) = state.touches.update(id, time, Some(position)) else {
+                let WaylandClientState {
+                    touches,
+                    fast_composition_input_surfaces: surfaces,
+                    ..
+                } = &mut *state;
+                let Some((id, event)) =
+                    touches.motion(id, time, position, |surface| surfaces.origin(surface))
+                else {
                     return;
                 };
                 let Some(window) = get_window(&mut state, &id) else {
@@ -2237,7 +2261,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 (window, event)
             }
             wl_touch::Event::Up { time, id, .. } => {
-                let Some((id, event)) = state.touches.update(id, time, None) else {
+                let Some((id, event)) = state.touches.up(id, time) else {
                     return;
                 };
                 let Some(window) = get_window(&mut state, &id) else {
@@ -3511,27 +3535,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn touch_burst_retains_compositor_intervals_after_dispatch_clamping() {
+        let mut contacts = TouchContacts::default();
+        let zero = Point::default();
+        let (down, _) = contacts.down(0, 0, ObjectId::null(), ObjectId::null(), zero, zero);
+        let (_, first) = contacts
+            .motion(0, 16, point(px(0.), px(20.)), |_| None)
+            .unwrap();
+        let (_, second) = contacts
+            .motion(0, 32, point(px(0.), px(40.)), |_| None)
+            .unwrap();
+        let (_, up) = contacts.up(0, 33).unwrap();
+        let dispatch = Instant::now();
+        let sample = |event: TouchEvent| event.timestamp.unwrap().min(dispatch);
+        let start = sample(down);
+        assert_eq!(sample(first) - start, Duration::from_millis(16));
+        assert_eq!(sample(second) - start, Duration::from_millis(32));
+        assert_eq!(sample(up) - start, Duration::from_millis(33));
+    }
+
+    #[test]
+    fn touch_follows_a_moving_surface_and_keeps_its_last_origin() {
+        let mut contacts = TouchContacts::default();
+        let origin = point(px(50.), px(20.));
+        let local = point(px(30.), px(10.));
+        // Use distinct object IDs without a running compositor.
+        let (socket, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(socket).unwrap();
+        let surface = connection.display().id();
+        let (down, _) = contacts.down(0, 0, ObjectId::null(), surface.clone(), origin, local);
+        let shift = point(px(20.), px(0.));
+        let (window, moved) = contacts
+            .motion(0, 16, local - shift, |id| {
+                assert_eq!(id, &surface);
+                Some(origin + shift)
+            })
+            .unwrap();
+        assert_eq!(window, ObjectId::null());
+        assert_eq!(moved.position, down.position);
+        let (_, lost) = contacts.motion(0, 32, local - shift, |_| None).unwrap();
+        assert_eq!(lost.position, down.position);
+    }
+
+    #[test]
     fn touch_up_uses_the_last_window_position_and_reused_ids_start_fresh() {
         let mut contacts = TouchContacts::default();
         let origin = point(px(50.), px(20.));
         let position = point(px(2.5), px(7.));
-        let (down, stale) = contacts.down(0, u32::MAX - 4, ObjectId::null(), origin, position);
+        let (down, stale) = contacts.down(
+            0,
+            u32::MAX - 4,
+            ObjectId::null(),
+            ObjectId::null(),
+            origin,
+            position,
+        );
         assert!(stale.is_none());
         assert_eq!(down.phase, TouchPhase::Started);
         assert_eq!(down.position, point(px(52.5), px(27.)));
-        let (_, moved) = contacts.update(0, 5, Some(point(px(3.), px(4.)))).unwrap();
+        let (_, moved) = contacts
+            .motion(0, 5, point(px(3.), px(4.)), |_| None)
+            .unwrap();
         assert_eq!(moved.phase, TouchPhase::Moved);
         assert_eq!(moved.position, point(px(53.), px(24.)));
         assert_eq!(
             moved.timestamp.unwrap() - down.timestamp.unwrap(),
             Duration::from_millis(10)
         );
-        let (_, up) = contacts.update(0, 9, None).unwrap();
+        let (_, up) = contacts.up(0, 9).unwrap();
         assert_eq!(up.id, down.id);
         assert_eq!(up.phase, TouchPhase::Ended);
         assert_eq!(up.position, moved.position);
-        assert!(contacts.update(0, 10, None).is_none());
-        let (next, stale) = contacts.down(0, 11, ObjectId::null(), origin, position);
+        assert!(contacts.up(0, 10).is_none());
+        let (next, stale) =
+            contacts.down(0, 11, ObjectId::null(), ObjectId::null(), origin, position);
         assert!(stale.is_none());
         assert_ne!(next.id, down.id);
     }
@@ -3540,27 +3617,34 @@ mod tests {
     fn touch_down_reusing_an_active_id_cancels_only_the_previous_contact() {
         let mut contacts = TouchContacts::default();
         let origin = Point::default();
-        let (first, _) = contacts.down(2, 1, ObjectId::null(), origin, origin);
-        let (other, _) = contacts.down(8, 2, ObjectId::null(), origin, origin);
+        let (first, _) = contacts.down(2, 1, ObjectId::null(), ObjectId::null(), origin, origin);
+        let (other, _) = contacts.down(8, 2, ObjectId::null(), ObjectId::null(), origin, origin);
         let position = point(px(3.), px(4.));
-        contacts.update(2, 3, Some(position)).unwrap();
+        contacts.motion(2, 3, position, |_| None).unwrap();
 
-        let (next, stale) = contacts.down(2, 4, ObjectId::null(), origin, origin);
+        let (next, stale) = contacts.down(2, 4, ObjectId::null(), ObjectId::null(), origin, origin);
         let (_, cancelled) = stale.expect("the first contact is still active");
         assert_eq!(cancelled.phase, TouchPhase::Cancelled);
         assert_eq!(cancelled.id, first.id);
         assert_eq!(cancelled.position, position);
         assert_ne!(next.id, first.id);
         assert_eq!(next.phase, TouchPhase::Started);
-        assert_eq!(contacts.update(2, 5, None).unwrap().1.id, next.id);
-        assert_eq!(contacts.update(8, 6, None).unwrap().1.id, other.id);
+        assert_eq!(contacts.up(2, 5).unwrap().1.id, next.id);
+        assert_eq!(contacts.up(8, 6).unwrap().1.id, other.id);
     }
 
     #[test]
     fn touch_cancel_unwinds_all_fingers_and_ignores_late_events() {
         let mut contacts = TouchContacts::default();
         for id in [2, 8] {
-            contacts.down(id, 1, ObjectId::null(), Point::default(), Point::default());
+            contacts.down(
+                id,
+                1,
+                ObjectId::null(),
+                ObjectId::null(),
+                Point::default(),
+                Point::default(),
+            );
         }
         let cancelled: Vec<_> = contacts.cancel().map(|(_, event)| event).collect();
         assert_eq!(cancelled.len(), 2);
@@ -3570,8 +3654,8 @@ mod tests {
                 .iter()
                 .all(|event| event.phase == TouchPhase::Cancelled)
         );
-        assert!(contacts.update(2, 2, None).is_none());
-        assert!(contacts.update(8, 2, Some(Point::default())).is_none());
+        assert!(contacts.up(2, 2).is_none());
+        assert!(contacts.motion(8, 2, Point::default(), |_| None).is_none());
     }
 
     #[test]

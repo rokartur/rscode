@@ -914,6 +914,21 @@ impl WaylandWindow {
     }
 }
 
+/// A dialog can open mid-gesture. Let the parent unwind the contact without
+/// interpreting a release behind the dialog as a tap or fling.
+fn cancel_blocked_touch(input: &mut PlatformInput) -> bool {
+    let PlatformInput::Touch(touch) = input else {
+        return false;
+    };
+    match touch.phase {
+        gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+            touch.phase = gpui::TouchPhase::Cancelled;
+            true
+        }
+        gpui::TouchPhase::Started | gpui::TouchPhase::Moved => false,
+    }
+}
+
 impl WaylandWindowStatePtr {
     pub(crate) fn handle(&self) -> AnyWindowHandle {
         self.state.borrow().handle
@@ -1634,8 +1649,8 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    pub(crate) fn handle_input(&self, input: PlatformInput) {
-        if self.is_blocked() {
+    pub(crate) fn handle_input(&self, mut input: PlatformInput) {
+        if self.is_blocked() && !cancel_blocked_touch(&mut input) {
             return;
         }
         let callback = self.callbacks.borrow_mut().input.take();
@@ -2641,6 +2656,33 @@ fn inset_by_tiling(mut bounds: Bounds<Pixels>, inset: Pixels, tiling: Tiling) ->
     }
 
     bounds
+}
+
+#[test]
+fn blocked_window_only_forwards_touch_cancellation() {
+    use gpui::{TouchEvent, TouchId, TouchPhase};
+
+    let touch = |phase| {
+        PlatformInput::Touch(TouchEvent {
+            id: TouchId(7),
+            phase,
+            ..Default::default()
+        })
+    };
+    for phase in [TouchPhase::Ended, TouchPhase::Cancelled] {
+        let mut input = touch(phase);
+        assert!(cancel_blocked_touch(&mut input));
+        let PlatformInput::Touch(event) = input else {
+            panic!("expected a touch cancellation");
+        };
+        assert_eq!(event.id, TouchId(7));
+        assert_eq!(event.phase, TouchPhase::Cancelled);
+    }
+    assert!(!cancel_blocked_touch(&mut touch(TouchPhase::Started)));
+    assert!(!cancel_blocked_touch(&mut touch(TouchPhase::Moved)));
+    assert!(!cancel_blocked_touch(&mut PlatformInput::MouseMove(
+        Default::default()
+    )));
 }
 
 #[cfg(test)]
