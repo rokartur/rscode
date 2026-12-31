@@ -44,7 +44,7 @@ Keyboard focus is explicit. The host page's `did-focus` makes the view take the 
 
 ## The message path
 
-1. Page to app. `BRIDGE_SCRIPT` runs at document start in the top frame, before the host page's own script. It replaces `window.postMessage`, keeps the `MessagePort` the host page hands over with `webview-ready`, and relays each port message to the native handler as `{ channel, data }` JSON.
+1. Page to app. `BRIDGE_SCRIPT` runs at document start in the top frame, before the host page's own script. It replaces `window.postMessage` and keeps the `MessagePort` the host page hands over with `webview-ready`. It drops `did-mouse-move` reports before serialization because GPUI has no listener for the mouse activity that upstream's `webviewElement.ts` relays to the outer window. All other channels, including `onmessage`, reach the native handler as `{ channel, data }` JSON.
 2. `Resources::receive` turns that text into a `app/src/webview.rs::WebviewEvent` and sends it on an unbounded channel. One task per window reads the channel (`app/src/workbench/webview_panels.rs::webview_events`) and calls `handle_webview_event` on the main thread. The welcome page's media webview has a channel and a handler of its own (`app/src/workbench/welcome_page.rs::welcome_webview_events`, `handle_welcome_webview_event`).
 3. `handle_webview_event` routes by the webview's id prefix (`extension-editor-`, `editor-inset-`, `notebook-`), else by panel handle, then by channel. The channels are upstream's `FromWebviewMessage` of `webviewMessages.d.ts`, plus the port's `webview-ready`, `find-focus` and `find-hidden`.
 4. App to extension host. `onmessage` goes out as `ExtHostWebviews.$onMessage` through `app/src/host_sync.rs::send`.
