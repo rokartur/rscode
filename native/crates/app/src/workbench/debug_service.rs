@@ -117,7 +117,7 @@ pub struct DebugService {
     /// breakpointsView.ts `hintDelayer`, pending.
     pub breakpoints_hint_delay: Option<gpui::Task<()>>,
     /// debugTaskRunner.ts `globalCancellation`: each task run a start waits for.
-    pub(super) task_cancels: Vec<oneshot::Sender<()>>,
+    pub(super) task_cancels: Vec<(oneshot::Sender<()>, super::task_service::RequestedExecution)>,
 }
 
 impl DebugService {
@@ -2479,12 +2479,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_exited_watcher_still_owns_its_cleanup_when_restart_is_cancelled(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, host) = compound_tasks(cx);
+        let run = super::super::task_service::RequestedExecution::default();
+        workbench.update_in(cx, |_, window, cx| {
+            let run = run.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let config = json!({ "preLaunchTask": "gulp: watch" });
+                assert!(!run_debug_tasks(&this, cx, DebugTasks::Restart, None, &config, Some(DebugTaskOwner::Launch(&run))).await.unwrap());
+            }).detach();
+        });
+        assert!(provide_compound_tasks(&host, cx).is_none());
+        assert!(run.get().started);
+        assert!(run.get().terminal.is_some());
+        finish_task(&workbench, cx, "watch");
+        cx.run_until_parked();
+        assert!(run.get().terminal.is_none());
+        workbench.update(cx, |workbench, _| workbench.cancel_debug_tasks());
+        cx.run_until_parked();
+        assert!(run.get().terminate);
+        assert!(run.get().started, "the stopped compound must still run postDebugTask");
+    }
+
+    #[gpui::test]
     fn stop_all_uses_the_final_providers_cleanup_only_for_a_new_task(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, host) = compound_tasks(cx);
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.debug.providers.push(ConfigurationProvider { handle: 2, debug_type: "mock".into(), trigger_kind: 1, has_provide: false, has_resolve: false, has_resolve2: true });
             let watch = crate::tasks::configuration::Task::from_dto(&compound_task("watch"), None, None).unwrap();
-            drop(workbench.run_task_for_debug(watch, window, cx));
+            drop(workbench.run_task_for_debug(watch, Default::default(), window, cx));
         });
         for (pre, old, new, cleanup) in [("start", true, true, true), ("start", false, true, true), ("start", true, false, false), ("watch", true, true, false)] {
             let root = CompoundRoot::default();

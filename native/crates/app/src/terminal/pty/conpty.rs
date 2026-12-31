@@ -35,7 +35,7 @@ pub struct Pty {
 }
 
 impl Pty {
-    pub fn spawn(executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, conpty_inherit_cursor: bool, events: UnboundedSender<PtyEvent>, flow_control: Arc<FlowControl>) -> io::Result<Pty> {
+    pub fn spawn(executable: &Path, args: &[String], verbatim: bool, cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, conpty_inherit_cursor: bool, events: UnboundedSender<PtyEvent>, flow_control: Arc<FlowControl>) -> io::Result<Pty> {
         let (console_input, input) = pipe()?;
         let (output, console_output) = pipe()?;
         let mut console: HPCON = 0;
@@ -44,7 +44,9 @@ impl Pty {
         // SAFETY: both pipe ends are open; the console duplicates them, so ours close at the end of this function.
         check_hresult(unsafe { CreatePseudoConsole(size(cols, rows), console_input.as_raw_handle(), console_output.as_raw_handle(), flags, &mut console) })?;
         drop((console_input, console_output));
-        let started = start_process(console, executable, args, cwd, env);
+        let file = executable.to_string_lossy();
+        let line = if verbatim { format!("{} {}", args_to_command_line(&file, &[]), args.join(" ")) } else { args_to_command_line(&file, args) };
+        let started = start_process(console, &line, cwd, env);
         let (process, pid) = match started {
             Ok(started) => started,
             Err(error) => {
@@ -188,8 +190,8 @@ fn check_hresult(result: i32) -> io::Result<()> {
 
 /// conpty.cc `PtyConnect`: CreateProcessW with the console in the startup attributes, the environment as a sorted
 /// UTF-16 block (libuv's `make_program_env`).
-fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>) -> io::Result<(OwnedHandle, u32)> {
-    let mut command_line = wide(OsStr::new(&args_to_command_line(&executable.to_string_lossy(), args)));
+fn start_process(console: HPCON, line: &str, cwd: &Path, env: &HashMap<String, String>) -> io::Result<(OwnedHandle, u32)> {
+    let mut command_line = wide(OsStr::new(line));
     let cwd = wide(cwd.as_os_str());
     let mut variables: Vec<_> = env.iter().collect();
     variables.sort_by_key(|(name, _)| name.to_uppercase());

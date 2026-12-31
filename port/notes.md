@@ -962,6 +962,10 @@ Scope as in the M19 Work row of port/ledger.md.
 
 ## Milestone 16: debug and testing
 
+- Decision (rscode#1806): `task_service.rs` (`start_task`, `launch_task`, `run_task_for_debug`) reports no exit code when input is cancelled, resolution fails or the terminal cannot start. Upstream `terminalTaskSystem.ts` (`_executeCommand`) returns zero on cancellation and `debugTaskRunner.ts` (`runTask`) waits for background events by task key. Here a prerequisite that never ran must stop its dependents and its own debug attempt, even if another instance runs later.
+
+- In `task_service.rs`, `run_dependencies` propagates cancellation to pending dependencies. Stop targets only the terminal selected by that debug attempt. During input resolution, a cancelled debug or extension request skips subsequent commands and the launch. Waiting for terminal attachment as in `terminalTaskSystem.ts` would let the command run after cancellation.
+
 - Compound debugging (`workbench/debug_service.rs::stop_session`). VS Code's `debugSession.ts` signals `DebugCompoundRoot` after the adapter replies. RSCode marks the launch stopped and dispatches sibling stops immediately so a silent adapter cannot block them. Pending starts and restarts check the same flag before registering an adapter, including members that are still resolving when the stop arrives.
 
 - Compound teardown (rscode#1819). `stop_debug_sessions_in_folders` keeps Stop and Remove scoped to the confirmed folders. Unlike `debugService.ts` on automatic restart, `restart_flow` asks an adapter that supports `terminateDebuggee` to release its own launched target before a replacement launch in a stopAll group. An attach may need the same process. A cancelled replacement runs cleanup only for a prerequisite it started. Attached targets and parent-managed children keep the normal handoff. For attached members, `raw_disconnect` checks each target flag independently. Unlike `rawDebugSession.ts`, an explicit Suspend still works when the adapter supports only suspension.

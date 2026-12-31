@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::problem_matcher::{ApplyTo, LineMatcher, ProblemMatch, ProblemMatcher};
+use super::problem_matcher::{ApplyTo, LineMatcher, ProblemMatch, ProblemMatcher, SEVERITY_ERROR};
 
 /// What the collector asks the marker service to do.
 #[derive(Debug, PartialEq)]
@@ -45,6 +45,8 @@ pub struct ProblemCollector {
     current: Option<(String, PathBuf)>,
     pub number_of_matches: usize,
     pub max_severity: Option<u8>,
+    /// terminalTaskSystem.ts emits ProblemMatcherFoundErrors only when the last background matcher ends.
+    pub last_cycle_had_errors: bool,
     /// Background matchers (by index) between their begins and ends patterns.
     active_background: BTreeSet<usize>,
     has_started: bool,
@@ -86,6 +88,7 @@ impl ProblemCollector {
             current: None,
             number_of_matches: 0,
             max_severity: None,
+            last_cycle_had_errors: false,
             active_background: BTreeSet::new(),
             has_started: false,
             partial_line: String::new(),
@@ -385,6 +388,7 @@ impl ProblemCollector {
             }
             if self.active_background.remove(&index) {
                 self.reset_current_resource(changes);
+                self.last_cycle_had_errors = self.active_background.is_empty() && self.max_severity == Some(SEVERITY_ERROR);
                 events.push(CollectorEvent::BackgroundProcessingEnds);
                 result = true;
                 if let Some(resources) = self.resources_to_clean.remove(&owner) {

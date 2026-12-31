@@ -91,7 +91,7 @@ fn interactive_variables_ask_in_order_and_remember_the_last_values(cx: &mut Test
         let (config, inputs, commands, result) = (config.clone(), inputs.clone(), commands.clone(), result.clone());
         workbench.update_in(cx, |_, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
-                let resolved = super::resolve_with_interaction(&this, cx, &config, "tasks", Some(&inputs), &commands).await;
+                let resolved = super::resolve_with_interaction(&this, cx, &config, "tasks", Some(&inputs), &commands, || false).await;
                 *result.borrow_mut() = Some(resolved);
             })
             .detach();

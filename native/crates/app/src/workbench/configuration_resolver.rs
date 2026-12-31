@@ -155,9 +155,12 @@ fn default_input_description() -> String {
 /// `resolveWithInteraction(folder, config, section, variableToCommandMap)`: each `${command:...}` runs its command
 /// (named through `commands`, a debugger's `variables`) with the configuration resolved so far, each `${input:...}`
 /// asks as its `inputs` entry says. The variables with their values, or `None` when the user cancels a prompt.
-pub(super) async fn resolve_with_interaction(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, config: &Value, section: &str, inputs: Option<&[Value]>, commands: &Map<String, Value>) -> Result<Option<Vec<(String, String)>>, String> {
+pub(super) async fn resolve_with_interaction(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, config: &Value, section: &str, inputs: Option<&[Value]>, commands: &Map<String, Value>, cancelled: impl Fn() -> bool) -> Result<Option<Vec<(String, String)>>, String> {
     let mut resolved: Vec<(String, String)> = Vec::new();
     for variable in interactive_variables(config) {
+        if cancelled() {
+            return Ok(None);
+        }
         let value = match &variable {
             Interactive::Command(name) => {
                 let command = commands.get(name).and_then(Value::as_str).unwrap_or(name).to_owned();
@@ -183,7 +186,7 @@ pub(super) async fn resolve_with_interaction(this: &WeakEntity<Workbench>, cx: &
 
 /// `resolveWithInteractionReplace`: the configuration with its interactive variables replaced.
 pub(super) async fn resolve_with_interaction_replace(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, mut config: Value, section: &str, inputs: Option<&[Value]>, commands: &Map<String, Value>) -> Result<Option<Value>, String> {
-    let Some(resolved) = resolve_with_interaction(this, cx, &config, section, inputs, commands).await? else { return Ok(None) };
+    let Some(resolved) = resolve_with_interaction(this, cx, &config, section, inputs, commands, || false).await? else { return Ok(None) };
     replace_variables(&mut config, &resolved);
     Ok(Some(config))
 }

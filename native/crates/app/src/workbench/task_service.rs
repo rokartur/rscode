@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use exthost::session::ForwardedRequest;
+use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::join_all;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
@@ -97,9 +98,6 @@ pub struct TaskService {
     idle_terminals: Vec<(String, u32)>,
     /// `_sameTaskTerminals`: the terminals of ended `dedicated` tasks by task key.
     same_terminals: HashMap<String, u32>,
-    /// debugTaskRunner.ts `inactivePromise` by `Task::map_key`: told `false` when the task goes inactive, `true` when its
-    /// process ends without an exit code; dropped when it ends with one.
-    inactive_waiters: HashMap<String, Vec<oneshot::Sender<bool>>>,
     /// mainThreadTask.ts `_requestedExecutions`: the executions `$executeTask` asked for whose run has not settled, by
     /// task id, the last one asked for.
     requested: HashMap<String, RequestedExecution>,
@@ -113,9 +111,9 @@ pub(super) struct Requested {
     /// This request created an instance, rather than joining one that was already running.
     pub(super) started: bool,
     /// The terminal of the instance the run selected.
-    terminal: Option<u32>,
+    pub(super) terminal: Option<u32>,
     /// `$terminateTask` asked to end it before that.
-    terminate: bool,
+    pub(super) terminate: bool,
 }
 
 /// `ITerminalData`: the `presentation.group` the terminal was created for and the `waitOnExit` of its last task.
@@ -184,12 +182,66 @@ pub(super) struct ActiveTask {
     /// `processStartedSignaled`: the host heard `$onDidStartTaskProcess`.
     process_started: bool,
     collector: Option<ProblemCollector>,
-    /// Who waits for the task's end (`run` and the tasks depending on it), with its exit code.
-    waiters: Vec<oneshot::Sender<Option<i32>>>,
+    waiters: Vec<TaskWaiter>,
     /// `_busyTasks`: a run is going, from its start (a background task from `BackgroundProcessingBegins` to `Ends`).
     busy: bool,
     /// The `Active` event fired: a background task's matcher began once.
     started: bool,
+}
+
+impl ActiveTask {
+    fn add_waiter(&mut self, waiter: TaskWaiter) {
+        // terminalTaskSystem.ts `_getDependencyPromise`: ProblemMatcherFoundErrors supersedes Inactive for later dependencies.
+        let failed_cycle = matches!(waiter, TaskWaiter::BackgroundDependency(..)) && self.collector.as_ref().is_some_and(|collector| collector.last_cycle_had_errors);
+        if self.started && !self.busy && waiter.waits_for_inactive() && !failed_cycle {
+            waiter.finish(Some(0));
+        } else {
+            self.waiters.push(waiter);
+        }
+    }
+}
+
+/// Keep the debug wait with this launch through input resolution, then with the instance it selected.
+enum TaskWaiter {
+    Exit(oneshot::Sender<Option<i32>>),
+    /// Debug prerequisites and their dependencies require a listener. A dependency also follows the requesting extension.
+    RequiredExit(oneshot::Sender<Option<i32>>, Option<RequestedExecution>),
+    /// terminalTaskSystem.ts `_createInactiveDependencyPromise`: race readiness against the real exit code.
+    BackgroundDependency(oneshot::Sender<Option<i32>>, Option<RequestedExecution>),
+    Inactive(oneshot::Sender<bool>),
+}
+
+impl TaskWaiter {
+    fn waits_for_inactive(&self) -> bool {
+        matches!(self, Self::Inactive(_) | Self::BackgroundDependency(..))
+    }
+
+    fn stopped(&self) -> bool {
+        match self {
+            Self::RequiredExit(sender, owner) | Self::BackgroundDependency(sender, owner) => sender.is_canceled() || owner.as_ref().is_some_and(|run| run.get().terminate),
+            Self::Inactive(sender) => sender.is_canceled(),
+            Self::Exit(_) => false,
+        }
+    }
+
+    async fn cancelled(&mut self) {
+        match self {
+            Self::RequiredExit(sender, _) | Self::BackgroundDependency(sender, _) => sender.cancellation().await,
+            Self::Inactive(sender) => sender.cancellation().await,
+            Self::Exit(_) => std::future::pending().await,
+        }
+    }
+
+    fn finish(self, code: Option<i32>) {
+        match self {
+            Self::Exit(reply) | Self::RequiredExit(reply, _) | Self::BackgroundDependency(reply, _) => {
+                let _ = reply.send(code);
+            }
+            Self::Inactive(reply) => {
+                let _ = reply.send(code.is_none());
+            }
+        }
+    }
 }
 
 /// What the debug task runner waits for (debugTaskRunner.ts `taskDonePromise`).
@@ -625,14 +677,25 @@ impl Workbench {
     /// `run` with the `$executeTask` it is for (`onDidSelectInstance`); without workspace trust (`_trust`) nothing runs.
     fn run_requested_task(&mut self, task: Task, requested: Option<RequestedExecution>, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
         let (reply, receiver) = oneshot::channel();
+        self.run_with_waiter(task, requested, TaskWaiter::Exit(reply), window, cx);
+        receiver
+    }
+
+    fn run_with_waiter(&mut self, task: Task, requested: Option<RequestedExecution>, reply: TaskWaiter, window: &mut Window, cx: &mut Context<Self>) {
         drop(self.with_task_trust(window, cx, move |workbench, window, cx| {
             workbench.run_trusted_task(task, requested, reply, window, cx);
             Outcome::done()
         }));
-        receiver
     }
 
-    fn run_trusted_task(&mut self, task: Task, requested: Option<RequestedExecution>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_trusted_task(&mut self, task: Task, requested: Option<RequestedExecution>, reply: TaskWaiter, window: &mut Window, cx: &mut Context<Self>) {
+        // terminalTaskSystem.ts `_getDependencyPromise`: reuse the running watcher before resolving its inputs again.
+        if matches!(reply, TaskWaiter::BackgroundDependency(..))
+            && let Some(active) = self.tasks.active.iter_mut().rfind(|active| active.task.map_key() == task.map_key())
+        {
+            active.add_waiter(reply);
+            return;
+        }
         // `CustomExecutionAccepted` (`reserveCustomExecution`): the host keeps a custom execution's callback from
         // the moment the run is accepted, before its dependencies, until `$OnDidEndTask` with the start id.
         let custom = task.execution.as_ref().is_some_and(|execution| execution["customExecution"] == "customExecution");
@@ -659,14 +722,19 @@ impl Workbench {
                     }
                 }
             }
-            let ok = run_dependencies(&workbench, cx, dependencies, task.depends_in_sequence).await;
-            if !ok {
+            // Dropping the dependency waits cancels pending inputs down the same chain.
+            let owner = match &reply {
+                TaskWaiter::RequiredExit(_, owner) | TaskWaiter::BackgroundDependency(_, owner) => owner.clone(),
+                _ => requested.clone(),
+            };
+            let mut reply = reply;
+            let ok = futures::select_biased! {
+                _ = reply.cancelled().fuse() => false,
+                ok = run_dependencies(&workbench, cx, dependencies, task.depends_in_sequence, owner).fuse() => ok,
+            };
+            if !ok || requested.as_ref().is_some_and(|run| run.get().terminate) {
                 // `executeTask` resolves with no exit code when a dependency failed; `CustomExecutionFinished`.
-                if let Some(start_id) = start_id {
-                    let execution = json!({ "id": task.id, "task": task.to_dto() });
-                    let _ = workbench.update(cx, |workbench, _| workbench.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(start_id)]));
-                }
-                let _ = reply.send(None);
+                let _ = workbench.update(cx, |workbench, _| workbench.abort_task_start(&task, requested, start_id, reply));
                 return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.start_task(task, requested, start_id, reply, window, cx));
@@ -674,9 +742,20 @@ impl Workbench {
         .detach();
     }
 
+    /// extHostTask.ts tracks executeTask before the terminal starts. Only custom executions reserve a start id.
+    fn abort_task_start(&self, task: &Task, requested: Option<RequestedExecution>, start_id: Option<String>, reply: TaskWaiter) {
+        let current = self.tasks.requested.get(&task.id).zip(requested).is_some_and(|(latest, run)| Rc::ptr_eq(latest, &run));
+        if start_id.is_some() || current && !self.tasks.active.iter().any(|active| active.task.id == task.id) {
+            let mut args = vec![json!({ "id": task.id, "task": task.to_dto() })];
+            args.extend(start_id.map(Value::String));
+            self.host.send("ExtHostTask", "$OnDidEndTask", args);
+        }
+        reply.finish(None);
+    }
+
     /// `_executeCommand`: the task's `${command:...}` and `${input:...}` are asked for first (`_acquireInput`), then it
     /// runs with them replaced; a cancelled prompt ends the task without running it.
-    fn start_task(&mut self, task: Task, requested: Option<RequestedExecution>, start_id: Option<String>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_task(&mut self, task: Task, requested: Option<RequestedExecution>, start_id: Option<String>, reply: TaskWaiter, window: &mut Window, cx: &mut Context<Self>) {
         let Some(variables) = super::configuration_resolver::task_interactive_variables(&task) else {
             return self.launch_task(task, requested, start_id, reply, window, cx);
         };
@@ -686,17 +765,15 @@ impl Workbench {
             false => self.task_inputs(task.workspace_folder.as_deref()),
         };
         cx.spawn_in(window, async move |workbench, cx| {
-            let resolved = super::configuration_resolver::resolve_with_interaction(&workbench, cx, &variables, "tasks", inputs.as_deref(), &Default::default()).await;
+            let stopped = || reply.stopped() || requested.as_ref().is_some_and(|run| run.get().terminate);
+            let resolved = super::configuration_resolver::resolve_with_interaction(&workbench, cx, &variables, "tasks", inputs.as_deref(), &Default::default(), stopped).await;
             let _ = workbench.update_in(cx, |workbench, window, cx| match resolved {
-                Ok(Some(resolved)) => workbench.launch_task(super::configuration_resolver::task_with_variables(task, &resolved), requested, start_id, reply, window, cx),
+                Ok(Some(resolved)) if !requested.as_ref().is_some_and(|run| run.get().terminate) => workbench.launch_task(super::configuration_resolver::task_with_variables(task, &resolved), requested, start_id, reply, window, cx),
                 outcome => {
                     if let Err(message) = outcome {
                         workbench.notify_error(message);
                     }
-                    if let Some(start_id) = start_id {
-                        workbench.host.send("ExtHostTask", "$OnDidEndTask", vec![json!({ "id": task.id, "task": task.to_dto() }), json!(start_id)]);
-                    }
-                    let _ = reply.send(Some(0));
+                    workbench.abort_task_start(&task, requested, start_id, reply);
                 }
             });
         })
@@ -704,14 +781,18 @@ impl Workbench {
     }
 
     /// terminalTaskSystem.ts `_executeInTerminal`: a terminal named after the task runs it.
-    fn launch_task(&mut self, task: Task, requested: Option<RequestedExecution>, start_id: Option<String>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch_task(&mut self, task: Task, requested: Option<RequestedExecution>, start_id: Option<String>, reply: TaskWaiter, window: &mut Window, cx: &mut Context<Self>) {
+        // Debug Stop may have dropped this attempt while a task input was pending. Ordinary runs need no listener.
+        if reply.stopped() {
+            return self.abort_task_start(&task, requested, start_id, reply);
+        }
         // `run`: past `runOptions.instanceLimit` (1 by default) the task does not start again; the caller waits for the
         // newest instance and `_handleInstancePolicy` applies.
         let instances: Vec<usize> = (0..self.tasks.active.len()).filter(|&index| self.tasks.active[index].task.map_key() == task.map_key()).collect();
         let limit = task.run_options["instanceLimit"].as_u64().unwrap_or(1).max(1) as usize;
         if task.execution.is_some() && instances.len() >= limit {
             let newest = *instances.last().expect("the limit is at least one instance");
-            self.tasks.active[newest].waiters.push(reply);
+            self.tasks.active[newest].add_waiter(reply);
             if let Some(start_id) = start_id {
                 self.host.send("ExtHostTask", "$OnDidEndTask", vec![json!({ "id": task.id, "task": task.to_dto() }), json!(start_id)]);
             }
@@ -724,7 +805,7 @@ impl Workbench {
         }
         let Some(execution) = task.execution.clone() else {
             // A task with only dependencies ends as soon as they did.
-            let _ = reply.send(Some(0));
+            reply.finish(Some(0));
             return;
         };
         let custom = execution["customExecution"] == "customExecution";
@@ -735,8 +816,7 @@ impl Workbench {
                 Ok(resolved) => resolved,
                 Err(message) => {
                     self.notify_error(message);
-                    let _ = reply.send(None);
-                    return;
+                    return self.abort_task_start(&task, requested, start_id, reply);
                 }
             },
         };
@@ -766,6 +846,7 @@ impl Workbench {
                 self.reuse_terminal(terminal, launch, &initial_text, window, cx);
                 if presentation["clear"] == true
                     && let Some(instance) = self.terminal_view.instance_mut(terminal)
+                    && instance.spawn_error.is_none()
                 {
                     instance.clear();
                 }
@@ -796,6 +877,10 @@ impl Workbench {
                 window.focus(&self.terminal_view.focus, cx);
             }
             self.sync_terminals_to_host();
+        }
+        if self.terminal_view.instance(terminal).is_some_and(|instance| instance.spawn_error.is_some()) {
+            self.tasks.forget_terminal(terminal);
+            return self.abort_task_start(&task, requested, start_id, reply);
         }
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
@@ -908,16 +993,29 @@ impl Workbench {
                 (PathBuf::from(process), args, echo, None)
             }
             None => {
-                let command_line = shell_command_line(execution);
+                let shell_args: Option<Vec<String>> = options["shellArgs"].as_array().map(|args| args.iter().filter_map(Value::as_str).map(str::to_owned).collect());
                 let (executable, mut args) = match options["executable"].as_str() {
-                    Some(shell) => (PathBuf::from(shell), options["shellArgs"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect()),
+                    Some(shell) => (PathBuf::from(shell), shell_args.unwrap_or_default()),
                     None => {
                         let profile = self.default_terminal_profile();
-                        let mut args = profile.args;
-                        args.push("-c".into());
+                        let mut args = shell_args.unwrap_or(profile.args);
+                        // terminalTaskSystem.ts: cmd takes the rest of the line as its command after /c or /k.
+                        // terminalTaskSystem.ts _addAllArgument: only a trailing run of flags can supply -c.
+                        let shell = task_shell(&profile.path);
+                        if cfg!(windows) && shell == "cmd" {
+                            if !args.iter().any(|arg| arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k")) {
+                                if !args.iter().any(|arg| arg.eq_ignore_ascii_case("/d")) {
+                                    args.push("/d".into());
+                                }
+                                args.push("/c".into());
+                            }
+                        } else if !args.iter().rev().take_while(|arg| arg.starts_with('-')).any(|arg| arg.eq_ignore_ascii_case("-c") || (shell == "pwsh" && arg.eq_ignore_ascii_case("-Command"))) {
+                            args.push("-c".into());
+                        }
                         (profile.path, args)
                     }
                 };
+                let command_line = shell_command_line(execution, task_shell(&executable));
                 args.push(command_line.clone());
                 let info = format!("{};{nonce}", crate::terminal::shell_integration::serialize_message(&command_line));
                 (executable, args, command_line, Some(info))
@@ -935,6 +1033,8 @@ impl Workbench {
         let initial_text = crate::terminal::task_initial_text(&cwd, message.as_deref(), command_line_info.as_deref());
         let launch = ShellLaunchConfig {
             name: Some(task.name.clone()),
+            #[cfg(windows)]
+            windows_verbatim_args: command_line_info.is_some() && task_shell(&executable) == "cmd",
             executable,
             args,
             cwd,
@@ -992,9 +1092,11 @@ impl Workbench {
                     self.task_status_active(terminal, true);
                 }
                 CollectorEvent::BackgroundProcessingEnds => {
+                    // An activeOnStart matcher began in about_to_start, before the first output line.
+                    self.tasks.active[index].started = true;
                     self.tasks.active[index].busy = false;
-                    for waiter in self.tasks.inactive_waiters.remove(&self.tasks.active[index].task.map_key()).into_iter().flatten() {
-                        let _ = waiter.send(false);
+                    for waiter in self.tasks.active[index].waiters.extract_if(.., |waiter| waiter.waits_for_inactive()) {
+                        waiter.finish(Some(0));
                     }
                     self.task_status_inactive(terminal, &collector);
                     // `ProblemMatcherFoundErrors`: `revealProblems: onProblem` opens Problems, else `reveal: silent` shows the terminal.
@@ -1140,42 +1242,40 @@ impl Workbench {
         self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
         self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(active.start_id)]);
         for waiter in active.waiters {
-            let _ = waiter.send(code);
-        }
-        // `ProcessEnded` without an exit code comes first; a busy run then goes `Inactive`.
-        let inactive_waiters = self.tasks.inactive_waiters.remove(&active.task.map_key()).unwrap_or_default();
-        if code.is_none() || active.busy {
-            for waiter in inactive_waiters {
-                let _ = waiter.send(code.is_none());
+            // `ProcessEnded` without an exit code comes first; a busy run then goes `Inactive`.
+            if code.is_none() || active.busy || !matches!(waiter, TaskWaiter::Inactive(_)) {
+                waiter.finish(code);
             }
         }
     }
 
     /// debugTaskRunner.ts `runTask` on the task service: a running instance that is not busy needs nothing, a busy
     /// one is waited for until it goes inactive, else the task runs; a background run is waited for until inactive.
-    pub(super) fn run_task_for_debug(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> DebugTaskWait {
-        self.run_tracked_debug_task(task, None, window, cx)
-    }
-
-    pub(super) fn run_tracked_debug_task(&mut self, task: Task, requested: Option<RequestedExecution>, window: &mut Window, cx: &mut Context<Self>) -> DebugTaskWait {
-        let running = self.tasks.active.iter().find(|active| active.task.map_key() == task.map_key()).map(|active| active.busy);
-        if running == Some(false) {
+    pub(super) fn run_task_for_debug(&mut self, task: Task, requested: RequestedExecution, window: &mut Window, cx: &mut Context<Self>) -> DebugTaskWait {
+        let running = self.tasks.active.iter_mut().find(|active| active.task.map_key() == task.map_key());
+        if running.as_ref().is_some_and(|active| !active.busy) {
             return DebugTaskWait::Idle;
         }
         if running.is_none() && !task.is_background {
-            return DebugTaskWait::Exit(self.run_requested_task(task, requested, window, cx));
+            let (sender, receiver) = oneshot::channel();
+            self.run_with_waiter(task, Some(requested.clone()), TaskWaiter::RequiredExit(sender, Some(requested)), window, cx);
+            return DebugTaskWait::Exit(receiver);
         }
         let (sender, receiver) = oneshot::channel();
-        self.tasks.inactive_waiters.entry(task.map_key()).or_default().push(sender);
-        if running.is_none() {
-            drop(self.run_requested_task(task, requested, window, cx));
+        let waiter = TaskWaiter::Inactive(sender);
+        if let Some(active) = running {
+            requested.set(Requested { terminal: Some(active.terminal), ..Default::default() });
+            active.waiters.push(waiter);
+        } else {
+            self.run_with_waiter(task, Some(requested), waiter, window, cx);
         }
         DebugTaskWait::Inactive(receiver)
     }
 
-    /// Whether a launched task fired `Active` (debugTaskRunner.ts `taskStarted`), `None` before it launched.
-    pub(super) fn debug_task_started(&self, task: &Task) -> Option<bool> {
-        self.tasks.active.iter().find(|active| active.task.map_key() == task.map_key()).map(|active| active.started)
+    /// The terminal selected by this debug attempt and whether it fired `Active` (debugTaskRunner.ts `taskStarted`).
+    pub(super) fn debug_task_instance(&self, requested: &RequestedExecution) -> Option<(u32, bool)> {
+        let terminal = requested.get().terminal?;
+        self.tasks.active.iter().find(|active| active.terminal == terminal).map(|active| (terminal, active.started))
     }
 
     fn apply_marker_changes(&mut self, changes: Vec<MarkerChange>, cx: &mut Context<Self>) {
@@ -1226,20 +1326,19 @@ impl Workbench {
     }
 }
 
-async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dependencies: Vec<Task>, in_sequence: bool) -> bool {
-    if in_sequence {
-        for task in dependencies {
-            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dependencies: Vec<Task>, in_sequence: bool, owner: Option<RequestedExecution>) -> bool {
+    let mut started = Vec::new();
+    for task in dependencies {
+        let (sender, ended) = oneshot::channel();
+        let waiter = if task.is_background { TaskWaiter::BackgroundDependency(sender, owner.clone()) } else { TaskWaiter::RequiredExit(sender, owner.clone()) };
+        let Ok(()) = workbench.update_in(cx, |workbench, window, cx| workbench.run_with_waiter(task, None, waiter, window, cx)) else { return false };
+        if in_sequence {
             if ended.await.ok().flatten() != Some(0) {
                 return false;
             }
+        } else {
+            started.push(ended);
         }
-        return true;
-    }
-    let mut started = Vec::new();
-    for task in dependencies {
-        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
-        started.push(ended);
     }
     join_all(started).await.into_iter().all(|code| code.ok().flatten() == Some(0))
 }
@@ -1284,22 +1383,59 @@ fn merge_tasks(configured: Vec<Task>, provided: Vec<Task>) -> Vec<Task> {
     result
 }
 
-/// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
-/// they hold spaces.
-fn shell_command_line(execution: &Value) -> String {
+fn task_shell(executable: &Path) -> &'static str {
+    let name = executable.file_name().unwrap_or_default();
+    if name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd") {
+        "cmd"
+    } else if ["pwsh", "pwsh.exe", "powershell", "powershell.exe"].into_iter().any(|shell| name.eq_ignore_ascii_case(shell)) {
+        "pwsh"
+    } else {
+        ""
+    }
+}
+
+/// terminalTaskSystem.ts _buildShellCommandLine: only structured commands need shell quoting.
+fn shell_command_line(execution: &Value, shell: &str) -> String {
     if let Some(command_line) = execution["commandLine"].as_str() {
         return command_line.to_owned();
     }
-    let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value["value"].as_str().unwrap_or_default().to_owned());
-    let quote = |value: String| if value.contains(' ') && !value.starts_with('\'') && !value.starts_with('"') { format!("'{value}'") } else { value };
-    let mut parts = vec![quote(text(&execution["command"]))];
-    parts.extend(execution["args"].as_array().into_iter().flatten().map(|arg| quote(text(arg))));
-    parts.join(" ")
+    let strong = execution["options"]["shellQuoting"]["strong"].as_str().unwrap_or(if shell == "cmd" { "\"" } else { "'" });
+    let mut line = String::new();
+    let append = |line: &mut String, value: &Value| {
+        let text = value.as_str().or_else(|| value["value"].as_str()).unwrap_or_default();
+        let quote = text.contains(' ') && !text.starts_with(strong) && (shell == "cmd" || !text.starts_with('"'));
+        if quote { line.push_str(strong); }
+        line.push_str(text);
+        if quote { line.push_str(strong); }
+        quote
+    };
+    let command_quoted = append(&mut line, &execution["command"]);
+    let mut arg_quoted = false;
+    for arg in execution["args"].as_array().into_iter().flatten() {
+        line.push(' ');
+        arg_quoted |= append(&mut line, arg);
+    }
+    match shell {
+        "cmd" if command_quoted && arg_quoted => format!("\"{line}\""),
+        "pwsh" if cfg!(windows) && command_quoted => format!("& {line}"),
+        _ => line,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_arguments_use_the_configured_shell_quotes() {
+        let shell = task_shell(Path::new("CMD.exe"));
+        let mut execution = json!({ "command": "echo", "args": ["hello world"] });
+        assert_eq!(shell_command_line(&execution, shell), r#"echo "hello world""#);
+        assert_eq!(shell_command_line(&json!({ "command": "my tool", "args": ["hello world"] }), shell), r#"""my tool" "hello world"""#);
+        execution["options"]["shellQuoting"] = json!({ "strong": "'" });
+        assert_eq!(shell_command_line(&execution, shell), "echo 'hello world'");
+        assert_eq!(shell_command_line(&json!({ "commandLine": "echo hello world" }), shell), "echo hello world");
+    }
 
     #[test]
     fn wait_on_exit_follows_get_wait_on_exit_value() {
@@ -1459,9 +1595,9 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.tasks.active.iter_mut().for_each(|active| active.busy = false);
             let task = workbench.running_tasks().remove(0);
-            assert!(matches!(workbench.run_task_for_debug(task.clone(), window, cx), DebugTaskWait::Idle));
+            assert!(matches!(workbench.run_task_for_debug(task.clone(), Default::default(), window, cx), DebugTaskWait::Idle));
             let other = Task { workspace_folder: Some(dir.join("a")), ..task };
-            assert!(matches!(workbench.run_task_for_debug(other, window, cx), DebugTaskWait::Exit(_)));
+            assert!(matches!(workbench.run_task_for_debug(other, Default::default(), window, cx), DebugTaskWait::Exit(_)));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1741,6 +1877,50 @@ mod tests {
         let exit = request("MainThreadTerminalService", "$sendProcessExit", vec![json!(terminal), json!(0)]);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_terminal_request(exit, window, cx)));
         assert_eq!(events(cx), ended);
+    }
+
+    /// terminalTaskSystem.test.ts: a background dependency completes on readiness or the actual exit, whichever comes first.
+    #[gpui::test]
+    fn a_background_dependency_can_be_ready_before_it_exits(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = super::super::update::tests::workbench(cx);
+        let watch = Task {
+            id: "watch".into(),
+            is_background: true,
+            execution: Some(json!({ "customExecution": "customExecution" })),
+            run_options: json!({ "instanceLimit": 2 }),
+            problem_matchers: vec![json!({
+                "owner": "watch", "pattern": { "regexp": r"^(.*):(\d+): (.*)$", "file": 1, "line": 2, "message": 3 },
+                "background": { "activeOnStart": true, "beginsPattern": "^busy$", "endsPattern": "^ready$" }
+            })],
+            ..Task::default()
+        };
+        let depend = |cx: &mut gpui::VisualTestContext| {
+            let task = watch.clone();
+            let wait = workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |workbench, cx| run_dependencies(&workbench, cx, vec![task], true, None).await));
+            cx.run_until_parked();
+            wait
+        };
+        let mut first = depend(cx);
+        let terminal = workbench.read_with(cx, |workbench, _| workbench.tasks.active[0].terminal);
+        assert!((&mut first).now_or_never().is_none());
+        workbench.update(cx, |workbench, cx| workbench.task_output(terminal, "build.ts:1: error\nready\n", cx));
+        cx.run_until_parked();
+        assert_eq!(first.now_or_never(), Some(true), "Inactive precedes ProblemMatcherFoundErrors");
+        let mut retry = depend(cx);
+        assert!((&mut retry).now_or_never().is_none(), "a later dependency must wait after errors");
+        workbench.update(cx, |workbench, cx| workbench.task_output(terminal, "busy\nready\n", cx));
+        cx.run_until_parked();
+        assert_eq!(retry.now_or_never(), Some(true));
+        assert_eq!(depend(cx).now_or_never(), Some(true), "already inactive");
+        workbench.update(cx, |workbench, cx| workbench.task_output(terminal, "busy\n", cx));
+        let mut next = depend(cx);
+        assert!((&mut next).now_or_never().is_none());
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert_eq!(workbench.running_tasks().len(), 1);
+            workbench.task_process_exited(terminal, Some(7), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(next.now_or_never(), Some(false), "exit before readiness");
     }
 
     #[cfg(windows)]
