@@ -605,6 +605,7 @@ impl Workbench {
             _ => own_tab && !editor.is_dirty(),
         };
         let replaced_at = self.editors.active_index().filter(|&index| diff.is_some() || replaced(&self.editors.editors[index]));
+        let front = self.tabs_in_front(group, replaced_at.unwrap_or_default());
         if let Some(index) = replaced_at {
             self.editors.close(index);
             // The replacement opens in this group, so closing its only editor does not close it (`closeEmptyGroups`).
@@ -614,25 +615,98 @@ impl Workbench {
                 self.editors_changed(cx);
             }
         }
-        let outcome = match diff {
+        let outcome = self.open_in_locked_group(group, |workbench| match diff {
             Some((original, label)) => {
                 let (scheme, path) = uri_parts(resource).expect("a diff side's resource");
-                self.show_diff_editor(original, Side { scheme: scheme.to_owned(), path }, label, None, &options, window, cx);
+                workbench.show_diff_editor(original, Side { scheme: scheme.to_owned(), path }, label, None, &options, window, cx);
                 Outcome::done()
             }
-            None => self.open_with_resolver(resource, Some(editor_id), options, window, cx),
-        };
+            None => workbench.open_with_resolver(resource, Some(editor_id), options, window, cx),
+        });
         if let Some(index) = replaced_at {
-            self.take_replaced_place(group, index, cx);
+            self.take_replaced_place(group, index, &front, cx);
         }
         outcome
     }
 
-    /// The editor a reopen opened in the active group takes the place of the one it closed there, pinned.
-    fn take_replaced_place(&mut self, group: u32, index: usize, cx: &mut Context<Self>) {
+    /// editorService.ts `save`: the file a Save As made replaces the tab, pinned, in the editor its name resolves to. As in
+    /// editorGroupView.ts `replaceEditors`, only the group's active editor has its replacement shown and focused.
+    pub(super) fn replace_tab_with_file(&mut self, group: u32, tab: u32, target: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let active_group = self.editors.id;
+        // `group_tabs` answers the active group for one that has closed.
+        if group != active_group && self.editors.group(group).is_none() {
+            return;
+        }
+        let (tabs, active) = self.editors.group_tabs(group);
+        let Some(index) = tabs.iter().position(|editor| editor.model_id == tab) else { return };
+        let shown_tab = active.filter(|active| *active != index).map(|active| tabs[active].model_id);
+        let (resource, options) = (uri_value("file", target), json!({ "pinned": true }));
+        let custom = self.custom_editor_for("file", target).filter(|view_type| media_kind(view_type).is_none());
+        if let Some(view_type) = custom.as_ref().filter(|view_type| self.is_notebook_type(view_type))
+            && self.host.notebooks.model(&crate::notebook::uri_string(&resource)).is_none()
+        {
+            // Its serializer answers later: the tab stays until there is a notebook to show in its place.
+            let target = target.to_path_buf();
+            return self.resolve_notebook_then(resource, view_type.clone(), window, cx, move |workbench, window, cx| workbench.replace_tab_with_file(group, tab, &target, window, cx));
+        }
+        let custom = custom.filter(|view_type| !self.is_notebook_type(view_type));
+        if let Some(view_type) = custom.filter(|view_type| !self.exceeds_max_file_size(view_type, &[("file", target)])) {
+            // Its extension may have to start first.
+            if let Outcome::Pending(opened) = self.queue_custom_editor(view_type, resource, None, options, PendingPlacement::Replace(group, tab), window, cx) {
+                cx.spawn(async move |workbench, cx| {
+                    let Ok(Err(error)) = opened.await else { return };
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
+        let focused = window.focused(cx);
+        let front = self.tabs_in_front(group, index);
+        self.activate_group(group);
+        self.editors.close(index);
+        // The file opens in this group, so closing its only editor does not close it (`closeEmptyGroups`).
+        self.editors.closed_last_editor = false;
+        self.editors_changed(cx);
+        self.open_in_locked_group(group, |workbench| workbench.open_file_in_active_group("file", target.to_path_buf(), true, window, cx));
+        self.take_replaced_place(group, index, &front, cx);
+        let Some(shown) = shown_tab.and_then(|shown| self.editors.group_tabs(group).0.iter().position(|editor| editor.model_id == shown)) else { return };
+        if self.editors.id == group {
+            self.editors.activate(shown);
+        }
+        if self.editors.group(active_group).is_some() {
+            self.activate_group(active_group);
+        }
+        if let Some(focused) = focused {
+            window.focus(&focused, cx);
+        }
+        self.editors_changed(cx);
+    }
+
+    fn tabs_in_front(&self, group: u32, index: usize) -> Vec<u32> {
+        self.editors.group_tabs(group).0.iter().take(index).map(|editor| editor.model_id).collect()
+    }
+
+    /// `replaceEditors` opens the replacement in the replaced editor's own group, also when that one is locked.
+    fn open_in_locked_group<T>(&mut self, group: u32, open: impl FnOnce(&mut Self) -> T) -> T {
+        let locked = self.editors.locked.remove(&group);
+        let opened = open(self);
+        if locked && (self.editors.id == group || self.editors.group(group).is_some()) {
+            self.editors.locked.insert(group);
+        }
+        opened
+    }
+
+    /// The editor a reopen opened in the active group takes the place of the one it closed there, pinned. One that was
+    /// open already, `front` of the closed one, leaves its own place.
+    fn take_replaced_place(&mut self, group: u32, index: usize, front: &[u32], cx: &mut Context<Self>) {
         if self.editors.id == group
             && let Some(opened) = self.editors.active_index()
         {
+            let index = index - usize::from(front.contains(&self.editors.editors[opened].model_id));
             self.editors.move_editor(opened, index);
             self.editors.pin(index.min(self.editors.editors.len() - 1));
             self.editors_changed(cx);
@@ -996,15 +1070,17 @@ impl Workbench {
         if previous_tab.is_some() || group != active_group {
             open.options["preserveFocus"] = json!(true);
         }
+        let front = self.tabs_in_front(group, index);
         self.activate_group(group);
-        let shown = self.show_custom_editor_input(open, window, cx);
+        let shown = self.open_in_locked_group(group, |workbench| workbench.show_custom_editor_input(open, window, cx));
         if self.editors.id == group {
             if shown.is_ok() && may_close
                 && let Some(source) = self.editors.editors.iter().position(|editor| editor.model_id == tab)
                 && self.editors.active_index() != Some(source)
             {
                 self.editors.close(source);
-                self.editors.move_editor(self.editors.active_index().expect("the replacement is open"), index);
+                let opened = self.editors.active_index().expect("the replacement is open");
+                self.editors.move_editor(opened, index - usize::from(front.contains(&self.editors.editors[opened].model_id)));
             }
             if let Some(previous) = previous_tab.and_then(|id| self.editors.editors.iter().position(|editor| editor.model_id == id)) {
                 self.editors.activate(previous);
