@@ -18,14 +18,15 @@ trap 'rm -f "$sync_lock"' EXIT
 work=Developer/vscode-gpui-work
 name=port-src
 builds=.cache/rscode-build
-# The build scripts that read upstream: cargo watches the files of the folder they were built for and keeps their stale VSCODE_SRC.
-upstream_scripts='{,*/}*/build/{app,diff,exthost,files}{,-*}'
+# The crates of the checkout in a build. Cargo compares their files with the build by time only: in a copied build, or after upstream moves,
+# it takes older files that differ as built, and runs the code of the other checkout.
+own_crates="{,*/}*/build/{$(basename -a native/{crates,vendor,vendor/gpui-fast/crates}/* | paste -sd, -)}"
 if [[ $(git rev-parse --absolute-git-dir) != $(cd "$(git rev-parse --git-common-dir)" && pwd) ]]; then
   name=$name-$(basename "$root")
   # Seed from the integration mirror when it exists: its build is the freshest, so a new worktree's first build reuses its dependencies.
   # The Studio's login shell is fish: the seed choice runs in bash.
   # A build running in the seed moves files under cp, which then fails: cargo compiles what the copy misses.
-  ssh studio "cd ~/$work && bash -c $(printf '%q' "seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || cp -cR \$seed $name; mkdir -p ~/$builds; cd ~/$builds; seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || ! test -d \$seed || { rm -rf $name.new; cp -cR \$seed $name.new; rm -rf $name.new/$upstream_scripts; mv $name.new $name; }")"
+  ssh studio "cd ~/$work && bash -c $(printf '%q' "seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || cp -cR \$seed $name; mkdir -p ~/$builds; cd ~/$builds; seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || ! test -d \$seed || { rm -rf $name.new; cp -cR \$seed $name.new; rm -rf $name.new/$own_crates; mv $name.new $name; }")"
 fi
 head=$(git rev-parse HEAD)
 # The Studio repo has no LFS server; the two LFS files are copied below like any other file.
@@ -35,7 +36,7 @@ trap 'rm -f "$stale" "$sync_lock"' EXIT
 # A mirror without alternates still has the full .git of the old rsync copy: replace it with a light one.
 # A mixed reset moves only the index, so file mtimes and the cargo build stay as they are.
 # repointed on every run: a mirror seeded from port-src-integrate or synced before the uplift links the 1.147.0 one.
-ssh studio "cd ~/$work/$name && bash -c 'test -f .git/objects/info/alternates || { rm -rf .git && git init -q && echo ~/$work/git.git/objects > .git/objects/info/alternates; }; git reset -q $head && git clean -fdq && { git cat-file -e HEAD:src 2>/dev/null || test -d upstream -a ! -L upstream || test \"\$(readlink upstream)\" = ~/Developer/vscode-ref-1.151.0 || { ln -sfn ~/Developer/vscode-ref-1.151.0 upstream && rm -rf ~/$builds/$name/$upstream_scripts; }; } && git ls-files -m -z'" > "$stale"
+ssh studio "cd ~/$work/$name && bash -c 'test -f .git/objects/info/alternates || { rm -rf .git && git init -q && echo ~/$work/git.git/objects > .git/objects/info/alternates; }; git reset -q $head && git clean -fdq && { git cat-file -e HEAD:src 2>/dev/null || test -d upstream -a ! -L upstream || test \"\$(readlink upstream)\" = ~/Developer/vscode-ref-1.151.0 || { ln -sfn ~/Developer/vscode-ref-1.151.0 upstream && rm -rf ~/$builds/$name/$own_crates; }; } && git ls-files -m -z'" > "$stale"
 # Diff against HEAD, not the index: staged changes (a merge being resolved) must travel too.
 # openrsync has no --ignore-missing-args: leave out files deleted here.
 cat "$stale" <(git diff --name-only -z --diff-filter=d HEAD) <(git ls-files -o --exclude-standard -z) | sort -zu | { grep -zvxFf <(git -c core.quotepath=off diff --name-only --diff-filter=D HEAD) || true; } | rsync -az --from0 --files-from=- . "studio:$work/$name/"
