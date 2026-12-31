@@ -769,6 +769,10 @@ const BRIDGE_SCRIPT: &str = concat!(
     port = transfer[0];
     port.onmessage = e => {
       const { channel, data } = e.data;
+      // webviewElement.ts relays mouse activity to the outer DOM window. GPUI has no listener for it.
+      if (channel === 'did-mouse-move') {
+        return;
+      }
       native.postMessage(JSON.stringify({ channel, data: channel === 'onmessage' ? serialize(data.message) : data }));
     };
     native.postMessage(JSON.stringify({ channel: 'webview-ready', data: message.data }));
