@@ -261,3 +261,22 @@ fn an_untitled_file_offers_only_the_editors_that_can_open_it(cx: &mut TestAppCon
     });
     assert_eq!(can_switch, [true, false, true]);
 }
+
+/// Not upstream: with the all-files rule winning, the Set Default submenu names the extension glob its command
+/// writes, not the `*` that would overstate the scope being configured.
+#[gpui::test]
+fn set_default_submenu_names_the_extension_glob_over_the_all_files_rule(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let types = super::EditorTypes {
+        resource: json!({ "scheme": "file", "path": "/workspace/readme.md" }),
+        diff: None,
+        current: "default".into(),
+        editors: vec![("default".into(), "Text Editor".into(), "Built-in".into()), ("test.markdownEditor".into(), "Markdown Editor".into(), "Built-in".into())],
+        default_id: "test.markdownEditor".into(),
+        pattern: "*".into(),
+    };
+    let titles = workbench.update_in(cx, |workbench, _, _| titles(&workbench.editor_type_actions(types)));
+    assert_eq!(titles, ["Text Editor *", "Markdown Editor", "-", "Set Default for '*.md' [Text Editor, Markdown Editor *]"]);
+}

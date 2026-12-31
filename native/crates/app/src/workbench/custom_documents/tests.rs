@@ -4,7 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
-use config::service::Settings;
+use config::service::{Settings, UserFiles};
 use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -259,6 +259,314 @@ fn a_workspace_association_wins_over_a_user_one_of_the_same_length(cx: &mut Test
     let (workbench, _receiver, cx) = open(cx, &dir);
     let editor = workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder/a.bin")));
     assert_eq!(editor.as_deref(), Some(VIEW_TYPE));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: the all-files (`*`) association is the default where its editor can open the resource, a
+/// per-extension association (a longer glob) overrides it, and where the global editor cannot open the resource
+/// the natural default stands instead of forcing it.
+#[gpui::test]
+fn an_all_files_association_applies_is_overridden_per_extension_and_falls_back(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editor = |id: &str, patterns: Value, priority: &str| json!({ "id": id, "displayName": id, "providerDisplayName": "Test", "selector": patterns, "priority": { "editor": priority, "diff": "explicit" } });
+    let editors = |priority: &str| {
+        json!({ "editors": [
+            editor("test.markdownEditor", json!([{ "filenamePattern": "*.md" }, { "filenamePattern": "*.bin" }]), priority),
+            editor(VIEW_TYPE, json!([{ "filenamePattern": "*.bin" }]), priority),
+        ] })
+    };
+    // Option priority: neither editor is a natural default, so a `.md` file opens in the markdown editor only
+    // through the `*` association.
+    workbench.update(cx, |workbench, _| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors("option").to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.update_setting("workbench.editorAssociations", json!({ "*": "test.markdownEditor", "*.bin": VIEW_TYPE }));
+    });
+    let editor_for = |cx: &mut VisualTestContext, name: &str| workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder").join(name)));
+    assert_eq!(editor_for(cx, "readme.md").as_deref(), Some("test.markdownEditor"), "the all-files association applies");
+    assert_eq!(editor_for(cx, "a.bin").as_deref(), Some(VIEW_TYPE), "the per-extension association overrides it");
+    assert_eq!(editor_for(cx, "main.rs"), None, "the global editor cannot open a .rs file, so the text editor stands");
+    // Default priority: the markdown editor is the natural default for `.md`, so only the `*` association naming
+    // the text editor keeps a `.md` file in text.
+    workbench.update(cx, |workbench, _| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors("default").to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.update_setting("workbench.editorAssociations", json!({ "*": "default", "*.bin": VIEW_TYPE }));
+    });
+    assert_eq!(editor_for(cx, "readme.md"), None, "the text editor for all files beats the natural markdown default");
+    assert_eq!(editor_for(cx, "a.bin").as_deref(), Some(VIEW_TYPE), "the per-extension association still overrides it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: configuring the all-files default writes the `*` association and keeps the others, and picking
+/// the text editor writes it too, so a file with a natural custom default still opens as text.
+#[gpui::test]
+fn configuring_the_all_files_default_writes_the_star_association(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let associations = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editorAssociations"));
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.md": "test.markdownEditor" }));
+        workbench.set_default_editor_for_all_files(VIEW_TYPE, None, cx);
+    });
+    assert_eq!(associations(cx), json!({ "*.md": "test.markdownEditor", "*": VIEW_TYPE }));
+    workbench.update(cx, |workbench, cx| workbench.set_default_editor_for_all_files("default", None, cx));
+    assert_eq!(associations(cx), json!({ "*.md": "test.markdownEditor", "*": "default" }), "the text editor for all files is written, not removed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: an association saved to settings.json before the watcher reloads it survives configuring the
+/// all-files default, whose whole-map write reads the changed file first.
+#[gpui::test]
+fn configuring_the_all_files_default_keeps_an_unreloaded_external_association(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editorAssociations": { "*.md": "test.markdownEditor" } }"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.set_default_editor_for_all_files(VIEW_TYPE, None, cx));
+    let associations = workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editorAssociations"));
+    assert_eq!(associations, json!({ "*.md": "test.markdownEditor", "*": VIEW_TYPE }), "the external association is kept");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: configuring the all-files default reloads the changed settings files with the window, so a
+/// workspace file whose first folder changed outside the app restarts the extension host on that reload, as the
+/// watcher's reload does, instead of the folder change being consumed without the restart.
+#[gpui::test]
+fn configuring_the_all_files_default_keeps_the_extension_host_restart_on_a_folder_change(cx: &mut TestAppContext) {
+    let dir = scratch();
+    for folder in ["a", "bb"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let workspace = config::workspace::Workspace::open(file.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("user/User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.run_until_parked();
+    cx.executor().allow_parking();
+    let starts = workbench.read_with(cx, |workbench, _| workbench.extension_host_starts);
+    // A model whose language the workspace file's files.associations will name, once that change reaches its
+    // listener. Folder settings do not count here: filesConfigurationService.ts reads the associations without
+    // a resource, so only the workspace layer and above apply.
+    let note = dir.join("a/note.foo");
+    std::fs::write(&note, "note").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(note.clone(), true, window, cx));
+    cx.run_until_parked();
+    // The first folder changes on disk before the watcher reloads the workspace file.
+    std::fs::write(&file, r#"{ "folders": [{ "path": "bb" }], "settings": { "files.associations": { "*.foo": "markdown" } } }"#).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_default_editor_for_all_files(VIEW_TYPE, Some(window), cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), starts + 1, "the first folder changed, so the extension host restarted");
+    let associations = workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editorAssociations"));
+    assert_eq!(associations, json!({ "*": VIEW_TYPE }), "the all-files default is still written");
+    let language = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &note).unwrap().document().language_id.clone());
+    assert_eq!(language, "markdown", "the workspace file's files.associations reached its listener, not an empty change");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: a failed all-files default write is shown as an error notification, not only logged, or the
+/// pick would silently not apply.
+#[gpui::test]
+fn configuring_the_all_files_default_surfaces_a_failed_write(cx: &mut TestAppContext) {
+    let dir = scratch();
+    // A directory where the user settings file belongs: reading it for the write fails.
+    std::fs::create_dir(dir.join("user/User/settings.json")).unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    workbench.update(cx, |workbench, cx| workbench.set_default_editor_for_all_files(VIEW_TYPE, None, cx));
+    cx.run_until_parked();
+    assert!(notified.get() > 0, "the failed write requests a redraw, or the notification stays undrawn");
+    let errors = workbench.read_with(cx, |workbench, _| {
+        workbench.notifications.model.items.iter().filter(|item| item.severity == crate::notifications::Severity::Error).map(|item| item.message.raw.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(errors.len(), 1, "the failed write is surfaced: {errors:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: configuring one extension while the all-files rule wins writes that extension's glob and leaves
+/// the all-files rule for the other files; the picker entry names the extension, not `*`.
+#[gpui::test]
+fn configuring_one_extension_over_the_all_files_default_keeps_the_all_files_rule(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let resource = json!({ "scheme": "file", "path": dir.join("folder/readme.md").to_string_lossy() });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editorAssociations", json!({ "*": "default" }));
+        workbench.show_open_with_picker(resource.clone(), "default".into(), false, true, window, cx);
+    });
+    let labels = workbench.read_with(cx, |workbench, _| {
+        workbench.quick_inputs.current().unwrap().items().iter().filter_map(|entry| match entry {
+            crate::quick_input::Entry::Item(item) => Some(item.label.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    });
+    assert!(labels.iter().any(|label| label == "Configure default editor for '*.md'..."), "{labels:?}");
+    workbench.update(cx, |workbench, cx| workbench.set_default_editor(&resource, VIEW_TYPE, false, None, cx));
+    let associations = workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editorAssociations"));
+    assert_eq!(associations, json!({ "*": "default", "*.md": VIEW_TYPE }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: picking the natural editor for an extension that has an explicit association keeps that
+/// association while an all-files rule is set, or the `*` rule would win the next open.
+#[gpui::test]
+fn picking_the_natural_editor_keeps_its_glob_over_the_all_files_default(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editors = json!({ "editors": [
+        { "id": "test.markdownEditor", "displayName": "test.markdownEditor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.md" }], "priority": { "editor": "default", "diff": "explicit" } },
+    ] });
+    let resource = json!({ "scheme": "file", "path": dir.join("folder/readme.md").to_string_lossy() });
+    workbench.update(cx, |workbench, cx| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors.to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.md": "test.markdownEditor", "*": "default" }));
+        workbench.set_default_editor(&resource, "test.markdownEditor", false, None, cx);
+    });
+    let associations = workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editorAssociations"));
+    assert_eq!(associations, json!({ "*.md": "test.markdownEditor", "*": "default" }), "the explicit glob is kept, not removed");
+    let editor = workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder/readme.md")));
+    assert_eq!(editor.as_deref(), Some("test.markdownEditor"), "the picked editor still wins the next open");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: configuring the text editor for one `.md` file keeps the `*.md` association while the all-files
+/// editor can open another `.md` file, even when it cannot open the configured one.
+#[gpui::test]
+fn configuring_one_file_keeps_its_extension_glob_over_an_all_files_editor_for_other_files(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editors = json!({ "editors": [
+        { "id": "test.readmeEditor", "displayName": "test.readmeEditor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "README.md" }], "priority": { "editor": "option", "diff": "option" } },
+    ] });
+    let resource = json!({ "scheme": "file", "path": dir.join("folder/notes.md").to_string_lossy() });
+    workbench.update(cx, |workbench, cx| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors.to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.md": "default", "*": "test.readmeEditor" }));
+        workbench.set_default_editor(&resource, "default", false, None, cx);
+    });
+    let associations = workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editorAssociations"));
+    assert_eq!(associations, json!({ "*.md": "default", "*": "test.readmeEditor" }), "the explicit glob is kept, not removed");
+    let editor = workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder/README.md")));
+    assert_eq!(editor, None, "README.md still opens in the text editor picked for Markdown files");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: picking the natural diff editor keeps its diff association while the normal all-files rule
+/// names the text editor, or the next diff would fall back to that rule instead of the picked editor.
+#[gpui::test]
+fn picking_the_natural_diff_editor_keeps_its_glob_over_the_all_files_default(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editors = json!({ "editors": [
+        { "id": "test.markdownEditor", "displayName": "test.markdownEditor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.md" }], "priority": { "editor": "option", "diff": "default" } },
+    ] });
+    let resource = json!({ "scheme": "file", "path": dir.join("folder/readme.md").to_string_lossy() });
+    workbench.update(cx, |workbench, cx| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors.to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.update_setting("workbench.editorAssociations", json!({ "*": "default" }));
+        workbench.update_setting("workbench.diffEditorAssociations", json!({ "*.md": "test.markdownEditor" }));
+        workbench.set_default_editor(&resource, "test.markdownEditor", true, None, cx);
+    });
+    let associations = workbench.read_with(cx, |workbench, _| workbench.setting("workbench.diffEditorAssociations"));
+    assert_eq!(associations, json!({ "*.md": "test.markdownEditor" }), "the explicit diff glob is kept, not removed");
+    let editor = workbench.read_with(cx, |workbench, _| workbench.default_editor("file", &dir.join("folder/readme.md"), true, true).0);
+    assert_eq!(editor, "test.markdownEditor", "the picked editor still wins the next diff");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: picking the natural editor keeps its glob in the written layer while a lower layer defines
+/// the same glob for another editor, or removing it would let the lower layer's entry resurface.
+#[gpui::test]
+fn picking_the_natural_editor_keeps_its_glob_over_a_lower_layer(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editorAssociations": { "*.md": "test.other" } }"#).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    std::fs::write(dir.join("folder/.vscode/settings.json"), r#"{ "workbench.editorAssociations": { "*.md": "test.markdownEditor" } }"#).unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editors = json!({ "editors": [
+        { "id": "test.markdownEditor", "displayName": "test.markdownEditor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.md" }], "priority": { "editor": "default", "diff": "explicit" } },
+    ] });
+    let resource = json!({ "scheme": "file", "path": dir.join("folder/readme.md").to_string_lossy() });
+    workbench.update(cx, |workbench, cx| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors.to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.set_default_editor(&resource, "test.markdownEditor", false, None, cx);
+    });
+    let workspace = serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join("folder/.vscode/settings.json")).unwrap()).unwrap();
+    assert_eq!(workspace["workbench.editorAssociations"], json!({ "*.md": "test.markdownEditor" }), "the workspace glob is kept, not removed");
+    let editor = workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder/readme.md")));
+    assert_eq!(editor.as_deref(), Some("test.markdownEditor"), "the picked editor still wins the next open");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: configuring the all-files default writes the layer the setting is written to and does not copy
+/// another layer's associations into it.
+#[gpui::test]
+fn configuring_the_all_files_default_keeps_each_settings_layer(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editorAssociations": { "*.md": "test.markdownEditor" } }"#).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    std::fs::write(dir.join("folder/.vscode/settings.json"), r#"{ "workbench.editorAssociations": { "*.bin": "test.edit" } }"#).unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    workbench.update(cx, |workbench, cx| workbench.set_default_editor_for_all_files(VIEW_TYPE, None, cx));
+    let read = |path: PathBuf| serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(read(dir.join("folder/.vscode/settings.json"))["workbench.editorAssociations"], json!({ "*.bin": "test.edit", "*": VIEW_TYPE }));
+    assert_eq!(read(dir.join("user/User/settings.json"))["workbench.editorAssociations"], json!({ "*.md": "test.markdownEditor" }), "the user layer is not copied into the workspace");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not upstream: in a non-default profile with the associations applied to all profiles, the all-files choice
+/// writes the application layer, and the associations read back include that layer below the workspace's.
+#[gpui::test]
+fn configuring_the_all_files_default_in_a_profile_reads_the_application_layer(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.settings.applyToAllProfiles": ["workbench.editorAssociations"], "workbench.editorAssociations": { "*.md": "test.markdownEditor" } }"#).unwrap();
+    let profile = dir.join("user/User/profiles/temp");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(profile.join("settings.json"), "{}").unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editors = json!({ "editors": [
+        { "id": "test.markdownEditor", "displayName": "test.markdownEditor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.md" }], "priority": { "editor": "option", "diff": "explicit" } },
+        { "id": VIEW_TYPE, "displayName": VIEW_TYPE, "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.bin" }], "priority": { "editor": "option", "diff": "explicit" } },
+    ] });
+    workbench.update(cx, |workbench, cx| {
+        let files = UserFiles { settings: profile.join("settings.json"), tasks: profile.join("tasks.json"), mcp: profile.join("mcp.json"), default_settings: Some(dir.join("user/User/settings.json")) };
+        workbench.settings.lock().unwrap().set_profile(files);
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", editors.to_string());
+        workbench.restore_custom_editors_memento();
+        workbench.set_default_editor_for_all_files(VIEW_TYPE, None, cx);
+    });
+    let editor_for = |cx: &mut VisualTestContext, name: &str| workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder").join(name)));
+    assert_eq!(editor_for(cx, "a.bin").as_deref(), Some(VIEW_TYPE), "the all-files association written to the application layer applies");
+    assert_eq!(editor_for(cx, "readme.md").as_deref(), Some("test.markdownEditor"), "the per-extension exception in the same layer still overrides it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A named untitled file keeps its per-extension configure entry; the all-files entry is for real files only.
+#[gpui::test]
+fn a_named_untitled_file_keeps_its_extension_configure_entry(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let resource = json!({ "scheme": "untitled", "path": "/draft.md" });
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_open_with_picker(resource, "default".into(), false, true, window, cx));
+    let labels = workbench.read_with(cx, |workbench, _| {
+        workbench.quick_inputs.current().unwrap().items().iter().filter_map(|entry| match entry {
+            crate::quick_input::Entry::Item(item) => Some(item.label.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    });
+    assert!(labels.iter().any(|label| label == "Configure default editor for '*.md'..."), "{labels:?}");
+    assert!(!labels.iter().any(|label| label == "Configure default editor for all files..."), "{labels:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

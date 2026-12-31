@@ -181,6 +181,12 @@ impl Workbench {
         self.reload_settings_files(None, cx);
     }
 
+    /// `reload_changed_settings_files` from a caller holding the window: a workspace file whose folders changed
+    /// restarts the extension host, as the watcher's reload does, instead of consuming the folder change without it.
+    pub(super) fn reload_changed_settings_files_in_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_settings_files(Some(window), cx);
+    }
+
     /// `reload_changed_settings_files`; a workspace file whose folders changed changes the window's folders, the
     /// extension host restarting with `window`.
     fn reload_settings_files(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
