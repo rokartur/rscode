@@ -71,5 +71,30 @@
     "markdownDescription": "RSCode: KWin's **Blur strength** (System Settings → Desktop Effects → Blur, `1` to `15`) while a glass theme is active. Lower is less blur; `0` leaves the desktop's setting alone. The desktop's own value comes back when the override ends. KDE Plasma only.",
     "section": { "id": "window", "title": "Window", "order": 8 },
     "restricted": false
+  },
+  "opencode.command": {
+    "type": "string",
+    "default": "opencode",
+    "scope": 1,
+    "description": "RSCode: path or command name of the OpenCode CLI executable used for ACP and terminal sessions.",
+    "section": { "id": "opencode", "title": "OpenCode", "order": 40 },
+    "restricted": true
+  },
+  "opencode.args": {
+    "type": "array",
+    "items": { "type": "string" },
+    "default": [],
+    "scope": 1,
+    "description": "RSCode: extra CLI arguments passed to OpenCode before `acp` (for example `--print-logs`).",
+    "section": { "id": "opencode", "title": "OpenCode", "order": 40 },
+    "restricted": true
+  },
+  "opencode.autoConnect": {
+    "type": "boolean",
+    "default": true,
+    "scope": 1,
+    "description": "RSCode: automatically start an OpenCode ACP session when the OpenCode view opens.",
+    "section": { "id": "opencode", "title": "OpenCode", "order": 40 },
+    "restricted": false
   }
 }

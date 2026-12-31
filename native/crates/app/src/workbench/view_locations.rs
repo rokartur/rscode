@@ -273,6 +273,9 @@ impl Workbench {
         if let Some(contributed) = self.tree_views.containers.iter().find(|item| item.id == container) {
             return contributed.location;
         }
+        if container == super::opencode_view::OPENCODE_PANEL_ID {
+            return Part::AuxiliaryBar;
+        }
         if self.panel.views.iter().any(|view| view.id == container) { Part::Panel } else { Part::SideBar }
     }
 

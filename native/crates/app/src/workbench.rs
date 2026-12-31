@@ -593,6 +593,7 @@ pub struct Workbench {
     /// The previous session's custom editors (contributedCustomEditors.ts memento) until the extensions register theirs.
     memento_custom_editors: Option<Vec<custom_editors::Contribution>>,
     pub scm: scm_view::ScmView,
+    pub opencode: opencode_view::OpenCodePanel,
     timeline: timeline_view::TimelineView,
     scm_graph: scm_graph_view::ScmGraph,
     tree_views: tree_view::TreeViews,
@@ -1285,6 +1286,8 @@ impl Workbench {
         workbench.register_debug_console_panel_view();
         workbench.register_test_results_panel_view();
         workbench.register_terminal_panel_view();
+        workbench.register_opencode_panel_view();
+        workbench.register_opencode_commands();
         // mainThreadComments.ts registers the Comments container at order 10, after the others.
         workbench.register_comments_panel_view();
         workbench.register_refactor_preview();
