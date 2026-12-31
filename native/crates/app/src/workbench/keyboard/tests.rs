@@ -48,6 +48,33 @@ fn ordinary_terminal_keys_skip_context_but_conditional_bindings_get_one_fresh_sn
     assert_eq!(snapshots.get(), 2);
 }
 
+#[gpui::test]
+fn resolution_only_builds_diagnostics_while_troubleshooting(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with(vec![kb_item("b", "run", Some("canRun")), kb_item("k c", "comment", None), kb_item("x", "cut", Some("!canRun"))], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut resolve = |logging| {
+            workbench.keybindings.logging = logging;
+            let mut log = Vec::new();
+            let results = ["a", "b", "k", "x"].map(|key| workbench.resolve_key(parse_keybinding(key)[0], window, cx, &mut log).0);
+            (results, log)
+        };
+        let (quiet, log) = resolve(false);
+        assert!(log.is_empty(), "{log:?}");
+        let (verbose, log) = resolve(true);
+        assert_eq!(quiet, verbose);
+        assert_eq!(log, [
+            "| Resolving A",
+            "\\ No keybinding entries.",
+            "| Resolving B",
+            "\\ From 1 keybinding entries, no when clauses matched the context.",
+            "| Resolving K",
+            "\\ From 1 keybinding entries, awaiting 1 more chord(s), when: no when condition, source: built-in.",
+            "| Resolving X",
+            "\\ From 1 keybinding entries, matched cut, when: !canRun, source: built-in.",
+        ]);
+    });
+}
+
 /// A workbench whose only keybindings are `items`, with every command they name recording its calls.
 fn workbench_with(items: Vec<Item>, cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext, Calls) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
