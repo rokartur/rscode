@@ -43,6 +43,8 @@ pub struct PendingCall {
     req: u32,
     cancellable: bool,
     command_activation: bool,
+    /// Its answer is a buffer written as `exthost::session::marked_buffer`.
+    marked_buffer: bool,
     reply: ReplySender,
 }
 
@@ -176,6 +178,8 @@ impl MainThread for WorkbenchMainThread {
             }
             let command_activation = (message.proxy, message.method) == ("ExtHostExtensionService", "$activateByEvent")
                 && message.args.first().and_then(Value::as_str).is_some_and(|event| event.starts_with("onCommand:"));
+            // A notebook's file, which `buffer_bytes` reads: an array of its bytes is 32 times its size.
+            let marked_buffer = (message.proxy, message.method) == ("ExtHostNotebook", "$notebookToData");
             let req = if message.cancellable {
                 session.notify_cancellable(message.proxy, message.method, message.args)
             } else {
@@ -197,13 +201,17 @@ impl MainThread for WorkbenchMainThread {
                 }
             };
             match message.reply {
-                Some(reply) => self.waiting.push(PendingCall { req, cancellable: message.cancellable, command_activation, reply }),
+                Some(reply) => self.waiting.push(PendingCall { req, cancellable: message.cancellable, command_activation, marked_buffer, reply }),
                 None => session.forget_result(req),
             }
         }
         let mut still_waiting = Vec::new();
         for mut call in self.waiting.drain(..) {
-            match session.take_result(call.req) {
+            let result = match call.marked_buffer {
+                true => session.take_result_with(call.req, exthost::session::marked_buffer),
+                false => session.take_result(call.req),
+            };
+            match result {
                 Some(result) if call.command_activation => {
                     let _ = self.events.unbounded_send(HostEvent::CommandActivated(call.reply, result));
                 }

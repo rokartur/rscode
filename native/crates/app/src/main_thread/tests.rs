@@ -61,6 +61,37 @@ fn resolve_paste_file_data_answers_the_files_bytes() {
     assert_eq!(reply, Ok(Reply::Buffer(b"pasted bytes".to_vec())));
 }
 
+/// extHostNotebook.ts `$notebookToData` answers a `VSBuffer`: it reaches the workbench as base64, and the buffer another
+/// call answers stays the array of its bytes that its reader takes.
+#[test]
+fn a_serialized_notebook_reaches_the_workbench_as_a_marked_buffer() {
+    let (host, mut peer) = ExtensionHost::silent(Inbox::default());
+    let mut session = Session::new(host);
+    let (sender, messages) = std::sync::mpsc::channel();
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(std::env::temp_dir(), "1.151.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    session.main_thread = Some(Box::new(WorkbenchMainThread { events: futures::channel::mpsc::unbounded().0, requests: futures::channel::mpsc::unbounded().0, messages, waiting: Vec::new(), content_providers: Default::default(), extensions }));
+    let host_sync = crate::host_sync::HostSync::new(sender);
+    let mut notebook = host_sync.call("ExtHostNotebook", "$notebookToData", vec![json!(1), json!({})]);
+    let mut file = host_sync.call("ExtHostFileSystem", "$readFile", vec![json!(1), json!({})]);
+    session.flush_main_thread();
+    let mut bytes = Vec::new();
+    for req in [1, 2] {
+        let reply = Message::ReplyOk { req, value: Reply::Buffer(b"hi".to_vec()) };
+        encode_frame(&Frame { kind: FrameType::Regular, id: req, ack: 0, data: rpc::encode(&reply) }, &mut bytes);
+    }
+    peer.write_all(&bytes).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut saved, mut read) = (None, None);
+    while saved.is_none() || read.is_none() {
+        assert!(Instant::now() < deadline, "no answer: {saved:?}, {read:?}");
+        session.pump(Duration::from_millis(50)).unwrap();
+        session.flush_main_thread();
+        saved = saved.or_else(|| notebook.try_recv().unwrap());
+        read = read.or_else(|| file.try_recv().unwrap());
+    }
+    assert_eq!((saved, read), (Some(Ok(json!({ "$vsbuffer": "aGk=" }))), Some(Ok(json!([104, 105])))));
+}
+
 /// mainThreadWorkspace.ts `_onDidChangeWorkspace`: a folder change reaches the session's search folders.
 #[test]
 fn workspace_folders_sent_by_the_workbench_become_the_sessions_search_folders() {

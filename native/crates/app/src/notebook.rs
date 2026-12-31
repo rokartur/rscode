@@ -10,6 +10,7 @@ pub mod renderers;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -256,7 +257,8 @@ mod edit {
 pub struct OutputItem {
     pub mime: String,
     #[serde(rename = "valueBytes", alias = "data", deserialize_with = "bytes")]
-    pub data: Vec<u8>,
+    /// Shared with what the back layer was sent, so telling that an output is still the same compares no bytes.
+    pub data: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -270,11 +272,11 @@ pub struct Output {
 }
 
 /// A buffer the workbench received as bytes, or wrote itself as `{"$vsbuffer": base64}`.
-fn bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+fn bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Arc<Vec<u8>>, D::Error> {
     let value = Value::deserialize(deserializer)?;
     match &value[exthost::rpc::VSBUFFER_KEY] {
-        Value::String(encoded) => STANDARD.decode(encoded).map_err(serde::de::Error::custom),
-        _ => serde_json::from_value(value).map_err(serde::de::Error::custom),
+        Value::String(encoded) => STANDARD.decode(encoded).map(Arc::new).map_err(serde::de::Error::custom),
+        _ => serde_json::from_value(value).map(Arc::new).map_err(serde::de::Error::custom),
     }
 }
 
@@ -291,7 +293,7 @@ impl Output {
 
 impl OutputItem {
     pub fn dto(&self) -> Value {
-        json!({ "mime": self.mime, "valueBytes": { exthost::rpc::VSBUFFER_KEY: STANDARD.encode(&self.data) } })
+        json!({ "mime": self.mime, "valueBytes": { exthost::rpc::VSBUFFER_KEY: STANDARD.encode(&*self.data) } })
     }
 }
 
@@ -748,12 +750,12 @@ fn merge_streams(items: &mut Vec<OutputItem>) {
     let mut streams: Vec<(OutputItem, Vec<Vec<u8>>)> = Vec::new();
     for item in items.drain(..) {
         match streams.iter_mut().find(|(first, _)| first.mime == item.mime) {
-            Some((_, buffers)) => buffers.push(item.data),
-            None => streams.push((OutputItem { data: Vec::new(), ..item.clone() }, vec![item.data])),
+            Some((_, buffers)) => buffers.push(Arc::unwrap_or_clone(item.data)),
+            None => streams.push((OutputItem { mime: item.mime, data: Arc::default() }, vec![Arc::unwrap_or_clone(item.data)])),
         }
     }
     for (mut item, buffers) in streams {
-        item.data = compress_output_item_streams(buffers);
+        item.data = Arc::new(compress_output_item_streams(buffers));
         items.push(item);
     }
 }

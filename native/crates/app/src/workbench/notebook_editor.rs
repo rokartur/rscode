@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use exthost::scan::ScannedExtension;
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*, px, size};
@@ -272,7 +273,7 @@ struct BackLayer {
     preview_versions: HashMap<u64, (u32, u32)>,
     /// What the webview shows: outputs by id with their cell handle, mime and bytes, previews by handle with their
     /// text.
-    outputs: HashMap<String, (u64, String, Vec<u8>)>,
+    outputs: HashMap<String, (u64, String, Arc<Vec<u8>>)>,
     previews: HashMap<u64, String>,
     hidden_previews: HashSet<u64>,
     last_scroll: Value,

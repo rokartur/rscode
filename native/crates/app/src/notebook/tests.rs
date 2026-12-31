@@ -89,7 +89,7 @@ fn output_items_find_their_cell_by_output_id() {
     model.apply_edits(&[json!({ "editType": 2, "handle": 1, "outputs": [output] })]).unwrap();
     let item = json!({ "mime": "text/plain", "valueBytes": { "$vsbuffer": "Ag==" } });
     let applied = model.apply_edits(&[json!({ "editType": 7, "outputId": "o1", "append": true, "items": [item] })]).unwrap();
-    assert_eq!(model.cells[1].outputs[0].items.iter().map(|item| item.data.clone()).collect::<Vec<_>>(), [vec![1], vec![2]]);
+    assert_eq!(model.cells[1].outputs[0].items.iter().map(|item| item.data.to_vec()).collect::<Vec<_>>(), [vec![1], vec![2]]);
     assert_eq!(applied.event.unwrap()["rawEvents"][0]["index"], 1);
     // An output no cell has any more drops the edit.
     let applied = model.apply_edits(&[json!({ "editType": 7, "outputId": "gone", "items": [] })]).unwrap();

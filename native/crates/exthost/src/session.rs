@@ -505,13 +505,18 @@ impl Session {
 
     /// The host's answer to a request, once it arrived.
     pub fn take_result(&mut self, req: u32) -> Option<Result<Value, Value>> {
+        self.take_result_with(req, |bytes| json!(bytes))
+    }
+
+    /// `take_result`, an answer that is a `VSBuffer` written by `buffer`.
+    pub fn take_result_with(&mut self, req: u32, buffer: fn(Vec<u8>) -> Value) -> Option<Result<Value, Value>> {
         Some(match self.results.remove(&req)? {
             CallResult::Ok(Reply::Json(value)) => Ok(value),
             CallResult::Ok(Reply::JsonWithBuffers { mut json, buffers }) => {
                 restore_buffer_refs(&mut json, &buffers);
                 Ok(json)
             }
-            CallResult::Ok(Reply::Buffer(bytes)) => Ok(json!(bytes)),
+            CallResult::Ok(Reply::Buffer(bytes)) => Ok(buffer(bytes)),
             CallResult::Ok(_) => Ok(Value::Null),
             CallResult::Err(error) => Err(error.unwrap_or(Value::Null)),
         })
@@ -910,7 +915,13 @@ pub fn app_uri(uri: &Value) -> Value {
     json!({ "$mid": 1, "scheme": URL_PROTOCOL, "authority": authority, "path": path, "query": text("query"), "fragment": text("fragment") })
 }
 
-/// A forwarded argument as JSON: a `VSBuffer` becomes the array of its bytes, also where a `{"$$ref$$": i}` stands for one.
+/// A `VSBuffer` as the JSON the app reads: `{"$vsbuffer": <base64>}`.
+pub fn marked_buffer(bytes: Vec<u8>) -> Value {
+    json!({ VSBUFFER_KEY: STANDARD.encode(bytes) })
+}
+
+/// A forwarded argument as JSON: a `VSBuffer` becomes the array of its bytes, also where a `{"$$ref$$": i}` stands for
+/// one (`restore_buffer_refs`).
 fn arg_value(arg: Arg) -> Value {
     match arg {
         Arg::Json(value) => value,
@@ -923,10 +934,19 @@ fn arg_value(arg: Arg) -> Value {
     }
 }
 
+/// Puts `buffers` where their refs stand, as arrays of their bytes. A notebook output's `valueBytes` is a marked buffer
+/// instead: in an array each byte is a `Value` of 32 bytes, which made the animations of a 50 MB notebook 1.5 GB and
+/// several seconds of its opening.
 pub fn restore_buffer_refs(value: &mut Value, buffers: &[Vec<u8>]) {
-    if let Some(buffer) = value.get("$$ref$$").and_then(Value::as_u64).and_then(|index| buffers.get(index as usize)) {
+    let referenced = |value: &Value| value.get("$$ref$$").and_then(Value::as_u64).and_then(|index| buffers.get(index as usize));
+    if let Some(buffer) = referenced(value) {
         *value = json!(buffer);
         return;
+    }
+    if let Some(bytes) = value.get_mut("valueBytes")
+        && let Some(buffer) = referenced(bytes)
+    {
+        *bytes = json!({ VSBUFFER_KEY: STANDARD.encode(buffer) });
     }
     match value {
         Value::Object(map) => map.values_mut().for_each(|value| restore_buffer_refs(value, buffers)),
@@ -939,7 +959,7 @@ pub fn restore_buffer_refs(value: &mut Value, buffers: &[Vec<u8>]) {
 /// `{"$vsbuffer": <base64>}` in the JSON the app reads.
 fn forwarded_arg(arg: Arg) -> Value {
     match arg {
-        Arg::Buffer(bytes) => json!({ VSBUFFER_KEY: STANDARD.encode(bytes) }),
+        Arg::Buffer(bytes) => marked_buffer(bytes),
         arg => arg_value(arg),
     }
 }
@@ -992,6 +1012,12 @@ mod tests {
         let arg = Arg::JsonWithBuffers { json: json!([{ "type": "output", "output": {"$$ref$$": 0} }]), buffers: vec![vec![104, 105]] };
         assert_eq!(arg_value(arg), json!([{ "type": "output", "output": [104, 105] }]));
         assert_eq!(arg_value(Arg::Buffer(vec![1])), json!([1]));
+    }
+
+    #[test]
+    fn forwarded_notebook_outputs_carry_marked_buffers() {
+        let arg = Arg::JsonWithBuffers { json: json!({ "outputs": [{ "items": [{ "mime": "a", "valueBytes": {"$$ref$$": 1} }] }] }), buffers: vec![vec![9], vec![104, 105]] };
+        assert_eq!(arg_value(arg), json!({ "outputs": [{ "items": [{ "mime": "a", "valueBytes": { "$vsbuffer": "aGk=" } }] }] }));
     }
 
     #[test]

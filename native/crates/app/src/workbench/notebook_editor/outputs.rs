@@ -181,7 +181,7 @@ impl Workbench {
             match mime.as_deref().and_then(image_format) {
                 Some(format) => {
                     let item = cell.outputs[index].items.iter().find(|item| Some(&item.mime) == mime.as_ref()).expect("a presentation of the output");
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&Image::from_bytes(format, item.data.clone())));
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&Image::from_bytes(format, item.data.to_vec())));
                 }
                 None => {
                     if let Some(text) = output_text(cell, index, mime.as_deref()) {
@@ -203,7 +203,7 @@ impl Workbench {
             let picked = workbench.show_save_dialog(dialog, cx);
             cx.spawn(async move |_, _| {
                 let Ok(Some(file)) = picked.await else { return };
-                if let Err(error) = std::fs::write(&file, &data) {
+                if let Err(error) = std::fs::write(&file, &*data) {
                     eprintln!("Failed to save image output {error}");
                 }
             })

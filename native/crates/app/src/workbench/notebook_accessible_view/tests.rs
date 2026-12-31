@@ -8,7 +8,7 @@ use crate::workbench::notebook_editor::outputs::all_outputs_text;
 
 /// `textOutput`.
 fn text_output(text: &str, mime: &str) -> Output {
-    Output { id: format!("out-{mime}-{text}"), metadata: Value::Null, items: vec![OutputItem { mime: mime.into(), data: text.as_bytes().to_vec() }] }
+    Output { id: format!("out-{mime}-{text}"), metadata: Value::Null, items: vec![OutputItem { mime: mime.into(), data: text.as_bytes().to_vec().into() }] }
 }
 
 /// `emptyOutput`: an output without items.
