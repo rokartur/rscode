@@ -169,12 +169,17 @@ impl TextDocument {
     /// A document of any scheme from its bytes, decoded as `TextFileService.readStream` does: in the `requested`
     /// encoding, else the one its BOM or zero bytes show, else `files.encoding`.
     pub fn from_bytes(scheme: &str, path: &Path, bytes: &[u8], requested: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
-        let resource = on_disk(scheme).then_some(path);
-        let detected = crate::encoding_guess::detect(bytes, settings, resource, false);
-        let language = language_of_path(scheme, path, languages, settings);
-        let encoding = encoding::read_encoding(settings, &Overrides { resource, override_identifier: language.as_deref() }, requested, detected.as_deref());
+        let detected = crate::encoding_guess::detect(bytes, settings, on_disk(scheme).then_some(path), false);
+        let encoding = Self::encoding_of(scheme, path, detected.as_deref(), requested, languages, settings);
         let text = encoding::decode(bytes, &encoding);
         Self::from_text(scheme, path, &text, encoding, None, languages, settings)
+    }
+
+    /// The encoding `from_bytes` decodes in, given the `detected` one.
+    pub fn encoding_of(scheme: &str, path: &Path, detected: Option<&str>, requested: Option<&str>, languages: &Languages, settings: &Settings) -> String {
+        let resource = on_disk(scheme).then_some(path);
+        let language = language_of_path(scheme, path, languages, settings);
+        encoding::read_encoding(settings, &Overrides { resource, override_identifier: language.as_deref() }, requested, detected)
     }
 
     /// An untitled model (untitledTextEditorModel.ts): `language_id` or the language of its name and first line.
@@ -762,7 +767,7 @@ pub fn column_at_visible(line: &str, target: f32, tab_size: usize) -> usize {
 }
 
 /// textModel.ts `_MODEL_SYNC_LIMIT`: 50 MB of UTF-16 units, the line ends counted.
-const MODEL_SYNC_LIMIT: usize = 50 * 1024 * 1024;
+pub(crate) const MODEL_SYNC_LIMIT: usize = 50 * 1024 * 1024;
 
 /// textModel.ts `_isTooLargeForSyncing`: the text is over `MODEL_SYNC_LIMIT`. A UTF-16 length is at most the UTF-8
 /// one, so only a long text needs counting.
@@ -1575,13 +1580,22 @@ impl EditorGroup {
         }
     }
 
-    /// The model of `scheme`/`path`, in an editor of any group or not; the active group's editor first.
+    /// The model of `scheme`/`path`, in an editor of any group or not; the active group's editor first. An editor
+    /// placeholder has no model upstream, so one answers only when no editor has the file's text.
     pub fn model(&self, scheme: &str, path: &Path) -> Option<&OpenEditor> {
-        self.all_editors().find(|editor| editor.document().is(scheme, path))
+        let mut placeholder = None;
+        for editor in self.all_editors().filter(|editor| editor.document().is(scheme, path)) {
+            if editor.document().open_error.is_none() {
+                return Some(editor);
+            }
+            placeholder = placeholder.or(Some(editor));
+        }
+        placeholder
     }
 
     pub fn model_mut(&mut self, scheme: &str, path: &Path) -> Option<&mut OpenEditor> {
-        self.all_editors_mut().find(|editor| editor.document().is(scheme, path))
+        let placeholder = self.model(scheme, path)?.document().open_error.is_some();
+        self.all_editors_mut().find(|editor| editor.document().is(scheme, path) && editor.document().open_error.is_some() == placeholder)
     }
 
     /// The tabs of every group, the active group's first; `editors` holds the active group's alone.
