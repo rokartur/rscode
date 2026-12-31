@@ -222,6 +222,12 @@ impl Workbench {
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
+        if affects(change, super::url_handler::URI_SCHEME_SETTING) {
+            let scheme = super::url_handler::configured_uri_scheme(&self.settings.lock().unwrap());
+            if let Some(launch) = &self.host_launch {
+                crate::uri_scheme::sync(&launch.user_data, &scheme, crate::product::is_bundled(&self.app_root), cx);
+            }
+        }
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
             tree.invalidate_rows();

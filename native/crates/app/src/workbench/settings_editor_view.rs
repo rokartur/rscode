@@ -362,7 +362,8 @@ impl Workbench {
         });
         commands.register("settings.copySettingAsURL", |workbench, args, _, cx| {
             let Some(index) = setting_arg(workbench, &args) else { return Outcome::done() };
-            cx.write_to_clipboard(ClipboardItem::new_string(format!("rscode://settings/{}", workbench.settings_editor.model.settings[index].key)));
+            let scheme = super::url_handler::configured_uri_scheme(&workbench.settings.lock().unwrap());
+            cx.write_to_clipboard(ClipboardItem::new_string(format!("{scheme}://settings/{}", workbench.settings_editor.model.settings[index].key)));
             Outcome::done()
         });
         // listCommands.ts on the settings tree and TOC; other lists keep the handler registered before.

@@ -1,7 +1,9 @@
-//! Protocol urls (`code-oss://`): app.ts `handleProtocolUrl` for the urls that open a file or folder, then the
-//! window's url handlers: extensionUrlHandler.ts `ExtensionUrlHandler` and the handlers of mainThreadUrls.ts.
+//! Protocol urls (`rscode://` or the configured scheme): app.ts `handleProtocolUrl` for the urls that open a file or
+//! folder, then the window's url handlers: extensionUrlHandler.ts `ExtensionUrlHandler` and mainThreadUrls.ts.
 
 use crate::nls::localize_key;
+use config::configuration::Overrides;
+use config::service::Settings;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,53 @@ use crate::uri::Uri;
 const CONFIRMED_EXTENSIONS_KEY: &str = "extensionUrlHandler.confirmedExtensions";
 /// Buffered urls of an extension that never registers a handler are dropped after five minutes.
 const BUFFER_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// RSCode's application-owned scheme for authentication callbacks and `vscode.env.uriScheme`.
+pub(crate) const URI_SCHEME_SETTING: &str = "workbench.authentication.uriScheme";
+
+/// A scheme the user entered as `vscode`, `vscode:` or `vscode://`, normalized to the RFC 3986 spelling.
+pub(crate) fn normalized_uri_scheme(value: &str) -> Option<String> {
+    let value = value.trim();
+    let scheme = value.strip_suffix("://").or_else(|| value.strip_suffix(':')).unwrap_or(value);
+    let mut chars = scheme.chars();
+    if !chars.next().is_some_and(|first| first.is_ascii_alphabetic()) || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    // These schemes already have workbench or web semantics and must not become an extension protocol.
+    if matches!(
+        scheme.as_str(),
+        "about"
+            | "blob"
+            | "command"
+            | "data"
+            | "file"
+            | "ftp"
+            | "ftps"
+            | "http"
+            | "https"
+            | "internal"
+            | "javascript"
+            | "mailto"
+            | "tel"
+            | "untitled"
+            | "vscode-userdata"
+            | "ws"
+            | "wss"
+    ) {
+        return None;
+    }
+    Some(scheme)
+}
+
+/// The configured application scheme, falling back to the product's scheme when unset or invalid.
+pub(crate) fn configured_uri_scheme(settings: &Settings) -> String {
+    configured_uri_scheme_value(settings.get_value(Some(URI_SCHEME_SETTING), &Overrides::default()).as_ref())
+}
+
+/// The configured application scheme from a settings value, with the product scheme as the fallback.
+pub(crate) fn configured_uri_scheme_value(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).and_then(normalized_uri_scheme).unwrap_or_else(|| URL_PROTOCOL.to_owned())
+}
 
 #[derive(Default)]
 pub struct Urls {
@@ -38,6 +87,12 @@ pub(super) struct UriHandler {
 }
 
 impl Workbench {
+    /// Whether an incoming or embedded URL uses the product scheme or the user's application scheme.
+    pub(crate) fn accepts_uri_scheme(&self, scheme: &str) -> bool {
+        let configured = configured_uri_scheme(&self.settings.lock().unwrap());
+        scheme.eq_ignore_ascii_case(URL_PROTOCOL) || scheme.eq_ignore_ascii_case(&configured) || scheme.eq_ignore_ascii_case(&self.uri_scheme)
+    }
+
     /// `$registerUriHandler`: urls buffered while the extension activated go to it now.
     pub(crate) fn register_uri_handler(&mut self, handle: u64, extension_id: &str, display_name: &str) {
         let extension = extension_id.to_lowercase();
@@ -60,7 +115,7 @@ impl Workbench {
     /// `ElectronURLListener`: a url the system hands the app, or `--open-url`.
     pub fn open_protocol_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(uri) = Uri::parse(url) else { return };
-        if uri.scheme != URL_PROTOCOL {
+        if !self.accepts_uri_scheme(&uri.scheme) {
             return;
         }
         cx.spawn_in(window, async move |workbench, cx| {
@@ -293,6 +348,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn authentication_schemes_are_normalized_and_unsafe_schemes_fall_back() {
+        assert_eq!(normalized_uri_scheme("vscode"), Some("vscode".into()));
+        assert_eq!(normalized_uri_scheme("VSCode://"), Some("vscode".into()));
+        assert_eq!(normalized_uri_scheme("cursor:"), Some("cursor".into()));
+        assert_eq!(normalized_uri_scheme("vscode-insiders"), Some("vscode-insiders".into()));
+        for invalid in ["", "1vscode", "vscode/path", "https", "file", "command", "internal", "untitled", "vscode-userdata"] {
+            assert_eq!(normalized_uri_scheme(invalid), None, "{invalid}");
+        }
+        assert_eq!(configured_uri_scheme_value(Some(&json!("VSCode://"))), "vscode");
+        assert_eq!(configured_uri_scheme_value(Some(&json!("https"))), URL_PROTOCOL);
+        assert_eq!(configured_uri_scheme_value(None), URL_PROTOCOL);
+    }
+
+    #[test]
     fn localized_open_prompt_preserves_the_path_and_openable_kind() {
         let _pack = crate::nls::test_pack::set(json!({ "vs/code/electron-main/app": {
             "confirmOpenMessageWorkspace": "{1} — obszar {0}",
@@ -471,6 +540,28 @@ mod tests {
             workbench.register_uri_handler(7, "Pub.Ext", "Pub Ext");
             workbench.confirm_extension("pub.ext");
             workbench.open_webview_link(&format!("{URL_PROTOCOL}://pub.ext/callback?code=1"), &json!(false), window, cx);
+        });
+        cx.run_until_parked();
+        let handled: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleExternalUri").map(|message| message.args[0].clone()).collect();
+        assert_eq!(handled, [json!(7)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_configured_authentication_scheme_reaches_the_extension_handler(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-configured-url-handler-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+        workbench.update(cx, |workbench, _| workbench.update_setting(URI_SCHEME_SETTING, json!("VSCode://")));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.register_uri_handler(7, "Pub.Ext", "Pub Ext");
+            workbench.confirm_extension("pub.ext");
+            workbench.open_protocol_url("vscode://pub.ext/callback?code=1", window, cx);
         });
         cx.run_until_parked();
         let handled: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleExternalUri").map(|message| message.args[0].clone()).collect();

@@ -190,7 +190,9 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             workbench.unregister_uri_handler(arg(&request, 0).as_u64().unwrap_or_default());
             Outcome::done()
         }),
-        ("MainThreadUrls", "$createAppUri") => (Forwarded, |_, request, _, _| Outcome::Ready(Ok(exthost::session::app_uri(&arg(&request, 0))))),
+        ("MainThreadUrls", "$createAppUri") => (Forwarded, |workbench, request, _, _| {
+            Outcome::Ready(Ok(exthost::session::app_uri_with_scheme(&arg(&request, 0), &workbench.uri_scheme)))
+        }),
         ("MainThreadUrls", _) => (Forwarded, unknown_method),
         ("MainThreadUriOpeners", "$registerUriOpener") => (Forwarded, |workbench, request, _, _| workbench.register_uri_opener(&request.args)),
         ("MainThreadUriOpeners", "$unregisterUriOpener") => (Forwarded, |workbench, request, _, _| {

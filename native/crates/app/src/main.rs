@@ -134,6 +134,7 @@ mod touch_bar;
 mod trusted_domains;
 mod undo_redo;
 mod untitled;
+mod uri_scheme;
 mod variables;
 mod webview;
 use config::uri;
@@ -327,6 +328,8 @@ fn main() -> anyhow::Result<()> {
         false => Arc::new(Mutex::new(open_shared_storage(parsed.non_empty_string("shared-data-dir").map(PathBuf::from).or_else(|| portable.map(|portable| portable.join("shared-data"))))?)),
     };
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
+    let startup_uri_scheme = workbench::url_handler::configured_uri_scheme_value(startup_settings(&user_data).get_value(Some(workbench::url_handler::URI_SCHEME_SETTING)).as_ref());
+    let uri_scheme_user_data = user_data.clone();
     // app.ts: a start with a forced profile opens only its new empty window.
     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     // Read once: a change of argv.json needs a restart, as upstream.
@@ -344,6 +347,7 @@ fn main() -> anyhow::Result<()> {
     let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
+        uri_scheme::sync(&uri_scheme_user_data, &startup_uri_scheme, packaged, cx);
         workbench::accessibility::watch_assistive_apps(cx);
         full_screen::watch_closed_windows(cx);
         #[cfg(target_os = "linux")]

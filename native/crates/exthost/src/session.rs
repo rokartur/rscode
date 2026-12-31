@@ -257,6 +257,8 @@ impl SessionLog {
 
 pub struct Session {
     pub host: ExtensionHost,
+    /// The scheme of application URIs (`MainThreadUrls.$createAppUri` and the workbench's external URIs).
+    pub uri_scheme: String,
     next_req: u32,
     results: HashMap<u32, CallResult>,
     /// Requests whose reply nobody takes: it is dropped when it arrives, where `results` kept one per edit (issue 116).
@@ -313,6 +315,7 @@ impl Session {
     pub fn new(host: ExtensionHost) -> Self {
         Session {
             host,
+            uri_scheme: URL_PROTOCOL.to_owned(),
             next_req: 0,
             results: HashMap::new(),
             unawaited: HashSet::new(),
@@ -878,7 +881,7 @@ impl Session {
             ("MainThreadStorage", _) if self.storage.is_some() => return self.storage.as_mut().expect("checked by the match guard").serve(method, args),
             // A session without a window; the workbench answers with its window's focus.
             ("MainThreadWindow", "$getInitialState") => return Reply::Json(json!({ "isFocused": true, "isActive": true })),
-            ("MainThreadUrls", "$createAppUri") => return Reply::Json(app_uri(&arg(0))),
+            ("MainThreadUrls", "$createAppUri") => return Reply::Json(app_uri_with_scheme(&arg(0), &self.uri_scheme)),
             // product.json has no `enableTelemetry`: upstream's NullTelemetryService drops extension events, and so does the port.
             ("MainThreadTelemetry", "$publicLog" | "$publicLog2") => {}
             // No sign-in and no AI in the port: these APIs stay callable and report nothing.
@@ -901,13 +904,18 @@ pub const URL_PROTOCOL: &str = "rscode";
 
 /// urlService.ts `NativeURLService.create`: the uri with the product's scheme.
 pub fn app_uri(uri: &Value) -> Value {
+    app_uri_with_scheme(uri, URL_PROTOCOL)
+}
+
+/// urlService.ts `NativeURLService.create`: the uri with the selected application scheme.
+pub fn app_uri_with_scheme(uri: &Value, scheme: &str) -> Value {
     let text = |key: &str| uri[key].as_str().unwrap_or_default().to_owned();
     let (authority, mut path) = (text("authority"), text("path"));
     // URI validation requires a path if there is an authority
     if !authority.is_empty() && !path.is_empty() && !path.starts_with('/') {
         path.insert(0, '/');
     }
-    json!({ "$mid": 1, "scheme": URL_PROTOCOL, "authority": authority, "path": path, "query": text("query"), "fragment": text("fragment") })
+    json!({ "$mid": 1, "scheme": scheme, "authority": authority, "path": path, "query": text("query"), "fragment": text("fragment") })
 }
 
 /// A forwarded argument as JSON: a `VSBuffer` becomes the array of its bytes, also where a `{"$$ref$$": i}` stands for one.
@@ -998,6 +1006,14 @@ mod tests {
     fn app_uris_take_the_product_scheme() {
         let uri = json!({ "scheme": "vscode", "authority": "pub.ext", "path": "callback", "query": "a=1" });
         assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "rscode", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+        assert_eq!(app_uri_with_scheme(&uri, "vscode"), json!({ "$mid": 1, "scheme": "vscode", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+        let (host, _peer) = ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.uri_scheme = "vscode".into();
+        assert_eq!(
+            session.handle_host_request("MainThreadUrls", "$createAppUri", &[Arg::Json(uri.clone())]),
+            Reply::Json(app_uri_with_scheme(&uri, "vscode")),
+        );
     }
 
     /// 1.150.0 mainThreadWorkspace.ts: `$initializeWorkspace(data, mode, trusted)`, the mode always `WorkbenchMode.Editor`.

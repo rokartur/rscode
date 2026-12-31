@@ -2,7 +2,7 @@
 //! process services keep their state in (profiles and their associations, the telemetry machine id).
 //! Saves are written at once, as `SaveStrategy.IMMEDIATE`; upstream's delayed strategy only batches them.
 
-use std::fs;
+use std::{fs, io};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -57,6 +57,17 @@ impl FileStorage {
 
     /// `setItems`: `None` or null removes an item.
     pub fn set_items(&mut self, items: Vec<(String, Option<Value>)>) {
+        if let Err(error) = self.try_set_items(items) {
+            eprintln!("[state] writing {}: {error}", self.path.display());
+        }
+    }
+
+    /// `setItems` for a caller that must know whether the write reached the disk.
+    pub fn try_set_item(&mut self, key: &str, data: Option<Value>) -> io::Result<()> {
+        self.try_set_items(vec![(key.to_owned(), data)])
+    }
+
+    pub fn try_set_items(&mut self, items: Vec<(String, Option<Value>)>) -> io::Result<()> {
         let mut save = false;
         for (key, data) in items {
             match data.filter(|data| !data.is_null()) {
@@ -69,8 +80,9 @@ impl FileStorage {
             }
         }
         if save {
-            self.save();
+            self.save_changes()?;
         }
+        Ok(())
     }
 
     pub fn remove_item(&mut self, key: &str) {
@@ -86,20 +98,25 @@ impl FileStorage {
     }
 
     fn save(&mut self) {
+        if let Err(error) = self.save_changes() {
+            eprintln!("[state] writing {}: {error}", self.path.display());
+        }
+    }
+
+    fn save_changes(&mut self) -> io::Result<()> {
         if self.closed || !self.initialized {
-            return;
+            return Ok(());
         }
         let serialized = to_json_4(&self.storage);
         if serialized == self.last_saved_contents {
-            return;
+            return Ok(());
         }
         // `writeFile` with `atomic: { postfix: '.vsctmp' }`: a temporary file renamed over the target.
         let temporary = PathBuf::from(format!("{}.vsctmp", self.path.display()));
-        let written = fs::write(&temporary, &serialized).and_then(|()| fs::rename(&temporary, &self.path));
-        match written {
-            Ok(()) => self.last_saved_contents = serialized,
-            Err(error) => eprintln!("[state] writing {}: {error}", self.path.display()),
-        }
+        fs::write(&temporary, &serialized)?;
+        fs::rename(&temporary, &self.path)?;
+        self.last_saved_contents = serialized;
+        Ok(())
     }
 }
 

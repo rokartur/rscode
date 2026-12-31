@@ -108,7 +108,7 @@ async function prepare() {
 		CFBundleShortVersionString: displayVersion(product),
 		CFBundleVersion: displayVersion(product),
 		CFBundleDocumentTypes: reference.CFBundleDocumentTypes,
-		CFBundleURLTypes: [{ CFBundleTypeRole: 'Viewer', CFBundleURLName: product.nameLong, CFBundleURLSchemes: [product.urlProtocol] }],
+		CFBundleURLTypes: [{ CFBundleTypeRole: 'Viewer', CFBundleURLName: product.nameLong, CFBundleURLSchemes: [...new Set([product.urlProtocol, 'vscode'])] }],
 		LSApplicationCategoryType: 'public.app-category.developer-tools',
 		// libghostty-vt builds for macOS 13.0 at the least: Ghostty's Config.zig forces it on a macOS host.
 		LSMinimumSystemVersion: '13.0',

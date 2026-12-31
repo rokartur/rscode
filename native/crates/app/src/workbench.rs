@@ -384,6 +384,8 @@ pub struct Workbench {
     pub editors: EditorGroup,
     /// The window's settings, shared with the extension host thread that reloads them on file changes.
     pub settings: Arc<Mutex<Settings>>,
+    /// The application URI scheme of the running extension host; updated when a host starts.
+    pub(crate) uri_scheme: String,
     pub(crate) host: HostSync,
     pub commands: Commands,
     /// MainThreadCommands `_commandRegistrations`: the host's registration of each id it registered.
@@ -904,6 +906,7 @@ impl Workbench {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
         // `main.rs` opens the window with this theme's background appearance.
         let window_glass = theme.glass();
+        let uri_scheme = url_handler::configured_uri_scheme(&settings.lock().unwrap());
         let mut workbench = Workbench {
             theme,
             theme_preview: false,
@@ -918,6 +921,7 @@ impl Workbench {
             product_icons: None,
             editors: EditorGroup::default(),
             settings,
+            uri_scheme,
             host,
             commands: Commands::default(),
             extension_commands: HashMap::new(),

@@ -32,6 +32,7 @@ When the split is small, the OS code stays in the portable file as `cfg` functio
 | Secrets | `exthost/src/main_thread_secret_state.rs` | Keychain | Secret Service | Credential Manager |
 | Terminal process | `app/src/terminal/pty.rs` | `openpty` and a child in a new session | The same code |  `app/src/terminal/pty/conpty.rs` |
 | IPC transport | `exthost/src/lib.rs` | Unix socket | Unix socket | `exthost/src/pipe.rs` |
+| Application URI scheme | `app/src/uri_scheme.rs::sync` | LaunchServices through `app/src/uri_scheme/macos.rs::attach` | XDG desktop file and `xdg-mime` through `app/src/uri_scheme/linux.rs::attach` | HKCU `Software\Classes` through `app/src/uri_scheme/windows.rs::attach` |
 
 Shared helpers on GPUI's native window: `app/src/dialog.rs::ns_window` (macOS), `app/src/x11.rs` (Linux: the X window id, window manager states), `app/src/win32.rs` (Windows: the HWND). Smaller per-OS branches sit inline in `app/src/main.rs` (the app root, the console), `app/src/workbench/host.rs` (always on top), `app/src/workbench/accessibility.rs` (screen reader and reduced motion), `app/src/accessibility_signals.rs` (the sound player), `app/src/diagnostics.rs` (machine info) and `app/src/app_icon.rs` (the Dock icon, macOS only). `rg -c 'target_os' native/crates/app/src native/crates/exthost/src` lists every file.
 

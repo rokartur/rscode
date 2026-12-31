@@ -96,6 +96,24 @@ fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[gpui::test]
+fn a_host_restart_uses_the_configured_authentication_scheme(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "uri-scheme");
+    workbench.update(cx, |workbench, _| workbench.update_setting("workbench.authentication.uriScheme", json!("vscode")));
+    let before_restart = workbench
+        .update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadUrls", "$createAppUri", &[json!({})], window, cx))
+        .unwrap();
+    assert_eq!(before_restart["scheme"], json!("rscode"), "the running host keeps its scheme until it restarts");
+    let (init, peer) = restart_silent_host(&workbench, cx, &host_opened);
+    let after_restart = workbench
+        .update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadUrls", "$createAppUri", &[json!({})], window, cx))
+        .unwrap();
+    drop(peer);
+    assert_eq!(init["environment"]["appUriScheme"], json!("vscode"));
+    assert_eq!(after_restart["scheme"], json!("vscode"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// abstractExtensionService.ts `_onExtensionHostCrashed` -> `_doStopExtensionHosts`: a host whose session fails after
 /// the handshake has gone as an exited one has, and takes the commands it registered (MainThreadCommands) with it.
 #[gpui::test]

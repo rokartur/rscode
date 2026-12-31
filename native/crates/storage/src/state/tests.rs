@@ -97,3 +97,29 @@ fn writes_json_stringify_with_four_spaces() {
     service.set_item("a", Some(json!(true)));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n    \"b\": {\n        \"x\": [\n            1\n        ]\n    },\n    \"a\": true\n}");
 }
+
+#[test]
+fn try_set_item_reports_a_failed_atomic_write() {
+    let dir = std::env::temp_dir().join(format!("vsctests-statemainservice-{}-failed-write", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("missing/storage.json");
+    let mut service = FileStorage::open(&file);
+    assert!(service.try_set_item("some.key", Some(json!("some.value"))).is_err());
+}
+
+#[test]
+fn a_failed_save_keeps_the_last_saved_contents() {
+    let file = storage_file("failed-save-keeps-last");
+    std::fs::write(&file, "{}").unwrap();
+    let mut service = FileStorage::open(&file);
+    let temporary = PathBuf::from(format!("{}.vsctmp", file.display()));
+    std::fs::create_dir(&temporary).unwrap();
+    assert!(service.try_set_item("some.key", Some(json!("some.value"))).is_err());
+    assert_eq!(service.last_saved_contents, "{}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    std::fs::remove_dir(&temporary).unwrap();
+    service.try_set_item("later.key", Some(json!(1))).unwrap();
+    let contents = std::fs::read_to_string(&file).unwrap();
+    assert!(contents.contains("some.key"));
+    assert!(contents.contains("later.key"));
+}

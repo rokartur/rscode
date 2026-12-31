@@ -86,11 +86,14 @@ impl Workbench {
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
         let extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: self.extensions.clone(), proposed_api: self.proposed_api.clone() };
         let main_thread = WorkbenchMainThread { events: request_sender, requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+        let uri_scheme = crate::workbench::url_handler::configured_uri_scheme(&self.settings.lock().unwrap());
+        self.uri_scheme = uri_scheme.clone();
         let window_state = WindowState {
             launch,
             app_root: self.app_root.clone(),
             extensions: self.extensions.clone(),
             settings: self.settings.clone(),
+            uri_scheme,
             storage: MainThreadStorage { profile: self.profile_storage.clone(), workspace: self.workspace_storage.clone() },
             workspace_trusted: self.workspace_trust.is_trusted(),
             workspace: self.workspace().cloned(),
@@ -170,6 +173,7 @@ struct WindowState {
     app_root: PathBuf,
     extensions: Vec<ScannedExtension>,
     settings: Arc<Mutex<Settings>>,
+    uri_scheme: String,
     storage: MainThreadStorage,
     workspace_trusted: bool,
     workspace: Option<Workspace>,
@@ -200,11 +204,12 @@ fn run_extension_host(
     status: &UnboundedSender<String>,
     shutdown: &exthost::HostShutdown,
 ) -> anyhow::Result<()> {
-    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, file_changes } = window_state;
+    let WindowState { launch, app_root, extensions, settings, uri_scheme, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, file_changes } = window_state;
     let user_data = launch.user_data;
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let mut init = init_data(&paths, &extensions, &crate::VERSION);
+    init.fields["environment"]["appUriScheme"] = json!(&uri_scheme);
     init.fields["quality"] = json!(product::quality());
     // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
     init.fields["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
@@ -237,6 +242,7 @@ fn run_extension_host(
     };
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.pid()));
     let mut session = Session::new(host);
+    session.uri_scheme = uri_scheme;
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
     session.files = Some(MainThreadFiles::new(&file_changes, &extensions, settings.clone(), waker.clone(), watch_errors));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
