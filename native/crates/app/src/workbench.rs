@@ -2007,12 +2007,14 @@ impl Workbench {
         let left = self.arrangement().side_bar == layout::Position::Left;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let unpinned = self.unpinned_containers(layout::Part::SideBar);
+        // Read from the settings once a draw, not once an item (docs/performance.md, rule 3).
+        let metrics = self.activity_item_metrics();
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
         let mut items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let title = activity_bar_menu::composite_label(command, title);
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let drag_icon = self.container_drag_icon(icon);
-            let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
+            let icon = if active { self.active_view_icon(icon, metrics) } else { self.inactive_view_icon(icon, metrics, self.activity_item_foreground("activity", command, window, cx)) };
             let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
@@ -2022,15 +2024,16 @@ impl Workbench {
                 .when(view.is_some(), |icon| icon.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))));
             (command, item)
         }).collect();
-        items.extend(self.testing_activity_item(hover, window, cx).map(|item| ("workbench.view.testing", item)));
-        items.extend(self.contributed_activity_items(hover, window, cx));
-        items.extend(self.generated_activity_items(hover, window, cx));
+        items.extend(self.testing_activity_item(metrics, hover, window, cx).map(|item| ("workbench.view.testing", item)));
+        items.extend(self.contributed_activity_items(metrics, hover, window, cx));
+        items.extend(self.generated_activity_items(metrics, hover, window, cx));
         let order = self.activity_bar_containers();
         items.sort_by_key(|(id, _)| order.iter().position(|(other, _)| other == id));
-        // floatingPanels.css and activitybarPart.ts: compact density narrows the lane to 4px and the item gap to 4px.
+        // floatingPanels.css and activitybarPart.ts: compact density narrows the lane to 4px and the item gap to 4px;
+        // the compact size has 28px items, 16px icons and no gap.
         let compact = self.compact_density();
         div()
-            .w(px(if compact { 40. } else { 44. }))
+            .w(px(metrics.item + if compact { 4. } else { 8. }))
             .flex()
             .flex_col()
             .items_center()
@@ -2049,14 +2052,14 @@ impl Workbench {
                     .when(!self.side_bar_visible(), |bar| bar.rounded(px(8.))),
             })
             .child(
-                div().w_full().flex().flex_col().gap(px(if compact { 4. } else { 8. })).children(self.activity_bar_compact_menu(window, cx)).child(self.action_bar(
+                div().w_full().flex().flex_col().gap(px(metrics.gap)).children(self.activity_bar_compact_menu(window, cx)).child(self.action_bar(
                     "activity",
                     true,
                     div()
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap(px(if compact { 4. } else { 8. }))
+                        .gap(px(metrics.gap))
                         .children(items.into_iter().map(|(_, item)| item)),
                     cx,
                 )),
@@ -2064,8 +2067,9 @@ impl Workbench {
             .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
-                self.icon(self.manage_activity_icon(), 36., 24., self.activity_item_foreground("global-activity", "manage", window, cx))
+                self.icon(self.manage_activity_icon(), metrics.item, metrics.icon, self.activity_item_foreground("global-activity", "manage", window, cx))
                     .id("manage")
+                    .debug_selector(|| "manage".into())
                     .role(gpui::Role::Button)
                     .aria_label(self.manage_activity_title())
                     .cursor_pointer()
@@ -2096,26 +2100,34 @@ impl Workbench {
     }
 
     /// The Testing container shows while it has a view (`hideIfEmpty`).
-    fn testing_activity_item(&self, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    fn testing_activity_item(&self, metrics: part_grid::ActivityItemMetrics, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers(layout::Part::SideBar).iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
-        let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
+        let icon = if active { self.active_view_icon("beaker", metrics) } else { self.inactive_view_icon("beaker", metrics, self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
         Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, self.testing_view.activity_title, self.container_drag_icon("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover(self.testing_view.activity_title, command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
-    /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
-    /// hides it and outlines the item in contrastActiveBorder instead (menuActivityBar.css `.hc-black, .hc-light`).
-    fn active_view_icon(&self, name: &str) -> Div {
-        let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.));
+    /// The checked view: a rounded indicator behind the icon, 4px smaller than the item (modernUI activityBar.css
+    /// `.active-item-indicator`, 32px, 24px at the compact size); High Contrast hides it and outlines the item in
+    /// contrastActiveBorder instead (menuActivityBar.css `.hc-black, .hc-light`).
+    fn active_view_icon(&self, name: &str, metrics: part_grid::ActivityItemMetrics) -> Div {
+        self.with_active_indicator(metrics, self.icon(name, metrics.item, metrics.icon, self.color("modernActivityBarItem.activeForeground")))
+    }
+
+    /// `icon`, a codicon or an extension's icon file, over the checked view's indicator.
+    fn with_active_indicator(&self, metrics: part_grid::ActivityItemMetrics, icon: Div) -> Div {
+        let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(metrics.item - 4.)).rounded(px(4.));
         let indicator = if self.theme.kind.is_high_contrast() {
             indicator.when_some(self.theme.color("contrastActiveBorder"), |indicator, outline| indicator.border_1().border_color(outline))
         } else {
-            indicator.when_some(self.theme.color("modernActivityBarItem.activeBackground"), |indicator, background| indicator.bg(background))
+            // activitybarPart.ts: a theme's `activityBar.activeBackground` is a rule after modernUI's, so it wins.
+            let background = self.theme.color("activityBar.activeBackground").or_else(|| self.theme.color("modernActivityBarItem.activeBackground"));
+            indicator.when_some(background, |indicator, background| indicator.bg(background))
         };
-        div().relative().child(indicator).child(self.icon(name, 36., 24., self.color("modernActivityBarItem.activeForeground")))
+        div().relative().child(indicator).child(icon)
     }
 
     /// activityaction.css `.action-item:focus .action-label`: an unchecked item draws in activityBar.foreground while
@@ -2125,13 +2137,17 @@ impl Workbench {
         self.color(if focused { "activityBar.foreground" } else { "activityBar.inactiveForeground" })
     }
 
-    /// modernUI activityBar.css `.action-item:not(.checked):hover`: the same 32px indicator in
+    /// modernUI activityBar.css `.action-item:not(.checked):hover`: the same indicator in
     /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground.
-    fn inactive_view_icon(&self, name: &str, foreground: Rgba) -> Div {
-        let hover_background = self.color("modernActivityBarItem.hoverBackground");
+    fn inactive_view_icon(&self, name: &str, metrics: part_grid::ActivityItemMetrics, foreground: Rgba) -> Div {
         let hover_foreground = self.foreground_or("modernActivityBarItem.hoverForeground");
-        let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
-        let icon = self.styled_icon(name, 36., 24., |icon| icon.text_color(foreground).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground)));
+        self.with_hover_indicator(metrics, self.styled_icon(name, metrics.item, metrics.icon, |icon| icon.text_color(foreground).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground))))
+    }
+
+    /// `icon`, a codicon or an extension's icon file, over an unchecked item's hover indicator.
+    fn with_hover_indicator(&self, metrics: part_grid::ActivityItemMetrics, icon: Div) -> Div {
+        let hover_background = self.color("modernActivityBarItem.hoverBackground");
+        let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(metrics.item - 4.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
         div().relative().child(indicator).child(icon)
     }
 

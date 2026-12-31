@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::HoverOptions;
 use super::layout::Part;
+use super::part_grid::ActivityItemMetrics;
 use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::view_panes::{FILE_VIEW, OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
@@ -499,7 +500,7 @@ impl Workbench {
     }
 
     /// The activity bar items of contributed containers with an active view.
-    pub(super) fn contributed_activity_items(&self, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Vec<(&'static str, gpui::Stateful<Div>)> {
+    pub(super) fn contributed_activity_items(&self, metrics: ActivityItemMetrics, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Vec<(&'static str, gpui::Stateful<Div>)> {
         let mut items = Vec::new();
         let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         for container in &self.tree_views.containers {
@@ -510,12 +511,18 @@ impl Workbench {
             let active = self.side_bar_view == SideBarView::Contributed(id) && self.is_part_visible(Part::SideBar);
             let inactive = self.activity_item_foreground("activity", id, window, cx);
             let icon = match (&container.icon, active) {
-                (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
-                (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
+                (ContainerIcon::Codicon(name), true) => self.active_view_icon(name, metrics),
+                (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, metrics, inactive),
+                // modernUI activityBar.css gives `.action-label.uri-icon` the indicators and the colors of a codicon.
                 (icon, _) => {
-                    let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
-                    let mask = icon.file_svg().expect("a file icon").mask();
-                    div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(mask.size(px(24.)).text_color(color))
+                    let mask = icon.file_svg().expect("a file icon").mask().size(px(metrics.icon));
+                    let label = |mask: Svg| div().relative().size(px(metrics.item)).flex().items_center().justify_center().child(mask);
+                    if active {
+                        self.with_active_indicator(metrics, label(mask.text_color(self.color("modernActivityBarItem.activeForeground"))))
+                    } else {
+                        let hover = self.foreground_or("modernActivityBarItem.hoverForeground");
+                        self.with_hover_indicator(metrics, label(mask.text_color(inactive).group_hover(super::ACTIVITY_ITEM_GROUP, |mask| mask.text_color(hover))))
+                    }
                 }
             };
             let title: &'static str = static_id(&container.title);
@@ -523,7 +530,7 @@ impl Workbench {
                 ContainerIcon::Codicon(name) => self.container_drag_icon(name),
                 icon => icon.file_svg().expect("a file icon"),
             };
-            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id, false)).cursor_pointer().child(self.composite_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
+            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).debug_selector(move || id.to_owned()).relative().children(self.container_activity_badge(id, false)).cursor_pointer().child(self.composite_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
         }
         items
     }

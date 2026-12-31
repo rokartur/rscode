@@ -19,7 +19,7 @@ const PROGRESS_MIN_TIME: Duration = Duration::from_millis(300);
 const PROGRESS_ICON: &str = include_str!("activity/progress-badge.svg");
 
 pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
-    svg().external_path(progress_icon_path()).size(px(13.)).text_color(color).into_any_element()
+    svg().external_path(progress_icon_path()).size(px(13.)).text_color(color).debug_selector(|| "activity-badge-progress".into()).into_any_element()
 }
 
 /// gpui draws svgs from paths: the glyph is written once to the temporary folder.
@@ -191,18 +191,24 @@ impl Workbench {
         text
     }
 
-    pub(super) fn container_activity_badge(&self, container: &'static str, compact: bool) -> Option<Div> {
+    pub(super) fn container_activity_badge(&self, container: &'static str, header: bool) -> Option<Div> {
         if !self.badges_enabled(container) {
             return None;
         }
         let content = visible_badge(&self.container_badges(container))?;
-        Some(self.activity_badge(content, compact).debug_selector(move || format!("badge-{container}")))
+        Some(self.activity_badge(content, header).debug_selector(move || format!("badge-{container}")))
     }
 
-    /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
-    pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
+    /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items (`header`);
+    /// activityaction.css and modernUI activityBar.css `.activitybar.compact` a smaller one at the compact size.
+    pub(super) fn activity_badge(&self, content: BadgeContent, header: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
-        let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
+        let compact_rail = !header && self.compact_activity_bar_size();
+        let (top, right, size) = match (header, compact_rail) {
+            (true, _) => (13., 2., 13.),
+            (false, true) => (13., 3., 13.),
+            (false, false) => (18., 3., 16.),
+        };
         let badge = div()
             .absolute()
             .top(px(top))
@@ -214,21 +220,25 @@ impl Workbench {
             .justify_center()
             .bg(self.color("activityBarBadge.background"))
             .text_color(foreground)
-            .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
+            // activityaction.css `.activitybar.compact .badge-content`: `border: none !important`.
+            .when_some(self.theme.color("contrastBorder").filter(|_| !compact_rail), |badge, border| badge.border_1().border_color(border));
         match content {
             BadgeContent::Text(text) => {
                 // compositeBarActions.ts adds compact-content from three characters on.
-                let (font, padding) = match (compact, text.len()) {
-                    (true, 3..) => (8., 3.),
-                    (true, _) => (9., 2.),
+                let (font, padding) = match (header, compact_rail, text.len()) {
+                    (true, _, 3..) => (8., 3.),
+                    (true, ..) | (false, true, _) => (9., 2.),
                     _ => (9., 4.),
                 };
+                // Tests find the count by its text; the app draws the text without this wrapper.
+                #[cfg(test)]
+                let text = div().debug_selector(|| format!("activity-badge-count-{text}")).child(text);
                 badge.min_w(px(size)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(size)).child(text)
             }
             BadgeContent::Progress => badge.w(px(size)).child(progress_badge_icon(foreground)),
             // activityaction.css `.codicon.badge-content` uses 13px. paneCompositePart.css `.badge.compact.icon-badge`
             // uses `codiconFontSize.compact` from baseSizes.ts (12px).
-            BadgeContent::Icon(icon) => badge.w(px(size)).child(self.badge_icon(icon, if compact { 12. } else { 13. }, foreground)),
+            BadgeContent::Icon(icon) => badge.w(px(size)).child(self.badge_icon(icon, if header { 12. } else { 13. }, foreground)),
         }
     }
 

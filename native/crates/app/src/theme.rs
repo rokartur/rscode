@@ -988,6 +988,8 @@ const MINIMAP_SLIDER_HOVER: ColorValue = ColorValue::Transparent(&ColorValue::Ke
 const MINIMAP_SLIDER_ACTIVE: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.activeBackground"), 0.5);
 const MINIMAP_OCCURRENCE: ColorValue = ColorValue::Key("editor.selectionHighlightBackground");
 const MINIMAP_SELECTION: ColorValue = ColorValue::Key("editor.selectionBackground");
+/// `oneOf(list.inactiveSelectionForeground, foreground)`: the first has no default, so only a theme or a customization sets it.
+const MODERN_TAB_ACTIVE_FOREGROUND: ColorValue = ColorValue::IfDefinedThenElse("list.inactiveSelectionForeground", &ColorValue::Key("list.inactiveSelectionForeground"), &ColorValue::Key("foreground"));
 const TAB_ACTIVE_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("modernEditorTab.activeBackground"), &ColorValue::Key("editor.background"));
 const TAB_HOVER_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("modernEditorTab.hoverBackground"), &ColorValue::Key("editor.background"));
 const TAB_ACTIVE_HOVER_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("modernEditorTab.activeHoverBackground"), &ColorValue::Key("editor.background"));
@@ -1114,8 +1116,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "panelSection.dropBackground" => (Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground")),
         "list.inactiveSelectionBackground" => (Hex("#37373D"), Hex("#E4E6F1"), None),
         "modernTab.activeBackground" => (Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground")),
-        // oneOf(list.inactiveSelectionForeground, foreground), and the first has no default.
-        "modernTab.activeForeground" => (Key("foreground"), Key("foreground"), Key("foreground")),
+        "modernTab.activeForeground" => (MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_ACTIVE_FOREGROUND),
         "modernEditorTab.activeForeground" => (Key("modernTab.activeForeground"), Key("modernTab.activeForeground"), Key("modernTab.activeForeground")),
         "modernEditorTab.activeBackground" => (Key("modernTab.activeBackground"), Key("modernTab.activeBackground"), Key("modernTab.activeBackground")),
         "modernEditorTab.inactiveBackground" => (Hex("#0000"), Hex("#0000"), Hex("#0000")),
@@ -1581,7 +1582,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         // `Color.transparent(0.1)`: an alpha of 0.1, where `#...1A` is 0.102 and blends a step apart (`makeOpaque`).
         "list.inactiveSelectionBackground" => Transparent(&Hex("#0F4A85"), 0.1),
         "modernTab.activeBackground" => Key("list.inactiveSelectionBackground"),
-        "modernTab.activeForeground" => Key("foreground"),
+        "modernTab.activeForeground" => MODERN_TAB_ACTIVE_FOREGROUND,
         "modernEditorTab.activeForeground" => Key("modernTab.activeForeground"),
         "modernEditorTab.activeBackground" => Key("modernTab.activeBackground"),
         "modernEditorTab.inactiveBackground" => Hex("#0000"),
@@ -2379,6 +2380,9 @@ mod tests {
             ("Dark 2026", "surface.border", "#242526ff"),
             ("Dark 2026", "modernPanel.border", "#242526ff"),
             ("Dark 2026", "editor.border", "#242526ff"),
+            // 2026-dark.json sets list.inactiveSelectionForeground, which the active tabs and activity items take.
+            ("Dark 2026", "modernTab.activeForeground", "#edededff"),
+            ("Dark 2026", "modernActivityBarItem.activeForeground", "#edededff"),
         ];
         for (theme, key, expected) in cases {
             assert_eq!(builtin_theme(theme).color(key).map(hex).as_deref(), Some(expected), "{theme} {key}");

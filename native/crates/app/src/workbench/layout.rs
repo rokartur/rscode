@@ -12,6 +12,8 @@ pub const CARD_MARGIN: f32 = 4.;
 pub const ACTIVITY_BAR_WIDTH: f32 = 48.;
 /// activitybarPart.ts with `window.density.layout: compact`: the 36px items and the 4px lane, without an outer margin.
 pub const COMPACT_ACTIVITY_BAR_WIDTH: f32 = 40.;
+/// activitybarPart.ts `FLOATING_ACTIVITYBAR_WIDTH` 36 less `FLOATING_COMPACT_ACTIVITYBAR_WIDTH` 28.
+const COMPACT_ACTIVITY_BAR_NARROWING: f32 = 8.;
 /// sidebarPart.ts and auxiliaryBarPart.ts `minimumWidth`.
 const SIDE_BAR_MINIMUM_WIDTH: f32 = 170.;
 /// panelPart.ts `minimumWidth` and `minimumHeight`.
@@ -180,6 +182,8 @@ pub struct Grid {
     dragged: Option<usize>,
     /// `window.density.layout: compact` (layoutService.ts `isModernUICompact`): the cards meet without gaps.
     compact: bool,
+    /// `workbench.activityBar.compact` (activitybarPart.ts `_isCompact`): the rail's 28px items.
+    compact_activity_bar: bool,
 }
 
 impl Grid {
@@ -253,7 +257,7 @@ impl Grid {
         }
         let (children, views) = row.into_iter().unzip();
         let root = Branch { split: SplitView::with_priorities(width, views), children };
-        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, compact: false };
+        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, compact: false, compact_activity_bar: false };
         grid.refresh();
         grid
     }
@@ -274,6 +278,14 @@ impl Grid {
     pub fn set_compact(&mut self, compact: bool) {
         if self.compact != compact {
             self.compact = compact;
+            self.refresh();
+        }
+    }
+
+    /// A changed `workbench.activityBar.compact` resizes the activity bar (activitybarPart.ts fires `onDidChange`).
+    pub fn set_compact_activity_bar(&mut self, compact: bool) {
+        if self.compact_activity_bar != compact {
+            self.compact_activity_bar = compact;
             self.refresh();
         }
     }
@@ -395,12 +407,14 @@ impl Grid {
     }
 
     /// activitybarPart.ts `floatingHorizontalGutter`: a right rail with no side bar before it adds the gap it needs.
+    /// `FLOATING_COMPACT_ACTIVITYBAR_WIDTH` takes 8px off `FLOATING_ACTIVITYBAR_WIDTH` in either density.
     fn activity_bar_width(&self) -> f32 {
+        let narrowing = if self.compact_activity_bar { COMPACT_ACTIVITY_BAR_NARROWING } else { 0. };
         if self.compact {
-            return COMPACT_ACTIVITY_BAR_WIDTH;
+            return COMPACT_ACTIVITY_BAR_WIDTH - narrowing;
         }
         let leading_gap = self.arrangement.side_bar == Position::Right && !self.is_visible(Part::SideBar);
-        ACTIVITY_BAR_WIDTH + if leading_gap { CARD_MARGIN } else { 0. }
+        ACTIVITY_BAR_WIDTH - narrowing + if leading_gap { CARD_MARGIN } else { 0. }
     }
 }
 

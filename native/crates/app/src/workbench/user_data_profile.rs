@@ -133,28 +133,31 @@ impl Workbench {
     }
 
     /// `updateProfileBadge`: the first two letters of a profile that is not the default one and has no icon of its
-    /// own, as activityaction.css `.profile-text-overlay` draws them with the modern UI's 16px top.
+    /// own, as activityaction.css `.profile-text-overlay` draws them with the modern UI's 16px top, smaller with a
+    /// 10px top at the compact size.
     pub(super) fn profile_badge(&self) -> Option<gpui::Div> {
-        use gpui::{ParentElement, Styled, div, px};
+        use gpui::{InteractiveElement, ParentElement, Styled, div, px};
         let current = &self.user_data_profiles.state.as_ref()?.current;
         if current.is_default || current.icon.as_deref().is_some_and(|icon| icon != super::icon_select_box::DEFAULT_ICON) {
             return None;
         }
         let letters: String = current.name.chars().take(2).collect::<String>().to_uppercase();
+        let (top, right, padding_x, radius, font, line_height) = if self.compact_activity_bar_size() { (10., 2., 2., 6., 8., 8.) } else { (16., 6., 3., 7., 9., 10.) };
         let badge = div()
             .absolute()
-            .top(px(16.))
-            .right(px(6.))
-            .px(px(3.))
+            .top(px(top))
+            .right(px(right))
+            .px(px(padding_x))
             .py(px(2.))
-            .rounded(px(7.))
+            .rounded(px(radius))
             .border_2()
             .border_color(self.color("activityBar.background"))
             .bg(self.color("profileBadge.background"))
             .text_color(self.color("profileBadge.foreground"))
-            .text_size(px(9.))
-            .line_height(px(10.))
+            .text_size(px(font))
+            .line_height(px(line_height))
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            .debug_selector(|| "profile-badge".into())
             .child(letters);
         Some(badge)
     }
