@@ -515,6 +515,17 @@ impl FileTree {
         }
     }
 
+    /// The file dragged from an Explorer row. A provider's last listing is its file kind.
+    pub fn dragged_file(&self, path: &Path) -> Option<files::Resource> {
+        if self.is_root(path) {
+            return None;
+        }
+        match self.provider_resource(path) {
+            Some(resource) => (self.provider_listed(path) == Some(false)).then_some(resource),
+            None => path.is_file().then(|| files::Resource::from_fs_path(path)),
+        }
+    }
+
     /// Whether an item exists: as its provider last listed it, else on the disk.
     pub fn exists(&self, path: &Path) -> bool {
         match self.provider_resource(path) {
