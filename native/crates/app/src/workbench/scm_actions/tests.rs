@@ -494,6 +494,25 @@ fn the_graph_reloads_on_checkout_and_foreground_ref_changes(cx: &mut TestAppCont
     request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", vec![json!(0), json!({ "added": [], "modified": [pulled[1]], "removed": [], "silent": false })]);
     cx.run_until_parked();
     assert_eq!(pages(), [json!(["c1"])], "a pull loads the new revision once");
+
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "count": 2 })]);
+    cx.run_until_parked();
+    assert!(pages().is_empty(), "a count update leaves the Graph alone");
+
+    // extHostSCM.ts sends hasHistoryProvider on every assignment, before the new provider reports its refs.
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    cx.run_until_parked();
+    assert!(pages().iter().all(|refs| refs == &json!([])), "the replacement must not receive the old provider's refs");
+    request(&workbench, cx, current_refs, refs("feature", "c2"));
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c2"])], "a replacement on the same branch can report only its current refs");
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasHistoryProvider": true })], window, cx));
+        drop(workbench.handle_scm_request(current_refs, &refs("feature", "c3"), window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c3"])], "both notifications can also arrive before the next render");
 }
 
 #[gpui::test]

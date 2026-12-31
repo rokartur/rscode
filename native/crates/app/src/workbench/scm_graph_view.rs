@@ -65,6 +65,12 @@ pub(super) enum RefsFilter {
 }
 
 impl ScmGraph {
+    pub(super) fn invalidate_provider(&mut self, handle: u64) {
+        if self.loaded_for.as_ref().is_some_and(|(loaded, _)| *loaded == handle) {
+            self.reset(None, CurrentRefs::default());
+        }
+    }
+
     fn reset(&mut self, loaded_for: Option<(u64, Option<String>)>, refs: CurrentRefs) {
         *self = ScmGraph { generation: self.generation + 1, loaded_for, refs, ..ScmGraph::default() };
     }
