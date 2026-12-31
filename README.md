@@ -65,6 +65,7 @@ Each part counts once, even when several issues describe its gaps.
 - `workbench/contrib/terminal` · 3 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601)
+- `workbench/services/textfile` · 2 gaps · [#719](https://github.com/rokartur/rscode/issues/719), [#1716](https://github.com/rokartur/rscode/issues/1716)
 - `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
 - `mainthread/MainThreadTextEditors` · 1 gap · [#601](https://github.com/rokartur/rscode/issues/601)
 - `mainthread/MainThreadTreeViews` · 1 gap · [#241](https://github.com/rokartur/rscode/issues/241)
@@ -79,7 +80,6 @@ Each part counts once, even when several issues describe its gaps.
 - `workbench/services/contextmenu` · 1 gap · [#716](https://github.com/rokartur/rscode/issues/716)
 - `workbench/services/history` · 1 gap · [#173](https://github.com/rokartur/rscode/issues/173)
 - `workbench/services/storage` · 1 gap · [#240](https://github.com/rokartur/rscode/issues/240)
-- `workbench/services/textfile` · 1 gap · [#719](https://github.com/rokartur/rscode/issues/719)
 
 **Parts by area**
 
