@@ -102,14 +102,40 @@ fn without_undo_redo_per_cell_undo_takes_cell_edits_and_cell_text_edits_in_order
     assert_eq!(sources(&workbench, cx), ["1x"]);
     run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
     assert_eq!(sources(&workbench, cx), ["1x", ""]);
-    run(&workbench, "undo", cx);
+    workbench.update_in(cx, |w, window, _| assert!(w.editor_focus.is_focused(window) && w.active_notebook_editor().unwrap().focus == 1));
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
+    cx.run_until_parked();
     assert_eq!(sources(&workbench, cx), ["1x"]);
+    workbench.read_with(cx, |w, _| {
+        let editor = w.active_notebook_editor().unwrap();
+        assert_eq!((editor.focus, editor.selections.as_slice()), (0, &[(0, 1)][..]));
+    });
     run(&workbench, "undo", cx);
     assert_eq!(sources(&workbench, cx), ["x"]);
     run(&workbench, "redo", cx);
     assert_eq!(sources(&workbench, cx), ["1x"]);
     run(&workbench, "redo", cx);
     assert_eq!(sources(&workbench, cx), ["1x", ""]);
+
+    // An intermediate removal in one undo group must not change a valid final focus.
+    workbench.update_in(cx, |w, window, cx| {
+        let editor = w.active_notebook_editor().unwrap();
+        let model = w.host.notebooks.model(&editor.notebook).unwrap();
+        let (tab, handle, resource) = (editor.tab_model_id, model.cells[1].handle, model.uri.clone());
+        let group = files::operations::new_undo_group();
+        let cell = json!({ "cellKind": 2, "language": "python", "source": "replacement", "outputs": [], "metadata": {} });
+        for edit in [json!({ "editType": 1, "index": 0, "count": 1, "cells": [] }), json!({ "editType": 1, "index": 0, "count": 0, "cells": [cell] })] {
+            w.apply_workspace_cell_edits(&[json!({ "resource": resource, "cellEdit": edit })], group, cx).unwrap();
+        }
+        w.focus_notebook_cell(tab, handle, true, window, cx);
+    });
+    assert_eq!(sources(&workbench, cx), ["replacement", ""]);
+    run(&workbench, "undo", cx);
+    assert_eq!(sources(&workbench, cx), ["1x", ""]);
+    workbench.read_with(cx, |w, _| {
+        let editor = w.active_notebook_editor().unwrap();
+        assert_eq!((editor.focus, editor.selections.as_slice()), (1, &[(1, 2)][..]));
+    });
 }
 
 /// The default `notebook.undoRedoPerCell`: a cell editor undoes its own cell's text, the cell list the notebook's
@@ -271,6 +297,39 @@ fn cell_edits_of_a_workspace_edit_are_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(languages(cx), ["rust"]);
 }
 
+/// BulkEdit.perform creates the file last, so undo from the cell list removes the focused cell after the file.
+#[gpui::test]
+fn cell_list_undo_restores_focus_after_a_grouped_file_edit(cx: &mut TestAppContext) {
+    let (workbench, cx) = notebook_workbench(cx);
+    let path = workbench.update(cx, |workbench, cx| {
+        let path = workbench.keybindings.user_file.as_ref().unwrap().with_file_name("created.txt");
+        let cell = json!({ "cellKind": 2, "language": "python", "source": "y", "outputs": [], "metadata": {} });
+        let edit = json!({ "edits": [
+            { "resource": workbench.host.notebooks.models[0].uri, "cellEdit": { "editType": 1, "index": 1, "count": 0, "cells": [cell] } },
+            { "newResource": exthost::scan::file_uri(&path) }
+        ] });
+        cx.spawn(async move |workbench, cx| {
+            crate::workbench::rename::apply_workspace_edit(&workbench, cx, &edit, None).await.unwrap();
+        }).detach();
+        path
+    });
+    focus_cell_list(&workbench, cx);
+    assert!(path.exists());
+    assert_eq!(sources(&workbench, cx), ["x", "y"]);
+    cx.simulate_keystrokes("down");
+    workbench.update_in(cx, |w, window, _| assert!(w.notebook_views.list_focus.is_focused(window) && w.active_notebook_editor().unwrap().focus == 1));
+
+    run(&workbench, "undo", cx);
+    assert!(!path.exists());
+    assert_eq!(sources(&workbench, cx), ["x"]);
+    workbench.read_with(cx, |w, _| {
+        let editor = w.active_notebook_editor().unwrap();
+        assert_eq!((editor.focus, editor.selections.as_slice()), (0, &[(0, 1)][..]));
+    });
+    cx.simulate_keystrokes("enter");
+    workbench.update_in(cx, |w, window, _| assert!(w.editor_focus.is_focused(window)));
+}
+
 /// bulkCellEdits.ts passes the workspace edit's `undoRedoGroup`: its cell edits and its text edit of a cell, on two
 /// stacks, are one undo step.
 #[gpui::test]
@@ -291,6 +350,65 @@ fn the_cell_and_text_edits_of_a_workspace_edit_undo_together(cx: &mut TestAppCon
     assert_eq!((sources(&workbench, cx), language(cx)), (vec!["x".to_owned()], "python".to_owned()));
     run(&workbench, "redo", cx);
     assert_eq!((sources(&workbench, cx), language(cx)), (vec!["1x".to_owned()], "rust".to_owned()));
+}
+
+/// NotebookViewModel.undo must not focus a text edit's cell when the same undo group removes it.
+#[gpui::test]
+fn cell_list_undo_does_not_focus_a_cell_removed_by_the_same_group(cx: &mut TestAppContext) {
+    let (workbench, cx) = notebook_workbench(cx);
+    workbench.update(cx, |w, cx| {
+        let before = w.model_creation_options();
+        let change = w.settings.lock().unwrap().update_value("notebook.undoRedoPerCell", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        w.configuration_changed(&change, before, cx);
+        let group = files::operations::new_undo_group();
+        let cell = json!({ "cellKind": 2, "language": "python", "source": "y", "outputs": [], "metadata": {} });
+        let insert = json!({ "resource": w.host.notebooks.models[0].uri, "cellEdit": { "editType": 1, "index": 1, "count": 0, "cells": [cell] } });
+        w.apply_workspace_cell_edits(&[insert], group, cx).unwrap();
+        let edit = json!([{ "resource": w.host.notebooks.models[0].cells[1].uri, "textEdit": { "text": "edited" } }]);
+        w.apply_workspace_text_edits(&edit, &json!([]), group, None, cx).unwrap();
+    });
+    focus_cell_list(&workbench, cx);
+    assert_eq!(sources(&workbench, cx), ["x", "edited"]);
+    run(&workbench, "undo", cx);
+    assert_eq!(sources(&workbench, cx), ["x"]);
+    workbench.read_with(cx, |w, _| {
+        let editor = w.active_notebook_editor().unwrap();
+        assert_eq!((editor.focus, editor.selections.as_slice()), (0, &[(0, 1)][..]));
+    });
+}
+
+#[gpui::test]
+fn cell_list_undo_follows_the_edited_cell_across_a_deferred_removal(cx: &mut TestAppContext) {
+    let cell = |source: &str| json!({ "cellKind": 2, "language": "python", "source": source, "outputs": [], "metadata": {} });
+    let (workbench, cx, _) = workbench_with_cells(json!([cell("a"), cell("c")]), cx);
+    let path = workbench.update(cx, |w, cx| {
+        let before = w.model_creation_options();
+        let change = w.settings.lock().unwrap().update_value("notebook.undoRedoPerCell", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        w.configuration_changed(&change, before, cx);
+        let path = w.keybindings.user_file.as_ref().unwrap().with_file_name("created.txt");
+        let model = &w.host.notebooks.models[0];
+        let edit = json!({ "edits": [
+            { "resource": model.uri, "cellEdit": { "editType": 1, "index": 0, "count": 0, "cells": [cell("b")] } },
+            { "newResource": exthost::scan::file_uri(&path) },
+            { "resource": model.cells[0].uri, "textEdit": { "text": "edited" } }
+        ] });
+        cx.spawn(async move |workbench, cx| {
+            crate::workbench::rename::apply_workspace_edit(&workbench, cx, &edit, None).await.unwrap();
+        }).detach();
+        path
+    });
+    focus_cell_list(&workbench, cx);
+    assert!(path.exists());
+    assert_eq!(sources(&workbench, cx), ["b", "edited", "c"]);
+    cx.simulate_keystrokes("down");
+    workbench.read_with(cx, |w, _| assert_eq!(w.active_notebook_editor().unwrap().focus, 1));
+    run(&workbench, "undo", cx);
+    assert!(!path.exists());
+    assert_eq!(sources(&workbench, cx), ["a", "c"]);
+    workbench.read_with(cx, |w, _| {
+        let editor = w.active_notebook_editor().unwrap();
+        assert_eq!((editor.focus, editor.selections.as_slice()), (0, &[(0, 1)][..]));
+    });
 }
 
 /// `StackOperation.label` of the edits a workspace edit applied: `SpliceCellsEdit` names the cells actually removed
@@ -1102,6 +1220,98 @@ fn run_on_cell(workbench: &gpui::Entity<Workbench>, id: &str, index: usize, cx: 
     let args = vec![json!({ "start": index, "end": index + 1, "ui": true })];
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, args, window, cx)));
     cx.run_until_parked();
+}
+
+/// executeActions.ts: both keys run the original selection, not the destination; focus belongs to one editor.
+#[gpui::test]
+fn execute_shortcuts_advance_or_insert_without_running_the_destination(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": "first", "outputs": [], "metadata": {} },
+        { "cellKind": 1, "language": "markdown", "source": "# Section", "outputs": [], "metadata": {} },
+        { "cellKind": 2, "language": "python", "source": "last", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, messages) = workbench_with_cells(cells, cx);
+    let (other, first, heading, last) = workbench.update_in(cx, |w, window, cx| {
+        let kernel = json!({ "id": "pub.test/py", "extensionId": { "value": "pub.test" }, "notebookType": "jupyter-notebook",
+            "label": "Python", "extensionLocation": { "scheme": "file", "path": "/ext" }, "supportedLanguages": ["python"] });
+        w.handle_notebook_request("MainThreadNotebookKernels", "$addKernel", &[json!(1), kernel], window, cx);
+        let cells = &w.host.notebooks.models[0].cells;
+        (w.active_notebook_editor().unwrap().tab_model_id, cells[0].handle, cells[1].handle, cells[2].handle)
+    });
+    run(&workbench, "workbench.action.splitEditor", cx);
+    focus_cell_list(&workbench, cx);
+    let tab = workbench.update(cx, |w, _| {
+        w.edit_markup_cell(heading);
+        w.active_notebook_editor().unwrap().tab_model_id
+    });
+    assert_ne!(other, tab);
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    workbench.update(cx, |w, _| {
+        assert_eq!(w.host.notebooks.editor(tab).unwrap().focus, 1);
+        assert!(!w.notebook_views.views[&tab].editing.contains(&heading));
+    });
+    run(&workbench, "notebook.fold", cx);
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    workbench.update(cx, |w, _| {
+        assert_eq!(w.host.notebooks.editor(tab).unwrap().focus, 2);
+        assert!(!w.notebook_views.views[&tab].collapsed.contains(&heading));
+    });
+    cx.simulate_keystrokes("alt-enter");
+    cx.run_until_parked();
+    assert_eq!(sources(&workbench, cx), ["first", "# Section", "last", ""]);
+    workbench.update(cx, |w, _| {
+        assert_eq!((w.host.notebooks.editor(other).unwrap().focus, w.host.notebooks.editor(tab).unwrap().focus), (0, 3));
+    });
+    let mut activation = None;
+    let executed: Vec<_> = messages.try_iter().filter_map(|mut m| {
+        if m.method == "$activateByEvent" && m.args[0] == "onCommand:notebook.cell.executeAndInsertBelow" { activation = m.reply.take(); }
+        (m.method == "$executeCells").then(|| m.args[2].clone())
+    }).collect();
+    assert_eq!(executed, [json!([first]), json!([last])]);
+
+    run(&workbench, "undo", cx);
+    assert_eq!(sources(&workbench, cx), ["first", "# Section", "last"]);
+    workbench.update_in(cx, |w, window, cx| {
+        let editor = w.host.notebooks.editor(tab).unwrap();
+        assert_eq!((editor.focus, editor.selections.as_slice()), (2, &[(2, 3)][..]));
+        let entry = crate::menus::Entry::Command { id: Workbench::INSERT_BELOW.into(), precondition: None, toggled: None, alt: None };
+        w.menus.push(crate::menus::MenuItem { menu: crate::menus::MenuId::NotebookCellTitle, entry, title: "Run and Insert".into(), group: "test".into(), order: 0., when: None });
+        w.focus_notebook_cell(tab, heading, false, window, cx);
+    });
+    cx.run_until_parked();
+    let more = Box::leak(format!("notebook-cell-toolbar-more-{heading}").into_boxed_str());
+    let center = cx.debug_bounds(more).unwrap().center();
+    cx.simulate_click(center, gpui::Modifiers::default());
+    apply_cell_edits(&workbench, json!([{ "editType": 6, "index": 1, "length": 1, "newIdx": 0 }]), cx);
+    let (action, args) = workbench.update_in(cx, |w, window, cx| {
+        let menu = w.context_menu.as_ref().expect("cell menu still open");
+        let index = menu.levels[0].actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, .. } if id == Workbench::INSERT_BELOW)).unwrap();
+        let saved = (menu.levels[0].actions[index].clone(), menu.args.clone());
+        w.run_context_menu_item(0, index, false, window, cx);
+        saved
+    });
+    assert_eq!(sources(&workbench, cx), ["# Section", "", "first", "last"]);
+    // An extension replacing the native command during activation still receives the menu's original arguments.
+    workbench.update_in(cx, |w, window, cx| {
+        w.host.installed_extensions_registered = true;
+        w.host.activation_events.insert("onCommand:notebook.cell.executeAndInsertBelow".into());
+        let context = w.key_context(window);
+        w.show_context_menu_actions(vec![action], &context, gpui::Bounds::default(), args.clone(), window, cx);
+        w.context_menu.as_mut().unwrap().notebook_cell = Some((tab, heading));
+        w.run_context_menu_item(0, 0, false, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sources(&workbench, cx), ["# Section", "", "first", "last"]);
+    workbench.update_in(cx, |w, window, cx| {
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!(Workbench::INSERT_BELOW)] };
+        drop(w.handle_host_request(register, window, cx));
+    });
+    activation.unwrap().send(Ok(json!(null))).unwrap();
+    cx.run_until_parked();
+    let call = messages.try_iter().find(|m| m.method == "$executeContributedCommand").unwrap();
+    assert_eq!(&call.args[1..], args.as_slice());
 }
 
 /// codeCellRunToolbar.ts: `notebook.consolidatedRunButton` moves Execute Above Cells and Execute Cell and Below from
