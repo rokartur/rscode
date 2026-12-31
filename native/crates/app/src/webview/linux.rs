@@ -368,6 +368,10 @@ fn web_cursor(target: &gdk::Window) -> CursorStyle {
         ("s-resize", ResizeDown),
         ("nwse-resize", ResizeUpLeftDownRight),
         ("nesw-resize", ResizeUpRightDownLeft),
+        ("nw-resize", ResizeUpLeftDownRight),
+        ("se-resize", ResizeUpLeftDownRight),
+        ("ne-resize", ResizeUpRightDownLeft),
+        ("sw-resize", ResizeUpRightDownLeft),
         ("vertical-text", IBeamCursorForVerticalLayout),
         ("alias", DragLink),
         ("copy", DragCopy),
@@ -2189,13 +2193,21 @@ mod tests {
         cx.update(|window, cx| drop(window.draw(cx)));
         cx.simulate_mouse_move(point(px(50.), px(50.)), None, Modifiers::none());
         let cursor = |cx: &gpui::VisualTestContext| cx.read(|app| app.debug_state()["windows"][0]["cursor_style"].clone());
-        for (name, expected) in [(Some("text"), "IBeam"), (None, "Arrow"), (Some("pointer"), "PointingHand")] {
+        for (name, expected) in [
+            (Some("text"), "IBeam"),
+            (None, "Arrow"),
+            (Some("pointer"), "PointingHand"),
+            (Some("nw-resize"), "ResizeUpLeftDownRight"),
+            (Some("se-resize"), "ResizeUpLeftDownRight"),
+            (Some("ne-resize"), "ResizeUpRightDownLeft"),
+            (Some("sw-resize"), "ResizeUpRightDownLeft"),
+        ] {
             let shape = name.map(|name| gdk::Cursor::from_name(&target.display(), name).unwrap());
             target.set_cursor(shape.as_ref());
             view.state.borrow_mut().damage = None;
             cx.cx.update(super::upload_painted);
             cx.run_until_parked();
-            assert_eq!(cursor(cx), expected);
+            assert_eq!(cursor(cx), expected, "{name:?}");
         }
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::none());
         assert_eq!(cursor(cx), "Crosshair");
