@@ -25,7 +25,9 @@ make_room() {
   echo "$CARGO_BUILD_BUILD_DIR" > "$slot/build"
   for build in $(ls -dtr "${CARGO_BUILD_BUILD_DIR%/*}"/*); do
     (($(df -Pk "$build" | awk 'NR==2 {print $4}') < 60 * 1024 * 1024)) || return 0
-    [[ $build == */port-src ]] || grep -qxF "$build" /tmp/port-build-slot-*.lock/build || rm -rf "$build"
+    if [[ $build == */port-src ]] || grep -qxF "$build" /tmp/port-build-slot-*.lock/build; then continue; fi
+    # Deleting takes long enough for a run of that mirror to start: it gets a new folder under the old name.
+    mv "$build" "$build.gone" && rm -rf "$build.gone"
   done
 }
 

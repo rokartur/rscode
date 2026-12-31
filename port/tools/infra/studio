@@ -24,7 +24,8 @@ if [[ $(git rev-parse --absolute-git-dir) != $(cd "$(git rev-parse --git-common-
   name=$name-$(basename "$root")
   # Seed from the integration mirror when it exists: its build is the freshest, so a new worktree's first build reuses its dependencies.
   # The Studio's login shell is fish: the seed choice runs in bash.
-  ssh studio "cd ~/$work && bash -c $(printf '%q' "seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || cp -cR \$seed $name; mkdir -p ~/$builds; cd ~/$builds; test -d $name || ! test -d \$seed || { cp -cR \$seed $name; rm -rf $name/$upstream_scripts; }")"
+  # A build running in the seed moves files under cp, which then fails: cargo compiles what the copy misses.
+  ssh studio "cd ~/$work && bash -c $(printf '%q' "seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || cp -cR \$seed $name; mkdir -p ~/$builds; cd ~/$builds; seed=port-src-integrate; test -d \$seed || seed=port-src; test -d $name || ! test -d \$seed || { rm -rf $name.new; cp -cR \$seed $name.new; rm -rf $name.new/$upstream_scripts; mv $name.new $name; }")"
 fi
 head=$(git rev-parse HEAD)
 # The Studio repo has no LFS server; the two LFS files are copied below like any other file.
