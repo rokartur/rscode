@@ -187,12 +187,72 @@ fn saving_after_a_provider_save_compares_with_the_version_it_wrote(cx: &mut Test
     workbench.update(cx, |workbench, cx| {
         workbench.try_open_document(&uri, &json!({}), &json!(b"one"), false, cx).unwrap();
         edit("saved by the provider", workbench, cx);
+        workbench.provider_save_bytes(&uri, cx).unwrap();
         std::fs::write(&file, "saved by the provider").unwrap();
         workbench.provider_saved(&uri, cx).unwrap();
         edit("local", workbench, cx);
     });
     run(&workbench, "workbench.files.action.saveModel", vec![uri.clone()], cx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "local");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A reference that expires while its model is dirty leaves no timer, so the save that cleans the model releases it.
+#[gpui::test]
+fn a_provider_save_releases_a_model_whose_reference_expired(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("provider-save-release", "{}", cx);
+    let path = Path::new("/a.txt");
+    let uri = crate::editor::uri_value("memfs", path);
+    workbench.update(cx, |workbench, cx| {
+        workbench.try_open_document(&uri, &json!({}), &json!(b"one"), false, cx).unwrap();
+        workbench.update_model("memfs", path, "two", false, cx);
+        workbench.editors.model_mut("memfs", path).unwrap().text_model_mut().host_reference = None;
+    });
+    let ask = |method: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("workbench", method, &[uri.clone()], window, cx).unwrap())
+    };
+    assert_eq!(ask("providerSaveText", cx), json!(b"two"));
+    assert_eq!(ask("hasModel", cx), json!(true));
+    assert_eq!(ask("providerSaved", cx), json!(true));
+    assert_eq!(ask("hasModel", cx), json!(false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textFileEditorModel.ts `handleSaveSuccess`: an edit made while the provider writes is not in the bytes it was given, so
+/// the document stays dirty. A document opened again meanwhile is not the one that was written.
+#[gpui::test]
+fn an_edit_during_a_provider_save_stays_dirty(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("provider-save-edit", "{}", cx);
+    let uri = crate::editor::uri_value("memfs", Path::new("/a.txt"));
+    let edit = |text: &str, workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>| {
+        let edits = json!([{ "resource": uri, "textEdit": { "text": text } }]);
+        workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
+    };
+    let is_dirty = |workbench: &Workbench| workbench.editors.model("memfs", Path::new("/a.txt")).unwrap().is_dirty();
+    workbench.update(cx, |workbench, cx| {
+        workbench.try_open_document(&uri, &json!({}), &json!(b"one"), false, cx).unwrap();
+        edit("two", workbench, cx);
+        assert_eq!(workbench.provider_save_bytes(&uri, cx).unwrap(), json!(b"two"));
+        edit("three", workbench, cx);
+        assert_eq!(workbench.provider_saved(&uri, cx).unwrap(), json!(true));
+        assert!(is_dirty(workbench), "the provider did not get this edit");
+
+        assert_eq!(workbench.provider_save_bytes(&uri, cx).unwrap(), json!(b"three"));
+        workbench.provider_saved(&uri, cx).unwrap();
+        assert!(!is_dirty(workbench));
+
+        edit("four", workbench, cx);
+        workbench.provider_save_bytes(&uri, cx).unwrap();
+        workbench.editors.models.clear();
+        workbench.try_open_document(&uri, &json!({}), &json!(b"three"), false, cx).unwrap();
+        workbench.provider_saved(&uri, cx).unwrap();
+        assert!(!is_dirty(workbench), "the new document has no edit");
+
+        edit("five", workbench, cx);
+        workbench.provider_save_bytes(&uri, cx).unwrap();
+        workbench.provider_save_failed(&uri).unwrap();
+        assert_eq!((is_dirty(workbench), workbench.text_files.provider_saves.len()), (true, 0));
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
