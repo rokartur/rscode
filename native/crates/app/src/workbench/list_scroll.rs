@@ -265,6 +265,7 @@ impl Workbench {
     fn drawn_list_scroller(&self, list: ListId) -> ListScroller {
         match list {
             ListId::Notebook(tab) => self.notebook_drawn_list_scroller(tab),
+            ListId::MultiDiff(model) => self.multi_diff_drawn_list_scroller(model),
             _ => self.list_scroller(list),
         }
     }

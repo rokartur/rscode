@@ -25,6 +25,7 @@ use crate::diff_editor::{Side, ZoneSide, diff_options, next_diff, sash_left};
 use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, TextModel, VerticalReveal, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
+use crate::workbench::comment_thread_widget::Place;
 use crate::menus::{Entry, MenuId};
 use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, FileListRow, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Opening, Row, Variant, map_to_modified_document, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
@@ -530,11 +531,11 @@ impl Workbench {
         let count = |key: &str| self.setting(key).as_u64().unwrap_or(3) as usize;
         let counts = (count("diffEditor.hideUnchangedRegions.minimumLineCount"), count("diffEditor.hideUnchangedRegions.contextLineCount"));
         for (index, file) in input.files.iter_mut().enumerate() {
-            let model = |side: &Option<Side>| side.as_ref().map(|side| self.editors.model(&side.scheme, &side.path));
-            let (original, modified) = (model(&file.original), model(&file.modified));
-            file.unloadable = matches!(original, Some(None)) || matches!(modified, Some(None));
+            let model = |side| self.multi_diff_model(file, side).map(|editor| editor.model.clone());
+            let (original, modified) = (model(ZoneSide::Original), model(ZoneSide::Modified));
+            file.unloadable = (file.original.is_some() && original.is_none()) || (file.modified.is_some() && modified.is_none());
             if !file.unloadable {
-                let (original, modified) = (original.flatten().map(|model| model.text_model()), modified.flatten().map(|model| model.text_model()));
+                let (original, modified) = (original.as_ref().map(|model| model.borrow()), modified.as_ref().map(|model| model.borrow()));
                 let version = |model: &Option<std::cell::Ref<TextModel>>| model.as_ref().map_or(0, |model| model.version_id);
                 let versions = (version(&original), version(&modified));
                 if let Some(delay) = next_diff(file.diff.as_ref(), &mut file.pending_diff, versions, options, cx.background_executor().now()) {
@@ -578,7 +579,7 @@ impl Workbench {
                 file.place_layout(ZoneSide::Original, &rows, line_height, variant.placeholder_height);
             }
             file.place_layout(ZoneSide::Modified, &rows, line_height, variant.placeholder_height);
-            let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
+            let file_height = self.multi_diff_height_for_rows(file, &rows, line_height);
             content_spans.push((file_top + variant.editor_top, file_height - variant.header_height - variant.content_bottom_padding));
             file_top += file_height;
         }
@@ -616,8 +617,9 @@ impl Workbench {
 
     /// `MultiDiffEditorInput.isDirty`: a side model of a file is dirty, and not about to be auto saved.
     pub(in crate::workbench) fn multi_diff_dirty(&self, input: &MultiDiffInput) -> bool {
-        let sides = input.files.iter().flat_map(|file| [&file.original, &file.modified]).flatten();
-        sides.filter_map(|side| self.editors.model(&side.scheme, &side.path)).any(|model| model.is_dirty() && !self.editor_is_saving(model))
+        input.files.iter().any(|file| {
+            [ZoneSide::Original, ZoneSide::Modified].into_iter().filter_map(|side| self.multi_diff_model(file, side)).any(|model| model.is_dirty() && !self.editor_is_saving(model))
+        })
     }
 
     /// The context keys of an active multi diff editor: `activeEditor` and `multiDiffEditorAllCollapsed`.
@@ -804,6 +806,14 @@ impl Workbench {
         }
     }
 
+    /// The wheel and scrollbar use the height the list just drew. Setting a new position still clamps to the live files.
+    pub(in crate::workbench) fn multi_diff_drawn_list_scroller(&self, model: u32) -> ListScroller {
+        let input = &self.editors.multi_diffs[&model];
+        let Some(height) = input.drawn_content_height.get() else { return self.multi_diff_list_scroller(model) };
+        let bounds = input.view_bounds.get();
+        ListScroller::Placed { bounds, top: input.scroll_top, max: height - f32::from(bounds.size.height) }
+    }
+
     /// compressedVirtualizedScrollView.ts `_scrollableElement` of the multi diff editor of model `model`: the files'
     /// heights are its scroll height.
     pub(in crate::workbench) fn multi_diff_list_scroller(&self, model: u32) -> ListScroller {
@@ -874,11 +884,21 @@ impl Workbench {
         self.editors.diff_part_width.get() - 2. * self.multi_diff_variant().inset
     }
 
+    /// A side editor shares its model. Look it up by path only until the editor attaches or if the resource changed.
+    fn multi_diff_model<'a>(&'a self, file: &'a FileDiff, side: ZoneSide) -> Option<&'a OpenEditor> {
+        let resource = match side {
+            ZoneSide::Original => file.original.as_ref()?,
+            ZoneSide::Modified => file.modified.as_ref()?,
+        };
+        file.editor(side).filter(|editor| editor.document().is(&resource.scheme, &resource.path)).or_else(|| self.editors.model(&resource.scheme, &resource.path))
+    }
+
     /// A side's lines: an empty model without a resource, none while its model is not open.
-    fn multi_diff_lines(&self, side: &Option<Side>) -> Option<SideLines<'_>> {
+    fn multi_diff_lines<'a>(&'a self, file: &'a FileDiff, side: ZoneSide) -> Option<SideLines<'a>> {
         match side {
-            None => Some(SideLines::Missing),
-            Some(side) => self.editors.model(&side.scheme, &side.path).map(|model| SideLines::Model(model.document())),
+            ZoneSide::Original if file.original.is_none() => Some(SideLines::Missing),
+            ZoneSide::Modified if file.modified.is_none() => Some(SideLines::Missing),
+            _ => self.multi_diff_model(file, side).map(|editor| SideLines::Model(editor.document())),
         }
     }
 
@@ -886,7 +906,7 @@ impl Workbench {
         if file.collapsed {
             return Vec::new();
         }
-        let (Some(original), Some(modified)) = (self.multi_diff_lines(&file.original), self.multi_diff_lines(&file.modified)) else { return Vec::new() };
+        let (Some(original), Some(modified)) = (self.multi_diff_lines(file, ZoneSide::Original), self.multi_diff_lines(file, ZoneSide::Modified)) else { return Vec::new() };
         // commentsController.ts `isEditorInlineOriginal`: the inline original has no comments, so no zones.
         let original_zones = if side_by_side { file.own_zones(ZoneSide::Original) } else { Vec::new() };
         file.rows(&original, modified.len(), side_by_side, self.multi_diff_variant().cards, &original_zones, &file.own_zones(ZoneSide::Modified))
@@ -916,13 +936,17 @@ impl Workbench {
 
     /// A file's header and, expanded, its diff's content height or the binary file placeholder's and the padding below.
     fn multi_diff_file_height(&self, file: &FileDiff, side_by_side: bool, line_height: f32) -> f32 {
+        self.multi_diff_height_for_rows(file, &self.multi_diff_rows(file, side_by_side), line_height)
+    }
+
+    fn multi_diff_height_for_rows(&self, file: &FileDiff, rows: &[Row], line_height: f32) -> f32 {
         let variant = self.multi_diff_variant();
         if file.collapsed {
             return variant.header_height;
         }
         let content = match file.unloadable {
             true => BINARY_PLACEHOLDER_HEIGHT,
-            false => rows_height(&self.multi_diff_rows(file, side_by_side), line_height, variant.placeholder_height),
+            false => rows_height(rows, line_height, variant.placeholder_height),
         };
         variant.header_height + content + variant.content_bottom_padding
     }
@@ -932,6 +956,9 @@ impl Workbench {
     /// far as the list shows it (`FloatingWidgetRoom.getViewport`).
     pub(in crate::workbench) fn multi_diff_floating_hosts(&self, window: &Window) -> Vec<MultiDiffFloatingHost> {
         let Some(input) = self.editors.active_multi_diff() else { return Vec::new() };
+        if !self.comments.widgets.iter().any(|widget| matches!(widget.place, Place::Floating(_))) {
+            return Vec::new();
+        }
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
         let part_width = self.multi_diff_width();
@@ -940,13 +967,13 @@ impl Workbench {
         let mut hosts = Vec::new();
         let mut file_top = 0.;
         for (index, file) in input.files.iter().enumerate() {
-            let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
+            let rows = self.multi_diff_rows(file, side_by_side);
+            let file_height = self.multi_diff_height_for_rows(file, &rows, line_height);
             let top = file_top + variant.editor_top;
             file_top += file_height;
             if file.collapsed || file.unloadable {
                 continue;
             }
-            let rows = self.multi_diff_rows(file, side_by_side);
             let metrics = self.multi_diff_metrics(file, window);
             let (original_width, gutter_width) = self.multi_diff_split(file, side_by_side);
             let modified_left = original_width + gutter_width;
@@ -1393,7 +1420,7 @@ impl Workbench {
         let mut file_top = 0.;
         for (index, file) in input.files.iter().enumerate() {
             let file_rows = self.multi_diff_rows(file, side_by_side);
-            let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
+            let file_height = self.multi_diff_height_for_rows(file, &file_rows, line_height);
             if visible(file_top, file_top + file_height) {
                 let metrics = self.multi_diff_metrics(file, window);
                 let cursor = input.cursor.filter(|cursor| cursor.0 == index).map(|cursor| cursor.1);
@@ -1447,6 +1474,7 @@ impl Workbench {
             }
             file_top += file_height;
         }
+        input.drawn_content_height.set(Some(file_top));
         let floating: Vec<Div> = self.multi_diff_floating_hosts(window).into_iter().filter(|side| visible(side.top, side.top + side.host.viewport.height)).map(|side| {
             let widgets = self.floating_comment_widgets(&side.host, side.content_left, window, cx);
             div().absolute().top(px(side.top - scroll_top)).left(px(side.left)).w(px(side.content_left + side.host.viewport.width)).h(px(side.host.viewport.height)).children(widgets)
@@ -1483,7 +1511,7 @@ impl Workbench {
 
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
     fn multi_diff_metrics(&self, file: &FileDiff, window: &Window) -> EditorMetrics {
-        let line_count = [&file.original, &file.modified].into_iter().filter_map(|side| self.multi_diff_lines(side)).map(|lines| lines.len()).max().unwrap_or(1);
+        let line_count = [ZoneSide::Original, ZoneSide::Modified].into_iter().filter_map(|side| self.multi_diff_lines(file, side)).map(|lines| lines.len()).max().unwrap_or(1);
         let mut metrics = EditorMetrics::measure_with_min_chars(window, self.global_editor_font(window), line_count, super::LineNumbers::On, LINE_NUMBERS_MIN_CHARS);
         metrics.decorations_width = LINE_DECORATIONS_WIDTH;
         metrics
@@ -1516,7 +1544,7 @@ impl Workbench {
         let (original_width, gutter_width) = self.multi_diff_split(file, side_by_side);
         let (Some(computed), Some(modified), true) = (&file.diff, &file.modified, gutter_width > 0. && !file.collapsed) else { return None };
         let line_height = self.multi_diff_line_height();
-        let count = self.multi_diff_lines(&file.modified)?.len();
+        let count = self.multi_diff_lines(file, ZoneSide::Modified)?.len();
         let variant = self.multi_diff_variant();
         let tops = side_line_tops(rows, ZoneSide::Modified, count, line_height, variant.placeholder_height);
         let content_bottom = tops.iter().rev().find_map(|top| *top).map_or(0., |top| top + line_height);
@@ -2042,7 +2070,7 @@ impl Workbench {
         let Some(input) = self.editors.multi_diffs.get(&id) else { return };
         let mut requests = Vec::new();
         for (index, file) in input.files.iter().enumerate().filter(|(_, file)| !file.unchanged.is_empty()) {
-            let Some(model) = file.modified.as_ref().and_then(|side| self.editors.model(&side.scheme, &side.path)) else { continue };
+            let Some(model) = self.multi_diff_model(file, ZoneSide::Modified) else { continue };
             let version = model.text_model().version_id;
             if file.symbols_version != Some(version) {
                 requests.push((index, version, self.outline_symbols(model)));

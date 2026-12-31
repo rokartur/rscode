@@ -59,6 +59,8 @@ pub struct MultiDiffInput {
     pub scroll_top: f32,
     /// The list's height as last laid out.
     pub view_height: Rc<Cell<f32>>,
+    /// Total height of the diffs on the last draw, for wheel events and the scrollbar.
+    pub drawn_content_height: Cell<Option<f32>>,
     /// The list's bounds as last laid out, for its scrollbar.
     pub view_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// The editor's width, diffs and file list, as last laid out.
@@ -164,7 +166,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, opening: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None, split_ratio: None, split_synced: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), drawn_content_height: Cell::new(None), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, opening: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None, split_ratio: None, split_synced: None }
     }
 
     /// The split ratio `file`'s diff editor uses, `None` for the default: the shared one while synced.

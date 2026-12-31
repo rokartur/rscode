@@ -189,6 +189,55 @@ fn editor_scroll_frame_time() {
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
+fn measure_multi_diff(files: usize) {
+    // Keep enough context for even the ten-file case to scroll for all 600 frames.
+    let mut fixture = fixture(&format!("multi-diff-{files}"), r#"{ "diffEditor.hideUnchangedRegions.contextLineCount": 20 }"#);
+    let folder = fixture.dir.join("folder");
+    let mut lines: Vec<_> = (0..300).map(|line| format!("line {line}")).collect();
+    let original = lines.join("\n");
+    for line in [50, 150, 250] {
+        lines[line].push_str(" changed");
+    }
+    let modified = lines.join("\n");
+    let resources: Vec<_> = (0..files)
+        .map(|index| {
+            let before = folder.join(format!("before{index}.txt"));
+            let after = folder.join(format!("after{index}.txt"));
+            std::fs::write(&before, &original).unwrap();
+            std::fs::write(&after, &modified).unwrap();
+            json!({ "originalUri": crate::editor::uri_value("file", &before), "modifiedUri": crate::editor::uri_value("file", &after) })
+        })
+        .collect();
+    fixture.run("_workbench.openMultiDiffEditor", vec![json!({ "title": "Changes", "resources": resources })]);
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| {
+        let input = workbench.editors.active_multi_diff().unwrap();
+        assert_eq!(input.files.len(), files);
+        assert!(input.files.iter().all(|file| file.diff.is_some()));
+        let bounds = input.view_bounds.get();
+        point(bounds.origin.x + bounds.size.width / 4., bounds.center().y)
+    }).unwrap();
+    fixture.measure(&format!("Multi diff, {files} files"), position, 17000., |workbench| workbench.editors.active_multi_diff().unwrap().scroll_top);
+}
+
+#[test]
+#[ignore]
+fn multi_diff_scroll_frame_time_10_files() {
+    measure_multi_diff(10);
+}
+
+#[test]
+#[ignore]
+fn multi_diff_scroll_frame_time_50_files() {
+    measure_multi_diff(50);
+}
+
+#[test]
+#[ignore]
+fn multi_diff_scroll_frame_time_100_files() {
+    measure_multi_diff(100);
+}
+
 #[test]
 #[ignore]
 fn non_ascii_editor_scroll_frame_time() {
