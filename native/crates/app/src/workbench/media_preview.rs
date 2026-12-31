@@ -444,7 +444,10 @@ impl Workbench {
             let image = image.await;
             let _ = workbench.update(cx, |workbench, cx| match image {
                 Some(image) => cx.write_to_clipboard(gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::Image(image)] }),
-                None => workbench.notify_error(crate::nls::localize_key(Some("rscode/mediaPreview#copyImageError"), "Could not copy the image to the clipboard.").into_owned()),
+                None => {
+                    workbench.notify_error(crate::nls::localize_key(Some("rscode/mediaPreview#copyImageError"), "Could not copy the image to the clipboard.").into_owned());
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1014,6 +1017,31 @@ mod tests {
         let [gpui::ClipboardEntry::Image(image)] = clipboard.entries() else { panic!("expected a clipboard image") };
         assert_eq!(image.format, gpui::ImageFormat::Png);
         assert_eq!(image.bytes, png.as_slice());
+    }
+
+    /// image.html sends a copy-image reply without a buffer when imageViewer.ts `copyImage` fails.
+    #[gpui::test]
+    fn copy_image_failure_shows_an_error_toast_and_keeps_the_clipboard(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, host, files) = open_image_diff(git_image(""), cx);
+        answer_files(files, &host, cx);
+        let [_, modified] = workbench.read_with(cx, |workbench, _| diff_side_handles(workbench));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".into()));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.handle_media_preview_message(&modified, &json!({ "type": "image-info", "width": 2, "height": 1 }), window, cx);
+            drop(workbench.execute_command("imagePreview.copyImage", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let data = json!({ "message": r#"{"type":"copy-image"}"#, "buffers": [] });
+            workbench.handle_webview_event(crate::webview::WebviewEvent { id: modified, channel: "onmessage".into(), data, read: None }, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("keep"));
+        workbench.read_with(cx, |workbench, _| {
+            let item = &workbench.notifications.model.items[0];
+            assert_eq!(item.severity, crate::notifications::Severity::Error);
+            assert!(workbench.notifications.toast_shown(item.key));
+        });
     }
 
     /// mediaPreviewErrors.test.ts 'opens previews shown in diffs separately'.

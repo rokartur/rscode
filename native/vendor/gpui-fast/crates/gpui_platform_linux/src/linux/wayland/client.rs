@@ -1492,7 +1492,7 @@ impl WaylandConnection {
         self.0.borrow().clipboard.read_format(format)
     }
 
-    fn own_clipboard(&self, item: Option<gpui::ClipboardItem>, mut formats: Vec<(String, Vec<u8>)>) {
+    fn own_clipboard(&self, item: Option<gpui::ClipboardItem>, formats: Vec<(String, Vec<u8>)>) {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (
             state.globals.data_device_manager.clone(),
@@ -1501,17 +1501,7 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            // A client may prefer text over an image. Offering text for an image-only selection
-            // makes it paste an empty string even when the PNG is available.
-            let has_text = match item.as_ref().map(gpui::ClipboardItem::entries) {
-                Some([gpui::ClipboardEntry::Image(image)]) => {
-                    formats.push((image.format.mime_type().to_owned(), image.bytes.clone()));
-                    false
-                }
-                Some(_) => true,
-                None => false,
-            };
-            state.clipboard.set(item, formats);
+            let has_text = state.clipboard.set(item, formats);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"

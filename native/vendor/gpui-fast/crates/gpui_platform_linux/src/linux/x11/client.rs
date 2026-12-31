@@ -1889,12 +1889,9 @@ impl X11Client {
         let selection = clipboard::ClipboardKind::Clipboard;
         let wait = clipboard::WaitConfig::None;
         match item.entries() {
-            [gpui::ClipboardEntry::Image(image)] => state.clipboard.set_formats(
-                None,
-                vec![(image.format.mime_type().to_owned(), image.bytes.clone())],
-                selection,
-                wait,
-            ),
+            [gpui::ClipboardEntry::Image(image)] => {
+                state.clipboard.set_image(image.clone(), selection, wait)
+            }
             _ => state.clipboard.set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
                 selection,
