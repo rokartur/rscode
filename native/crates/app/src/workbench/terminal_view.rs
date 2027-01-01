@@ -2,7 +2,7 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod ime;
 mod pty_turn;
 mod tabs_sash;
@@ -104,7 +104,7 @@ struct CachedTitle {
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     ime_blur: Option<(ime::Owner, [gpui::Subscription; 2])>,
     pub(super) instances: Vec<TerminalInstance>,
     /// terminalService.ts `createDetachedTerminal`: read-only terminals without a process, in no group or list.
@@ -287,7 +287,7 @@ impl TerminalView {
         }
         TerminalView {
             focus: cx.focus_handle().tab_stop(true),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             ime_blur: None,
             instances: Vec::new(),
             detached: Vec::new(),
@@ -403,7 +403,7 @@ impl TerminalView {
 
     // Panel tabs and splits share a focus handle. A hidden pane may not paint again until it is active.
     fn reset_ime(&mut self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(instance) = self.active_instance_mut() {
             instance.reset_ime();
         }
@@ -1723,14 +1723,14 @@ impl Workbench {
 
     /// The focused terminal holds an input method's composition (`isKeyInComposition`).
     pub(super) fn terminal_composing(&self, window: &Window) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let view = &self.terminal_view;
             view.focus.is_focused(window) && view.active_instance_id().and_then(|id| view.instance(id)).is_some_and(|instance| {
                 instance.preedit.is_some() && view.ime_in_window(instance.id, instance.ime_generation, window)
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = window;
             false
@@ -1763,6 +1763,16 @@ impl Workbench {
             Some(event) => event.evaluate(kitty_flags, mac_option_is_meta).map_or(KeyResult::None, KeyResult::Send),
             None => keys::evaluate(keystroke, instance.term.mode().contains(TermMode::APP_CURSOR), mac_option_is_meta),
         };
+        // GPUI translates an unhandled Windows keydown into WM_CHAR. Let it deliver
+        // plain text, while keeping bindings and terminal protocol sequences on keydown.
+        #[cfg(windows)]
+        if !instance.waiting_on_exit
+            && matches!(resolution, Resolution::NoMatchingKb)
+            && keystroke.modifiers.is_subset_of(&gpui::Modifiers::shift())
+            && matches!(&result, KeyResult::Send(data) if keystroke.key_char.as_deref() == Some(data.as_str()) && !data.chars().any(char::is_control))
+        {
+            return false;
+        }
         // xterm.js types text from its textarea's input event, after the input method: on macOS an unbound key that
         // only types text goes on to it and comes back through `ime::TerminalIme`. A bound one is typed here, as
         // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell. A text key the kitty
@@ -2525,9 +2535,9 @@ impl Workbench {
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let focused = focused && self.terminal_view.ime_in_window(id, instance.ime_generation, window);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
             window.handle_input(&self.terminal_view.focus, handler, cx);

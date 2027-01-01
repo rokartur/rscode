@@ -2,7 +2,8 @@
 //! Linux XIM/IBus commits can arrive without a KeyDown; ordinary keys consumed by dispatch_key stop propagation,
 //! so GPUI doesn't also deliver their text here. On macOS `terminal_key` leaves text-only keys to the input
 //! method (`leaves_to_ime`), so typed text arrives here, and a composition is kept as the instance's preedit,
-//! drawn at the cursor and written to the shell only when committed.
+//! drawn at the cursor and written to the shell only when committed. Windows delivers WM_CHAR and native
+//! IME results through this handler and shares the preedit overlay with macOS.
 
 use std::ops::Range;
 
@@ -12,7 +13,7 @@ use super::{TerminalInstance, Workbench, grid};
 use crate::workbench::menubar::MenubarState;
 
 /// A focus handle can appear in several windows and follow several panes in one frame.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Owner {
     window: gpui::WindowId,
@@ -20,7 +21,7 @@ pub(super) struct Owner {
     generation: u64,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl super::TerminalView {
     pub(super) fn ime_in_window(&self, id: u32, generation: u64, window: &Window) -> bool {
         self.ime_blur.as_ref().is_none_or(|(owner, _)| {
@@ -29,7 +30,7 @@ impl super::TerminalView {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Owner {
     fn blur(self, workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>) {
         let view = &mut workbench.terminal_view;
@@ -54,7 +55,7 @@ impl Owner {
 pub(super) struct TerminalIme {
     workbench: WeakEntity<Workbench>,
     id: u32,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     generation: u64,
     caret: Bounds<Pixels>,
 }
@@ -70,16 +71,16 @@ impl TerminalIme {
         Self {
             workbench,
             id: instance.id,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             generation: instance.ime_generation,
             caret: Bounds::new(origin, size(px(width), px(height))),
         }
     }
 
     fn current(&self, instance: &TerminalInstance) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         return self.generation == instance.ime_generation;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         return self.id == instance.id;
     }
 
@@ -130,7 +131,7 @@ pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke, mac_option_is_meta: boo
 impl InputHandler for TerminalIme {
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         let _ = self.workbench.update(cx, |workbench, cx| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if !workbench.terminal_view.ime_in_window(self.id, self.generation, window) {
                 return;
             }
@@ -141,10 +142,10 @@ impl InputHandler for TerminalIme {
             }
             // insertText: ends the marked text even if the insertion is refused.
             let marked = marked_range(instance.preedit());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             let had_preedit = instance.preedit.take().is_some();
             if !focused || instance.waiting_on_exit || instance.exit_code.is_some() || !printable_insert(range, text, marked) {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if had_preedit {
                     workbench.notify_terminal_parts(self.id, cx);
                 }
@@ -154,18 +155,18 @@ impl InputHandler for TerminalIme {
             workbench.terminal_view.cursor_blink_off = false;
             workbench.terminal_did_type(self.id, text);
             workbench.sync_terminals_to_host();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             workbench.notify_terminal_parts(self.id, cx);
             #[cfg(target_os = "linux")]
             cx.notify();
         });
     }
 
-    // Preedit can be changed or cancelled; bytes already written to the PTY cannot. So on macOS it stays on the
-    // instance until a commit. Linux keeps commit-only input.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "Linux keeps commit-only input: the marked text is not stored"))]
+    // Preedit can be changed or cancelled; bytes already written to the PTY cannot. On macOS and Windows it
+    // stays on the instance until a commit. Linux keeps commit-only input.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_variables, reason = "commit-only platforms do not store marked text"))]
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, window: &mut Window, cx: &mut App) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let _ = self.workbench.update(cx, |workbench, cx| {
             if !self.focused(workbench, window) || !workbench.terminal_view.ime_in_window(self.id, self.generation, window) {
                 return;
@@ -196,6 +197,11 @@ impl InputHandler for TerminalIme {
     #[cfg(target_os = "linux")]
     fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
 
+    #[cfg(windows)]
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
     /// NSTextInputClient `unmarkText` accepts the marked text as if inserted.
     #[cfg(target_os = "macos")]
     fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
@@ -211,7 +217,7 @@ impl InputHandler for TerminalIme {
     }
 
     fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let workbench = self.workbench.upgrade()?;
             let view = &workbench.read(cx).terminal_view;
@@ -221,7 +227,7 @@ impl InputHandler for TerminalIme {
             let instance = view.instance(self.id).filter(|instance| self.current(instance))?;
             return marked_range(instance.preedit());
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (window, cx);
             None
@@ -293,9 +299,9 @@ mod tests {
         assert!(!printable_insert(Some(0..2), "ấ", Some(0..1)));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[gpui::test]
-    fn linux_terminal_ime_commits_only_to_its_focused_pane(cx: &mut gpui::TestAppContext) {
+    fn commit_only_terminal_ime_routes_unicode_to_its_focused_pane(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -326,13 +332,16 @@ mod tests {
             second.replace_text_in_range(None, "команда\n", window, cx);
             assert!(second.text_for_range(0..9, &mut None, window, cx).is_none());
             assert!(received.borrow().is_empty());
-            second.replace_text_in_range(None, "Привет, Ёж!", window, cx);
+            second.replace_text_in_range(None, "Привет, Ёж! 🙂", window, cx);
         });
-        assert_eq!(*received.borrow(), [(second.id, "Привет, Ёж!".to_string())]);
+        assert_eq!(*received.borrow(), [(second.id, "Привет, Ёж! 🙂".to_string())]);
         received.borrow_mut().clear();
 
         workbench.update_in(cx, |workbench, window, cx| workbench.move_terminal_to_editor(first.id, EditorTarget::Active, window, cx));
         cx.run_until_parked();
+        let mut first = workbench.read_with(cx, |workbench, _| {
+            TerminalIme::new(first.workbench.clone(), workbench.terminal_view.instance(first.id).unwrap(), Bounds::default())
+        });
         cx.update(|window, cx| {
             second.replace_text_in_range(None, "old panel", window, cx);
             first.replace_text_in_range(None, "№1", window, cx);
@@ -355,8 +364,8 @@ mod tests {
     }
 
     /// A focused terminal whose input goes to the returned sink, and its input handler.
-    #[cfg(target_os = "macos")]
-    fn macos_terminal(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, TerminalIme, Rc<RefCell<Vec<String>>>) {
+    #[cfg(any(target_os = "macos", windows))]
+    fn terminal_with_ime(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, TerminalIme, Rc<RefCell<Vec<String>>>) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -378,15 +387,15 @@ mod tests {
         (workbench, cx, ime, received)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn preedit(workbench: &gpui::Entity<Workbench>, id: u32, cx: &mut gpui::VisualTestContext) -> Option<String> {
         workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).unwrap().preedit.clone())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[gpui::test]
     fn marked_text_is_shown_and_not_written_until_commit(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "tiế", None, window, cx));
         assert!(received.borrow().is_empty(), "a preedit never reaches the shell");
         assert_eq!(preedit(&workbench, ime.id, cx).as_deref(), Some("tiế"));
@@ -398,10 +407,86 @@ mod tests {
         assert_eq!(cx.update(|window, cx| ime.marked_text_range(window, cx)), None);
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn windows_ime_preedit_paints_and_only_committed_text_reaches_the_shell(cx: &mut gpui::TestAppContext) {
+        fn backgrounds_at(scene: &gpui::Scene, probe: &Point<gpui::ScaledPixels>) -> usize {
+            let count = scene.quads.iter().filter(|quad| {
+                quad.bounds.contains(probe) && quad.content_mask.bounds.contains(probe)
+                    && quad.background.as_solid().is_some_and(|color| color.l == 0. && color.a > 0.)
+            }).count();
+            // Rounded clips move their quads into child scenes in window coordinates.
+            // Scroll tiles use content coordinates and are not part of this probe.
+            count + scene.layers.frames.iter()
+                .filter(|layer| layer.tile_size == 0)
+                .filter_map(|layer| layer.content.scene())
+                .map(|child| backgrounds_at(child, probe))
+                .sum::<usize>()
+        }
+
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            // Put the cursor at a known visible cell and remove its own painted quad.
+            workbench.terminal_data(ime.id, b"\x1b[H\x1b[?25l", window, cx);
+            workbench.terminal_view.instance_mut(ime.id).unwrap().scroll(ghostty_vt::Scroll::Bottom);
+        });
+        let id = ime.id;
+        let composition_backgrounds = |cx: &mut gpui::VisualTestContext| {
+            let probe = cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let view = &workbench.read(cx).terminal_view;
+                let instance = view.instance(id).unwrap();
+                let pane = view.pane_bounds[&id];
+                let cursor = instance.term.cursor().point;
+                assert_eq!((cursor.line.0, cursor.column.0, instance.term.display_offset()), (0, 0, 0));
+                let (cell_width, cell_height) = instance.cell_size;
+                // Sample inside the marked text, away from the cursor cell's edges.
+                let probe = grid::grid_origin(pane, instance) + point(px(1.5 * cell_width), px(0.5 * cell_height));
+                assert!(pane.contains(&probe), "the preedit probe is inside the terminal pane");
+                probe.scale(window.scale_factor())
+            });
+            cx.read_rendered_frame(|scene, _| backgrounds_at(scene, &probe))
+        };
+        let before = composition_backgrounds(cx);
+        cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "preedit", None, window, cx));
+        assert_eq!(preedit(&workbench, ime.id, cx).as_deref(), Some("preedit"));
+        assert_eq!(composition_backgrounds(cx), before + 1, "the terminal paints the preedit overlay at the cursor");
+        assert!(received.borrow().is_empty());
+        cx.update(|window, cx| ime.replace_text_in_range(None, "確定", window, cx));
+        assert_eq!(*received.borrow(), ["確定"]);
+        assert_eq!(preedit(&workbench, ime.id, cx), None);
+        assert_eq!(composition_backgrounds(cx), before, "committing removes the preedit overlay");
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn windows_ime_cancellation_and_blur_discard_preedit_without_writing(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
+        cx.update(|window, cx| {
+            for cancel in [0, 1, 2] {
+                ime.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+                assert_eq!(ime.marked_text_range(window, cx), Some(0..2));
+                match cancel {
+                    0 => ime.replace_and_mark_text_in_range(None, "", None, window, cx),
+                    1 => ime.replace_text_in_range(None, "", window, cx),
+                    _ => ime.unmark_text(window, cx),
+                }
+                assert_eq!(ime.marked_text_range(window, cx), None);
+            }
+            ime.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+            window.blur(cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(preedit(&workbench, ime.id, cx), None);
+        assert!(received.borrow().is_empty());
+    }
+
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn unmark_commits_and_blur_drops_the_preedit(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| {
             ime.replace_and_mark_text_in_range(None, "Việt", None, window, cx);
             ime.unmark_text(window, cx);
@@ -424,7 +509,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn insert_replacing_the_marked_range_commits(cx: &mut gpui::TestAppContext) {
-        let (_, cx, mut ime, received) = macos_terminal(cx);
+        let (_, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| {
             ime.replace_and_mark_text_in_range(None, "â", None, window, cx);
             ime.replace_text_in_range(Some(0..1), "ấ", window, cx);
@@ -437,7 +522,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn a_rejected_commit_still_ends_the_composition(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| {
             ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
             ime.replace_text_in_range(None, "", window, cx);
@@ -457,7 +542,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn a_key_ending_a_composition_reaches_the_shell(cx: &mut gpui::TestAppContext) {
-        let (_, cx, mut ime, received) = macos_terminal(cx);
+        let (_, cx, mut ime, received) = terminal_with_ime(cx);
         for (key, dispatched) in [("enter", true), ("escape", true), ("backspace", true), ("left", true)] {
             let keystroke = gpui::Keystroke::parse(key).unwrap();
             assert_eq!(cx.update(|window, cx| ime.dispatches_key_ending_composition(&keystroke, window, cx)), dispatched, "{key}");
@@ -480,7 +565,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn a_commit_refused_by_the_focus_gate_ends_the_composition(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| {
             ime.replace_and_mark_text_in_range(None, "한", None, window, cx);
             workbench.update(cx, |workbench, _| workbench.menubar_focus.state = MenubarState::Open);
@@ -499,7 +584,7 @@ mod tests {
         use crate::workbench::terminal_editor::EditorTarget;
         use crate::workbench::terminal_view::TerminalLocation;
 
-        let (workbench, cx, panel, panel_input) = macos_terminal(cx);
+        let (workbench, cx, panel, panel_input) = terminal_with_ime(cx);
         let editor_input = Rc::new(RefCell::new(Vec::new()));
         let sink = editor_input.clone();
         let mut ime = workbench.update_in(cx, |workbench, window, cx| {
@@ -550,7 +635,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn opening_output_without_focus_ends_hidden_panel_composition(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| ime.replace_and_mark_text_in_range(None, "한", None, window, cx));
         cx.run_until_parked();
         assert_eq!(preedit(&workbench, ime.id, cx).as_deref(), Some("한"));
@@ -573,7 +658,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn switching_to_text_invalidates_the_terminal_editor_before_repaint(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, panel, received) = macos_terminal(cx);
+        let (workbench, cx, panel, received) = terminal_with_ime(cx);
         let id = panel.id;
         workbench.update_in(cx, |workbench, window, cx| workbench.move_terminal_to_editor(id, EditorTarget::Active, window, cx));
         cx.run_until_parked();
@@ -602,7 +687,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn terminal_blur_follows_composition_into_another_window(cx: &mut gpui::TestAppContext) {
-        let (workbench, main, mut first, received) = macos_terminal(cx);
+        let (workbench, main, mut first, received) = terminal_with_ime(cx);
         main.update(|window, cx| first.replace_and_mark_text_in_range(None, "한", None, window, cx));
         assert_eq!(preedit(&workbench, first.id, main).as_deref(), Some("한"));
         let id = workbench.update_in(main, |workbench, window, cx| {
@@ -660,7 +745,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn reusing_a_terminal_rejects_callbacks_from_the_previous_session(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut old, received) = macos_terminal(cx);
+        let (workbench, cx, mut old, received) = terminal_with_ime(cx);
         let id = old.id;
         cx.update(|window, cx| {
             old.replace_and_mark_text_in_range(None, "한", None, window, cx);
@@ -687,7 +772,7 @@ mod tests {
         use crate::workbench::terminal_editor::EditorTarget;
         use crate::workbench::terminal_view::TerminalLocation;
 
-        let (workbench, cx, _, received) = macos_terminal(cx);
+        let (workbench, cx, _, received) = terminal_with_ime(cx);
         let (id, mut ime) = workbench.update_in(cx, |workbench, window, cx| {
             let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
             let id = workbench.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
@@ -715,7 +800,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn switching_terminals_discards_marked_text_before_repaint(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, mut ime, received) = macos_terminal(cx);
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
         let id = ime.id;
         for split in [false, true] {
             cx.update(|window, cx| {
@@ -745,7 +830,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[gpui::test]
     fn hangul_and_telex_send_only_the_final_text_once(cx: &mut gpui::TestAppContext) {
-        let (_, cx, mut ime, received) = macos_terminal(cx);
+        let (_, cx, mut ime, received) = terminal_with_ime(cx);
         cx.update(|window, cx| {
             for marked in ["ㅎ", "하", "한", "한ㄱ"] {
                 ime.replace_and_mark_text_in_range(None, marked, None, window, cx);
