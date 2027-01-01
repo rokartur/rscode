@@ -313,17 +313,25 @@ impl Workbench {
         }
     }
 
-    /// Sets the scroll position now, ending a smooth scroll, and reveals the scrollbars.
-    pub(super) fn set_list_scroll(&mut self, list: ListId, position: Point<f32>, cx: &mut Context<Self>) {
+    pub(super) fn stop_list_animation(&mut self, list: ListId) {
         let scroll = self.list_scroll(list);
         scroll.smooth = None;
         scroll.animation = None;
+    }
+
+    /// Sets the scroll position now, ending a smooth scroll, and reveals the scrollbars.
+    pub(super) fn set_list_scroll(&mut self, list: ListId, position: Point<f32>, cx: &mut Context<Self>) {
+        self.stop_list_animation(list);
         if self.set_list_position(list, position) {
             self.list_scrolled(list, cx);
         }
     }
 
     fn list_scrolled(&mut self, list: ListId, cx: &mut Context<Self>) {
+        // The graph reveals with its own ScrollHandle. A wheel, command or slider supersedes that pending request.
+        if list == ListId::Scrollable("scm-graph-list") {
+            self.scm_graph.reveal_selected.set(false);
+        }
         if let ListId::ContextMenu(level) = list
             && let Some(menu) = self.context_menu.as_mut()
         {
@@ -404,6 +412,9 @@ impl Workbench {
         let desired = point((future.x + delta_left).clamp(0., max.x), (future.y + delta_top).clamp(0., max.y));
         if desired == future {
             return;
+        }
+        if list == ListId::Scrollable("scm-graph-list") {
+            self.scm_graph.reveal_selected.set(false);
         }
         if !smooth {
             self.set_list_scroll(list, desired, cx);
