@@ -1278,6 +1278,16 @@ impl WaylandConnection {
     }
 }
 
+/// Only dialogs and anchored popups close with their parent. A popup leaves
+/// the parent interactive so a press in the parent can dismiss it.
+fn child_blocks_parent(kind: &WindowKind) -> Option<bool> {
+    match kind {
+        WindowKind::Dialog => Some(true),
+        WindowKind::AnchoredPopup(_) => Some(false),
+        _ => None,
+    }
+}
+
 impl WaylandConnection {
     pub(crate) fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
         Box::new(self.0.borrow().keyboard_layout.clone())
@@ -1346,6 +1356,7 @@ impl WaylandConnection {
 
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
+        let blocks_parent = child_blocks_parent(&params.kind);
 
         let (window, surface_id) = WaylandWindow::new(
             handle,
@@ -1355,7 +1366,7 @@ impl WaylandConnection {
             WaylandClientStatePtr(Rc::downgrade(&self.0)),
             params,
             appearance,
-            parent,
+            parent.clone(),
             popup_grab,
             target_output,
         )?;
@@ -1363,7 +1374,31 @@ impl WaylandConnection {
         if window.0.toplevel().is_some() {
             state.consume_startup_activation_token(&window.0.surface());
         }
-        state.windows.insert(surface_id, window.0.clone());
+        state.windows.insert(surface_id.clone(), window.0.clone());
+
+        // Register only after the renderer was created. A failed dialog must
+        // neither block the parent nor interrupt its gesture.
+        if let Some((parent, blocking)) = parent.zip(blocks_parent) {
+            parent.add_child(surface_id, blocking);
+            let parent_surface = parent.surface();
+            let cancelled = state.touches.cancel_for_child(&parent_surface.id(), blocking);
+            if !cancelled.is_empty() {
+                // Opening the dialog can itself be inside the parent's input
+                // callback. Retire the contacts now, but let GPUI unwind first.
+                let executor = state.globals.executor.clone();
+                drop(state);
+                executor
+                    .spawn(async move {
+                        for event in cancelled {
+                            if !parent_surface.is_alive() {
+                                break;
+                            }
+                            parent.handle_input(PlatformInput::Touch(event));
+                        }
+                    })
+                    .detach();
+            }
+        }
 
         Ok(Box::new(window))
     }
@@ -1512,8 +1547,7 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            let has_text = item.is_some();
-            state.clipboard.set(item, formats);
+            let has_text = state.clipboard.set(item, formats);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
@@ -2163,6 +2197,20 @@ impl TouchContacts {
         Some((contact.window, contact.event))
     }
 
+    fn cancel_for_child(
+        &mut self,
+        parent: &ObjectId,
+        blocking: bool,
+    ) -> SmallVec<[TouchEvent; 2]> {
+        if !blocking {
+            return SmallVec::new();
+        }
+        self.active
+            .extract_if(|_, contact| &contact.window == parent)
+            .map(|(_, contact)| contact.cancel().1)
+            .collect()
+    }
+
     fn cancel(&mut self) -> impl Iterator<Item = (ObjectId, TouchEvent)> {
         self.active.drain().map(|(_, contact)| contact.cancel())
     }
@@ -2211,6 +2259,10 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 let Some(window) = get_pointer_window(&mut state, &surface.id()) else {
                     return;
                 };
+                // A press behind a dialog must not replace the serial used for popup grabs.
+                if window.is_blocked() {
+                    return;
+                }
                 let origin = state
                     .fast_composition_input_surfaces
                     .origin(&surface.id())
@@ -3631,6 +3683,71 @@ mod tests {
         assert_eq!(next.phase, TouchPhase::Started);
         assert_eq!(contacts.up(2, 5).unwrap().1.id, next.id);
         assert_eq!(contacts.up(8, 6).unwrap().1.id, other.id);
+    }
+
+    #[test]
+    fn touch_dialog_cancels_only_its_parents_contacts_before_release() {
+        let mut contacts = TouchContacts::default();
+        let zero = Point::default();
+        let (socket, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(socket).unwrap();
+        let parent = connection.display().id();
+        let other = ObjectId::null();
+        let (first, _) = contacts.down(0, 0, parent.clone(), parent.clone(), zero, zero);
+        // A subsurface contact belongs to the same parent despite its different surface id.
+        let (second, _) = contacts.down(1, 1, parent.clone(), ObjectId::null(), zero, zero);
+        let (unrelated, _) = contacts.down(2, 2, other.clone(), other.clone(), zero, zero);
+        let position = point(px(4.), px(8.));
+        contacts.motion(1, 3, position, |_| None).unwrap();
+
+        let blocking = child_blocks_parent(&WindowKind::Dialog).unwrap();
+        let cancelled = contacts.cancel_for_child(&parent, blocking);
+        assert_eq!(cancelled.len(), 2);
+        assert!(cancelled.iter().all(|e| e.phase == TouchPhase::Cancelled));
+        assert!(cancelled.iter().any(|e| e.id == first.id));
+        assert!(
+            cancelled
+                .iter()
+                .any(|e| e.id == second.id && e.position == position)
+        );
+        assert!(contacts.cancel_for_child(&parent, blocking).is_empty());
+
+        // The dialog has closed. No blocked-window filter will catch these events now.
+        for id in [0, 1] {
+            assert!(contacts.motion(id, 4, zero, |_| None).is_none());
+            assert!(contacts.up(id, 5).is_none());
+        }
+        let (window, moved) = contacts.motion(2, 6, position, |_| None).unwrap();
+        assert_eq!(window, other);
+        assert_eq!(moved.id, unrelated.id);
+        assert_eq!(contacts.up(2, 7).unwrap().1.phase, TouchPhase::Ended);
+
+        let (fresh, stale) = contacts.down(0, 8, parent.clone(), parent, zero, zero);
+        assert!(stale.is_none());
+        assert_ne!(fresh.id, first.id);
+        assert_eq!(contacts.up(0, 9).unwrap().1.id, fresh.id);
+    }
+
+    #[test]
+    fn touch_anchored_popup_keeps_the_parent_gesture_active() {
+        let mut contacts = TouchContacts::default();
+        let zero = Point::default();
+        let parent = ObjectId::null();
+        let (down, _) = contacts.down(0, 0, parent.clone(), parent.clone(), zero, zero);
+        let popup = WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
+            parent: gpui::WindowHandle::<gpui::Empty>::new(gpui::WindowId::from(1)).into(),
+            anchor_rect: Bounds::default(),
+            anchor: Default::default(),
+            gravity: Default::default(),
+            constraint_adjustment: Default::default(),
+            offset: zero,
+            grab: true,
+        });
+        let blocking = child_blocks_parent(&popup).unwrap();
+        assert!(contacts.cancel_for_child(&parent, blocking).is_empty());
+        let (_, up) = contacts.up(0, 1).unwrap();
+        assert_eq!(up.id, down.id);
+        assert_eq!(up.phase, TouchPhase::Ended);
     }
 
     #[test]
