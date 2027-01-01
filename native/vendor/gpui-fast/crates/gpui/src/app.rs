@@ -2098,6 +2098,23 @@ impl App {
         self.platform.read_selection_async(primary, fallback)
     }
 
+    /// Reads just the text of PRIMARY, discarding a superseded offer. Both the
+    /// transfer and the X11 owner check may need another process to respond.
+    #[cfg(target_os = "linux")]
+    pub fn read_primary_text_async(&self) -> Task<Option<String>> {
+        let Some(read) = self.read_selection_async(true, None) else {
+            return Task::ready(None);
+        };
+        let executor = self.background_executor().clone();
+        self.background_executor().spawn(async move {
+            let offer = read.await?.revalidate(&executor).await?;
+            match offer.selection {
+                crate::ClipboardSelection::Text(text) if !text.is_empty() => Some(text),
+                _ => None,
+            }
+        })
+    }
+
     /// Reads data from the platform clipboard.
     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         self.platform.read_from_clipboard()

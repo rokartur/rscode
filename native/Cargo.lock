@@ -3086,6 +3086,7 @@ dependencies = [
  "anyhow",
  "as-raw-xcb-connection",
  "ashpd",
+ "async-io",
  "async-process",
  "bytemuck",
  "calloop",

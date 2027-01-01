@@ -1581,6 +1581,17 @@ impl WaylandConnection {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_primary_async(&self) -> gpui::Task<Option<gpui::ClipboardOffer>> {
+        let state = self.0.borrow();
+        let executor = state
+            .common
+            .borrow()
+            .foreground_executor
+            .background_executor();
+        state.clipboard.read_primary_async(&executor)
+    }
+
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
         self.0.borrow_mut().clipboard.read_primary()
     }
