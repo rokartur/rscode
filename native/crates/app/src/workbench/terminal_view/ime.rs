@@ -101,7 +101,6 @@ impl TerminalIme {
             && workbench.dialogs.is_empty()
             && workbench.context_menu.is_none()
             && workbench.menubar_focus.state < MenubarState::Focused
-            && workbench.quick_inputs.current().is_none()
             && !workbench.action_widget_visible()
             && !workbench.modal_group_open()
             && workbench.marked_text.is_none()
@@ -403,7 +402,6 @@ mod tests {
     }
 
     /// A focused terminal whose input goes to the returned sink, and its input handler.
-    #[cfg(any(target_os = "macos", windows))]
     fn terminal_with_ime(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, TerminalIme, Rc<RefCell<Vec<String>>>) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -424,6 +422,31 @@ mod tests {
         });
         cx.run_until_parked();
         (workbench, cx, ime, received)
+    }
+
+    #[gpui::test]
+    fn a_retained_picker_only_owns_input_while_focused(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, mut ime, received) = terminal_with_ime(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.action.terminal.writeDataToTerminal", Vec::new(), window, cx));
+            workbench.quick_inputs.current_mut().expect("the terminal prompt").ignore_focus_out = true;
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            gpui::EntityInputHandler::replace_and_mark_text_in_range(workbench, None, "한", None, window, cx);
+            assert!(workbench.input_composing());
+        });
+        cx.update(|window, cx| ime.replace_text_in_range(None, "picker", window, cx));
+        assert!(received.borrow().is_empty());
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.terminal_view.focus, cx));
+        cx.run_until_parked();
+        let mut current = workbench.update(cx, |workbench, cx| {
+            assert!(!workbench.input_composing(), "the blurred picker no longer owns composition");
+            assert_eq!(workbench.quick_inputs.current().unwrap().input_box.value, "한");
+            TerminalIme::new(cx.weak_entity(), workbench.terminal_view.instance(ime.id).unwrap(), Bounds::default())
+        });
+        cx.update(|window, cx| current.replace_text_in_range(None, "terminal", window, cx));
+        assert_eq!(*received.borrow(), ["terminal"]);
     }
 
     #[cfg(any(target_os = "macos", windows))]

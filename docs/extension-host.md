@@ -46,7 +46,7 @@ A `Path::Observed` call takes path 1 and the workbench gets a copy (the Window l
 
 A method of a proxy `route` claims whole and that has no arm answers `Unknown method $bar on actor MainThreadFoo`, as rpcProtocol.ts `_doInvokeHandler` does. An upstream method the port does not implement yet answers `undefined` through `route`'s `not_ported`, and the ledger row of its main thread class lists it. A call the session serves and does not know answers `undefined` too.
 
-**Trap:** on path 2 the session thread blocks until the main thread answers (`app/src/main_thread.rs::ask`). A handler there must be short and must not wait for an answer from the host: the thread that reads the host is the one that waits. A save is the one exception. It runs format on save and dialogs, so it uses `app/src/main_thread.rs::ask_while_pumping`, which keeps the session sending and reading.
+**Trap:** on path 2 the session thread blocks until the main thread answers (`app/src/main_thread.rs::ask`). A handler there must be short and must not wait for an answer from the host: the thread that reads the host is the one that waits. The save of a file or an untitled document is the one exception. It runs format on save and dialogs, so `app/src/main_thread.rs::save` defers the reply (`exthost/src/session.rs::defer_reply`) and the session goes on until the main thread answers. The extensions' save listeners run before that (`participate_in_save`), and a save through a file system provider (`save_through_provider`) does not defer: both hold the session.
 
 ## Calls the port makes
 
@@ -57,6 +57,8 @@ A method of a proxy `route` claims whole and that has no arm answers `Unknown me
 - Activation: `app/src/host_sync.rs::activate_by_event` sends one `$activateByEvent` per event and shares its answer.
 
 On the way back, `app/src/main_thread.rs::WorkbenchMainThread::flush` queues each `onCommand:` activation result behind the host's earlier `$registerCommand` calls. The window processes both in order in `app/src/workbench/extension_host_restart.rs::serve_host_requests`. This lets `app/src/commands.rs::Workbench::execute_command` find a handler registered during activation, as in upstream `commandService.ts`. If the host restarts meanwhile, the pending invocation cannot run a replacement handler.
+
+A contributed webview menu command can issue `$executeCommand` and return before that request completes. `app/src/main_thread.rs::WorkbenchOutbox::take_results` queues its reply behind those earlier requests so the original page is still identifiable when the clipboard command arrives. The callback key travels outside the public command arguments. `app/src/workbench/extension_host_restart.rs::serve_host_requests` expires the key before delivering the reply or reading the next request. A dropped reply and host shutdown also clear the key. See [Webviews](webviews.md#traps).
 
 Everything goes into one queue. The session thread sends the queue in order, and it sends what is queued before it sends a reply to the host (`exthost/src/session.rs::flush_main_thread`).
 
