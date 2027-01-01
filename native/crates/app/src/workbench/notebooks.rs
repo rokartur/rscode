@@ -676,20 +676,50 @@ impl Workbench {
 
     /// Shows the notebook of `uri` as `view_type`, resolving its model first when it is not open.
     pub(super) fn open_notebook(&mut self, uri: Value, view_type: String, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.open_notebook_in_group(uri, view_type, options, None, window, cx)
+    }
+
+    pub(super) fn open_notebook_in_group(&mut self, uri: Value, view_type: String, options: Value, source: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let key = notebook::uri_string(&uri);
+        // A scoped open publishes the model and replaces the old view only after its source is accepted.
+        let show = move |workbench: &mut Self, uri: &Value, view_type: &str, key: &str, resolved: Option<(Value, bool)>, window: &mut Window, cx: &mut Context<Self>| {
+            let mut options = options;
+            let show = |workbench: &mut Self, options: &Value, cx: &mut Context<Self>| {
+                let held = resolved.is_some() && !workbench.host.notebooks.held.iter().any(|held| held == key);
+                if held {
+                    workbench.host.notebooks.held.push(key.to_owned());
+                }
+                if let Some((data, dirty)) = resolved {
+                    workbench.add_notebook(uri.clone(), view_type, &data, dirty, cx);
+                }
+                if let Some((group, _)) = source {
+                    workbench.detach_custom_editors_in_group(group, uri);
+                }
+                let shown = workbench.show_notebook(key, options, window, cx);
+                if held {
+                    workbench.host.notebooks.held.retain(|held| held != key);
+                }
+                shown
+            };
+            if let Some(source) = source {
+                workbench.with_source_editor_group(source, &mut options, cx, |workbench, options, _, cx| show(workbench, options, cx))
+            } else {
+                show(workbench, &options, cx)
+            }
+        };
         if self.host.notebooks.model(&key).is_some() {
-            return Outcome::Ready(self.show_notebook(&key, &options, window, cx));
+            return Outcome::Ready(show(self, &uri, &view_type, &key, None, window, cx));
         }
         let (sender, receiver) = oneshot::channel();
-        // The editor input's model reference: the resolved model stays until its editor shows it.
-        let opening = !self.host.notebooks.held.contains(&key);
+        // Ordinary opens also reserve their reference while the serializer is pending.
+        let opening = source.is_none() && !self.host.notebooks.held.contains(&key);
         if opening {
             self.host.notebooks.held.push(key.clone());
         }
         cx.spawn_in(window, async move |workbench, cx| {
-            let result = resolve_notebook(&workbench, cx, uri.clone(), view_type, None, false).await;
+            let result = resolve_notebook_data(&workbench, cx, &uri, &view_type, None, false).await;
             let shown = workbench.update_in(cx, |workbench, window, cx| {
-                let shown = result.and_then(|_| workbench.show_notebook(&key, &options, window, cx));
+                let shown = result.and_then(|data| show(workbench, &uri, &view_type, &key, Some(data), window, cx));
                 if opening {
                     workbench.host.notebooks.held.retain(|held| *held != key);
                 }
@@ -769,7 +799,7 @@ impl Workbench {
         let mut opened = Vec::new();
         for (tab_model_id, notebook) in tabs {
             if notebooks.editor(tab_model_id).is_none() {
-                notebooks.editors.push(NotebookEditor { tab_model_id, id: format!("$notebookEditor{tab_model_id}"), notebook, focus: 0, selections: vec![(0, 1)], input_focused: false, visible_ranges: None, cell_list: Default::default() });
+                notebooks.editors.push(NotebookEditor { tab_model_id, id: format!("$notebookEditor{tab_model_id}"), notebook, focus: 0, selections: vec![(0, 1)], input_focused: false, visible_ranges: None, sent_selections: Vec::new(), cell_list: Default::default() });
                 opened.push(tab_model_id);
             }
         }
@@ -803,11 +833,7 @@ impl Workbench {
         self.release_interactives();
         self.interactive_input_changed();
         self.release_notebooks();
-        let visible: Vec<(Option<usize>, u32)> = self
-            .groups_including_modal()
-            .enumerate()
-            .filter_map(|(column, group)| self.editors.group_active_tab(group).filter(|editor| editor.document().scheme == NOTEBOOK_EDITOR_SCHEME).map(|editor| (Some(column), editor.model_id)))
-            .collect();
+        let visible = self.visible_notebook_editors();
         let active = self.editors.active_tab().filter(|editor| editor.document().scheme == NOTEBOOK_EDITOR_SCHEME).map(|editor| editor.model_id);
         let notebooks = &self.host.notebooks;
         let documents: Vec<String> = notebooks.models.iter().map(NotebookModel::uri_string).collect();
@@ -818,11 +844,13 @@ impl Workbench {
         let added_documents: Vec<Value> = notebooks.models.iter().filter(|model| !notebooks.sent_documents.iter().any(|(key, _)| *key == model.uri_string())).map(|model| model.added_data(|cell| self.cell_text(&cell.uri))).collect();
         let removed_editors: Vec<&String> = notebooks.sent_editors.iter().filter(|id| !editor_ids.contains(id)).collect();
         let mut added_editors = Vec::new();
+        let mut added_ids = Vec::new();
         for (column, tab_model_id) in &visible {
             let editor = notebooks.editor(*tab_model_id).expect("synced above");
             if notebooks.sent_editors.contains(&editor.id) {
                 continue;
             }
+            added_ids.push(editor.id.clone());
             let model = notebooks.model(&editor.notebook).expect("an editor shows an open notebook");
             added_editors.push(json!({
                 "id": editor.id,
@@ -860,6 +888,17 @@ impl Workbench {
         notebooks.sent_editors = editor_ids.clone();
         notebooks.sent_active = active_id;
         notebooks.sent_visible = editor_ids;
+        for editor in notebooks.editors.iter_mut().filter(|editor| added_ids.contains(&editor.id)) {
+            editor.sent_selections = editor.selections.clone();
+        }
+    }
+
+    /// The notebook editors that show, each the active tab of its group, with its view column (`editorGroupToColumn`).
+    pub(super) fn visible_notebook_editors(&self) -> Vec<(Option<usize>, u32)> {
+        self.groups_including_modal()
+            .enumerate()
+            .filter_map(|(column, group)| self.editors.group_active_tab(group).filter(|editor| editor.document().scheme == NOTEBOOK_EDITOR_SCHEME).map(|editor| (Some(column), editor.model_id)))
+            .collect()
     }
 
     /// A notebook neither the host holds nor an editor shows is disposed, with its cells' text models.
@@ -1511,20 +1550,26 @@ async fn read_notebook(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, uri
     data_to_notebook(workbench, cx, view_type, &bytes).await
 }
 
-/// `NotebookEditorModelResolverService.resolve`: the model of `uri`, created from `content` (dirty), its backup
-/// (dirty) or its resource. A REPL editor's (`repl`, `viewType: 'repl'`) has the `notebook/<type>/repl` working
-/// copy and, untitled without `interactiveWindow.promptToSaveOnClose`, is a scratchpad (ReplEditorInput).
-async fn resolve_notebook(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, uri: Value, view_type: String, content: Option<Value>, repl: bool) -> NotebookResult {
+/// Read a model without publishing it; a source-scoped caller can still refuse placement.
+async fn resolve_notebook_data(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, uri: &Value, view_type: &str, content: Option<Value>, repl: bool) -> Result<(Value, bool), Value> {
     let backup = match content {
         Some(_) => None,
-        None => workbench.update(cx, |workbench, _| workbench.notebook_backup(&uri, &view_type, repl)).map_err(canceled)?,
+        None => workbench.update(cx, |workbench, _| workbench.notebook_backup(uri, view_type, repl)).map_err(canceled)?,
     };
     let dirty = content.is_some() || backup.is_some();
     let data = match (content, backup) {
         (Some(content), _) => content,
-        (None, Some(bytes)) => data_to_notebook(workbench, cx, &view_type, &bytes).await?,
-        (None, None) => read_notebook(workbench, cx, &uri, &view_type).await?,
+        (None, Some(bytes)) => data_to_notebook(workbench, cx, view_type, &bytes).await?,
+        (None, None) => read_notebook(workbench, cx, uri, view_type).await?,
     };
+    Ok((data, dirty))
+}
+
+/// `NotebookEditorModelResolverService.resolve`: the model of `uri`, created from `content` (dirty), its backup
+/// (dirty) or its resource. A REPL editor's (`repl`, `viewType: 'repl'`) has the `notebook/<type>/repl` working
+/// copy and, untitled without `interactiveWindow.promptToSaveOnClose`, is a scratchpad (ReplEditorInput).
+async fn resolve_notebook(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, uri: Value, view_type: String, content: Option<Value>, repl: bool) -> NotebookResult {
+    let (data, dirty) = resolve_notebook_data(workbench, cx, &uri, &view_type, content, repl).await?;
     workbench
         .update(cx, |workbench, cx| {
             let created = workbench.host.notebooks.model(&notebook::uri_string(&uri)).is_none();
