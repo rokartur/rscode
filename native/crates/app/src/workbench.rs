@@ -873,10 +873,7 @@ impl Render for Workbench {
                 workbench.keybindings_editor_modifiers_changed(event, window, cx);
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
-                // Only an Alt press can dismiss a focused menu. A neutral snapshot still clears its mnemonics.
-                if !event.is_snapshot || !event.modifiers.alt {
-                    workbench.menubar_modifiers_changed(event.modifiers, window, cx);
-                }
+                workbench.menubar_modifiers_changed(event, window, cx);
                 workbench.dialog_modifiers_changed(event.modifiers, cx);
                 // The debug toolbar's items swap to their alt commands while Alt is held.
                 if workbench.debug.state() != crate::debug::session::State::Inactive {

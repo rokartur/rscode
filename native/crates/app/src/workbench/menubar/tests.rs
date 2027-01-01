@@ -544,6 +544,11 @@ fn alt_tab_keeps_the_editor_focused_and_alt_still_focuses_the_menu_bar(cx: &mut 
 
     // A snapshot must not act like Alt down on a focused title either.
     cx.simulate_modifiers_snapshot(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+    cx.simulate_modifiers_snapshot(gpui::Modifiers { alt: true, shift: true, ..Default::default() });
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
     cx.simulate_modifiers_change(gpui::Modifiers::none());
     assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
 }

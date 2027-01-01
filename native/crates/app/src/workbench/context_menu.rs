@@ -62,6 +62,19 @@ impl MenuLevel {
 /// An `Action`'s `run`: what a menu item does in place of running its command.
 pub(super) type ItemRun = std::rc::Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
+/// A menu action can supply extra arguments from the current selection when it runs, including from a submenu.
+#[derive(Clone)]
+pub(super) struct MenuItemArgs {
+    pub(super) values: Vec<Value>,
+    pub(super) expand: Option<fn(&Workbench, &mut Vec<Value>)>,
+}
+
+impl From<Vec<Value>> for MenuItemArgs {
+    fn from(values: Vec<Value>) -> Self {
+        Self { values, expand: None }
+    }
+}
+
 pub struct ContextMenu {
     viewport: Size<Pixels>,
     /// The root menu and its open submenus; keys go to the last.
@@ -78,6 +91,7 @@ pub struct ContextMenu {
     mouse_up_enabled: bool,
     /// `menuActionOptions.arg` and `getActionsContext`, passed to the command that runs.
     pub(super) args: Vec<Value>,
+    expand_args: Option<fn(&Workbench, &mut Vec<Value>)>,
     /// The items that run an action of their own instead of their command (an `Action` with a `run`), by item id.
     pub(super) item_runs: HashMap<String, ItemRun>,
     /// A split button's dropdown: the workspace storage key that remembers the command run from it
@@ -124,6 +138,10 @@ impl Workbench {
     }
 
     pub(super) fn show_context_menu_actions(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_menu_item_actions(actions, context, anchor, args.into(), window, cx);
+    }
+
+    pub(super) fn show_menu_item_actions(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: MenuItemArgs, window: &mut Window, cx: &mut Context<Self>) {
         self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args, LayoutAnchorPosition::Before, window, cx);
     }
 
@@ -131,18 +149,18 @@ impl Workbench {
     /// pin toggles carry their view container's id.
     #[allow(clippy::too_many_arguments, reason = "the menu, its keybindings, context, anchor and arguments")]
     pub(super) fn show_context_menu_with_keybindings(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_aligned(actions, keybinding_commands, context, anchor, args, LayoutAnchorPosition::Before, window, cx);
+        self.show_context_menu_aligned(actions, keybinding_commands, context, anchor, args.into(), LayoutAnchorPosition::Before, window, cx);
     }
 
     /// A toolbar's dropdown with `AnchorAlignment.RIGHT`: the menu's right edge at the button's.
     pub(super) fn show_dropdown_menu_actions(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args, LayoutAnchorPosition::After, window, cx);
+        self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args.into(), LayoutAnchorPosition::After, window, cx);
     }
 
     /// `horizontal` is contextview.ts's horizontal anchor position: `Before` aligns the menu's left edge with the
     /// anchor's (`AnchorAlignment.LEFT`), `After` its right edge.
     #[allow(clippy::too_many_arguments, reason = "the menu, its keybindings, context and anchor, and the alignment")]
-    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: Vec<Value>, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, args: MenuItemArgs, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
         if actions.is_empty() {
             return;
         }
@@ -183,7 +201,8 @@ impl Workbench {
             keyboard_navigation: false,
             alt: window.modifiers().alt,
             mouse_up_enabled: false,
-            args,
+            args: args.values,
+            expand_args: args.expand,
             item_runs: HashMap::new(),
             primary_action_storage_key: None,
             remember_primary_action: false,
@@ -482,7 +501,10 @@ impl Workbench {
             Some((alt_id, _)) if alt => alt_id.clone(),
             _ => id.clone(),
         };
-        let args = menu.args.clone();
+        let mut args = menu.args.clone();
+        if let Some(expand) = menu.expand_args {
+            expand(self, &mut args);
+        }
         let item_run = menu.item_runs.get(&id).cloned();
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
