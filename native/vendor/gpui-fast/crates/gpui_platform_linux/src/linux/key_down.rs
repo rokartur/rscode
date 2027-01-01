@@ -11,8 +11,8 @@ thread_local! {
     static KEYBOARD: RefCell<Option<(Keymap, u32)>> = const { RefCell::new(None) };
 }
 
-/// The XKB keycode and the modifiers held of the key down being dispatched on this thread.
-pub fn current_key_down() -> Option<(u32, Modifiers)> {
+/// The XKB keycode and the modifiers held of the key down or up being dispatched on this thread.
+pub fn current_key() -> Option<(u32, Modifiers)> {
     KEY_DOWN.get()
 }
 
@@ -33,8 +33,9 @@ pub fn set_active_keyboard(state: &State) {
     KEYBOARD.set(Some((state.get_keymap(), layout)));
 }
 
-/// Runs `dispatch` with `keycode` as the key down being dispatched.
-pub fn with_key_down<R>(keycode: u32, modifiers: Modifiers, dispatch: impl FnOnce() -> R) -> R {
+/// Runs `dispatch` with `keycode` as the key going down or up: the terminal resolves both to send a release only for a
+/// press it sent.
+pub fn with_key_event<R>(keycode: u32, modifiers: Modifiers, dispatch: impl FnOnce() -> R) -> R {
     let previous = KEY_DOWN.replace(Some((keycode, modifiers)));
     let result = dispatch();
     KEY_DOWN.set(previous);

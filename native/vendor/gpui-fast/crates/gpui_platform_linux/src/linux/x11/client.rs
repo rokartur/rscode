@@ -1214,7 +1214,7 @@ impl X11Client {
                     keystroke
                 };
                 drop(state);
-                crate::with_key_down(event.detail.into(), modifiers, || {
+                crate::with_key_event(event.detail.into(), modifiers, || {
                     window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                         keystroke,
                         is_held: false,
@@ -1242,7 +1242,9 @@ impl X11Client {
                     keystroke
                 };
                 drop(state);
-                window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                crate::with_key_event(event.detail.into(), modifiers, || {
+                    window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }))
+                });
             }
             Event::XinputButtonPress(event) => {
                 let window = self

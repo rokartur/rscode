@@ -2568,7 +2568,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                         state.keyboard_focused_window.as_ref().unwrap().clone();
 
                                     drop(state);
-                                    crate::with_key_down(keycode.raw(), modifiers, || {
+                                    crate::with_key_event(keycode.raw(), modifiers, || {
                                         focused_window.handle_input(input.clone())
                                     });
 
@@ -2579,11 +2579,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             .unwrap();
 
                         drop(state);
-                        crate::with_key_down(keycode.raw(), modifiers, || {
+                        crate::with_key_event(keycode.raw(), modifiers, || {
                             focused_window.handle_input(input)
                         });
                     }
                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+                        let modifiers = state.modifiers;
                         let input = PlatformInput::KeyUp(KeyUpEvent {
                             keystroke: keystroke_from_xkb(keymap_state, state.modifiers, keycode),
                         });
@@ -2593,7 +2594,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         }
 
                         drop(state);
-                        focused_window.handle_input(input);
+                        crate::with_key_event(keycode.raw(), modifiers, || {
+                            focused_window.handle_input(input)
+                        });
                     }
                     _ => {}
                 }

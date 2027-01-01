@@ -14,16 +14,16 @@ use xkbcommon::xkb as xkbc;
 
 use super::KeyEvent;
 
-/// The key down GPUI is dispatching, which its `Keystroke` reports without the key code; none for a synthesized one.
+/// The key down or up GPUI is dispatching, which its `Keystroke` reports without the key code; none for a synthesized one.
 pub fn current_key_event() -> Option<KeyEvent> {
-    let (key_code, modifiers) = gpui_platform_linux::current_key_down()?;
+    let (key_code, modifiers) = gpui_platform_linux::current_key()?;
     let code = XKB_KEY_CODES.iter().find(|(_, code)| *code == key_code)?.0;
     Some(KeyEvent { code, ctrl: modifiers.control, shift: modifiers.shift, alt: modifiers.alt, meta: modifiers.platform })
 }
 
 /// `getModifierState('AltGraph')` of the key down GPUI is dispatching.
 pub fn alt_graph_down() -> bool {
-    gpui_platform_linux::current_key_down().is_some() && gpui_platform_linux::alt_graph_down()
+    gpui_platform_linux::current_key().is_some() && gpui_platform_linux::alt_graph_down()
 }
 
 pub fn xkb_key_code(dom_code: &str) -> Option<u32> {
@@ -217,7 +217,7 @@ mod tests {
     fn ctrl_press(mapper: &KeyboardMapper, code: &str, key: &str) -> Option<String> {
         let modifiers = gpui::Modifiers::control();
         let fallback = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: key.into(), key_char: None });
-        let chord = gpui_platform_linux::with_key_down(xkb_key_code(code).unwrap(), modifiers, current_key_event).map_or(fallback, |event| mapper.event_chord(event, false, fallback));
+        let chord = gpui_platform_linux::with_key_event(xkb_key_code(code).unwrap(), modifiers, current_key_event).map_or(fallback, |event| mapper.event_chord(event, false, fallback));
         mapper.dispatch(&mapper.resolve_chord(&chord)[0])
     }
 
@@ -255,7 +255,7 @@ mod tests {
         let fallback = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: "@".into(), key_char: Some("@".into()) });
         let press = |map_alt_gr: bool| {
             let mapper = for_layout(&current_layout_info(), &current_raw_mapping(), false, map_alt_gr).unwrap();
-            let chord = gpui_platform_linux::with_key_down(xkb_key_code("KeyQ").unwrap(), modifiers, || mapper.event_chord(current_key_event().unwrap(), alt_graph_down(), fallback));
+            let chord = gpui_platform_linux::with_key_event(xkb_key_code("KeyQ").unwrap(), modifiers, || mapper.event_chord(current_key_event().unwrap(), alt_graph_down(), fallback));
             mapper.dispatch(&mapper.resolve_chord(&chord)[0])
         };
         assert_eq!(press(true).as_deref(), Some("ctrl+alt+[KeyQ]"));
