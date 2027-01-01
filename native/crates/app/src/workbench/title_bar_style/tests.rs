@@ -76,16 +76,29 @@ fn process_explorer_draws_client_controls_and_closes_only_its_own_window(cx: &mu
     cx.run_until_parked();
     assert!(explorer.debug_bounds("titlebar").is_some());
     assert!(explorer.debug_bounds("window-resize-right").is_some());
-    for button in ["window-minimize", "window-maximize", "window-maximize"] {
+    explorer.simulate_accessibility_activation();
+    let click = |explorer: &mut gpui::VisualTestContext, button: &'static str, label: &str| {
+        explorer.update(|window, cx| drop(window.draw(cx)));
+        let tree: serde_json::Value = serde_json::from_str(&explorer.update(|window, _| window.debug_a11y_tree_json()).unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(nodes.values().any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label), "missing button: {label}");
         let control = explorer.debug_bounds(button).expect(button);
         explorer.simulate_click(control.center(), gpui::Modifiers::default());
-    }
+    };
+    click(&mut explorer, "window-minimize", "Minimize");
+    click(&mut explorer, "window-maximize", "Maximize");
+    click(&mut explorer, "window-maximize", "Restore");
     assert_eq!(explorer.window_requests(), [Minimize, Zoom, Zoom]);
-    let close = explorer.debug_bounds("window-close").expect("the client draws Close");
-    explorer.simulate_click(close.center(), gpui::Modifiers::default());
+    explorer.simulate_resize(gpui::size(gpui::px(920.), gpui::px(610.)));
+    let bounds = explorer.update(|window, _| window.window_bounds().get_bounds().map(|px| f32::from(px).round() as i64));
+    click(&mut explorer, "window-close", "Close Window");
     cx.run_until_parked();
     assert_eq!(cx.windows(), vec![main]);
-    assert!(workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.processExplorerWindowState").is_some()));
+    let saved: serde_json::Value = workbench.read_with(cx, |workbench, _| {
+        let storage = workbench.profile_storage.lock().unwrap();
+        serde_json::from_str(storage.get("workbench.processExplorerWindowState").unwrap()).unwrap()
+    });
+    assert_eq!(saved["bounds"], serde_json::json!({ "x": bounds.origin.x, "y": bounds.origin.y, "width": bounds.size.width, "height": bounds.size.height }));
 }
 
 /// relauncher.ts: `window.titleBarStyle` applies after a restart, so a window keeps the style it opened with when the
