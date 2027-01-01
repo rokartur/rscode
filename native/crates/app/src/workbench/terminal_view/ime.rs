@@ -169,6 +169,26 @@ impl InputHandler for TerminalIme {
     }
 
     #[cfg(windows)]
+    fn prepare_windows_ime(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(workbench) = self.workbench.upgrade() else { return false };
+        let workbench = workbench.read(cx);
+        let view = &workbench.terminal_view;
+        let Some(id) = view.active_instance_id() else { return false };
+        if !Self::focus_allows_input(id, workbench, window) {
+            return false;
+        }
+        let Some(instance) = view.instances.iter().find(|instance| instance.id == id) else { return false };
+        if instance.waiting_on_exit || instance.exit_code.is_some() || !view.ime_in_window(id, instance.ime_generation, window) {
+            return false;
+        }
+        if self.id != id || !self.current(instance) {
+            let bounds = view.pane_bounds.get(&id).copied().unwrap_or_default();
+            *self = Self::new(self.workbench.clone(), instance, bounds);
+        }
+        true
+    }
+
+    #[cfg(windows)]
     fn windows_ime_session(&self) -> Option<(u32, u64)> {
         Some((self.id, self.generation))
     }
@@ -496,6 +516,46 @@ mod tests {
             assert_eq!(*second_received.borrow(), ["🙂"]);
             let next = handler(&workbench, second, cx);
             assert_ne!(previous.windows_ime_session(), next.windows_ime_session());
+            assert!(previous.prepare_windows_ime(window, cx));
+            assert_eq!(previous.windows_ime_session(), next.windows_ime_session());
+            previous.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+            assert_eq!(*second_received.borrow(), ["🙂"]);
+            previous.replace_text_in_range(None, "仮名", window, cx);
+            assert!(first_received.borrow().is_empty());
+            assert_eq!(*second_received.borrow(), ["🙂", "仮名"]);
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn windows_ime_cancellation_deletes_only_marked_input(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, _) = terminal_with_ime(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.action.terminal.writeDataToTerminal", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+
+        let mut input = gpui::ElementInputHandler::new(Bounds::default(), workbench.clone());
+        cx.update(|window, cx| {
+            workbench.update(cx, |workbench, _| {
+                let input = &mut workbench.quick_inputs.current_mut().unwrap().input_box;
+                input.value = "keep".into();
+                input.selection = (1, 3);
+            });
+            assert_eq!(input.selected_text_range(false, window, cx).unwrap().range, 1..3);
+            input.cancel_windows_ime(window, cx);
+            assert_eq!(input.selected_text_range(false, window, cx).unwrap().range, 1..3);
+            workbench.update(cx, |workbench, _| {
+                let input = &mut workbench.quick_inputs.current_mut().unwrap().input_box;
+                assert_eq!(input.value, "keep");
+                input.selection = (1, 1);
+            });
+            input.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+            assert_eq!(input.marked_text_range(window, cx), Some(1..3));
+            assert_eq!(workbench.read(cx).quick_inputs.current().unwrap().input_box.value, "kかなeep");
+            input.cancel_windows_ime(window, cx);
+            assert_eq!(input.marked_text_range(window, cx), None);
+            assert_eq!(workbench.read(cx).quick_inputs.current().unwrap().input_box.value, "keep");
         });
     }
 

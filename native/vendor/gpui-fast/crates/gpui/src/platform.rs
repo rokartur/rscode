@@ -2316,11 +2316,17 @@ impl PlatformInputHandler {
     }
 
     #[cfg(windows)]
-    pub fn windows_ime_target(&mut self) -> Option<WindowsImeTarget> {
+    pub fn begin_windows_ime(&mut self) -> Option<WindowsImeTarget> {
         let focus_id = self.focus_id?;
-        let session = self.handler.windows_ime_session();
         self.cx
-            .update(|window, _| Self::current_windows_ime_target(window, focus_id, session))
+            .update(|window, cx| {
+                let mut target = Self::current_windows_ime_target(window, focus_id, None)?;
+                if !self.handler.prepare_windows_ime(window, cx) {
+                    return None;
+                }
+                target.session = self.handler.windows_ime_session();
+                Some(target)
+            })
             .ok()
             .flatten()
     }
@@ -2638,6 +2644,20 @@ pub trait InputHandler: 'static {
     #[cfg(windows)]
     fn insert_character_text(&mut self, text: &str, window: &mut Window, cx: &mut App) {
         self.replace_text_in_range(None, text, window, cx);
+    }
+
+    /// Bind a new composition to the focused recipient before its session is recorded.
+    #[cfg(windows)]
+    fn prepare_windows_ime(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
+        true
+    }
+
+    /// Delete only the current preedit on native cancellation. With no marked range, keep the selection.
+    #[cfg(windows)]
+    fn cancel_windows_ime(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(range) = self.marked_text_range(window, cx).filter(|range| !range.is_empty()) {
+            self.replace_text_in_range(Some(range), "", window, cx);
+        }
     }
 
     /// Distinguish recipients that share a focus handle. The pair is the recipient ID and its session generation.

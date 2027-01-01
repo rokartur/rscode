@@ -183,7 +183,7 @@ impl WindowsWindowInner {
             WM_PASTE => self.handle_paste_msg(),
             WM_IME_STARTCOMPOSITION => self.handle_ime_start(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
-            WM_IME_ENDCOMPOSITION => self.handle_ime_end(),
+            WM_IME_ENDCOMPOSITION => self.handle_ime_end(false),
             WM_IME_CHAR => self.handle_ime_char(wparam),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
@@ -725,7 +725,7 @@ impl WindowsWindowInner {
     fn handle_ime_start(&self, handle: HWND) -> Option<isize> {
         self.clear_ime_composition();
         if let Some(target) = self
-            .with_input_handler(PlatformInputHandler::windows_ime_target)
+            .with_input_handler(PlatformInputHandler::begin_windows_ime)
             .flatten()
         {
             IME_COMPOSITIONS.with_borrow_mut(|compositions| {
@@ -809,7 +809,7 @@ impl WindowsWindowInner {
         });
     }
 
-    fn handle_ime_end(&self) -> Option<isize> {
+    fn handle_ime_end(&self, cancelled: bool) -> Option<isize> {
         let target = IME_COMPOSITIONS.with_borrow_mut(|compositions| {
             let composition = compositions.get_mut(&(self.hwnd.0 as usize))?;
             // A trailing result still belongs to this owner until the next start.
@@ -819,7 +819,11 @@ impl WindowsWindowInner {
         if let Some(target) = target {
             self.with_input_handler(|handler| {
                 handler.update_windows_ime(target, |handler, window, cx| {
-                    handler.unmark_text(window, cx);
+                    if cancelled {
+                        handler.cancel_windows_ime(window, cx);
+                    } else {
+                        handler.unmark_text(window, cx);
+                    }
                 });
             });
         }
@@ -854,7 +858,7 @@ impl WindowsWindowInner {
             return None;
         }
         if flags == 0 {
-            return self.handle_ime_end();
+            return self.handle_ime_end(true);
         }
 
         let owner = IME_COMPOSITIONS.with_borrow_mut(|compositions| {
@@ -2150,11 +2154,53 @@ fn notify_frame_changed(handle: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::hidden_titlebar_getobject_result;
+    use super::{WindowsWindowInner, hidden_titlebar_getobject_result};
+    use std::cell::Cell;
     use windows::Win32::{
-        Foundation::{E_NOINTERFACE, LPARAM},
+        Foundation::{E_NOINTERFACE, LPARAM, WPARAM},
         UI::WindowsAndMessaging::{OBJID_CLIENT, OBJID_TITLEBAR},
     };
+
+    #[test]
+    fn char_message_decodes_bmp_text() {
+        let pending = Cell::new(None);
+        let text = WindowsWindowInner::parse_char_message(&pending, WPARAM('é' as usize));
+        assert_eq!(text.as_deref(), Some("é"));
+        assert_eq!(pending.get(), None);
+    }
+
+    #[test]
+    fn char_message_combines_a_surrogate_pair() {
+        let pending = Cell::new(None);
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xD83D)),
+            None
+        );
+        assert_eq!(pending.get(), Some(0xD83D));
+        let text = WindowsWindowInner::parse_char_message(&pending, WPARAM(0xDE42));
+        assert_eq!(text.as_deref(), Some("🙂"));
+        assert_eq!(pending.get(), None);
+    }
+
+    #[test]
+    fn char_message_discards_lone_surrogates() {
+        let pending = Cell::new(None);
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xDE42)),
+            None
+        );
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xD83D)),
+            None
+        );
+        let text = WindowsWindowInner::parse_char_message(&pending, WPARAM('a' as usize));
+        assert_eq!(text.as_deref(), Some("a"));
+        assert_eq!(pending.get(), None);
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xDE42)),
+            None
+        );
+    }
 
     #[test]
     fn only_activation_reports_a_focus_snapshot() {
