@@ -1080,7 +1080,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     if let Some(url) = open_url {
         workbench.open_protocol_url(url, window, cx);
     }
-    let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
+    let launch = HostLaunch { process: HostProcess::Runtime(runtime), node_executable: None, user_data: user_data.clone() };
     workbench.host_launch = Some(launch.clone());
     let activated = workbench.spawn_extension_host(host_start, launch, development, window, cx);
     if let Some(path) = screenshot {

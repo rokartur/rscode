@@ -555,6 +555,14 @@ impl Workbench {
             }
         }
     }
+
+    /// A text backup held in flight until the test drops the returned sender: `enter_workspace` waits for it.
+    #[cfg(test)]
+    pub(super) fn hold_text_backup(&mut self) -> oneshot::Sender<()> {
+        let (done, operation) = oneshot::channel();
+        self.lifecycle.backups.writing.insert((String::new(), PathBuf::new()), TextBackupWrite { model: Weak::new(), cancellation: None, operation: operation.shared() });
+        done
+    }
 }
 
 fn document_key(resource: &Value, view_type: &str) -> (String, String) {

@@ -115,6 +115,27 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(program)
 }
 
+fn extension_host_working_directory() -> Option<PathBuf> {
+    pick_host_working_directory(
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+        cfg!(windows),
+        Path::is_dir,
+    )
+}
+
+fn pick_host_working_directory(home: Option<PathBuf>, user_profile: Option<PathBuf>, windows: bool, is_directory: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let (preferred, fallback) = if windows { (user_profile, home) } else { (home, user_profile) };
+    [preferred, fallback].into_iter().flatten().find(|directory| !directory.as_os_str().is_empty() && is_directory(directory))
+}
+
+fn configure_host_working_directory(command: &mut Command, directory: Option<&Path>) {
+    let Some(directory) = directory else { return };
+    command.current_dir(directory);
+    #[cfg(unix)]
+    command.env("PWD", directory);
+}
+
 #[cfg(target_os = "linux")]
 fn setpriv() -> Option<&'static Path> {
     static SETPRIV: std::sync::OnceLock<Option<&'static Path>> = std::sync::OnceLock::new();
@@ -246,12 +267,74 @@ fn bun_version_error(exe: &Path) -> Option<String> {
     }
 }
 
+const NODE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether `exe` is a Node the extension host runs on. A probe that hangs is stopped after `timeout`, so a broken
+/// executable cannot freeze the caller while deciding whether to fall back.
+fn node_runs_within(exe: &Path, timeout: Duration) -> bool {
+    let output_path = std::env::temp_dir().join(format!("rscode-node-version-{}-{}.txt", std::process::id(), unique()));
+    let probe = (|| -> Option<bool> {
+        let _ = std::fs::remove_file(&output_path);
+        let output = std::fs::OpenOptions::new().write(true).create_new(true).open(&output_path).ok()?;
+        let mut command = Command::new(exe);
+        command.arg("--version").stdin(std::process::Stdio::null()).stdout(output).stderr(std::process::Stdio::null());
+        hide_console(&mut command);
+        let mut child = command.spawn().ok()?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        return Some(false);
+                    }
+                    let version = std::fs::read_to_string(&output_path).ok()?;
+                    return Some(parse_version(&version).is_some_and(|version| version >= MIN_NODE_VERSION));
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Some(false);
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Some(false);
+                }
+            }
+        }
+    })();
+    let _ = std::fs::remove_file(output_path);
+    probe.unwrap_or(false)
+}
+
 /// Whether `exe` is a Node the extension host runs on.
 fn node_runs(exe: &Path) -> bool {
-    let mut version = Command::new(exe);
-    version.arg("--version");
-    hide_console(&mut version);
-    version.output().is_ok_and(|output| output.status.success() && parse_version(&String::from_utf8_lossy(&output.stdout)).is_some_and(|version| version >= MIN_NODE_VERSION))
+    node_runs_within(exe, NODE_PROBE_TIMEOUT)
+}
+
+/// A Node 22.12 or newer that can replace Bun after a crash. Only consulted asynchronously after a host exits, so
+/// checking its version costs nothing on the normal startup path or the window's main thread.
+pub fn node_fallback() -> Option<PathBuf> {
+    let node = resolve_executable(&Runtime::Node.executable(), std::env::var_os("PATH").as_deref(), &std::env::current_dir().ok()?)?;
+    node_runs(&node).then_some(node)
+}
+
+/// Resolves an executable name against PATH and the current directory, so a later start from another working
+/// directory runs the same binary this process verified.
+fn resolve_executable(path: &Path, path_env: Option<&std::ffi::OsStr>, cwd: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    if path.components().count() > 1 {
+        let candidate = cwd.join(path);
+        return candidate.is_file().then_some(candidate);
+    }
+    std::env::split_paths(path_env?).filter_map(|directory| {
+        let directory = if directory.is_absolute() { directory } else { cwd.join(directory) };
+        let candidate = directory.join(path);
+        candidate.is_file().then_some(candidate)
+    }).next()
 }
 
 /// The runtime the host starts on. A Bun that does not run at all falls back to a Node that does, as `--node` would
@@ -439,6 +522,7 @@ const EXIT_BOUND: Duration = GRACE_TIME.saturating_add(KILL_WAIT).saturating_add
 pub struct ExtensionHost {
     process: Arc<RunningHost>,
     incoming: Receiver<Incoming>,
+    runtime: Option<Runtime>,
 }
 
 #[derive(Default)]
@@ -727,6 +811,11 @@ pub struct HostOptions<'a> {
 impl ExtensionHost {
     /// Starts the host and completes the handshake with `init_data` (an `IExtensionHostInitData`).
     pub fn start(options: HostOptions, init_data: &impl serde::Serialize) -> anyhow::Result<Self> {
+        Self::start_with_executable(options, None, init_data)
+    }
+
+    /// Starts the host with an already verified runtime executable, when a crash fallback picked one.
+    pub fn start_with_executable(options: HostOptions, executable: Option<&Path>, init_data: &impl serde::Serialize) -> anyhow::Result<Self> {
         anyhow::ensure!(!options.inbox.shutdown.is_closed(), "extension host session closed");
         let runtime = check_bun_version(options.runtime)?;
         let mut lifetime = Some(HostLifetime::register()?);
@@ -739,7 +828,10 @@ impl ExtensionHost {
         let socket_path = PathBuf::from(pipe::random_ipc_handle());
         let mut listener = Listener::bind(&socket_path)?;
 
-        let mut command = background_command(runtime.executable());
+        let executable = executable.map_or_else(|| runtime.executable(), Path::to_path_buf);
+        let mut command = background_command(executable);
+        let working_directory = extension_host_working_directory();
+        configure_host_working_directory(&mut command, working_directory.as_deref());
         match std::env::current_exe() {
             Ok(path) => command.env("VSCODE_EXEC_PATH", path),
             Err(_) => command.env_remove("VSCODE_EXEC_PATH"),
@@ -756,14 +848,14 @@ impl ExtensionHost {
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
         hide_console(&mut command);
-        let result = Self::handshake(&mut command, &mut listener, options.inbox, init_data, &mut lifetime);
+        let result = Self::handshake(&mut command, &mut listener, options.inbox, init_data, &mut lifetime, runtime);
         // The listener accepts exactly one connection. Remove its name even when spawn or the handshake failed.
         #[cfg(unix)]
         let _ = std::fs::remove_file(socket_path);
         result
     }
 
-    fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &impl serde::Serialize, lifetime: &mut Option<HostLifetime>) -> anyhow::Result<Self> {
+    fn handshake(command: &mut Command, listener: &mut Listener, inbox: Inbox, init_data: &impl serde::Serialize, lifetime: &mut Option<HostLifetime>, runtime: Runtime) -> anyhow::Result<Self> {
         let starting = StartingHost::spawn(command, &inbox)?;
         let stream = accept_with_timeout(listener, Duration::from_secs(30), &inbox.shutdown)?;
         let reader_stream = stream.try_clone()?;
@@ -773,7 +865,7 @@ impl ExtensionHost {
         Self::expect_one_byte(&incoming, MESSAGE_READY)?;
         send_regular(&writer, serde_json::to_vec(init_data)?);
         Self::expect_one_byte(&incoming, MESSAGE_INITIALIZED)?;
-        Ok(Self { process: starting.finish(lifetime, writer, &shutdown)?, incoming })
+        Ok(Self { process: starting.finish(lifetime, writer, &shutdown)?, incoming, runtime: Some(runtime) })
     }
 
     fn expect_one_byte(incoming: &Receiver<Incoming>, expected: u8) -> anyhow::Result<()> {
@@ -792,6 +884,11 @@ impl ExtensionHost {
     /// Sends one Regular message (an RPC message after the handshake).
     pub fn send(&self, data: Vec<u8>) {
         send_regular(&self.process.writer, data);
+    }
+
+    /// The runtime that actually started the host, after any supported fallback from Bun to Node.
+    pub fn runtime(&self) -> Option<Runtime> {
+        self.runtime
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Incoming> {
@@ -841,7 +938,7 @@ impl ExtensionHost {
         command.args(args).stdout(std::process::Stdio::null());
         hide_console(&mut command);
         let (child, job) = BackgroundJob::spawn(&mut command).unwrap();
-        (ExtensionHost { process: RunningHost::new(shutdown.0.id, child, job, None, writer, Duration::ZERO), incoming }, peer)
+        (ExtensionHost { process: RunningHost::new(shutdown.0.id, child, job, None, writer, Duration::ZERO), incoming, runtime: None }, peer)
     }
 }
 
@@ -853,7 +950,7 @@ impl ExtensionHost {
         let Inbox { shutdown, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), shutdown.0.sender.clone());
         let lifetime = Some(HostLifetime::register().unwrap());
-        ExtensionHost { process: RunningHost::new(shutdown.0.id, child, BackgroundJob {}, lifetime, writer, grace), incoming }
+        ExtensionHost { process: RunningHost::new(shutdown.0.id, child, BackgroundJob {}, lifetime, writer, grace), incoming, runtime: None }
     }
 }
 
@@ -1088,8 +1185,8 @@ mod tests {
         }
     }
 
-    /// The host inherits the app's working directory; a `.env` there must not reach process.env (Bun loads it by
-    /// default, Node does not). Skipped when no supported Bun runs here.
+    /// The host starts in the user's home; a `.env` there must not reach process.env (Bun loads it by default, Node
+    /// does not). Skipped when no supported Bun runs here.
     #[test]
     fn the_bun_host_does_not_load_a_dotenv_from_its_working_directory() {
         let exe = Runtime::Bun.executable();
@@ -1108,6 +1205,61 @@ mod tests {
             .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "absent");
+    }
+
+    #[test]
+    fn the_extension_host_working_directory_uses_the_platform_home() {
+        let home = PathBuf::from("/home/rscode");
+        let user_profile = PathBuf::from(r"C:\Users\rscode");
+        let any_directory = |_: &Path| true;
+        assert_eq!(pick_host_working_directory(Some(home.clone()), Some(user_profile.clone()), false, any_directory), Some(home.clone()));
+        assert_eq!(pick_host_working_directory(None, Some(user_profile.clone()), false, any_directory), Some(user_profile.clone()));
+        assert_eq!(pick_host_working_directory(Some(home.clone()), Some(user_profile.clone()), true, any_directory), Some(user_profile.clone()));
+        assert_eq!(pick_host_working_directory(Some(home.clone()), None, true, any_directory), Some(home.clone()));
+        assert_eq!(pick_host_working_directory(Some(PathBuf::new()), None, false, any_directory), None);
+        assert_eq!(
+            pick_host_working_directory(Some(PathBuf::from("/missing")), Some(user_profile.clone()), false, |directory| directory == user_profile.as_path()),
+            Some(user_profile),
+            "an unusable preferred variable falls back to the other home",
+        );
+
+        let mut command = Command::new("rscode-test");
+        configure_host_working_directory(&mut command, Some(Path::new("/home/rscode")));
+        assert_eq!(command.get_current_dir(), Some(Path::new("/home/rscode")));
+        #[cfg(unix)]
+        assert_eq!(
+            command.get_envs().find(|(key, _)| *key == "PWD").and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("/home/rscode")),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_node_version_probe_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("rscode-hanging-node-{}", std::process::id()));
+        std::fs::write(&path, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        assert!(!node_runs_within(&path, Duration::from_millis(50)));
+        assert!(started.elapsed() < Duration::from_secs(2), "the probe is killed instead of blocking");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_node_executable_is_resolved_before_the_probe() {
+        let dir = std::env::temp_dir().join(format!("rscode-node-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = format!("node{}", std::env::consts::EXE_SUFFIX);
+        let node = dir.join(&name);
+        std::fs::write(&node, "").unwrap();
+        let path_env = std::ffi::OsString::from(dir.as_os_str());
+        let cwd = Path::new("/different/working/directory");
+        assert_eq!(resolve_executable(Path::new(&name), Some(&path_env), cwd), Some(node.clone()));
+        assert_eq!(resolve_executable(&node, None, cwd), Some(node));
+        assert_eq!(resolve_executable(Path::new(&name), None, cwd), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

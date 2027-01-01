@@ -246,6 +246,58 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
+/// A Bun crash asks for a Node fallback asynchronously. Switching workspace while the lookup is pending stops the
+/// host and holds the workspace entry on a text backup; the stale recovery must not start a second host meanwhile,
+/// so the workspace entry starts the only host after the stop.
+#[gpui::test]
+fn a_workspace_stop_cancels_a_pending_bun_crash_recovery(cx: &mut TestAppContext) {
+    use futures::channel::oneshot;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-workspace-bun-recovery-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["user-data/User", "a", "b", "extensions"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let user_data = dir.join("user-data");
+    let workspace = Workspace::folder(dir.join("a"));
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), Some(workspace.clone()))));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+    });
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
+    let workspace_file = dir.join("b.code-workspace");
+    std::fs::write(&workspace_file, r#"{ "folders": [{ "path": "b" }] }"#).unwrap();
+
+    let (node_done, node_lookup) = oneshot::channel();
+    let backup_done = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.host_launch = Some(crate::extension_host_start::HostLaunch {
+            process: crate::extension_host_start::HostProcess::Runtime(exthost::Runtime::Bun),
+            node_executable: None,
+            user_data: dir.join("user-data"),
+        });
+        workbench.node_fallback_test = Some(node_lookup);
+        let started = workbench.extension_host_started(cx);
+        let backup_done = workbench.hold_text_backup();
+        workbench.extension_host_exited(started, window, cx);
+        workbench.enter_workspace(workspace_file.clone(), window, cx);
+        backup_done
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1, "the workspace entry waits for the backup");
+    node_done.send(Some(std::path::PathBuf::from("/fixture/node"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1, "the stale recovery starts no host");
+    workbench.update(cx, |workbench, _| workbench.host_launch = None);
+    drop(backup_done);
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 2, "the workspace entry starts one host");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// abstractWorkspaceEditingService.ts `updateFolders`: replacing the folder of a single-folder window (one of any
 /// scheme: `includesSingleFolderWorkspace` is `extUri.isEqual` with its folder) creates an untitled workspace of the
 /// folder added, not of both.

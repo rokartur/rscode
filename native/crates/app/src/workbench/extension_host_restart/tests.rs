@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use exthost::proposed_api::{Environment, ProposedApi};
 use exthost::scan::{ScannedExtension, scan_extension};
+use exthost::Runtime;
 use gpui::TestAppContext;
 use serde_json::json;
 
@@ -72,7 +73,7 @@ fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Enti
     let (opened, host_opened) = std::sync::mpsc::channel();
     workbench.update(cx, |workbench, _| {
         workbench.extensions_viewlet.user = Some(exthost::extension_management::UserExtensions::new(dir.join("extensions"), "1.148.0"));
-        workbench.host_launch = Some(HostLaunch { process: HostProcess::Silent(opened), user_data: dir.join("user-data") });
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Silent(opened), node_executable: None, user_data: dir.join("user-data") });
     });
     (workbench, cx, host_opened, dir)
 }
@@ -340,4 +341,58 @@ fn only_three_crashes_within_five_minutes_stop_the_automatic_restart() {
     let restarts = [0, 100, 299, 301, 600, 601].map(|seconds| tracker.register_crash(start + Duration::from_secs(seconds)));
     // At 301 the crash at 0 is gone, at 600 only the one at 301 is left, and at 601 that one is 5 minutes old and counts.
     assert_eq!(restarts, [true, true, false, false, true, false]);
+}
+
+/// Bun can abort in a native module that calls a libuv function Bun does not implement. A supported Node is the
+/// fallback for the window, and moving to it does not consume any of Node's automatic restart allowance.
+#[gpui::test]
+fn a_bun_crash_switches_to_node_without_consuming_the_crash_allowance(cx: &mut TestAppContext) {
+    let (workbench, _, _, dir) = silent_host_window(cx, "bun-fallback");
+    let node = PathBuf::from("/fixture/node");
+    workbench.update(cx, |workbench, _| {
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Runtime(Runtime::Bun), node_executable: None, user_data: workbench.host_launch.as_ref().unwrap().user_data.clone() });
+        let now = Instant::now();
+        assert!(workbench.extension_host_crashes.register_crash(now));
+        assert!(workbench.extension_host_crashes.register_crash(now));
+        assert!(workbench.use_node_after_bun_crash(Some(node.clone())));
+        assert!(matches!(workbench.host_launch.as_ref().unwrap().process, HostProcess::Runtime(Runtime::Node)));
+        assert_eq!(workbench.host_launch.as_ref().unwrap().node_executable.as_deref(), Some(node.as_path()));
+        assert!(workbench.extension_host_crashes.recent.is_empty());
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Only Bun uses the fallback, and without a supported Node the existing crash limit remains in charge.
+#[gpui::test]
+fn node_fallback_does_not_replace_node_or_run_without_node(cx: &mut TestAppContext) {
+    let (workbench, _, _, dir) = silent_host_window(cx, "node-fallback-off");
+    workbench.update(cx, |workbench, _| {
+        let user_data = workbench.host_launch.as_ref().unwrap().user_data.clone();
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Runtime(Runtime::Node), node_executable: None, user_data });
+        assert!(!workbench.use_node_after_bun_crash(Some(PathBuf::from("/fixture/node"))));
+        assert!(matches!(workbench.host_launch.as_ref().unwrap().process, HostProcess::Runtime(Runtime::Node)));
+        let user_data = workbench.host_launch.as_ref().unwrap().user_data.clone();
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Runtime(Runtime::Bun), node_executable: None, user_data });
+        assert!(!workbench.use_node_after_bun_crash(None));
+        assert!(matches!(workbench.host_launch.as_ref().unwrap().process, HostProcess::Runtime(Runtime::Bun)));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A startup fallback to Node is recorded as the host's real runtime. A later Node crash must not take Bun's
+/// one-time fallback path, and a stale status line from a replaced host changes nothing.
+#[gpui::test]
+fn the_started_host_runtime_is_recorded_for_later_crashes(cx: &mut TestAppContext) {
+    let (workbench, _, _, dir) = silent_host_window(cx, "started-runtime");
+    workbench.update(cx, |workbench, _| {
+        let user_data = workbench.host_launch.as_ref().unwrap().user_data.clone();
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Runtime(Runtime::Bun), node_executable: None, user_data });
+        let start = workbench.extension_host_starts;
+        workbench.note_extension_host_runtime(start + 1, Runtime::Node);
+        assert!(matches!(workbench.host_launch.as_ref().unwrap().process, HostProcess::Runtime(Runtime::Bun)));
+        workbench.note_extension_host_runtime(start, Runtime::Node);
+        assert!(matches!(workbench.host_launch.as_ref().unwrap().process, HostProcess::Runtime(Runtime::Node)));
+        assert!(!workbench.use_node_after_bun_crash(Some(PathBuf::from("/fixture/node"))));
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }

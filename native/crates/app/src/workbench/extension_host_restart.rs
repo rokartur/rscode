@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::nls::localize_key;
 use config::configuration::Overrides;
-use exthost::WakingSender;
+use exthost::{Runtime, WakingSender};
 use exthost::extension_development::ExtensionDevelopment;
 use exthost::extension_management::add_user_extensions;
 use exthost::scan::ScannedExtension;
@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::host_requests::uri_parts;
 use crate::commands::Outcome;
-use crate::extension_host_start::HostStart;
+use crate::extension_host_start::{HostProcess, HostStart};
 use crate::main_thread::{HostEvent, HostRequest};
 use crate::markers::ReadOptions;
 use crate::notifications::Severity;
@@ -40,6 +40,10 @@ impl CrashTracker {
         self.recent.retain(|crash| now.duration_since(*crash) <= Self::TIME_LIMIT);
         self.recent.push(now);
         self.recent.len() < Self::CRASH_LIMIT
+    }
+
+    fn clear(&mut self) {
+        self.recent.clear();
     }
 }
 
@@ -135,6 +139,7 @@ impl Workbench {
     }
 
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+        self.extension_host_generation += 1;
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         if let Some(host) = &self.lifecycle.host_shutdown {
@@ -252,6 +257,7 @@ impl Workbench {
     /// attach to its inspector port.
     pub fn extension_host_started(&mut self, cx: &mut App) -> u32 {
         self.extension_host_starts += 1;
+        self.extension_host_generation += 1;
         super::host::attach_extension_host_session(&self.extension_host_debug, cx);
         self.extension_host_starts
     }
@@ -282,6 +288,35 @@ impl Workbench {
     /// nativeExtensionService.ts `_onExtensionHostCrashed` once the crashed host is stopped: a new host starts, until the
     /// third crash within 5 minutes asks first, with the choices of a built product.
     fn extension_host_crashed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bun = self.host_launch.as_ref().is_some_and(|launch| matches!(launch.process, HostProcess::Runtime(Runtime::Bun)));
+        if !bun {
+            return self.restart_after_extension_host_crash(window, cx);
+        }
+        let crashed_generation = self.extension_host_generation;
+        #[cfg(test)]
+        let test_lookup = self.node_fallback_test.take();
+        cx.spawn_in(window, async move |workbench, cx| {
+            #[cfg(test)]
+            let node = if let Some(lookup) = test_lookup { lookup.await.ok().flatten() } else { cx.background_executor().spawn(async { exthost::node_fallback() }).await };
+            #[cfg(not(test))]
+            let node = cx.background_executor().spawn(async { exthost::node_fallback() }).await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if workbench.extension_host_generation != crashed_generation {
+                    return;
+                }
+                if workbench.use_node_after_bun_crash(node) {
+                    let status = localize_key(Some("vs/workbench/services/extensions/electron-browser/nativeExtensionService#extensionService.autoRestart"), "The extension host terminated unexpectedly. Restarting...");
+                    workbench.show_status(status.into_owned(), Duration::from_secs(5), window, cx);
+                    workbench.start_extension_hosts(window, cx);
+                } else {
+                    workbench.restart_after_extension_host_crash(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn restart_after_extension_host_crash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_host_crashes.register_crash(cx.background_executor().now()) {
             eprintln!("Automatically restarting the extension host.");
             let status = localize_key(Some("vs/workbench/services/extensions/electron-browser/nativeExtensionService#extensionService.autoRestart"), "The extension host terminated unexpectedly. Restarting...");
@@ -309,6 +344,42 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// Bun can abort inside a native N-API module on an unimplemented libuv function before JavaScript can catch it.
+    /// The first such exit moves this window to Node when a supported Node is installed; that fallback is not one of
+    /// the three crashes that stop automatic restarts.
+    fn use_node_after_bun_crash(&mut self, node: Option<std::path::PathBuf>) -> bool {
+        let Some(launch) = self.host_launch.as_mut() else {
+            return false;
+        };
+        if !matches!(launch.process, HostProcess::Runtime(Runtime::Bun)) {
+            return false;
+        }
+        let Some(node) = node else {
+            return false;
+        };
+        eprintln!("[Extension Host] The Bun extension host exited unexpectedly; restarting it on Node at {}", node.display());
+        launch.process = HostProcess::Runtime(Runtime::Node);
+        launch.node_executable = Some(node);
+        self.extension_host_crashes.clear();
+        true
+    }
+
+    /// The host reports the runtime that actually started, including Bun's startup fallback to Node, so a later
+    /// Node crash is not mistaken for the first Bun crash.
+    pub(crate) fn note_extension_host_runtime(&mut self, start: u32, runtime: Runtime) {
+        if self.extension_host_starts != start || self.extension_host_stopped == Some(start) {
+            return;
+        }
+        if let Some(launch) = self.host_launch.as_mut()
+            && matches!(launch.process, HostProcess::Runtime(_))
+        {
+            launch.process = HostProcess::Runtime(runtime);
+            if runtime == Runtime::Bun {
+                launch.node_executable = None;
+            }
+        }
     }
 
     /// The extension under development without its tests: a restarted host does not run them again.

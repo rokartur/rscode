@@ -415,6 +415,11 @@ pub struct Workbench {
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
     pub extension_host_starts: u32,
+    /// Advances on every host start and stop: a crash recovery whose lookup outlived either is stale.
+    extension_host_generation: u64,
+    /// In tests, the pending Bun-crash Node lookup; `None` runs the real probe.
+    #[cfg(test)]
+    pub(crate) node_fallback_test: Option<futures::channel::oneshot::Receiver<Option<std::path::PathBuf>>>,
     extension_locks: extension_locks::ExtensionLocks,
     /// The start of the host `stop_extension_host` last stopped, whose exit is expected.
     pub(crate) extension_host_stopped: Option<u32>,
@@ -938,6 +943,9 @@ impl Workbench {
             development: None,
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
+            extension_host_generation: 0,
+            #[cfg(test)]
+            node_fallback_test: None,
             extension_locks: Default::default(),
             extension_host_stopped: None,
             extension_host_crashes: Default::default(),
