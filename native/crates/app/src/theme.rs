@@ -1,6 +1,7 @@
 //! Color themes as `ColorThemeData` resolves them: the theme file's `include` chain merged, then the
 //! color registry default for every key the theme leaves out (src/vs/platform/theme/common/colorUtils.ts).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,9 +63,11 @@ pub struct Theme {
     /// Whether the theme asks for a glass window (`glass`): resolved once when the theme loads and again when
     /// `set_customizations` applies the settings, so `color`, `flattened` and `on_workbench` do not resolve it per call.
     glass_window: bool,
+    // modernUI.shellBackground is inactive while the editor uses the classic layout.
+    modern_ui: bool,
 }
 
-/// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
+/// One group's tab colors, resolved from the classic or Modern UI theme keys.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorTabColors {
     pub active_background: Option<Rgba>,
@@ -76,8 +79,7 @@ pub struct EditorTabColors {
     pub hover_foreground: Option<Rgba>,
 }
 
-/// `Theme::editor_tab_strokes`: one group's Modern UI editor tab borders and tab action backgrounds after
-/// modernTabColorCustomizations.ts; `None` keeps tabs.css's transparent default.
+/// One group's tab borders and Modern UI action backgrounds. `None` keeps the CSS transparent default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EditorTabStrokes {
     /// `--modern-ui-editor-tab-border`: every pill's outline.
@@ -161,6 +163,7 @@ impl ColorThemeEntry {
             extension_colors: self.extension_colors.clone(),
             glass_opacity: 1.,
             glass_window: false,
+            modern_ui: true,
         };
         theme.glass_window = theme.glass_for(&theme.custom_colors);
         theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
@@ -194,14 +197,15 @@ pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<Color
     Ok(entries)
 }
 
-/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast light falls back to light.
+/// colorExtensionPoint.ts: each `contributes.colors` entry's defaults; high contrast falls back to dark, high contrast
+/// light to light.
 fn extension_colors(extensions: &[ScannedExtension]) -> ExtensionColors {
     let mut colors = HashMap::new();
     for extension in extensions {
         for color in extension.description["contributes"]["colors"].as_array().into_iter().flatten() {
             let Some(id) = color["id"].as_str() else { continue };
             let value = |key: &str| color["defaults"][key].as_str().map(str::to_owned);
-            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast"), value("highContrastLight").or_else(|| value("light"))]);
+            colors.insert(id.to_owned(), [value("dark"), value("light"), value("highContrast").or_else(|| value("dark")), value("highContrastLight").or_else(|| value("light"))]);
         }
     }
     colors
@@ -389,7 +393,11 @@ impl Theme {
     /// (`titleBar.activeBackground`) does not count: only a shell color that is defined asks for the glass. The
     /// answer is resolved when the theme loads and when `set_customizations` changes the user's colors.
     pub fn glass(&self) -> bool {
-        self.glass_window
+        self.modern_ui && self.glass_window
+    }
+
+    pub(crate) fn set_modern_ui(&mut self, enabled: bool) {
+        self.modern_ui = enabled;
     }
 
     /// Whether the theme asks for glass with `colors` as the settings' `workbench.colorCustomizations`, without
@@ -459,10 +467,26 @@ impl Theme {
             // `parseColorValue`: a `#` value is a color, anything else the id of another color.
             return match defaults[index].as_deref()? {
                 hex if hex.starts_with('#') => parse_hex(hex),
-                id => self.resolve(id),
+                id => self.referenced_color(key, id),
             };
         }
         self.evaluate(&registry_default(key, self.kind))
+    }
+
+    /// The color `id`, which the contributed color `key` has as its default. None when it leads back to `key` or is too
+    /// far away: upstream's `getColor` runs out of stack on those and throws, which here ends the app.
+    fn referenced_color(&self, key: &str, id: &str) -> Option<Rgba> {
+        const MOST: usize = 32;
+        thread_local! {
+            static FOLLOWED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        if FOLLOWED.with_borrow(|keys| keys.len() == MOST || keys.iter().any(|followed| followed == key)) {
+            return None;
+        }
+        FOLLOWED.with_borrow_mut(|keys| keys.push(key.to_owned()));
+        let color = self.resolve(id);
+        FOLLOWED.with_borrow_mut(|keys| keys.pop());
+        color
     }
 
     /// `ColorThemeData.defines`: the theme file or a customization sets the color, `"default"` unsets it.
@@ -486,6 +510,30 @@ impl Theme {
     /// customized `editorGroupHeader.tabsBorder`.
     pub fn custom_tab_border(&self) -> Option<Rgba> {
         ["tab.border", "editorGroupHeader.tabsBorder"].into_iter().find(|key| self.customizes(key)).and_then(|key| self.color(key))
+    }
+
+    /// multieditortabscontrol.css and multiEditorTabsControl.ts `doRedrawTabActive` / `redrawTabBorders`.
+    /// The active editor is selected, so it takes the selected top border when it has none of its own.
+    pub fn classic_editor_tabs(&self, active_group: bool) -> (EditorTabColors, EditorTabStrokes) {
+        let group = |focused, unfocused| self.color(if active_group { focused } else { unfocused });
+        let colors = EditorTabColors {
+            active_background: group("tab.activeBackground", "tab.unfocusedActiveBackground"),
+            active_hover_background: None,
+            inactive_background: group("tab.inactiveBackground", "tab.unfocusedInactiveBackground"),
+            hover_background: group("tab.hoverBackground", "tab.unfocusedHoverBackground"),
+            active_foreground: group("tab.activeForeground", "tab.unfocusedActiveForeground"),
+            inactive_foreground: group("tab.inactiveForeground", "tab.unfocusedInactiveForeground"),
+            hover_foreground: group("tab.hoverForeground", "tab.unfocusedHoverForeground"),
+        };
+        let strokes = EditorTabStrokes {
+            border: self.color("tab.border").or_else(|| self.color("contrastBorder")),
+            last_pinned_border: self.color("tab.lastPinnedBorder"),
+            active_border: group("tab.activeBorder", "tab.unfocusedActiveBorder"),
+            active_border_top: group("tab.activeBorderTop", "tab.unfocusedActiveBorderTop").or_else(|| self.color("tab.selectedBorderTop")),
+            hover_border: group("tab.hoverBorder", "tab.unfocusedHoverBorder"),
+            ..Default::default()
+        };
+        (colors, strokes)
     }
 
     /// The Modern UI editor tab colors of a group (tabs.css, connectedEditorTabs.css) after modernTabColorCustomizations.ts:
@@ -652,6 +700,11 @@ impl Theme {
     /// colorExtensionPoint.ts: reloads the `contributes.colors` defaults from the running extensions.
     pub fn set_extension_colors(&mut self, extensions: &[ScannedExtension]) {
         self.extension_colors = Arc::new(extension_colors(extensions));
+    }
+
+    /// The color ids that colorExtensionPoint.ts adds to the color registry.
+    pub fn extension_color_ids(&self) -> impl Iterator<Item = &str> {
+        self.extension_colors.keys().map(String::as_str)
     }
 
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
@@ -1012,6 +1065,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "panelTitle.activeForeground" => (Hex("#E7E7E7"), Hex("#424242"), Hex("#FFFFFF")),
         "panelTitle.inactiveForeground" => (Transparent(&Key("panelTitle.activeForeground"), 0.6), Transparent(&Key("panelTitle.activeForeground"), 0.75), Hex("#FFFFFF")),
         "activityBarTop.foreground" => (Hex("#E7E7E7"), Hex("#424242"), Hex("#FFFFFF")),
+        "activityBarTop.activeBorder" => (Key("activityBarTop.foreground"), Key("activityBarTop.foreground"), Key("contrastBorder")),
         "activityBarTop.inactiveForeground" => (Transparent(&Key("activityBarTop.foreground"), 0.6), Transparent(&Key("activityBarTop.foreground"), 0.75), Hex("#FFFFFF")),
         "activityBarTop.dropBorder" => (Key("activityBarTop.foreground"), Key("activityBarTop.foreground"), Key("activityBarTop.foreground")),
         "activityBar.dropBorder" => (Key("activityBar.foreground"), Key("activityBar.foreground"), None),
@@ -1081,11 +1135,13 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "focusBorder" => (Hex("#007FD4"), Hex("#0090F1"), Hex("#F38518")),
         "contrastActiveBorder" => (None, None, Key("focusBorder")),
         "sideBar.border" => (None, None, Key("contrastBorder")),
+        "sideBarTitle.background" => (Key("sideBar.background"), Key("sideBar.background"), Key("sideBar.background")),
         "sideBarTitle.foreground" => (Key("sideBar.foreground"), Key("sideBar.foreground"), Key("sideBar.foreground")),
         "sideBarTitle.border" => (None, None, Key("sideBar.border")),
-        "sideBarSectionHeader.background" => (Hex("#80808033"), Hex("#80808033"), None),
+        "sideBarActivityBarTop.border" => (Key("sideBarSectionHeader.border"), Key("sideBarSectionHeader.border"), Key("sideBarSectionHeader.border")),
+        "sideBarSectionHeader.background" | "panelSectionHeader.background" => (Hex("#80808033"), Hex("#80808033"), None),
         "sideBarSectionHeader.foreground" => (Key("sideBar.foreground"), Key("sideBar.foreground"), Key("sideBar.foreground")),
-        "sideBarSectionHeader.border" => (Key("contrastBorder"), Key("contrastBorder"), Key("contrastBorder")),
+        "sideBarSectionHeader.border" | "panelSectionHeader.border" => (Key("contrastBorder"), Key("contrastBorder"), Key("contrastBorder")),
         "editorGroup.dropBackground" => (Transparent(&Hex("#53595D"), 0.5), Transparent(&Hex("#2677CB"), 0.18), None),
         "sideBar.dropBackground" => (Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground")),
         "panelSection.dropBackground" => (Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground")),
@@ -1151,6 +1207,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "editorIndentGuide.background1" => (Key("editorIndentGuide.background"), Key("editorIndentGuide.background"), Key("editorIndentGuide.background")),
         "editorIndentGuide.activeBackground" => (Key("editorWhitespace.foreground"), Key("editorWhitespace.foreground"), Key("editorWhitespace.foreground")),
         "editorIndentGuide.activeBackground1" => (Key("editorIndentGuide.activeBackground"), Key("editorIndentGuide.activeBackground"), Key("editorIndentGuide.activeBackground")),
+        "editorRuler.foreground" => (Hex("#5A5A5A"), Hex("#D3D3D3"), Hex("#FFFFFF")),
         "editorOverviewRuler.border" => (Hex("#7f7f7f4d"), Hex("#7f7f7f4d"), Hex("#7f7f7f4d")),
         "editorOverviewRuler.selectionHighlightForeground" => (Hex("#A0A0A0CC"), Hex("#A0A0A0CC"), Hex("#A0A0A0CC")),
         "editorOverviewRuler.findMatchForeground" => (Hex("#d186167e"), Hex("#d186167e"), Hex("#AB5A00")),
@@ -1216,6 +1273,8 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "breadcrumb.focusForeground" | "breadcrumb.activeSelectionForeground" => (Lighten(&Key("foreground"), 0.1), Darken(&Key("foreground"), 0.2), Lighten(&Key("foreground"), 0.1)),
         "breadcrumbPicker.background" => (Key("editorWidget.background"), Key("editorWidget.background"), Key("editorWidget.background")),
         "editorGroupHeader.tabsBackground" => (Hex("#252526"), Hex("#F3F3F3"), None),
+        "editorGroupHeader.noTabsBackground" => (Key("editor.background"), Key("editor.background"), Key("editor.background")),
+        "editorGroupHeader.border" => (None, None, Key("contrastBorder")),
         "editorGroupHeader.connectedTabsBackground" => (
             Key("editorGroupHeader.tabsBackground"),
             Key("editorGroupHeader.tabsBackground"),
@@ -1241,6 +1300,12 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "tab.selectedBorderTop" => (Key("focusBorder"), Key("focusBorder"), Key("contrastActiveBorder")),
         "tab.lastPinnedBorder" => (Key("tree.indentGuidesStroke"), Key("tree.indentGuidesStroke"), Key("contrastBorder")),
         "tab.selectedBackground" => (Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground")),
+        "tab.selectedForeground" => (Key("tab.activeForeground"), Key("tab.activeForeground"), Key("tab.activeForeground")),
+        "tab.dragAndDropBorder" => (Key("tab.activeForeground"), Key("tab.activeForeground"), Key("contrastActiveBorder")),
+        "tab.activeModifiedBorder" => (Hex("#3399CC"), Hex("#33AAEE"), None),
+        "tab.inactiveModifiedBorder" => (Transparent(&Key("tab.activeModifiedBorder"), 0.5), Transparent(&Key("tab.activeModifiedBorder"), 0.5), Hex("#FFFFFF")),
+        "tab.unfocusedActiveModifiedBorder" => (Transparent(&Key("tab.activeModifiedBorder"), 0.5), Transparent(&Key("tab.activeModifiedBorder"), 0.7), Hex("#FFFFFF")),
+        "tab.unfocusedInactiveModifiedBorder" => (Transparent(&Key("tab.inactiveModifiedBorder"), 0.5), Transparent(&Key("tab.inactiveModifiedBorder"), 0.5), Hex("#FFFFFF")),
         "modernEditorTab.activeActionBackground" => (TAB_ACTIVE_ACTION, TAB_ACTIVE_ACTION, TAB_ACTIVE_ACTION),
         "modernEditorTab.hoverActionBackground" => (TAB_HOVER_ACTION, TAB_HOVER_ACTION, TAB_HOVER_ACTION),
         "modernEditorTab.activeHoverActionBackground" => (TAB_ACTIVE_HOVER_ACTION, TAB_ACTIVE_HOVER_ACTION, TAB_ACTIVE_HOVER_ACTION),
@@ -1467,6 +1532,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         "panelTitle.activeForeground" => Key("editor.foreground"),
         "panelTitle.inactiveForeground" => Key("editor.foreground"),
         "activityBarTop.foreground" => Key("editor.foreground"),
+        "activityBarTop.activeBorder" => Hex("#B5200D"),
         "activityBarTop.inactiveForeground" => Key("editor.foreground"),
         "activityBarTop.dropBorder" => Key("activityBarTop.foreground"),
         "panel.dropBorder" => Key("panelTitle.activeForeground"),
@@ -1550,10 +1616,12 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorBracketHighlight.unexpectedBracket.foreground" => Hex("#B5200D"),
         "contrastActiveBorder" => Key("focusBorder"),
         "sideBar.border" => Key("contrastBorder"),
+        "sideBarTitle.background" => Key("sideBar.background"),
         "sideBarTitle.foreground" => Key("sideBar.foreground"),
         "sideBarTitle.border" => Key("sideBar.border"),
+        "sideBarActivityBarTop.border" => Key("sideBarSectionHeader.border"),
         "sideBarSectionHeader.foreground" => Key("sideBar.foreground"),
-        "sideBarSectionHeader.border" => Key("contrastBorder"),
+        "sideBarSectionHeader.border" | "panelSectionHeader.border" => Key("contrastBorder"),
         // `Color.transparent(0.1)`: an alpha of 0.1, where `#...1A` is 0.102 and blends a step apart (`makeOpaque`).
         "list.inactiveSelectionBackground" => Transparent(&Hex("#0F4A85"), 0.1),
         "modernTab.activeBackground" => Key("list.inactiveSelectionBackground"),
@@ -1597,6 +1665,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorIndentGuide.background1" => Key("editorIndentGuide.background"),
         "editorIndentGuide.activeBackground" => Key("editorWhitespace.foreground"),
         "editorIndentGuide.activeBackground1" => Key("editorIndentGuide.activeBackground"),
+        "editorRuler.foreground" => Hex("#292929"),
         "editorOverviewRuler.border" => Hex("#666666"),
         "editorOverviewRuler.selectionHighlightForeground" => Hex("#A0A0A0CC"),
         "editorOverviewRuler.findMatchForeground" => Hex("#AB5A00"),
@@ -1612,7 +1681,8 @@ fn hc_light_default(key: &str) -> ColorValue {
         "breadcrumb.background" => Key("editor.background"),
         "breadcrumb.focusForeground" | "breadcrumb.activeSelectionForeground" => Lighten(&Key("foreground"), 0.1),
         "breadcrumbPicker.background" => Key("editorWidget.background"),
-        "tab.border" => Key("contrastBorder"),
+        "editorGroupHeader.noTabsBackground" => Key("editor.background"),
+        "editorGroupHeader.border" | "tab.border" => Key("contrastBorder"),
         "tab.divider" => Key("tab.border"),
         "tab.activeForeground" | "tab.inactiveForeground" | "tab.unfocusedActiveForeground" | "tab.unfocusedInactiveForeground" => Hex("#292929"),
         "tab.activeBackground" => Key("editor.background"),
@@ -1622,6 +1692,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "tab.unfocusedHoverBorder" | "tab.lastPinnedBorder" => Key("contrastBorder"),
         "tab.selectedBorderTop" => Key("contrastActiveBorder"),
         "tab.selectedBackground" => Key("list.inactiveSelectionBackground"),
+        "tab.selectedForeground" => Key("tab.activeForeground"),
+        "tab.dragAndDropBorder" => Key("contrastActiveBorder"),
+        "tab.activeModifiedBorder" | "tab.inactiveModifiedBorder" | "tab.unfocusedActiveModifiedBorder" | "tab.unfocusedInactiveModifiedBorder" => Key("contrastBorder"),
         "modernEditorTab.activeActionBackground" => TAB_ACTIVE_ACTION,
         "modernEditorTab.hoverActionBackground" => TAB_HOVER_ACTION,
         "modernEditorTab.activeHoverActionBackground" => TAB_ACTIVE_HOVER_ACTION,
@@ -1746,6 +1819,9 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "profileBadge.background" => (Hex("#4D4D4D"), Hex("#C4C4C4"), Hex("#FFFFFF")),
         "profileBadge.foreground" => (Hex("#FFFFFF"), Hex("#333333"), Hex("#000000")),
         "panel.border" => (Hex("#80808059"), Hex("#80808059"), Key("contrastBorder")),
+        "panelTitle.border" => (None, None, Key("panel.border")),
+        "panelTitleBadge.background" => (Key("activityBarBadge.background"), Key("activityBarBadge.background"), Key("activityBarBadge.background")),
+        "panelTitleBadge.foreground" => (Key("activityBarBadge.foreground"), Key("activityBarBadge.foreground"), Key("activityBarBadge.foreground")),
         "panelSection.border" => (Key("panel.border"), Key("panel.border"), Key("panel.border")),
         "panelTitle.activeForeground" => (Hex("#E7E7E7"), Hex("#424242"), Hex("#FFFFFF")),
         "panelTitle.inactiveForeground" => (Transparent(&Key("panelTitle.activeForeground"), 0.6), Transparent(&Key("panelTitle.activeForeground"), 0.75), Hex("#FFFFFF")),
@@ -1909,6 +1985,9 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "profileBadge.background" => Hex("#000000"),
         "profileBadge.foreground" => Hex("#FFFFFF"),
         "panel.border" | "panelSection.border" => Key("contrastBorder"),
+        "panelTitle.border" => Key("panel.border"),
+        "panelTitleBadge.background" => Key("activityBarBadge.background"),
+        "panelTitleBadge.foreground" => Key("activityBarBadge.foreground"),
         "panelTitle.activeForeground" | "panelTitle.inactiveForeground" => Key("editor.foreground"),
         "panelTitle.activeBorder" => Hex("#B5200D"),
         "checkbox.background" => Key("dropdown.background"),
@@ -2212,6 +2291,30 @@ mod tests {
         assert_eq!(hex(darken(color("#3794ff80"), 0.3)), "#0065d980");
     }
 
+    /// The webviews get every contributed color, so one that names itself, or the first of a very long row, must not end
+    /// the app. `editorInlayHint.foreground` names itself through a core color, whose default it is.
+    #[test]
+    fn contributed_colors_that_name_each_other_have_no_color() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        let color = |id: &str, default: &str| json!({ "id": id, "description": "", "defaults": { "dark": default, "light": default } });
+        let mut colors = vec![
+            color("ext.itself", "ext.itself"),
+            color("ext.one", "ext.two"),
+            color("ext.two", "ext.one"),
+            color("ext.chain", "ext.end"),
+            color("ext.end", "#010203"),
+            color("editorInlayHint.foreground", "editorInlayHint.typeForeground"),
+        ];
+        colors.extend((0..20_000).map(|index| color(&format!("ext.far{index}"), &format!("ext.far{}", index + 1))));
+        extension.description = Arc::new(json!({ "contributes": { "colors": colors } }));
+        let theme = load_theme(&[defaults, extension], "Dark Modern").unwrap();
+        for id in ["ext.itself", "ext.one", "ext.two", "editorInlayHint.foreground", "editorInlayHint.typeForeground", "ext.far0"] {
+            assert_eq!(theme.color(id), None, "{id}");
+        }
+        assert_eq!(theme.color("ext.chain").map(hex).as_deref(), Some("#010203ff"));
+    }
+
     /// colorExtensionPoint.ts: git's `gitDecoration.modifiedResourceForeground` default for dark themes, and a default
     /// naming another color resolves through it.
     #[test]
@@ -2221,6 +2324,27 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
+    }
+
+    /// colorExtensionPoint.ts: `defaults.highContrast ?? defaults.dark` and `defaults.highContrastLight ?? defaults.light`.
+    #[test]
+    fn a_contributed_color_without_high_contrast_defaults_takes_the_dark_and_light_ones() {
+        let defaults = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+        let mut extension = defaults.clone();
+        extension.description = Arc::new(json!({ "contributes": { "colors": [
+            { "id": "ext.plain", "description": "", "defaults": { "dark": "#010203", "light": "#040506" } },
+            { "id": "ext.own", "description": "", "defaults": { "dark": "#010203", "light": "#040506", "highContrast": "#070809", "highContrastLight": "#0a0b0c" } },
+        ] } }));
+        for (id, plain, own) in [
+            ("Dark Modern", "#010203ff", "#010203ff"),
+            ("Light Modern", "#040506ff", "#040506ff"),
+            ("Default High Contrast", "#010203ff", "#070809ff"),
+            ("Default High Contrast Light", "#040506ff", "#0a0b0cff"),
+        ] {
+            let theme = load_theme(&[defaults.clone(), extension.clone()], id).unwrap();
+            assert_eq!(theme.color("ext.plain").map(hex).as_deref(), Some(plain), "{id}");
+            assert_eq!(theme.color("ext.own").map(hex).as_deref(), Some(own), "{id}");
+        }
     }
 
     // Solarized Light relies on the defaults in workbench/common/theme.ts (port/fixtures/theme-colors/slight.json).
@@ -2283,6 +2407,7 @@ mod tests {
             ("Default High Contrast", "editorLineNumber.activeForeground", "#f38518ff"),
             ("Default High Contrast", "editor.wordHighlightTextBorder", "#f38518ff"),
             ("Default High Contrast", "editorOverviewRuler.border", "#7f7f7f4d"),
+            ("Default High Contrast", "editorRuler.foreground", "#ffffffff"),
             ("Default High Contrast", "editorLineNumber.foreground", "#ffffffff"),
             ("Default High Contrast", "breadcrumb.foreground", "#ffffffcc"),
             ("Dark Modern", "breadcrumb.focusForeground", "#e0e0e0ff"),
@@ -2555,6 +2680,72 @@ mod tests {
         theme.colors = colors.as_object().unwrap().iter().map(|(key, value)| (key.clone(), parse_hex(value.as_str().unwrap()).unwrap())).collect();
         theme.set_customizations(&customizations, &json!({}));
         theme
+    }
+
+    /// workbench/common/theme.ts: classic part headers inherit the customized base colors, including in High Contrast.
+    #[test]
+    fn modern_ui_off_uses_the_classic_header_and_tab_color_defaults() {
+        let mut theme = theme_with_colors(json!({}), json!({
+            "activityBarTop.foreground": "#010203", "sideBar.background": "#112233",
+            "sideBarSectionHeader.border": "#223344", "panel.border": "#334455",
+            "activityBarBadge.background": "#445566", "activityBarBadge.foreground": "#556677",
+            "contrastBorder": "#667788", "tab.activeForeground": "#778899", "editor.background": "#8899aa",
+        }));
+        for kind in [ThemeKind::Dark, ThemeKind::Light, ThemeKind::HighContrastDark, ThemeKind::HighContrastLight] {
+            theme.kind = kind;
+            let color = |key| theme.color(key).map(hex);
+            let high_contrast = kind.is_high_contrast();
+            let active = match kind {
+                ThemeKind::Dark | ThemeKind::Light => "#010203ff",
+                ThemeKind::HighContrastDark => "#667788ff",
+                ThemeKind::HighContrastLight => "#b5200dff",
+            };
+            assert_eq!(color("activityBarTop.activeBorder").as_deref(), Some(active));
+            assert_eq!(color("sideBarTitle.background").as_deref(), Some("#112233ff"));
+            assert_eq!(color("sideBarActivityBarTop.border").as_deref(), Some("#223344ff"));
+            assert_eq!(color("panelTitle.border").as_deref(), high_contrast.then_some("#334455ff"));
+            assert_eq!(color("panelTitleBadge.background").as_deref(), Some("#445566ff"));
+            assert_eq!(color("panelTitleBadge.foreground").as_deref(), Some("#556677ff"));
+            assert_eq!(color("panelSectionHeader.background").as_deref(), (!high_contrast).then_some("#80808033"));
+            assert_eq!(color("panelSectionHeader.border").as_deref(), Some("#667788ff"));
+            assert_eq!(color("editorGroupHeader.noTabsBackground").as_deref(), Some("#8899aaff"));
+            assert_eq!(color("editorGroupHeader.border").as_deref(), high_contrast.then_some("#667788ff"));
+            assert_eq!(color("tab.selectedForeground").as_deref(), Some("#778899ff"));
+            assert_eq!(color("tab.dragAndDropBorder"), color(if high_contrast { "contrastActiveBorder" } else { "tab.activeForeground" }));
+            let modified = match kind {
+                ThemeKind::Dark => Some("#3399ccff"),
+                ThemeKind::Light => Some("#33aaeeff"),
+                ThemeKind::HighContrastDark => None,
+                ThemeKind::HighContrastLight => Some("#667788ff"),
+            };
+            assert_eq!(color("tab.activeModifiedBorder").as_deref(), modified);
+        }
+    }
+
+    /// multiEditorTabsControl.ts `doRedrawTabActive` and multieditortabscontrol.css: classic colors are scoped
+    /// to the group. The selected border is the fallback only when the theme supplies no active top border.
+    #[test]
+    fn modern_ui_off_resolves_classic_tab_keys_in_each_group() {
+        let theme = theme_with_colors(json!({
+            "tab.activeForeground": "#111111", "tab.inactiveForeground": "#222222",
+            "tab.unfocusedActiveForeground": "#333333", "tab.unfocusedInactiveForeground": "#444444",
+            "tab.hoverForeground": "#555555", "tab.unfocusedHoverForeground": "#666666",
+            "tab.selectedBorderTop": "#777777", "tab.unfocusedActiveBorderTop": "#888888",
+            "tab.activeBackground": "#999999", "tab.unfocusedActiveBackground": "#aaaaaa",
+            "tab.hoverBackground": "#bbbbbb", "tab.unfocusedHoverBackground": "#cccccc",
+            "tab.hoverBorder": "#dddddd", "tab.unfocusedHoverBorder": "#eeeeee",
+        }), json!({ "modernEditorTab.activeBackground": "#abcdef", "modernEditorTab.activeForeground": "#123456" }));
+        for (active_group, expected) in [
+            (true, [0x111111, 0x222222, 0x555555, 0x999999, 0xbbbbbb, 0x777777, 0xdddddd]),
+            (false, [0x333333, 0x444444, 0x666666, 0xaaaaaa, 0xcccccc, 0x888888, 0xeeeeee]),
+        ] {
+            let (colors, strokes) = theme.classic_editor_tabs(active_group);
+            assert_eq!([
+                colors.active_foreground, colors.inactive_foreground, colors.hover_foreground, colors.active_background,
+                colors.hover_background, strokes.active_border_top, strokes.hover_border,
+            ], expected.map(|color| Some(gpui::rgb(color))));
+            assert_eq!(colors.active_hover_background, None);
+        }
     }
 
     /// modernUI.contribution.test.ts (1.150.0, #350185) "uses theme-defined modern tab backgrounds while preserving user

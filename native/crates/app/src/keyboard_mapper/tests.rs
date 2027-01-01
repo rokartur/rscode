@@ -185,6 +185,33 @@ fn mac_zh_hant_cmd_c() {
     assert_eq!(resolve_keybinding(&mapper, "cmd+c"), [resolved("⌘C", "Command+C", Some("Cmd+C"), "cmd+c", true, &[Some("meta+[KeyC]")])]);
 }
 
+#[test]
+fn a_deferred_windows_layout_change_retries_before_installing_azerty() {
+    use serde_json::json;
+
+    let us = (json!({ "name": "00000409" }), false, false);
+    let french = (json!({ "name": "0000040C" }), false, false);
+    let mut installed = Some((us.clone(), json!({}), 0));
+    assert!(!refresh_with(&mut installed, french.clone(), 0, || Value::Null, |_, _| panic!("the dead key is pending")));
+    assert_eq!(installed.as_ref().map(|(signature, ..)| signature), Some(&us));
+    // workbench/services/keybinding/browser/keyboardLayouts/fr.win.ts
+    let azerty = || json!({
+        "KeyA": { "vkey": "VK_Q", "value": "q", "withShift": "Q" },
+        "KeyQ": { "vkey": "VK_A", "value": "a", "withShift": "A" },
+    });
+    assert!(refresh_with(&mut installed, french.clone(), 0, azerty, |layout, mapping| {
+        assert_eq!(layout["name"], "0000040C");
+        let mapper = WindowsKeyboardMapper::new(false, mapping, false);
+        let chords = mapper.resolve_keybinding(&parse_keybinding("ctrl+[KeyA]")).unwrap();
+        assert_eq!(mapper.label(&chords), "Ctrl+Q");
+    }));
+    assert_eq!(installed.as_ref().map(|(signature, ..)| signature), Some(&french));
+    assert!(!refresh_with(&mut installed, french.clone(), 0, || panic!("already installed"), |_, _| unreachable!()));
+    // Linux: another keymap of the same names is read, and installed only when its keys differ.
+    assert!(!refresh_with(&mut installed, french.clone(), 1, azerty, |_, _| panic!("the same keys")));
+    assert!(refresh_with(&mut installed, french, 2, || json!({}), |_, _| ()));
+}
+
 /// nativeKeyboardLayout.ts `createKeyboardMapper`: key code dispatch for `keyboard.dispatch: keyCode`, an empty
 /// key map and Dvorak - QWERTY ⌘.
 #[test]

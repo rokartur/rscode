@@ -206,7 +206,6 @@ impl Workbench {
     /// KWin confirmed (`KwinDesktop::strength`), never a request still on its way.
     pub(super) fn show_glass_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let opacity = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
-        let label = |english: &str| localize_key(None, english).into_owned();
         let row = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.to_string(), title, enabled, checked: false, alt: None };
         let controls_blur = self.controls_kwin_blur();
         let (adjustable, strength) = {
@@ -214,18 +213,18 @@ impl Workbench {
             (controls_blur && desktop.adjustable(), desktop.strength())
         };
         let mut actions = vec![
-            row("glass.opacity", format!("{}: {opacity}%", label("Opacity")), false),
-            row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", label("Less Transparent")), opacity < 100),
-            row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", label("More Transparent")), opacity > 5),
+            row("glass.opacity", format!("{}: {opacity}%", crate::nls::localize_args("rscode/workbench/glass#opacity", "Opacity", &[])), false),
+            row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", crate::nls::localize_args("rscode/workbench/glass#lessTransparent", "Less Transparent", &[])), opacity < 100),
+            row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", crate::nls::localize_args("rscode/workbench/glass#moreTransparent", "More Transparent", &[])), opacity > 5),
         ];
         if adjustable {
             actions.push(MenuAction::Separator);
-            actions.push(row("glass.blur", format!("{}: {strength}", label("Blur")), false));
-            actions.push(row(GLASS_LESS_BLUR, label("Less Blur"), strength > KWIN_BLUR_MIN));
-            actions.push(row(GLASS_MORE_BLUR, label("More Blur"), strength < KWIN_BLUR_MAX));
+            actions.push(row("glass.blur", format!("{}: {strength}", crate::nls::localize_args("rscode/workbench/glass#blur", "Blur", &[])), false));
+            actions.push(row(GLASS_LESS_BLUR, crate::nls::localize_args("rscode/workbench/glass#lessBlur", "Less Blur", &[]), strength > KWIN_BLUR_MIN));
+            actions.push(row(GLASS_MORE_BLUR, crate::nls::localize_args("rscode/workbench/glass#moreBlur", "More Blur", &[]), strength < KWIN_BLUR_MAX));
         }
         actions.push(MenuAction::Separator);
-        actions.push(row("workbench.action.openSettings", label("Glass Settings..."), true));
+        actions.push(row("workbench.action.openSettings", crate::nls::localize_args("rscode/workbench/glass#settings", "Glass Settings...", &[]), true));
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
     }
@@ -235,6 +234,9 @@ impl Workbench {
     /// translucent through the theme's own colors or the user's own customizations (`user_color_customizations`), so
     /// `window.glass.blur` reaches KWin now instead of saving a preference a later glass window activates.
     fn controls_kwin_blur(&self) -> bool {
+        if !self.modern_ui() {
+            return false;
+        }
         let settings = self.settings.lock().unwrap();
         self.theme.glass_with_customizations(&user_color_customizations(&settings))
             && user_picked_theme(&settings, self.host_colors).as_deref() == Some(self.theme.settings_id.as_str())
@@ -271,7 +273,10 @@ impl Workbench {
             (strength, glass_from_workspace(&settings, self.host_colors, theme_id), picked, customizations)
         };
         let window = cx.entity().downgrade();
-        let want = if self.theme_preview {
+        let want = if !self.modern_ui() {
+            // The classic shell is opaque, including during a theme preview.
+            None
+        } else if self.theme_preview {
             if strength.is_none() || workspace_glass || !self.picked_theme_glass(picked.as_deref(), &customizations) {
                 None
             } else {
@@ -566,6 +571,7 @@ impl Workbench {
         // `window.glass.opacity`: the percent of a glass theme's own alpha kept, 100 leaves the theme's colors as they are.
         let glass_opacity = value("window.glass.opacity").as_f64().map_or(1., |percent| (percent / 100.).clamp(0.05, 1.) as f32);
         drop(settings);
+        self.theme.set_modern_ui(self.modern_ui());
         self.theme.set_glass_opacity(glass_opacity);
         self.theme.set_customizations(&colors, &token_colors);
         self.theme.set_semantic_customizations(&token_colors, &semantic_colors);
@@ -573,6 +579,7 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
+        self.refresh_extension_markdown();
     }
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.
@@ -1110,7 +1117,7 @@ fn user_value(settings: &Settings, key: &str) -> Option<Value> {
 /// uses (`color_theme_setting_id`: `workbench.colorTheme`, or the preferred dark/light/high-contrast setting when
 /// the host scheme is auto-detected; an inactive preferred setting does not count), a workspace value for the
 /// auto-detection toggle that chooses that setting (`window.autoDetectColorScheme`; `window.autoDetectHighContrast`
-/// is application-scoped so a workspace cannot set it), or a workspace `workbench.colorCustomizations` entry for
+/// is application-scoped so a workspace cannot set it), a workspace layout override, or a workspace `workbench.colorCustomizations` entry for
 /// `modernUI.shellBackground` (the key that makes a theme glass) at its top level or in a `[theme id]` block
 /// matching the rendered theme (`theme::theme_scope_matches`), picks the glass — so it draws glass but does not
 /// take over the desktop's KWin blur. Only glass the user's own settings ask for writes `Effect-blur/BlurStrength`;
@@ -1121,7 +1128,7 @@ fn glass_from_workspace(settings: &Settings, host: HostColorScheme, theme_id: &s
         let layer = inspected(key);
         layer.workspace.value.is_some() || layer.workspace_folder.value.is_some()
     };
-    if workspace_sets("window.autoDetectColorScheme") {
+    if workspace_sets("window.autoDetectColorScheme") || workspace_sets("workbench.experimental.modernUI") {
         return true;
     }
     let selected = inspected(color_theme_setting_id(settings, host));

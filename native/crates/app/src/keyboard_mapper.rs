@@ -126,8 +126,11 @@ pub fn install_windows(mapper: Option<WindowsKeyboardMapper>) {
     *CURRENT_WINDOWS.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
 }
 
-/// The layout info and settings the installed mapper was made for, then its key map and that map's `keymap_id`.
-static INSTALLED_FOR: Mutex<Option<((Value, bool, bool), Value, usize)>> = Mutex::new(None);
+/// The layout info and settings a mapper was made for.
+type LayoutSignature = (Value, bool, bool);
+
+/// What the installed mapper was made for, then its key map and that map's `keymap_id`.
+static INSTALLED_FOR: Mutex<Option<(LayoutSignature, Value, usize)>> = Mutex::new(None);
 
 /// Counts the mappers `refresh` installed.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -138,26 +141,36 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> u64 {
     let signature = (crate::keyboard_layout::current_layout_info(), dispatch_key_code, map_alt_gr_to_ctrl_alt);
     let mut installed_for = INSTALLED_FOR.lock().expect("the keyboard mapper lock is never poisoned");
-    let keymap_id = crate::keyboard_layout::keymap_id();
+    let changed = refresh_with(&mut installed_for, signature, crate::keyboard_layout::keymap_id(), crate::keyboard_layout::current_raw_mapping, |layout, mapping| match OS {
+        Os::Windows => install_windows((!dispatch_key_code).then(|| WindowsKeyboardMapper::new(layout["name"] == "00000409", mapping, map_alt_gr_to_ctrl_alt))),
+        _ => install(for_layout(layout, mapping, dispatch_key_code, map_alt_gr_to_ctrl_alt)),
+    });
+    GENERATION.fetch_add(changed.into(), Ordering::Relaxed) + u64::from(changed)
+}
+
+/// Returns whether it installed a mapper.
+fn refresh_with(installed_for: &mut Option<(LayoutSignature, Value, usize)>, signature: LayoutSignature, keymap_id: usize, read: impl FnOnce() -> Value, install: impl FnOnce(&Value, &Value)) -> bool {
     let same_signature = installed_for.as_ref().is_some_and(|(installed, ..)| *installed == signature);
     if same_signature && installed_for.as_ref().is_some_and(|(.., id)| *id == keymap_id) {
-        return GENERATION.load(Ordering::Relaxed);
+        return false;
     }
-    let raw_mapping = crate::keyboard_layout::current_raw_mapping();
-    // The first key down brings GPUI's keymap, most often the one read from the X server at startup.
+    let (_, dispatch_key_code, _) = signature;
+    let mapping = if dispatch_key_code { Value::Null } else { read() };
+    if !dispatch_key_code && mapping.is_null() {
+        // A Windows dead key deferred the read. Keep both the old mapper and its signature until the next key.
+        return false;
+    }
+    // The first key down on Linux brings GPUI's keymap, most often the one read from the X server at startup.
     if same_signature
         && let Some((_, installed, id)) = installed_for.as_mut()
-        && *installed == raw_mapping
+        && *installed == mapping
     {
         *id = keymap_id;
-        return GENERATION.load(Ordering::Relaxed);
+        return false;
     }
-    match OS {
-        Os::Windows => install_windows((!dispatch_key_code).then(|| WindowsKeyboardMapper::new(signature.0["name"] == "00000409", &raw_mapping, map_alt_gr_to_ctrl_alt))),
-        _ => install(for_layout(&signature.0, &raw_mapping, dispatch_key_code, map_alt_gr_to_ctrl_alt)),
-    }
-    *installed_for = Some((signature, raw_mapping, keymap_id));
-    GENERATION.fetch_add(1, Ordering::Relaxed) + 1
+    install(&signature.0, &mapping);
+    *installed_for = Some((signature, mapping, keymap_id));
+    true
 }
 
 /// nativeKeyboardLayout.ts `getKeyboardMapper` and `createKeyboardMapper`: key code dispatch (no mapper) when
@@ -706,10 +719,10 @@ impl KeyboardMapper {
 }
 
 /// `ModifierLabelProvider.toLabel`: chords joined by a space, none when a key cannot be expressed.
-fn to_label(chords: &[ScanCodeChord], labels: [&str; 4], separator: &str, key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
+fn to_label(chords: &[ScanCodeChord], labels: [impl AsRef<str>; 4], separator: &str, key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
     let mut parts = Vec::new();
     for chord in chords {
-        parts.push(with_modifiers(chord.modifiers(), labels, separator, &key_label(chord)?));
+        parts.push(with_modifiers(chord.modifiers(), labels.each_ref(), separator, &key_label(chord)?));
     }
     Some(parts.join(" "))
 }
