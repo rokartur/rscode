@@ -698,7 +698,7 @@ impl Workbench {
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
-                .when(window.is_a11y_active(), |button| button.role(gpui::Role::Button).aria_label(crate::nls::localize_key(None, label).into_owned()))
+                .when(linux && window.is_a11y_active(), |button| button.role(gpui::Role::Button).aria_label(crate::nls::localize_key(None, label).into_owned()))
                 .h_full()
                 .w(px(46.))
                 .flex()
