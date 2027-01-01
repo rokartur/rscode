@@ -1195,6 +1195,17 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// `URI.joinPath(rootFolder, path)`: the file of a match has the path its folder and names build, `\` between them
+    /// on Windows, as the Explorer's rows have.
+    #[test]
+    fn a_match_in_a_subfolder_has_the_path_its_names_build() {
+        let folder = folder_with("names", &[("sub/deep/a.txt", "alpha\n")]);
+        let found = run(&query(&folder, "alpha"), None).0;
+        // As text: `Path` equality reads `/` and `\` alike on Windows.
+        assert_eq!(found.keys().map(|path| path.as_os_str()).collect::<Vec<_>>(), [folder.join("sub").join("deep").join("a.txt").as_os_str()]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     /// ripgrep leaves a file it walks to at the first NUL byte, and reads one it is named to the end.
     #[test]
     fn a_file_with_a_nul_byte_is_never_searched_by_name() {
