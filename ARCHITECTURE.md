@@ -35,7 +35,7 @@ Extensions start more processes (git, language servers). Those are children of t
 
 ### Crates
 
-`native/` is one Cargo workspace (`native/Cargo.toml`) with the crates of `native/crates`. The dependencies point one way: `app` uses all, `exthost` uses `config`, `files`, `search` and `storage`, `search` uses `files`, `files` uses `config`. Every crate that prints uses `stdio`.
+`native/` is one Cargo workspace (`native/Cargo.toml`) with the crates of `native/crates`. The dependencies point one way: `app` uses all, `exthost` uses `config`, `files`, `search` and `storage`, `search` uses `files`, `files` uses `config`. The crates that print from the app use `stdio`.
 
 | Crate | Owns | Upstream |
 |---|---|---|
