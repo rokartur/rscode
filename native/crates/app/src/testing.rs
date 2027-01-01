@@ -315,6 +315,10 @@ impl TestCollection {
 
     /// The tests of a file whose range is known, by 1-based start line, then id; none for a file without one.
     pub fn tests_in_file(&self, path: &str) -> Option<&BTreeSet<(u32, String)>> {
+        // An editor asks for each line of its gutter: a window that knows no test builds no key.
+        if self.by_file.is_empty() {
+            return None;
+        }
         self.by_file.get(&file_key(path))
     }
 }

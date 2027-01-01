@@ -780,8 +780,7 @@ impl Workbench {
         if self.setting("testing.gutterEnabled") == false || editor.document().scheme != "file" || self.call_stack_frame(editor).is_some() {
             return None;
         }
-        let path = editor.document().path.to_string_lossy().into_owned();
-        let tests = self.tests_at_line(&path, line);
+        let tests = self.tests_at_line(&editor.document().path.to_string_lossy(), line);
         if tests.is_empty() {
             return None;
         }
