@@ -204,6 +204,14 @@ impl Workbench {
             grid.set_visible(part, !hidden);
         }
         self.workspace_storage.lock().unwrap().set(&format!("{STORAGE_PREFIX}{}", hidden_key(part)), hidden.to_string());
+        #[cfg(any(target_os = "macos", test))]
+        if hidden != was_hidden {
+            match part {
+                Part::Editor => self.cancel_editor_webview_focus(super::editor_groups::MAIN_PART, None),
+                Part::SideBar | Part::AuxiliaryBar | Part::Panel => self.sync_webview_pane_focus(),
+                Part::ActivityBar => {}
+            }
+        }
         if part == Part::Panel && !hidden && was_hidden && self.panel_opens_maximized() && !self.is_panel_maximized() {
             self.toggle_maximized_panel(cx);
         }
@@ -212,6 +220,9 @@ impl Workbench {
         }
         if part == Part::Panel && hidden && !was_hidden && self.active_container_in(Part::Panel).is_some() && !self.is_auxiliary_bar_maximized() {
             self.focus_editor_after_update(cx);
+        }
+        if !hidden {
+            self.ensure_extensions_views_when_ready(cx);
         }
         cx.notify();
     }
@@ -322,6 +333,9 @@ impl Workbench {
             grid.set_visible(Part::Editor, true);
             grid.resize(Part::Panel, size);
         }
+        // This path changes the editor's visibility directly, bypassing set_part_hidden.
+        #[cfg(any(target_os = "macos", test))]
+        self.cancel_editor_webview_focus(super::editor_groups::MAIN_PART, None);
         let mut workspace = self.workspace_storage.lock().unwrap();
         workspace.set(PANEL_WAS_LAST_MAXIMIZED_KEY, maximize.to_string());
         workspace.set(&format!("{STORAGE_PREFIX}{}", hidden_key(Part::Editor)), maximize.to_string());
@@ -533,9 +547,9 @@ impl Workbench {
 
     /// The grid's middle row for a window of `viewport`: every part where the grid puts it, inside its card margins,
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
-    pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, native_menu_bar_height: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
-        let above = TITLE_BAR_HEIGHT + self.banner_height();
+        let above = native_menu_bar_height + if self.shows_custom_title_bar(window) { TITLE_BAR_HEIGHT } else { 0. } + self.banner_height();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - above - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();

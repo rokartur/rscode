@@ -88,6 +88,129 @@ fn one_definition_moves_the_cursor_and_none_shows_a_message(cx: &mut TestAppCont
     workbench.read_with(cx, |workbench, _| assert!(workbench.editor_message_visible()));
 }
 
+/// The cursor on `line`, moved by a key.
+fn move_to_line(workbench: &gpui::Entity<Workbench>, line: usize, cx: &mut VisualTestContext) {
+    use crate::workbench::model_events::Cursor;
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.active_mut().unwrap().move_to(Position::new(line, 0), false);
+        workbench.cursor_position_changed(Cursor { moved: true, source: "keyboard", reveal: crate::editor::Reveal::Nothing }, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The active editor's file name and cursor line.
+fn place(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (String, usize) {
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (editor.document().name(), editor.selection().head.line)
+    })
+}
+
+/// rscode#1560: a definition in the same file is a jump (goToCommands.ts `_openReference`, `selectionSource`): Go Back
+/// returns to the line it left, however near, and the host hears the new selection and visible lines.
+#[gpui::test]
+fn go_back_returns_from_a_definition_in_the_same_file(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "back-same-file", &"foo\n".repeat(200));
+    let at = |line: usize| ("a.txt".to_string(), line);
+    for definition in [150, 105] {
+        move_to_line(&workbench, 99, cx);
+        run(&workbench, cx, "editor.action.revealDefinition");
+        answer(&receiver, "$provideDefinition", json!([link(&dir, definition, 1, 4)]), cx);
+        assert_eq!(place(&workbench, cx), at(definition - 1));
+        let sent: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").map(|message| message.args[1].clone()).collect();
+        let selections: Vec<&Value> = sent.iter().map(|sent| &sent["selections"]).filter(|selections| !selections.is_null()).collect();
+        let selection = json!({ "selectionStartLineNumber": definition, "selectionStartColumn": 1, "positionLineNumber": definition, "positionColumn": 1 });
+        assert_eq!(selections, [&json!({ "selections": [selection], "source": "code.jump" })]);
+        assert!(sent.iter().any(|sent| !sent["visibleRanges"].is_null()), "line {definition} is revealed");
+        run(&workbench, cx, "workbench.action.navigateBack");
+        assert_eq!(place(&workbench, cx), at(99), "back from line {definition}");
+        run(&workbench, cx, "workbench.action.navigateForward");
+        assert_eq!(place(&workbench, cx), at(definition - 1));
+    }
+}
+
+/// historyService.ts `handleActiveEditorSelectionChange`: a jump to another file adds the line it left and its target to
+/// the navigation locations. The host knows the editor before it hears its selection.
+#[gpui::test]
+fn a_definition_in_another_file_is_a_navigation_location(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "back-other-file", &"foo\n".repeat(200));
+    std::fs::write(dir.join("b.txt"), "foo\n".repeat(200)).unwrap();
+    move_to_line(&workbench, 99, cx);
+    run(&workbench, cx, "editor.action.revealDefinition");
+    let mut definition = link(&dir, 50, 1, 4);
+    definition["uri"] = exthost::scan::file_uri(&dir.join("b.txt"));
+    answer(&receiver, "$provideDefinition", json!([definition]), cx);
+    assert_eq!(place(&workbench, cx), ("b.txt".to_string(), 49));
+    let sent: Vec<&str> = receiver.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta" || message.args.get(1).is_some_and(|sent| !sent["selections"].is_null())).map(|message| message.method).collect();
+    assert_eq!(sent.last(), Some(&"$acceptEditorPropertiesChanged"));
+    assert!(sent.contains(&"$acceptDocumentsAndEditorsDelta"), "{sent:?}");
+    run(&workbench, cx, "workbench.action.navigateBackInNavigationLocations");
+    assert_eq!(place(&workbench, cx), ("a.txt".to_string(), 99));
+    run(&workbench, cx, "workbench.action.navigateForwardInNavigationLocations");
+    assert_eq!(place(&workbench, cx), ("b.txt".to_string(), 49));
+}
+
+/// The same with the cursor of the other file already on the definition.
+#[gpui::test]
+fn a_definition_at_the_cursor_of_another_file_is_a_navigation_location(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "back-same-cursor", &"foo\n".repeat(200));
+    std::fs::write(dir.join("b.txt"), "foo\n".repeat(200)).unwrap();
+    let mut show = |name: &str, line: usize| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join(name), true, window, cx));
+        move_to_line(&workbench, line, cx);
+    };
+    show("b.txt", 49);
+    show("a.txt", 99);
+    run(&workbench, cx, "editor.action.revealDefinition");
+    let mut definition = link(&dir, 50, 1, 4);
+    definition["uri"] = exthost::scan::file_uri(&dir.join("b.txt"));
+    answer(&receiver, "$provideDefinition", json!([definition]), cx);
+    assert_eq!(place(&workbench, cx), ("b.txt".to_string(), 49));
+    run(&workbench, cx, "workbench.action.navigateBackInNavigationLocations");
+    assert_eq!(place(&workbench, cx), ("a.txt".to_string(), 99));
+}
+
+/// historyService.ts `recentlyUsedEditorsStack`: a jump to another file ends the walk through the recently used editors.
+#[gpui::test]
+fn a_definition_in_another_file_ends_the_recently_used_walk(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "recently-used", "foo\n");
+    for name in ["b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), "foo\nfoo\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join(name), true, window, cx));
+        cx.run_until_parked();
+    }
+    run(&workbench, cx, "workbench.action.openPreviousRecentlyUsedEditor");
+    assert_eq!(place(&workbench, cx).0, "b.txt");
+    run(&workbench, cx, "editor.action.revealDefinition");
+    let mut definition = link(&dir, 2, 1, 4);
+    definition["uri"] = exthost::scan::file_uri(&dir.join("c.txt"));
+    answer(&receiver, "$provideDefinition", json!([definition]), cx);
+    assert_eq!(place(&workbench, cx), ("c.txt".to_string(), 1));
+    run(&workbench, cx, "workbench.action.openPreviousRecentlyUsedEditor");
+    assert_eq!(place(&workbench, cx).0, "b.txt");
+}
+
+/// An extension's selection in another visible group does not: `with_host_editor` activates that group only meanwhile.
+#[gpui::test]
+fn a_host_selection_in_another_group_keeps_the_recently_used_walk(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx, "walk-other-group", "foo\nfoo\n");
+    let beside = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    run(&workbench, cx, "workbench.action.splitEditor");
+    for name in ["b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), "foo\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join(name), true, window, cx));
+        cx.run_until_parked();
+    }
+    run(&workbench, cx, "workbench.action.openPreviousRecentlyUsedEditor");
+    assert_eq!(place(&workbench, cx).0, "b.txt");
+    let selection = json!([{ "selectionStartLineNumber": 2, "selectionStartColumn": 1, "positionLineNumber": 2, "positionColumn": 1 }]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", "$trySetSelections", &[json!(beside), selection], window, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(place(&workbench, cx).0, "b.txt");
+    run(&workbench, cx, "workbench.action.openPreviousRecentlyUsedEditor");
+    assert_eq!(place(&workbench, cx).0, "a.txt");
+}
+
 /// rscode#1150: a definition in a content provider's document (`jar:` of the Kotlin server) opens once the host gives
 /// its text, as `ITextModelService.createModelReference` resolves it, at the definition.
 #[gpui::test]
@@ -299,5 +422,57 @@ fn the_definition_preview_of_a_dirty_file_in_another_group_is_its_unsaved_text(c
         let super::super::content_hover::PartContent::Markdown(value) = &shown.parts[0].content else { panic!("a markdown part") };
         assert_eq!(value[0]["value"], "\n```plaintext\nxcon\n```\n");
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#1823, editorExtensions.ts `registerModelAndPositionCommand`: a file no editor has open gets a model for the call.
+#[gpui::test]
+fn execute_provider_commands_load_a_file_that_is_not_open(cx: &mut TestAppContext) {
+    let position = json!({ "lineNumber": 1, "column": 1 });
+    for (id, provide) in [("_executeDefinitionProvider", Some("$provideDefinition")), ("_executeReferenceProvider", Some("$provideReferences")), ("_executeDocumentHighlights", None), ("_executeHoverProvider", None), ("_executePrepareCallHierarchy", None), ("_executeCompletionItemProvider", None), ("_executeSignatureHelpProvider", None), ("_executeFormatDocumentProvider", None)] {
+        let (workbench, cx, receiver, dir) = open(cx, &format!("unopened-{id}"), "foo\n");
+        let path = dir.join("b.txt");
+        std::fs::write(&path, "bar\n").unwrap();
+        let run = |path: &Path, cx: &mut VisualTestContext| {
+            let uri = exthost::scan::file_uri(path);
+            let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(id, vec![uri, position.clone()], window, cx));
+            cx.run_until_parked();
+            let Outcome::Pending(result) = outcome else { panic!("{id} reads the file first") };
+            result
+        };
+        let mut result = run(&path, cx);
+        if let Some(provide) = provide {
+            workbench.update(cx, |workbench, cx| {
+                workbench.release_host_models(cx);
+                assert_eq!(workbench.editors.model("file", &path).expect("held for the command").document().lines, ["bar", ""]);
+            });
+            answer(&receiver, provide, json!([link(&dir, 1, 1, 4)]), cx);
+        }
+        let result = result.try_recv().unwrap().expect("an answer");
+        assert!(result.is_ok(), "{id}: {result:?}");
+        if provide.is_some() {
+            assert_eq!(result.unwrap().as_array().unwrap().len(), 1, "{id}");
+        }
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.editors.model("file", &path).is_none(), "{id} releases the model");
+            assert_eq!(workbench.editors.editors.len(), 1, "{id} opens no tab");
+        });
+        let missing = run(&dir.join("missing.txt"), cx).try_recv().unwrap().unwrap().unwrap_err();
+        assert!(missing["message"].as_str().unwrap().contains("Unable to read file"), "{id}: {missing}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn execute_provider_commands_load_the_text_of_an_extension_s_scheme(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "unopened-scheme", "foo\n");
+    let uri = json!({ "scheme": "memo", "path": "/b.txt" });
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDefinitionProvider", vec![uri, json!({ "lineNumber": 1, "column": 1 })], window, cx));
+    answer(&receiver, "resolveTextContent", json!("bar\n"), cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.model("memo", Path::new("/b.txt")).unwrap().document().lines, ["bar", ""]));
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 4)]), cx);
+    let Outcome::Pending(mut result) = outcome else { panic!("the extension host gives the text") };
+    assert_eq!(result.try_recv().unwrap().unwrap().unwrap().as_array().unwrap().len(), 1);
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.model("memo", Path::new("/b.txt")).is_none(), "released with the command"));
     std::fs::remove_dir_all(dir).unwrap();
 }

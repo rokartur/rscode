@@ -17,6 +17,32 @@ fn notebook_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut
     (workbench, cx)
 }
 
+#[gpui::test]
+fn notifications_clip_the_scrolled_notebook_webview_in_list_coordinates(cx: &mut TestAppContext) {
+    use gpui::{Bounds, px, size};
+    let cells = vec![json!({ "cellKind": 1, "language": "markdown", "source": "Preview", "outputs": [] }); 50];
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    let tab = workbench.update(cx, |workbench, cx| {
+        let tab = workbench.active_notebook_tab().unwrap().0;
+        let placement = crate::webview::Placement::recorded(&workbench.notifications.overlay);
+        workbench.notebook_views.views.get_mut(&tab).unwrap().recorded = Some(placement);
+        workbench.set_notebook_scroll_top(tab, 150.);
+        workbench.notify_warning("Notebook message");
+        cx.notify();
+        tab
+    });
+    cx.run_until_parked();
+    let toast = cx.debug_bounds("notification-toasts").unwrap();
+    workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.notebook_views.views[&tab];
+        assert!(view.scroll_top > 0.);
+        let list = view.bounds.get();
+        let clip = Bounds::new(list.origin, size(list.size.width - px(super::overview_ruler::RULER_WIDTH), list.size.height));
+        assert!(toast.intersects(&clip));
+        assert_eq!(view.recorded.as_ref().unwrap().applied_hole(), Some(toast.intersect(&clip) - clip.origin));
+    });
+}
+
 /// An untitled notebook of `cells` shown in its editor, as `vscode.openNotebookDocument` and `showNotebookDocument`.
 fn workbench_with_cells(cells: serde_json::Value, cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -65,6 +91,9 @@ fn a_file_backed_notebook_keeps_its_name_and_represents_its_path(cx: &mut TestAp
         assert_eq!(workbench.editor_name(workbench.editors.active_tab().unwrap()), "Лабораторна 10.ipynb");
         workbench.sync_window_title(window);
         assert_eq!(workbench.lifecycle.represented_filename.as_deref(), Some(path));
+        workbench.update_setting("window.title", json!("${activeEditorLong}${separator}${activeFolderShort}"));
+        assert_eq!(workbench.window_title_variable("activeEditorLanguageId").as_deref(), Some("python"), "the focused cell's language");
+        assert_eq!(workbench.window_title(), format!("{}{}notes", crate::quick_input::path_label(path, None), config::registry::DEFAULT_WINDOW_TITLE_SEPARATOR));
     });
 }
 
@@ -321,7 +350,8 @@ fn the_focused_cell_is_the_code_editor_the_workbench_edits(cx: &mut TestAppConte
     assert_eq!(sources(&workbench, cx), ["x", "1"]);
     workbench.update_in(cx, |workbench, window, _| {
         workbench.update_setting("workbench.editor.showTabs", json!("none"));
-        assert_eq!(workbench.window_title(), "Untitled-1.ipynb");
+        let dirty = if cfg!(target_os = "macos") { "" } else { "● " };
+        assert_eq!(workbench.window_title(), crate::workbench::window_title::default_title(&format!("{dirty}Untitled-1.ipynb")));
         assert_eq!(workbench.command_center_label(), "● Untitled-1.ipynb");
         workbench.sync_window_title(window);
         assert!(workbench.lifecycle.represented_filename.is_none());
@@ -1354,4 +1384,68 @@ fn workbench_open_shows_a_notebook_in_the_modal_group(cx: &mut TestAppContext) {
         let list = workbench.list_scroller(crate::workbench::list_scroll::ListId::Notebook(tab.model_id));
         assert!(list.bounds().size.height > gpui::px(0.), "the modal draws the notebook list");
     });
+}
+
+/// codeCellViewModel.ts `editorHeight`: a code cell's editor is as tall as its lines, so it never scrolls. At a
+/// fractional display scale its box rounds to whole device pixels, which must not leave it shorter than its lines
+/// (rscode#808: at 125% every cell drew a vertical scrollbar with the 19px lines of the default 14px font).
+#[gpui::test]
+fn a_code_cell_editor_fits_its_lines_at_a_fractional_display_scale(cx: &mut TestAppContext) {
+    let cells: Vec<_> = (1..=5).map(|lines| json!({ "cellKind": 2, "language": "python", "source": vec!["x = 1"; lines].join("\n"), "outputs": [], "metadata": {} })).collect();
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.lineHeight", json!(19)));
+    for scale in [1.25, 1.5, 1.75] {
+        cx.simulate_scale_factor_change(scale);
+        for index in 0..5 {
+            // Each cell in turn takes the focus and lays out at the height its body gives it.
+            workbench.update_in(cx, |workbench, window, cx| {
+                let tab = workbench.host.notebooks.editors[0].tab_model_id;
+                let handle = workbench.host.notebooks.models[0].cells[index].handle;
+                workbench.focus_notebook_cell(tab, handle, true, window, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| drop(window.draw(cx)));
+            workbench.read_with(cx, |workbench, _| {
+                let viewport = workbench.editors.viewport;
+                let editor = workbench.editors.active().unwrap();
+                let (needed, content) = (editor.vertical_scrollbar(viewport).needed, editor.scroll_height(viewport));
+                assert!(!needed, "at {scale}x the cell of {} lines ({content}px) scrolls in a {}px box", index + 1, viewport.height);
+            });
+        }
+    }
+}
+
+/// mainThreadNotebookEditors.ts: a notebook editor the host has hears its new selections (`onDidChangeSelection`), and
+/// `_updateEditorViewColumns` sends the view column of each shown one whenever they change.
+#[gpui::test]
+fn the_host_hears_the_notebook_editor_selections_and_view_columns(cx: &mut TestAppContext) {
+    let cell = |source: &str| json!({ "cellKind": 2, "language": "python", "source": source, "outputs": [], "metadata": {} });
+    let (workbench, cx, receiver) = workbench_with_cells(json!([cell("a"), cell("b"), cell("c")]), cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    };
+    // Visible ranges come in `$acceptEditorPropertiesChanged` too; only the selections matter here.
+    let messages = || {
+        let wanted = |message: &crate::host_sync::HostMessage| message.method == "$acceptEditorViewColumns" || (message.method == "$acceptEditorPropertiesChanged" && message.args[1].get("selections").is_some());
+        receiver.try_iter().filter(wanted).map(|message| (message.method, message.args)).collect::<Vec<_>>()
+    };
+    let id = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.editors[0].id.clone());
+    let columns = |column: usize| ("$acceptEditorViewColumns", vec![json!({ id.as_str(): column })]);
+    draw(cx);
+    assert_eq!(messages(), [columns(0)]);
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        let tab = workbench.host.notebooks.editors[0].tab_model_id;
+        let handle = workbench.host.notebooks.models[0].cells[2].handle;
+        workbench.focus_notebook_cell(tab, handle, false, window, cx);
+    });
+    draw(cx);
+    assert_eq!(messages(), [("$acceptEditorPropertiesChanged", vec![json!(id), json!({ "selections": { "selections": [{ "start": 2, "end": 3 }] } })])]);
+    draw(cx);
+    assert_eq!(messages(), [], "nothing is sent again while nothing changes");
+
+    run(&workbench, "workbench.action.newGroupLeft", cx);
+    draw(cx);
+    assert_eq!(messages(), [columns(1)], "a group to its left moves the notebook to the second column");
 }

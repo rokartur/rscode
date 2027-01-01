@@ -238,6 +238,8 @@ fn cell_path_into(uri: &Value, buffer: &mut String) -> bool {
 struct NotebookView {
     scroll_top: f32,
     webview: Option<BackLayer>,
+    #[cfg(test)]
+    recorded: Option<Rc<crate::webview::Placement>>,
     /// The list's bounds as last laid out, in window coordinates.
     bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// Markup cells in edit mode, by handle.
@@ -1043,6 +1045,7 @@ impl Workbench {
     pub(super) fn restore_notebook_view_state(&mut self, tab: u32) {
         let Some(editor) = self.host.notebooks.editor(tab) else { return };
         let Some(model) = self.host.notebooks.model(&editor.notebook) else { return };
+        let view = self.notebook_views.views.entry(tab).or_default();
         let Some(state) = self.notebook_views.view_states.load(&model.uri_string()) else { return };
         let cells: Vec<(u64, Value)> = model.cells.iter().map(|cell| (cell.handle, cell.uri.clone())).collect();
         let focus = state["focus"].as_u64().map(|focus| focus as usize).filter(|focus| *focus < cells.len()).unwrap_or(0);
@@ -1050,7 +1053,6 @@ impl Workbench {
             editor.focus = focus;
             editor.selections = vec![(focus, focus + 1)];
         }
-        let view = self.notebook_views.views.entry(tab).or_default();
         view.scroll_top = state["scrollPosition"]["top"].as_f64().unwrap_or(0.) as f32;
         view.editing = cells.iter().filter(|(handle, _)| state["editingCells"][handle.to_string()] == true).map(|(handle, _)| *handle).collect();
         view.restore_editor_focus = state["editorFocused"] == true;
@@ -1170,6 +1172,39 @@ impl Workbench {
             if let Some(editor) = self.host.notebooks.editors.iter_mut().find(|editor| editor.id == id) {
                 editor.visible_ranges = Some(ranges);
             }
+        }
+    }
+
+    /// mainThreadNotebookEditors.ts: each notebook editor the host has hears its `onDidChangeSelection`, and
+    /// `_updateEditorViewColumns` sends the view column of every shown one when any of them changes.
+    pub(super) fn send_notebook_editor_properties(&mut self) {
+        // Runs every frame: a window without notebooks has nothing to compare, unless the last one just closed.
+        if self.host.notebooks.editors.is_empty() && self.host.notebooks.sent_view_columns.is_empty() {
+            return;
+        }
+        let visible = self.visible_notebook_editors();
+        let notebooks = &mut self.host.notebooks;
+        let columns: serde_json::Map<String, Value> = visible
+            .into_iter()
+            .filter_map(|(column, tab_model_id)| notebooks.editor(tab_model_id).filter(|editor| notebooks.sent_editors.contains(&editor.id)).map(|editor| (editor.id.clone(), json!(column))))
+            .collect();
+        let mut selections = Vec::new();
+        for editor in &mut notebooks.editors {
+            if notebooks.sent_editors.contains(&editor.id) && editor.sent_selections != editor.selections {
+                editor.sent_selections = editor.selections.clone();
+                selections.push((editor.id.clone(), editor.selections.clone()));
+            }
+        }
+        let columns_changed = columns != notebooks.sent_view_columns;
+        if columns_changed {
+            notebooks.sent_view_columns = columns.clone();
+        }
+        for (id, ranges) in selections {
+            let wire: Vec<Value> = ranges.iter().map(|(start, end)| json!({ "start": start, "end": end })).collect();
+            self.host.send("ExtHostNotebookEditors", "$acceptEditorPropertiesChanged", vec![json!(id), json!({ "selections": { "selections": wire } })]);
+        }
+        if columns_changed {
+            self.host.send("ExtHostNotebookEditors", "$acceptEditorViewColumns", vec![Value::Object(columns)]);
         }
     }
 
@@ -1355,7 +1390,9 @@ impl Workbench {
         let in_view = |row: &CellRow| focused_index == Some(row.index) || (row.layout.top + row.layout.height >= scroll_top - overscan && row.layout.top <= scroll_top + viewport + overscan);
         // The back layer draws over GPUI: it leaves the find widget uncovered.
         let find_hole = self.notebook_find_widget_bounds(tab, list_width);
-        let webview = view.and_then(|view| view.webview.as_ref()).filter(|layer| layer.initialized).map(|layer| (layer.webview.view(), layer.clip.clone()));
+        let webview = view.and_then(|view| view.webview.as_ref()).filter(|layer| layer.initialized).map(|layer| layer.webview.placement(&self.notifications.overlay, Some(&layer.clip)));
+        #[cfg(test)]
+        let webview = webview.or_else(|| view.and_then(|view| view.recorded.clone()));
         let covered = self.webview_covered();
         // The webview takes presses over outputs and previews only (`ClipView`).
         let mut hit_rects = Vec::new();
@@ -1380,15 +1417,15 @@ impl Workbench {
                         if bounds_cell.replace(bounds).size.height != bounds.size.height {
                             super::part_view::redraw_after_frame(window, cx);
                         }
-                        let Some((view, clip)) = &webview else { return };
+                        let Some(view) = &webview else { return };
                         if covered {
-                            clip.hide();
+                            view.hide_clip();
                             return;
                         }
                         let frame = Bounds::new(point(px(0.), px(-scroll_top)), size(bounds.size.width, px(content_height.max(f32::from(bounds.size.height) + scroll_top))));
                         // The cells end 16px left of the list's right edge: the 10px ruler and scrollbar there stay uncovered.
                         let clip_bounds = Bounds::new(bounds.origin, size(bounds.size.width - px(overview_ruler::RULER_WIDTH), bounds.size.height));
-                        clip.place(view, window, clip_bounds, frame, hit_rects.clone(), find_hole, cx);
+                        view.place_in_clip(window, clip_bounds, frame, hit_rects.clone(), find_hole, cx);
                     },
                     |_, _, _, _| {},
                 )
@@ -1492,7 +1529,7 @@ impl Workbench {
         let handle = cell.handle;
         let inactive = !self.editors.active().is_some_and(|active| std::ptr::eq(active, editor));
         let text_height = height - layout::EDITOR_TOP_PADDING - layout::EDITOR_BOTTOM_PADDING;
-        self.first_code_editor_height(editor.model_id, text_height);
+        self.set_code_editor_height(editor.model_id, text_height);
         // The box's 1px border takes layout space here and none upstream (an outline), so the text starts 1px higher and
         // 1px further left.
         div().absolute().left(px(-1.)).right_0().top(px(layout::EDITOR_TOP_PADDING - 1.)).h(px(text_height)).flex().overflow_hidden()

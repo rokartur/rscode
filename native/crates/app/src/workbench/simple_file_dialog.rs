@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use config::uri::normalize_path;
 use futures::channel::oneshot;
 use gpui::{Context, Window};
 
@@ -99,7 +100,8 @@ impl Workbench {
     /// `getOptions` and `pickResource`.
     fn show_simple_file_dialog(&mut self, dialog: FileDialog, save: bool, reply: oneshot::Sender<Vec<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) {
         let user_home = remote_uri_from(&self.preferred_home().to_string_lossy());
-        let true_home = std::env::var("HOME").map_or_else(|_| user_home.clone(), |home| remote_uri_from(&home));
+        // `getUserHome(true)`: `pathService.userHome`, which is `os.homedir()`.
+        let true_home = std::env::home_dir().map_or_else(|| user_home.clone(), |home| remote_uri_from(&home.to_string_lossy()));
         let default = dialog.default_path.as_ref().map_or(user_home, |path| remote_uri_from(&path.to_string_lossy()));
         let mut home_dir = default.clone();
         let ext = extname(&home_dir);
@@ -947,30 +949,21 @@ fn remove_trailing_separator(path: &str) -> String {
     }
 }
 
+/// POSIX `normalize`; on Windows a drive alone is its root folder.
+fn normalize(path: &str) -> String {
+    let mut normalized = normalize_path(path);
+    if cfg!(windows) && normalized.len() == 3 && normalized.ends_with(':') {
+        normalized.push('/');
+    }
+    normalized
+}
+
 /// `resources.joinPath`: POSIX `join`, normalized, the trailing slash kept.
 fn join_path(base: &str, fragment: &str) -> String {
     match fragment.is_empty() {
         true => normalize(base),
         false => normalize(&format!("{base}/{fragment}")),
     }
-}
-
-/// POSIX `normalize` of an absolute path: `.` and `..` resolved, a trailing slash kept.
-fn normalize(path: &str) -> String {
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => _ = segments.pop(),
-            _ => segments.push(segment),
-        }
-    }
-    let mut result = format!("/{}", segments.join("/"));
-    let drive_only = cfg!(windows) && segments.len() == 1 && segments[0].len() == 2 && segments[0].ends_with(':');
-    if (path.ends_with('/') && !segments.is_empty()) || drive_only {
-        result.push('/');
-    }
-    result
 }
 
 /// POSIX `relative` between absolute paths.
