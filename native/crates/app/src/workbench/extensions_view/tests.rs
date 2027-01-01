@@ -62,6 +62,102 @@ fn reads_gallery_dates() {
     assert_eq!(iso_millis("not a date"), None);
 }
 
+/// A reload restores the Extensions side bar container before the installed extensions arrive, with no panes of its
+/// own. Installing the scan must rebuild the views so the list is not just the empty body below the search box.
+#[gpui::test]
+fn installed_extensions_restore_the_extensions_view_after_a_reload(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let builtins = vec![exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()];
+    let theme = crate::theme::load_theme(&builtins, "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.side_bar_view = crate::workbench::search_view::SideBarView::Extensions;
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench
+    });
+    let user_dir = std::env::temp_dir().join(format!("rscode-extensions-reload-{}-{}", crate::test_name(), std::process::id()));
+    let _ = std::fs::remove_dir_all(&user_dir);
+    std::fs::create_dir_all(&user_dir).unwrap();
+
+    workbench.update(cx, |workbench, cx| workbench.set_installed_extensions(builtins, UserExtensions::new(user_dir.clone(), "1.151.0"), Vec::new(), cx));
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.extensions_viewlet.panes.is_empty(), "the restored Extensions view gets its panes back");
+        assert!(workbench.extensions_viewlet.panes.iter().any(|pane| !pane.extensions.is_empty()), "the installed extension is listed");
+    });
+    let _ = std::fs::remove_dir_all(user_dir);
+}
+
+/// Extensions can move from the side bar to a panel or the secondary side bar. Showing that container again must
+/// initialize the panes even when the window restored the location without them.
+#[gpui::test]
+fn showing_extensions_in_a_panel_rebuilds_its_views(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    let user_dir = std::env::temp_dir().join(format!("rscode-extensions-panel-{}-{}", crate::test_name(), std::process::id()));
+    let _ = std::fs::remove_dir_all(&user_dir);
+    std::fs::create_dir_all(&user_dir).unwrap();
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(VIEWLET_ID, crate::workbench::layout::Part::Panel, window, cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::Panel, true, cx);
+        workbench.extensions_viewlet.panes.clear();
+        workbench.set_installed_extensions(Vec::new(), UserExtensions::new(user_dir.clone(), "1.151.0"), Vec::new(), cx);
+        workbench.show_view_container(VIEWLET_ID, cx);
+    });
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_panel_id(), Some(VIEWLET_ID));
+        assert!(!workbench.extensions_viewlet.panes.is_empty(), "showing the panel builds the Extensions views");
+    });
+    let _ = std::fs::remove_dir_all(user_dir);
+}
+
+/// Toggling a hidden secondary side bar initializes the restored Extensions container only after its scan has run,
+/// and the scan then builds the views if the reveal came first.
+#[gpui::test]
+fn revealing_extensions_in_the_secondary_side_bar_waits_for_the_scan(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let builtins = vec![exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()];
+    let theme = crate::theme::load_theme(&builtins, "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    let user_dir = std::env::temp_dir().join(format!("rscode-extensions-auxiliary-{}-{}", crate::test_name(), std::process::id()));
+    let _ = std::fs::remove_dir_all(&user_dir);
+    std::fs::create_dir_all(&user_dir).unwrap();
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(VIEWLET_ID, crate::workbench::layout::Part::AuxiliaryBar, window, cx);
+        workbench.extensions_viewlet.panes.clear();
+        workbench.set_part_hidden(crate::workbench::layout::Part::AuxiliaryBar, true, cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::AuxiliaryBar, false, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.extensions_viewlet.panes.is_empty(), "a reveal before the installed-extension scan does not initialize the views");
+    });
+
+    workbench.update(cx, |workbench, cx| workbench.set_installed_extensions(builtins, UserExtensions::new(user_dir.clone(), "1.151.0"), Vec::new(), cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.extensions_viewlet.panes.is_empty(), "the scan initializes the visible secondary side bar container");
+    });
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.extensions_viewlet.panes.clear();
+        workbench.set_part_hidden(crate::workbench::layout::Part::AuxiliaryBar, true, cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::AuxiliaryBar, false, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.extensions_viewlet.panes.is_empty(), "revealing the secondary side bar rebuilds the cleared views");
+    });
+    let _ = std::fs::remove_dir_all(user_dir);
+}
+
 /// extensionsViewlet.ts `ExtensionsViewPaneContainer`: the views are panes; an empty `OutdatedExtensionsView`
 /// collapses to its header (`setExpanded(count > 0)`), and a header click stores the expansion in the container's state.
 #[gpui::test]
@@ -120,7 +216,8 @@ fn an_arriving_icon_redraws_the_rows_view_alone(cx: &mut gpui::TestAppContext) {
         (cx.observe(&workbench, move |_, _| workbench_seen.set(workbench_seen.get() + 1)), cx.observe(&side_bar, move |_, _| side_bar_seen.set(side_bar_seen.get() + 1)))
     });
 
-    workbench.update(cx, |workbench, cx| workbench.request_extension_icon(&url, side_bar.entity_id(), cx));
+    let icon = exthost::stores::Asset { uri: url.clone(), fallback_uri: url.clone() };
+    workbench.update(cx, |workbench, cx| workbench.request_extension_icon(&icon, side_bar.entity_id(), cx));
     cx.run_until_parked();
     server.join().unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.icons.contains_key(&url)));
@@ -244,13 +341,96 @@ fn rows_added_above_do_not_move_the_list_under_the_reader() {
     assert_eq!(super::anchored_scroll_top(200., 300., None, swapped), 200.);
 }
 
-/// The answer of the store at `index` to the first view's load: a row for each of `ids`.
+/// The request of the store at `index` in the first view's current load.
+fn request(workbench: &Workbench, index: usize) -> usize {
+    let pane = &workbench.extensions_viewlet.panes[0];
+    let PageState::Asked(request) = pane.load.as_ref().expect("a load").pages[index] else { panic!("store {index} answered already") };
+    request
+}
+
+/// A row for each of `ids`. The real response, when the executor runs, must be ignored.
 fn answer(workbench: &mut Workbench, index: usize, ids: &[String], cx: &mut Context<Workbench>) {
-    let (store, state) = &workbench.extensions_viewlet.panes[0].load.as_ref().expect("a load").pages[index];
-    let PageState::Asked(request) = *state else { panic!("{store} answered already") };
+    let request = request(workbench, index);
+    let store = &workbench.extensions_viewlet.panes[0].stores[index].store;
     let rows: Vec<_> = ids.iter().map(|id| GalleryExtension { id: id.clone(), store: store.clone(), is_signed: true, ..GalleryExtension::default() }).collect();
     let page = StorePage { snapshot: None, store: store.clone(), result: Ok((rows, ids.len())) };
     workbench.store_answered(request, 1, Some(page), cx);
+}
+
+fn fail(workbench: &mut Workbench, index: usize, cx: &mut Context<Workbench>) {
+    let store = workbench.extensions_viewlet.panes[0].stores[index].store.clone();
+    let page = StorePage { snapshot: None, store, result: Err("offline".into()) };
+    workbench.store_answered(request(workbench, index), 1, Some(page), cx);
+}
+
+/// A failed store can retry while the other one is out. The first request's reply cannot settle its retry.
+#[gpui::test]
+fn retry_asks_a_store_while_another_is_out(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("retry-out", both(gallery(), gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx));
+        let failed = request(workbench, 0);
+        fail(workbench, 0, cx);
+        assert!(workbench.extensions_viewlet.panes[0].stores[0].error.is_some());
+        workbench.retry_store(0, "open-vsx", cx);
+        assert!(workbench.extensions_viewlet.panes[0].stores[0].error.is_none());
+        workbench.store_answered(failed, 1, None, cx);
+        assert_ne!(request(workbench, 0), failed);
+    });
+    wait(cx);
+    workbench.update(cx, |workbench, cx| {
+        answer(workbench, 1, &["second.toml".into()], cx);
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_some());
+        assert_eq!(workbench.extensions_viewlet.panes[0].extensions.len(), 1);
+        answer(workbench, 0, &["first.toml".into()], cx);
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert_eq!(pane.extensions.iter().map(|row| row.identifier().id).collect::<Vec<_>>(), ["first.toml", "second.toml"]);
+        assert!(!pane.loading && !pane.has_store_errors());
+    });
+}
+
+/// Two retries share a load. An overlapping search retires both the old results and any late errors.
+#[gpui::test]
+fn a_retry_lists_its_rows_while_the_load_it_joined_is_out(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("retry-joins", both(gallery(), gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx));
+        fail(workbench, 0, cx);
+        fail(workbench, 1, cx);
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
+        workbench.retry_store(0, "open-vsx", cx);
+        workbench.retry_store(0, "mirror", cx);
+    });
+    wait(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        answer(workbench, 1, &["previous.toml".into()], cx);
+        let previous = request(workbench, 0);
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert!(pane.loading && !pane.has_store_errors());
+        assert_eq!(pane.extensions[0].identifier().id, "previous.toml");
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_some());
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("yaml")], window, cx));
+        let error = StorePage { snapshot: None, store: "open-vsx".into(), result: Err("stale".into()) };
+        workbench.store_answered(previous, 1, Some(error), cx);
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert!(pane.extensions.is_empty() && !pane.has_store_errors() && pane.loading);
+        answer(workbench, 0, &["next.yaml".into()], cx);
+        assert!(workbench.extensions_viewlet.panes[0].extensions.is_empty(), "the new search has its own grace period");
+        fail(workbench, 1, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert_eq!(pane.extensions.iter().map(|row| row.identifier().id).collect::<Vec<_>>(), ["next.yaml"]);
+        assert_eq!(pane.stores.iter().map(|store| store.error.as_deref()).collect::<Vec<_>>(), [None, Some("offline")]);
+        assert_eq!(pane.total, 1);
+        assert!(pane.message.is_none() && !pane.loading);
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
+    });
 }
 
 /// Searches again and lists `ids` from the second store while the first one is out: the tasks that ask the stores do
@@ -268,31 +448,34 @@ fn list_second_store(workbench: &gpui::Entity<Workbench>, ids: &[String], cx: &m
 /// The scroll of a keyboard move goes to the row that has the focus, though late rows come above it before the frame.
 #[gpui::test]
 fn late_rows_keep_the_scroll_of_a_keyboard_move(cx: &mut gpui::TestAppContext) {
-    let ids = |prefix: &str| (0..30).map(|index| format!("{prefix}.toml{index}")).collect::<Vec<_>>();
+    // Both stores return the same ids. The last row of the first store must not capture the focus.
+    let ids = (0..30).map(|index| format!("publisher.toml{index}")).collect::<Vec<_>>();
     let (_fixture, workbench, cx) = workbench_on_stores("queued", both(gallery(), gallery()), cx);
     search(&workbench, cx, "toml");
-    list_second_store(&workbench, &ids("mirror"), cx);
+    list_second_store(&workbench, &ids, cx);
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.extensions_viewlet.list_focus.clone().focus(window, cx);
-        for command in ["list.focusFirst", "list.focusLast"] {
-            drop(workbench.execute_command(command, Vec::new(), window, cx));
-        }
+        drop(workbench.execute_command("list.focusLast", Vec::new(), window, cx));
         assert_eq!(workbench.extensions_viewlet.focused, Some((0, 29)));
-        answer(workbench, 0, &ids("first"), cx);
+        let pending = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].scroll.0.borrow().deferred_scroll_to_item.map(|item| item.item_index);
+        assert_eq!(pending(workbench), Some(29));
+        answer(workbench, 0, &ids, cx);
+        assert_eq!(pending(workbench), Some(59));
+        assert_eq!(workbench.extensions_viewlet.selected, Some((0, 59)));
     });
     cx.update(|window, cx| drop(window.draw(cx)));
     workbench.read_with(cx, |workbench, _| {
         let viewlet = &workbench.extensions_viewlet;
         let (_, row) = viewlet.focused.expect("the focused row");
-        assert_eq!((viewlet.panes[0].extensions.len(), viewlet.panes[0].extensions[row].identifier().id.as_str()), (60, "mirror.toml29"));
-        assert!(row > 29, "late rows come above");
+        let focused = &viewlet.panes[0].extensions[row];
+        assert_eq!((row, focused.store(), focused.identifier().id.as_str()), (59, Some("mirror"), "publisher.toml29"));
         let handle = viewlet.panes[0].scroll.0.borrow().base_handle.clone();
         assert!(row_shows(row, -f32::from(handle.offset().y), f32::from(handle.bounds().size.height)), "row {row} at {:?}", handle.offset());
     });
 }
 
-/// While a store is out, an install by id alone asks the stores in their order, not the one whose rows show; the
-/// Install of a row's menu still asks the row's store.
+/// An id-only install asks the stores in order even with the later row open in an editor. The row's own Install
+/// still asks its store.
 #[gpui::test]
 fn rows_listed_early_do_not_choose_the_store_of_an_install_by_id(cx: &mut gpui::TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_stores("early-install", both(gallery(), gallery()), cx);
@@ -312,7 +495,14 @@ fn rows_listed_early_do_not_choose_the_store_of_an_install_by_id(cx: &mut gpui::
     assert_eq!(installs(&fixture.messages), [(id.clone(), "mirror".to_owned())]);
 
     list_second_store(&workbench, std::slice::from_ref(&id), cx);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("extensions.install", vec![json!(id)], window, cx)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.extensions_viewlet.list_focus.clone().focus(window, cx);
+        drop(workbench.execute_command("list.focusLast", Vec::new(), window, cx));
+        let opened = workbench.extension_editors.iter().filter_map(|editor| editor.gallery.as_ref()).find(|gallery| gallery.id == id);
+        assert_eq!(opened.expect("the visible row opened in an editor").store, "mirror");
+        assert!(workbench.extensions_viewlet.panes[0].loading);
+        drop(workbench.execute_command("extensions.install", vec![json!(id)], window, cx));
+    });
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [(id, "open-vsx".to_owned())]);
 }

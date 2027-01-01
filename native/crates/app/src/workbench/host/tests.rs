@@ -18,6 +18,11 @@ use crate::uri::Uri;
 use crate::windows_state::WindowState;
 use crate::workbench::Workbench;
 
+thread_local! {
+    /// The times `steal_app_focus` ran in this test: the test platform does not tell it from ordering a window front.
+    pub(super) static FOCUS_STEALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyWindowHandle) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -182,12 +187,15 @@ fn the_exit_of_the_current_host_disposes_its_commands(cx: &mut TestAppContext) {
 /// start has the session that launched it attach to its inspector port on a new adapter.
 #[gpui::test]
 fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext) {
+    let root = crate::debug::session::CompoundRoot::default();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (sender, host) = std::sync::mpsc::channel();
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     workbench.update(vcx, |workbench, cx| {
-        workbench.debug.sessions.push(Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({})));
+        let mut session = Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({}));
+        session.compound_root = Some(root.clone());
+        workbench.debug.sessions.push(session);
         let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: Default::default() };
         workbench.extension_host_debug = host_debug;
         workbench.extension_host_started(cx);
@@ -201,6 +209,32 @@ fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext)
     assert_eq!(messages, [("$stopDASession", json!(7)), ("$startDASession", json!(handle))]);
     assert_ne!(handle, 7);
     assert_eq!((configuration["request"].clone(), configuration["port"].clone()), (json!("attach"), json!(9229)));
+    root.set(true);
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.attach_session("s", 9230, window, cx);
+        assert_eq!(workbench.debug.session("s").unwrap().handle, handle, "a stopped compound cannot reattach");
+    });
+}
+
+/// windowImpl.ts `reload`: a stopped compound cannot attach to release a host started with --inspect-brk.
+#[gpui::test]
+fn reloading_an_extension_host_after_stop_all_does_not_wait_for_a_debugger(cx: &mut TestAppContext) {
+    let (owner, _) = empty_window(cx);
+    let mut session = Session::new("s".into(), 1, json!({ "type": "extensionHost" }), json!({}), None, json!({}));
+    let root = crate::debug::session::CompoundRoot::default();
+    session.compound_root = Some(root.clone());
+    owner.update(cx, |owner, _| owner.debug.inactive_sessions.push(session));
+    let development = ExtensionDevelopment { extension_path: "/tmp/ext".into(), tests_path: None };
+    let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: vec![("A".into(), "1".into())] };
+    cx.update(|cx| {
+        open_request_window(crate::WindowRequest { development: Some(development), host_debug: host_debug.clone(), ..Default::default() }, cx);
+        super::attach_extension_host_session(&host_debug, cx);
+        root.set(true); // Stop after startup but before the deferred inspector handoff.
+        cx.defer(move |cx| owner.update(cx, |owner, _| owner.debug.inactive_sessions.clear()));
+    });
+    cx.run_until_parked();
+    let hosts: Vec<_> = workbenches(cx).into_iter().filter_map(|handle| handle.read_with(cx, |workbench, _| workbench.extension_development.then(|| workbench.extension_host_debug.clone())).unwrap()).collect();
+    assert_eq!(hosts, [ExtensionHostDebug { env: host_debug.env, ..Default::default() }]);
 }
 
 /// `open_window_or_log` for a test: an empty workbench window with the request's files.
@@ -572,6 +606,99 @@ fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut Tes
     }
     assert_eq!(open_workspaces(cx), [Some(local)]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// launchMainService.ts `start`: a hidden instance running extension tests never activates the app, also when a launch
+/// comes to a window already open.
+#[gpui::test]
+fn a_launch_into_an_open_window_activates_it_unless_the_instance_is_hidden(cx: &mut TestAppContext) {
+    FOCUS_STEALS.set(0);
+    let (dir, local, _) = local_and_vfs("cli-hidden-window");
+    let launch = |cx: &mut TestAppContext| {
+        cx.update(|cx| super::start_open_window(vec![String::new(), "p".into()], dir.clone(), false, false, cx));
+        cx.run_until_parked();
+    };
+    launch(cx);
+    let window = workbenches(cx)[0].into();
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    vcx.update(|window, _| window.activate_window());
+    vcx.deactivate_window();
+    vcx.run_until_parked();
+    vcx.update(|_, cx| cx.set_global(crate::launch::HiddenWindowMode));
+    launch(vcx);
+    assert!(!vcx.update(|window, _| window.is_window_active()), "a hidden instance stays in the background");
+    assert_eq!(FOCUS_STEALS.get(), 0);
+    vcx.update(|_, cx| drop(cx.remove_global::<crate::launch::HiddenWindowMode>()));
+    launch(vcx);
+    assert!(vcx.update(|window, _| window.is_window_active()));
+    assert_eq!(FOCUS_STEALS.get(), 1);
+    assert_eq!(open_workspaces(vcx), [Some(local)], "each launch came to the same window");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// windowImpl.ts `focus`: an open from inside the app (a command, an extension's `vscode.openFolder`) brings the window
+/// already on the folder forward without taking the focus from another app, which only a launch does.
+#[gpui::test]
+fn only_a_launch_takes_the_focus_from_another_app(cx: &mut TestAppContext) {
+    // Another seed of `ITERATIONS` runs on the same thread.
+    FOCUS_STEALS.set(0);
+    let (dir, local, _) = local_and_vfs("focus-steals");
+    open_workspace(&local, cx);
+    cx.run_until_parked();
+    let window = workbenches(cx)[0].into();
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    vcx.deactivate_window();
+    vcx.update(|_, cx| super::open_new_window(Some(dir.join("p")), cx));
+    vcx.run_until_parked();
+    assert!(vcx.update(|window, _| window.is_window_active()), "the window comes forward");
+    assert_eq!(FOCUS_STEALS.get(), 0);
+    vcx.update(|_, cx| cx.defer({
+        let dir = dir.clone();
+        move |cx| super::start_open_window(vec![String::new(), "p".into()], dir, false, false, cx)
+    }));
+    vcx.run_until_parked();
+    assert_eq!(FOCUS_STEALS.get(), 1);
+    assert_eq!(open_workspaces(vcx), [Some(local)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// windowsMainService.ts `openInBrowserWindow` focuses a reused window before its load: a launch activates it while the
+/// old session still ends, and a hidden instance activates it neither then nor once the folder loaded.
+#[gpui::test]
+fn a_launch_reusing_a_window_activates_it_before_the_old_session_ends(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-reuse-activation");
+    for hidden in [false, true] {
+        FOCUS_STEALS.set(0);
+        let (workbench, window) = empty_window(cx);
+        let vcx = &mut VisualTestContext::from_window(window, cx);
+        let (session, ended) = futures::channel::oneshot::channel();
+        workbench.update_in(vcx, |workbench, window, _| {
+            workbench.lifecycle.session_ended = Some(ended);
+            window.activate_window();
+        });
+        drop(workbench);
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        if hidden {
+            vcx.update(|_, cx| cx.set_global(crate::launch::HiddenWindowMode));
+        }
+        vcx.update(|_, cx| cx.defer({
+            let dir = dir.clone();
+            move |cx| super::start_open_window(["", "--reuse-window", "p"].map(String::from).to_vec(), dir, false, false, cx)
+        }));
+        vcx.run_until_parked();
+        assert!(!session.is_canceled(), "the load waits for the old session");
+        assert_eq!(vcx.update(|window, _| window.is_window_active()), !hidden);
+        assert_eq!(FOCUS_STEALS.get(), usize::from(!hidden));
+        drop(session);
+        vcx.run_until_parked();
+        assert_eq!(open_workspaces(vcx), [Some(local.clone())]);
+        assert_eq!(vcx.update(|window, _| window.is_window_active()), !hidden);
+        assert_eq!(FOCUS_STEALS.get(), usize::from(!hidden), "the finished load takes no focus");
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `doGetPathsFromLastSession` resolves each window through `doResolveFilePath` before `doOpen` drops duplicates: a

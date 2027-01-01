@@ -79,7 +79,7 @@ impl Workbench {
             MenuAction::Command { id: "extension.bisect.start".into(), title: localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionBisect#title.start"), "Start Extension Bisect").into_owned(), enabled: self.extensions_viewlet.bisect.is_none(), checked: false, alt: None },
             MenuAction::Separator,
             command("workbench.extensions.action.installVSIX", &localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#InstallFromVSIX"), "Install from VSIX...")),
-            command(super::manage_stores::MANAGE_STORES, "Manage Stores..."),
+            command(super::manage_stores::MANAGE_STORES, &crate::nls::localize_args("rscode/workbench/manageStores#manageStores", "Manage Stores...", &[])),
         ]
     }
 
@@ -180,7 +180,7 @@ impl Workbench {
             _ if !pane.extensions.is_empty() => Some(self.extensions_list(index, pane, list_focused, cx)),
             _ if pane.loading => None,
             _ => pane.message.as_ref().map(|(_, message)| {
-                let manage = pane.no_stores.then(|| self.text_link("manage-stores", "Manage Stores", cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::manage_stores::MANAGE_STORES, Vec::new(), window, cx)))));
+                let manage = pane.no_stores.then(|| self.text_link("manage-stores", &crate::nls::localize_args("rscode/workbench/manageStores#title", "Manage Stores", &[]), cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::manage_stores::MANAGE_STORES, Vec::new(), window, cx)))));
                 div().flex_1().child(self.pane_message_line().child(message.clone()).children(manage.map(|link| link.ml(px(4.))))).into_any_element()
             }),
         };
@@ -204,10 +204,10 @@ impl Workbench {
             let store = &paging.store;
             let retry = {
                 let store = store.clone();
-                self.text_link(gpui::SharedString::from(format!("retry-store-{store}")), "Retry", cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.retry_store(index, &store, cx)))
+                self.text_link(gpui::SharedString::from(format!("retry-store-{store}")), &localize_key(None, "Retry"), cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.retry_store(index, &store, cx)))
             };
             let name = self.stores.get(store).map_or(store.as_str(), |store| store.name.as_str());
-            errors = errors.child(self.pane_message_line().flex_none().child(format!("{name}: couldn't connect.")).child(retry.ml(px(4.))));
+            errors = errors.child(self.pane_message_line().flex_none().child(crate::nls::localize_args("rscode/workbench/extensions#couldNotConnect", "{0}: couldn't connect.", &[name])).child(retry.ml(px(4.))));
         }
         Some(div().flex_1().min_h_0().flex().flex_col().child(errors).children(content).into_any_element())
     }
@@ -266,9 +266,9 @@ impl Workbench {
     /// extensionsList.ts `Renderer`: the row of one extension.
     fn extension_row(&mut self, pane_index: usize, row: usize, list_focused: bool, view: gpui::EntityId, cx: &mut Context<Self>) -> AnyElement {
         let extension = self.extensions_viewlet.panes[pane_index].extensions[row].clone();
-        let icon_url = extension.gallery.as_ref().and_then(|gallery| gallery.icon.as_ref()).map(|icon| icon.uri.clone());
-        if let (None, Some(url)) = (extension_local_icon(&extension), &icon_url) {
-            self.request_extension_icon(url, view, cx);
+        let icon = extension.gallery.as_ref().and_then(|gallery| gallery.icon.as_ref());
+        if let (None, Some(icon)) = (extension_local_icon(&extension), icon) {
+            self.request_extension_icon(icon, view, cx);
         }
         let key = (pane_index, row);
         let viewlet = &self.extensions_viewlet;
@@ -697,18 +697,35 @@ impl Workbench {
 
     /// Up, Down, Home, End and Enter in the focused list (listWidget.ts), across the views.
     pub(super) fn move_extensions_focus(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let rows: Vec<(usize, usize)> = self.extensions_viewlet.panes.iter().enumerate().filter(|(_, pane)| self.view_pane_expanded(PaneContainer::Extensions, pane.descriptor.id)).flat_map(|(index, pane)| (0..pane.extensions.len()).map(move |row| (index, row))).collect();
-        if rows.is_empty() {
+        // A single pane is always expanded. Its first rows can arrive before the first layout.
+        let panes = &self.extensions_viewlet.panes;
+        let mut visible = panes.iter().enumerate().filter(|(_, pane)| panes.len() == 1 || self.view_pane_expanded(PaneContainer::Extensions, pane.descriptor.id));
+        let mut count = 0;
+        let mut current = None;
+        for (index, pane) in visible.clone() {
+            if let Some((focused, row)) = self.extensions_viewlet.focused
+                && focused == index
+                && row < pane.extensions.len()
+            {
+                current = Some(count + row);
+            }
+            count += pane.extensions.len();
+        }
+        if count == 0 {
             return;
         }
-        let current = self.extensions_viewlet.focused.and_then(|focused| rows.iter().position(|row| *row == focused));
-        let next = match (current, delta) {
-            (None, _) => 0,
-            (Some(_), isize::MIN) => 0,
-            (Some(_), isize::MAX) => rows.len() - 1,
-            (Some(current), delta) => (current as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+        let mut next = match (current, delta) {
+            (_, isize::MAX) => count - 1,
+            (None, _) | (_, isize::MIN) => 0,
+            (Some(current), delta) => current.saturating_add_signed(delta).min(count - 1),
         };
-        let key = rows[next];
+        let Some(key) = visible.find_map(|(index, pane)| {
+            if next < pane.extensions.len() {
+                return Some((index, next));
+            }
+            next -= pane.extensions.len();
+            None
+        }) else { return };
         self.extensions_viewlet.focused = Some(key);
         self.extensions_viewlet.selected = Some(key);
         self.extensions_viewlet.panes[key.0].scroll.scroll_to_item(key.1, ScrollStrategy::Top);
@@ -773,7 +790,7 @@ pub(super) fn extensions_filter_actions(stores: &exthost::stores::Stores) -> Vec
         MenuAction::Submenu { title: localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#sorty by"), "Sort By").into_owned(), actions: sorts, checked: false },
     ];
     if store_searches.len() > 1 {
-        actions.insert(6, MenuAction::Submenu { title: "Store".into(), actions: store_searches, checked: false });
+        actions.insert(6, MenuAction::Submenu { title: crate::nls::localize_args("rscode/workbench/extensions#store", "Store", &[]), actions: store_searches, checked: false });
     }
     actions
 }

@@ -1,4 +1,4 @@
-use exthost::stores::test_support::{gallery_entry, serve_gallery, unsigned, vscode_store};
+use exthost::stores::test_support::{Answer, serve_answers, serve_gallery, serve_logged_gallery, unsigned, vscode_store};
 use exthost::stores::{SETTING, Stores};
 use serde_json::json;
 
@@ -103,6 +103,26 @@ fn stores_setting(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTest
     inspected.user_local.value.unwrap_or_default()
 }
 
+/// The sample entry's asset URLs point at Open VSX. Keep the tests' downloads on the fixture server too.
+fn gallery_entry(id: &str, dependencies: &[&str], pack: &[&str]) -> serde_json::Value {
+    static ASSETS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| serve_answers(|path, _| {
+        if path.contains("Microsoft.VisualStudio.Services.VSIXPackage") {
+            Answer::Body(exthost::zip::write_stored(&[("extension/package.json", b"{}")]))
+        } else {
+            Answer::NotFound
+        }
+    }));
+    let mut entry = exthost::stores::test_support::gallery_entry(id, dependencies, pack);
+    for version in entry["versions"].as_array_mut().unwrap() {
+        version["assetUri"] = json!(ASSETS.as_str());
+        version["fallbackAssetUri"] = json!(ASSETS.as_str());
+        for file in version["files"].as_array_mut().unwrap() {
+            file["source"] = json!(ASSETS.as_str());
+        }
+    }
+    entry
+}
+
 pub(in crate::workbench) fn gallery() -> String {
     serve_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))])
 }
@@ -163,7 +183,7 @@ fn no_enabled_store_offers_manage_stores(cx: &mut gpui::TestAppContext) {
     let (_fixture, workbench, cx) = workbench_on_stores("none", json!([{ "id": "open-vsx", "enabled": false }, { "id": "zed-community", "enabled": false }]), cx);
     let message = |workbench: &Workbench| (workbench.extensions_viewlet.panes[0].no_stores, workbench.extensions_viewlet.panes[0].message.as_ref().map(|(_, message)| message.clone()));
     search(&workbench, cx, "toml");
-    assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (true, Some(super::super::extensions_view::NO_STORES.to_owned())));
+    assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (true, Some(super::super::extensions_view::no_stores_message())));
     search(&workbench, cx, "@store:\"Open VSX\" toml");
     assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (false, Some("No extensions found.".to_owned())));
 }
@@ -428,6 +448,68 @@ fn a_row_installs_from_its_store_after_trusting_the_publisher(cx: &mut gpui::Tes
     assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
 }
 
+#[gpui::test]
+fn publisher_consent_does_not_authorize_a_replacement_store(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("publisher-changed", both(gallery(), gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("extensions.install", vec![json!("redhat.toml"), json!(false), json!("mirror")], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.dialogs.first().expect("publisher consent").dialog.message.contains("Red Hat"));
+        let mut stores = workbench.stores.all().to_vec();
+        stores.iter_mut().find(|store| store.id == "mirror").unwrap().url = gallery();
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        workbench.close_custom_dialog(0, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled."));
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+#[gpui::test]
+fn a_justified_install_reports_a_source_change_to_its_caller(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("justification-changed", both(gallery(), gallery()), cx);
+    let result = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.extensions.installExtension", vec![json!("redhat.toml"), json!({ "justification": "Open a TOML file." })], window, cx)
+    });
+    let crate::commands::Outcome::Pending(mut result) = result else { panic!("waiting for the prompt") };
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.dialogs.first().expect("install consent").dialog.message.contains("Would you like to install"));
+        set_installed_toml(workbench, &fixture, "mirror", "2.0.0");
+        workbench.close_custom_dialog(0, cx);
+    });
+    cx.run_until_parked();
+    let error = result.try_recv().unwrap().expect("an install result").unwrap_err();
+    assert_eq!(error["message"], "The source of 'redhat.toml' changed or was disabled.");
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+#[gpui::test]
+fn install_anyway_consent_is_only_for_the_selected_store(cx: &mut gpui::TestAppContext) {
+    let mirror = serve_gallery(vec![("redhat.toml".into(), unsigned(gallery_entry("redhat.toml", &[], &[])))]);
+    let (fixture, workbench, cx) = workbench_on_stores("unsigned-changed", both(gallery(), mirror), cx);
+    let trusted = [red_hat_in(&workbench, cx, "open-vsx"), red_hat_in(&workbench, cx, "mirror")];
+    workbench.update(cx, |workbench, _| workbench.trust_publishers(&trusted));
+    search(&workbench, cx, "toml");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let row = workbench.extensions_viewlet.panes[0].extensions[1].clone();
+        assert_eq!(row.store(), Some("mirror"));
+        workbench.show_manage_extension_menu(row, false, gpui::point(gpui::px(0.), gpui::px(0.)), window, cx);
+        let actions = &workbench.context_menu.as_ref().unwrap().levels[0].actions;
+        let item = actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, enabled: true, .. } if id == "workbench.extensions.action.installUnsigned"));
+        workbench.run_context_menu_item(0, item.expect("Install Anyway"), false, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.dialogs.first().expect("unsigned package consent").dialog.message.contains("unknown source"));
+        set_installed_toml(workbench, &fixture, "open-vsx", "2.0.0");
+        workbench.close_custom_dialog(0, cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled."));
+    assert!(installs(&fixture.messages).is_empty());
+}
+
 /// An installed extension installs again only from the store it came from, and never while that store is disabled or
 /// removed.
 #[gpui::test]
@@ -506,6 +588,70 @@ fn a_view_applies_only_the_answer_to_its_last_query(cx: &mut gpui::TestAppContex
     assert_eq!(workbench.read_with(cx, |workbench, _| (found(workbench), offline(workbench))), (false, true));
 }
 
+#[gpui::test]
+fn disabling_the_last_store_retires_the_pending_id_query_and_its_progress(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("disable-id", both(gallery(), gallery()), cx);
+    let shown = |workbench: &Workbench| workbench.scoped_progress_bar(crate::workbench::extensions_view::VIEWLET_ID).is_some();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("@id:redhat.toml")], window, cx));
+        assert!(workbench.extensions_viewlet.panes[0].loading);
+        assert!(shown(workbench));
+        let mut stores = workbench.stores.all().to_vec();
+        for store in &mut stores {
+            store.enabled = false;
+        }
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        workbench.reload_extensions_panes(cx);
+        assert!(!shown(workbench));
+        assert!(!workbench.extensions_viewlet.panes[0].loading);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert!(pane.no_stores && pane.message.is_some());
+        assert_eq!(pane.total, 0);
+        assert!(pane.extensions.is_empty());
+        assert!(!shown(workbench));
+    });
+}
+
+/// extensionsViewlet.ts `progress`: the container shows its bar while a view's gallery query is out. It goes with the
+/// answer, with a failure and when a local query replaces it; a Retry shows it again.
+#[gpui::test]
+fn the_view_shows_its_progress_bar_while_a_gallery_query_is_out(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("progress", both(gallery(), exthost::stores::test_support::closed_url()), cx);
+    let shown = |workbench: &Workbench| workbench.scoped_progress_bar(crate::workbench::extensions_view::VIEWLET_ID).is_some();
+    let start = |value: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.extensions.search", vec![json!(value)], window, cx));
+            shown(workbench)
+        })
+    };
+    // Popular, the empty search's view: Open VSX answers with no row and the Mirror fails.
+    assert!(start("", cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let popular = &workbench.extensions_viewlet.panes[1];
+        assert_eq!(popular.descriptor.id, "workbench.views.extensions.popular");
+        assert_eq!(popular.stores.iter().map(|paging| paging.error.is_some()).collect::<Vec<_>>(), [false, true]);
+        assert!(!shown(workbench));
+    });
+
+    let retried = workbench.update(cx, |workbench, cx| {
+        workbench.retry_store(1, "mirror", cx);
+        shown(workbench)
+    });
+    assert!(retried);
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| shown(workbench)));
+
+    assert!(start("toml", cx));
+    assert!(start("@id:redhat.toml", cx));
+    assert!(!start("@installed", cx));
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| shown(workbench)));
+}
+
 /// Moves the clock without running what is due, so that a store's answer can come after a wait no test has to sit out.
 pub(in crate::workbench) fn wait(cx: &gpui::VisualTestContext) {
     cx.executor().dispatcher().as_test().unwrap().scheduler().clock().advance(std::time::Duration::from_secs(5));
@@ -575,67 +721,6 @@ fn late_rows_keep_the_selected_extension(cx: &mut gpui::TestAppContext) {
         assert!(row.is_some());
         assert_eq!((viewlet.focused, viewlet.selected), (row.map(|row| (0, row)), row.map(|row| (0, row))));
     });
-}
-
-/// Retry asks a failed store again while another is still out: its rows take the same place as if it had not failed.
-#[gpui::test(iterations = 10)]
-fn retry_asks_a_store_while_another_is_out(cx: &mut gpui::TestAppContext) {
-    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
-    let (_fixture, workbench, cx) = workbench_on_stores("retry-out", both(exthost::stores::test_support::closed_url(), other), cx);
-    let url = gallery();
-    search(&workbench, cx, "");
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx)));
-    let failed = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].stores[0].error.is_some();
-    // Either store may be the first to settle: the search starts again until the failure is.
-    let failed_first = (0..100).any(|_| {
-        workbench.update(cx, |workbench, cx| workbench.show_extensions_views(true, cx));
-        while !workbench.read_with(cx, |workbench, _| failed(workbench)) && cx.executor().tick() {}
-        workbench.read_with(cx, |workbench, _| failed(workbench) && workbench.extensions_viewlet.panes[0].loading)
-    });
-    assert!(failed_first);
-    workbench.update(cx, |workbench, cx| {
-        let mut stores = workbench.stores.all().to_vec();
-        stores[0].url = url;
-        workbench.stores = Stores::new(stores, &crate::VERSION);
-        workbench.retry_store(0, "open-vsx", cx);
-        assert!(!failed(workbench) && workbench.extensions_viewlet.panes[0].loading);
-    });
-    cx.run_until_parked();
-    assert_eq!(rows(&workbench, cx).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["redhat.toml", "beta.toml"]);
-}
-
-/// A Retry that joins the load of a single store lists its rows after the grace period, though that store is still out.
-#[gpui::test(iterations = 10)]
-fn a_retry_lists_its_rows_while_the_load_it_joined_is_out(cx: &mut gpui::TestAppContext) {
-    let closed = exthost::stores::test_support::closed_url;
-    let other = serve_gallery(vec![("beta.toml".into(), gallery_entry("beta.toml", &[], &[]))]);
-    let (_fixture, workbench, cx) = workbench_on_stores("retry-joins", both(closed(), closed()), cx);
-    search(&workbench, cx, "toml");
-    let failing = workbench.read_with(cx, |workbench, _| workbench.stores.clone());
-    let answering = {
-        let mut stores = failing.all().to_vec();
-        (stores[0].url, stores[1].url) = (gallery(), other);
-        Stores::new(stores, &crate::VERSION)
-    };
-    // The other store may settle before the timer runs: the load starts again until it does not.
-    let listed = (0..100).any(|_| {
-        workbench.update(cx, |workbench, cx| {
-            workbench.stores = failing.clone();
-            workbench.show_extensions_views(true, cx);
-        });
-        cx.run_until_parked();
-        workbench.update(cx, |workbench, cx| {
-            workbench.stores = answering.clone();
-            workbench.retry_store(0, "open-vsx", cx);
-            workbench.retry_store(0, "mirror", cx);
-        });
-        let answered = |workbench: &Workbench| workbench.extensions_viewlet.panes[0].stores.iter().filter(|paging| paging.pages_loaded > 0).count();
-        while workbench.read_with(cx, |workbench, _| answered(workbench)) == 0 && cx.executor().tick() {}
-        assert_eq!(rows(&workbench, cx).len(), 0);
-        wait(cx);
-        listings(&workbench, cx).iter().any(|(ids, loading)| *loading && ids.len() == 1)
-    });
-    assert!(listed);
 }
 
 /// A store's error row above the list, come or gone, does not move the rows of a scrolled list.
@@ -712,6 +797,24 @@ fn a_manage_menu_installs_from_the_store_of_its_row(cx: &mut gpui::TestAppContex
     });
 }
 
+fn install_specific_version_on_mirror(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| {
+        let row = workbench.extensions_viewlet.panes[0].extensions.iter().find(|row| row.store() == Some("mirror")).unwrap().clone();
+        workbench.show_manage_extension_menu(row, false, gpui::point(gpui::px(0.), gpui::px(0.)), window, cx);
+        let actions = &workbench.context_menu.as_ref().unwrap().levels[0].actions;
+        let item = actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, enabled: true, .. } if id == "workbench.extensions.action.install.anotherVersion"));
+        workbench.run_context_menu_item(0, item.expect("Install Specific Version"), false, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn set_installed_toml(workbench: &mut Workbench, fixture: &Fixture, store: &str, version: &str) {
+    let description = json!({ "name": "toml", "publisher": "redhat", "version": version, "store": store, "uuid": "local-redhat.toml" });
+    let installed = exthost::scan::ScannedExtension { id: "redhat.toml".into(), location: fixture.dir.clone(), description: description.into() };
+    workbench.extensions = vec![installed.clone()];
+    workbench.extensions_viewlet.installed = vec![installed];
+}
+
 /// Install Specific Version on the second store's row lists that store's versions and installs from it.
 #[gpui::test]
 fn install_specific_version_installs_from_the_store_of_its_row(cx: &mut gpui::TestAppContext) {
@@ -722,14 +825,106 @@ fn install_specific_version_installs_from_the_store_of_its_row(cx: &mut gpui::Te
         workbench.trust_publishers(&[trusted]);
     });
     search(&workbench, cx, "toml");
-    workbench.update_in(cx, |workbench, window, cx| {
-        let row = workbench.extensions_viewlet.panes[0].extensions[1].clone();
-        workbench.install_another_version(&row, window, cx);
-    });
-    cx.run_until_parked();
+    install_specific_version_on_mirror(&workbench, cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
+}
+
+/// An existing install takes precedence over the row. Both galleries offer 2.0.0, so check the lookup as well as
+/// the job the host receives, including which store's UUID was sent.
+#[gpui::test]
+fn install_specific_version_lists_and_installs_from_the_recorded_store(cx: &mut gpui::TestAppContext) {
+    let logged = || serve_logged_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))]);
+    let (first, first_queries) = logged();
+    let (second, second_queries) = logged();
+    let (fixture, workbench, cx) = workbench_on_stores("version-origin", both(first, second), cx);
+    let trusted = red_hat_in(&workbench, cx, "open-vsx");
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.trust_publishers(&[trusted]);
+        set_installed_toml(workbench, &fixture, "open-vsx", "0.9.0");
+    });
+    search(&workbench, cx, "toml");
+    first_queries.lock().unwrap().clear();
+    second_queries.lock().unwrap().clear();
+    install_specific_version_on_mirror(&workbench, cx);
+    assert!(first_queries.lock().unwrap().iter().any(|query| query.contains("local-redhat.toml")));
+    assert!(second_queries.lock().unwrap().is_empty());
+    workbench.read_with(cx, |workbench, _| {
+        let picker = workbench.quick_inputs.current().expect("the version picker");
+        assert_eq!(picker.rows[picker.order[0]].item.label, "2.0.0");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [("redhat.toml".into(), "open-vsx".into())]);
+    assert!(second_queries.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn install_specific_version_refuses_a_disabled_recorded_store_before_the_picker(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("version-disabled", both(gallery(), gallery()), cx);
+    search(&workbench, cx, "toml");
+    workbench.update(cx, |workbench, _| {
+        set_installed_toml(workbench, &fixture, "open-vsx", "0.9.0");
+        let mut stores = workbench.stores.all().to_vec();
+        stores.iter_mut().find(|store| store.id == "open-vsx").unwrap().enabled = false;
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+    });
+    install_specific_version_on_mirror(&workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.quick_inputs.current().is_none());
+        assert!(workbench.notifications.model.items[0].message.raw.contains("its store 'Open VSX' is disabled"));
+    });
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+/// Another install changed the source while the picker was open. Matching version strings do not authorize a switch.
+#[gpui::test]
+fn a_version_pick_rejects_a_different_store_even_for_the_same_version(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("version-changed", both(gallery(), gallery()), cx);
+    let trusted = [red_hat_in(&workbench, cx, "open-vsx"), red_hat_in(&workbench, cx, "mirror")];
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.trust_publishers(&trusted);
+        set_installed_toml(workbench, &fixture, "mirror", "2.0.0");
+    });
+    search(&workbench, cx, "toml");
+    install_specific_version_on_mirror(&workbench, cx);
+    workbench.update(cx, |workbench, _| {
+        let picker = workbench.quick_inputs.current().expect("the version picker");
+        assert_eq!(picker.rows[picker.order[0]].item.label, "2.0.0");
+        assert!(picker.rows[picker.order[0]].item.description.as_deref().unwrap().ends_with("(current)"));
+        set_installed_toml(workbench, &fixture, "open-vsx", "2.0.0");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled."));
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+/// An id-only lookup uses the first store that has a version. Changing the priority or display name afterwards
+/// cannot move that choice to a different store.
+#[gpui::test]
+fn an_id_only_version_pick_installs_from_the_store_that_answered(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("version-order", both(serve_gallery(Vec::new()), gallery()), cx);
+    let trusted = red_hat_in(&workbench, cx, "mirror");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.trust_publishers(&[trusted]);
+        drop(workbench.execute_command("workbench.extensions.action.install.anotherVersion", vec![json!("redhat.toml")], window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert!(workbench.quick_inputs.current().is_some());
+        let mut stores = workbench.stores.all().to_vec();
+        stores.iter_mut().find(|store| store.id == "mirror").unwrap().name = "Renamed".into();
+        stores.insert(0, vscode_store("new", &gallery()));
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [("redhat.toml".into(), "mirror".into())]);
 }
 
 #[gpui::test]

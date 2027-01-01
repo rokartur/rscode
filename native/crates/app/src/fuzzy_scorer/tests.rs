@@ -1233,6 +1233,17 @@ fn compare_items_by_fuzzy_score_is_a_total_order_for_labels_that_differ_only_in_
     }
 }
 
+/// Not in upstream: an item without a path, as one whose path is not UTF-8, is not equal to each of two others that differ.
+#[test]
+fn compare_items_by_fuzzy_score_is_a_total_order_with_a_missing_path() {
+    let (none, x, y) = (None, Some("/x/README.md"), Some("/y/README.md"));
+    for mut paths in [[none, x, y], [none, y, x], [x, none, y], [x, y, none], [y, none, x], [y, x, none]] {
+        let item = |path| ScorerItem { label: "README.md", description: None, path };
+        paths.sort_by(|a, b| compare_items_by_fuzzy_score(&item(*a), &item(*b), &prepare_query("md"), true, &mut FuzzyScorerCache::default()));
+        assert_eq!(paths, [none, x, y]);
+    }
+}
+
 #[test]
 fn comparefilesbyscore_prefer_strict_case_prefix() {
         let resource_a = file("app/constants/color.js");

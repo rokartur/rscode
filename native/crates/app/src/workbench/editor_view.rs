@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 use font_info::{EditorFont, EditorFontStyled as _};
 
 use super::Workbench;
+use super::control_characters;
 use super::editor_groups::TabBar;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
@@ -62,7 +63,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
-use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
+use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, FAST_SCROLL_SENSITIVITY, FONT_LIGATURES, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_SCROLL_SENSITIVITY, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
 
 /// The editor font when neither `editor.fontFamily` nor the platform's monospace families name an installed family
 /// (`font_info.rs` `first_installed`), and of the widgets that do not read it yet.
@@ -578,7 +579,7 @@ impl Workbench {
 
     fn pill_tab_strip_background(&self) -> Rgba {
         let editor = self.color("editor.background");
-        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
+        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| self.theme.flattened(tabs, editor))
     }
 
     /// `--modern-ui-connected-tab-border`: a customized tab border, else `modernPanel.border` (1.148), the header's tabs
@@ -755,6 +756,9 @@ impl Workbench {
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("workbench.editor.decorations.colors") != json!(false));
         // multiEditorTabsControl.ts: no badges in compact sticky tabs, for lack of room.
         let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| !compact && self.setting("workbench.editor.decorations.badges") != json!(false));
+        // multiEditorTabsControl.ts redrawTabLabel: number within the group, including tabs on the pinned row.
+        let name = self.editor_name(editor);
+        let name = if !compact && self.setting("workbench.editor.showTabIndex") == true { format!("{}: {name}", index + 1) } else { name };
         let label = div()
             .mt(px(content_top))
             .h(px(24.))
@@ -771,13 +775,12 @@ impl Workbench {
                 // Chrome's `text-overflow: ellipsis` keeps the first character and clips the ellipsis after it, where
                 // GPUI would draw the ellipsis alone; with no room at all the name is clipped away.
                 Some(_) => {
-                    let name = self.editor_name(editor);
                     let (first, rest) = name.split_at(name.chars().next().map_or(0, char::len_utf8));
                     let rest = div().min_w_0().overflow_hidden().text_ellipsis().child(rest.to_string());
                     label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().flex().child(div().flex_none().child(first.to_string())).child(rest))
                 }
                 // Clip only the painted name. Keep the editor's full name for the tab and screen reader.
-                None => label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().text_ellipsis().child(self.editor_name(editor))),
+                None => label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().text_ellipsis().child(name)),
             })
             // multiEditorTabsControl.ts `redrawTabLabel`: a compact sticky tab shows its icon alone, without a description.
             .children((!compact).then(|| self.untitled_description(editor).or_else(|| self.tab_description(model_id))).flatten().map(|description| {
@@ -895,7 +898,19 @@ impl Workbench {
                 if event.click_count() == 2 {
                     // multiEditorTabsControl.ts: the tab stops its double click, which the tabs container takes for a new editor.
                     cx.stop_propagation();
-                    workbench.editors.pin(index);
+                    // multiEditorTabsControl.ts: a double click pins a preview editor; on a pinned one it toggles the
+                    // group sizes per `workbench.editor.doubleClickTabToToggleEditorGroupSizes` (editor.ts: expand by
+                    // default, an unknown value falls back to it). The press already focused this group, so the toggle
+                    // commands act on it (editorPart.ts `toggleExpandGroup`/`toggleMaximizeGroup`).
+                    if workbench.editors.editors[index].preview {
+                        workbench.editors.pin(index);
+                    } else {
+                        match workbench.setting("workbench.editor.doubleClickTabToToggleEditorGroupSizes").as_str() {
+                            Some("off") => {}
+                            Some("maximize") => drop(workbench.execute_command("workbench.action.toggleMaximizeEditorGroup", vec![], window, cx)),
+                            _ => drop(workbench.execute_command("workbench.action.toggleEditorWidths", vec![], window, cx)),
+                        }
+                    }
                 }
                 workbench.editors_changed(cx);
             }))
@@ -1236,7 +1251,15 @@ impl Workbench {
         }
         // The `~` and a workspace's folder are FileKind.ROOT_FOLDER items.
         let has_root_folder = home.is_some() || folder.is_some_and(|_| workspace.is_some_and(|workspace| workspace.file.is_some()));
-        (segments, is_relative, has_root_folder)
+        // `getElements`: `breadcrumbs.filePath` keeps the whole path, its last item or none.
+        let file_path = self.setting("breadcrumbs.filePath");
+        let cut = match file_path.as_str() {
+            Some("off") => segments.len(),
+            Some("last") => segments.len().saturating_sub(1),
+            _ => 0,
+        };
+        segments.drain(..cut);
+        (segments, is_relative, has_root_folder && cut == 0)
     }
 
     fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool, cx: &mut Context<Self>) -> Div {
@@ -1514,7 +1537,13 @@ impl Workbench {
         self.cursor_glide.borrow_mut().in_text_area = Some(editor.model_id);
         let drawn_lines = self.editor_lines(editor, lines, metrics, window, cx);
         self.cursor_glide.borrow_mut().in_text_area = None;
+        // The parts no line covers, where the rulers are drawn apart from the lines.
+        let mut line_top = lines_top;
+        let mut uncovered = vec![(0., lines_top.max(0.))];
         for (index, row) in drawn_lines.into_iter().enumerate() {
+            let zones_height: f32 = zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| zone.1).sum();
+            uncovered.push((line_top, zones_height));
+            line_top += zones_height + metrics.line_height;
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
                 let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
@@ -1531,6 +1560,7 @@ impl Workbench {
             }));
             rows.push(row);
         }
+        uncovered.push((line_top, (self.editors.viewport.height - line_top).max(0.)));
         let minimap_width = self.minimap.info.as_ref().map_or(0., |(info, _)| info.width as f32);
         let margin_shift = self.minimap.info.as_ref().map_or(0., |(info, _)| info.margin_shift() as f32);
         let shifted = || div().absolute().top_0().bottom_0().left(px(margin_shift)).right_0();
@@ -1628,9 +1658,12 @@ impl Workbench {
                 workbench.selecting_text = None;
                 workbench.cancel_text_drag(cx);
             }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, cx| {
                 workbench.selecting_text = None;
-                workbench.cancel_text_drag(cx);
+                // Outside releases run in capture, before the focused editor's row can handle the drop.
+                if workbench.row_editor_active(model_id) {
+                    workbench.cancel_text_drag(cx);
+                }
             }))
             .child(
                 canvas(
@@ -1733,6 +1766,13 @@ impl Workbench {
                             workbench.click_text(last, f32::MAX, event.modifiers, event.modifiers.shift, event.click_count, cx);
                         }),
                     ))
+                    // rulers.ts: also below the last line and beside the view zones. The lines draw their own part.
+                    .child(div().absolute().left(px(metrics.content_left())).right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().children(
+                        self.ruler_columns(editor, metrics.char_width).into_iter().enumerate().flat_map(|(index, (x, color))| {
+                            let parts = uncovered.iter().filter(|(_, height)| *height > 0.).enumerate();
+                            parts.map(move |(part, &(top, height))| ruler_line(x - editor.scroll.left, color).top(px(top)).h(px(height)).debug_selector(move || format!("ruler-{model_id}-{index}-{part}")))
+                        }),
+                    ))
                     // editorScrollbar.ts clips the lines at contentWidth: the column right of the minimap stays empty.
                     .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)).children(self.cursor_glide_overlay(editor)))
                     .children(self.merge_editor_overlays(editor, window, cx))
@@ -1789,7 +1829,7 @@ impl Workbench {
                     .children(self.lightbulb_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.paste_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.inline_progress_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                    .children(self.code_lens_widgets(editor, metrics.content_left(), metrics.char_width, cx))
+                    .children(self.code_lens_widgets(editor, margin_shift + metrics.content_left(), metrics.char_width, cx))
                     .children(self.rename_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.suggest_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.find_options_widget(minimap_width, cx))
@@ -2016,15 +2056,19 @@ impl Workbench {
                 return;
             }
         }
-        let fast = event.modifiers.alt;
+        // editorScrollbar.ts hands both sensitivities to the text area's scrollableElement.ts (rscode#1783).
+        let mut sensitivity = self.active_editor_option(&MOUSE_WHEEL_SCROLL_SENSITIVITY);
+        if event.modifiers.alt {
+            sensitivity *= self.active_editor_option(&FAST_SCROLL_SENSITIVITY);
+        }
         let scrolled = match event.delta {
             // scrollableElement.ts: only a physical mouse wheel scrolls smoothly.
             ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => self.scroll_smoothly(cx, |editor, viewport| {
-                editor.scroll_by_wheel(x, y, fast, viewport);
+                editor.scroll_by_wheel(x, y, sensitivity, viewport);
             }),
             ScrollDelta::Pixels(_) => {
                 let viewport = self.editors.viewport;
-                self.editors.active_mut().expect("the text area scrolls only with an editor open").scroll_by_wheel(x, y, fast, viewport)
+                self.editors.active_mut().expect("the text area scrolls only with an editor open").scroll_by_wheel(x, y, sensitivity, viewport)
             }
         };
         if scrolled {
@@ -2143,12 +2187,14 @@ impl Workbench {
                         tracks.push((window.insert_hitbox(track, HitboxBehavior::BlockMouse), track, axis));
                     }
                 }
+                // Over the tracks, blocking nothing: what a slider's hover color asks.
+                let sliders = tracks.iter().map(|(_, track, axis)| (*axis, window.insert_hitbox(slider_bounds(*track, *axis, bars.iter().find(|(bar_axis, _)| bar_axis == axis).expect("a track per bar").1), HitboxBehavior::Normal))).collect::<Vec<_>>();
                 // Above the tracks: a probe that does not block, for the edge's `elementFromPoint` check.
                 let vertical = Bounds::new(point(bounds.right() - px(viewport.vertical_scrollbar_width), bounds.top()), size(px(viewport.vertical_scrollbar_width), px(bars[0].1.track)));
                 let probe = (edge_group.is_some() && super::edge_scrollbar::at_window_edge(vertical, window)).then(|| window.insert_hitbox(vertical, HitboxBehavior::Normal));
-                (tracks, probe)
+                (tracks, probe, sliders)
             },
-            move |bounds, (tracks, probe), window, cx| {
+            move |bounds, (tracks, probe, slider_hitboxes), window, cx| {
                 let vertical = bars[0].1;
                 let track = Bounds::new(point(bounds.right() - px(viewport.vertical_scrollbar_width), bounds.top()), size(px(viewport.vertical_scrollbar_width), px(vertical.track)));
                 if let Some(group) = edge_group {
@@ -2158,16 +2204,17 @@ impl Workbench {
                 for (axis, bar) in bars {
                     let Some((_, track, _)) = tracks.iter().find(|(_, _, track_axis)| *track_axis == axis) else { continue };
                     let slider = slider_bounds(*track, axis, bar);
+                    let hovered = slider_hitboxes.iter().any(|(slider_axis, hitbox)| *slider_axis == axis && hitbox.is_hovered(window));
                     let color = match drag {
                         Some(drag) if drag.axis == axis => colors[2],
-                        _ if slider.contains(&window.mouse_position()) => colors[1],
+                        _ if hovered => colors[1],
                         _ => colors[0],
                     };
                     // roundedCorners.css: Modern UI rounds the scrollbar sliders 4px.
                     window.paint_quad(fill(slider, color).corner_radii(px(super::list_scroll::SLIDER_RADIUS)));
                     sliders.push(slider);
                 }
-                let hovered_slider = move |window: &Window| sliders.iter().any(|slider| slider.contains(&window.mouse_position()));
+                let hovered_slider = move |window: &Window| slider_hitboxes.iter().any(|(_, hitbox)| hitbox.is_hovered(window));
                 let painted_hover = hovered_slider(window);
                 // The view this paints in draws the slider's hover again, not the whole window.
                 let painted_in = window.current_view();
@@ -2389,7 +2436,13 @@ impl Workbench {
         // outputView.ts `OutputEditor.getConfigurationOverrides`: renderLineHighlight none.
         // cellEditorOptions.ts: renderLineHighlightOnlyWhenFocus.
         // simpleEditorOptions.ts: an interactive input's is none.
-        let line_highlight = editor.document().scheme != crate::output::OUTPUT_SCHEME && (!in_cell || focused) && !self.is_interactive_input(editor) && !is_comment_input(editor);
+        let line_highlight = match editor.document().scheme == crate::output::OUTPUT_SCHEME || self.is_interactive_input(editor) || is_comment_input(editor) {
+            false if focused || !(in_cell || self.editor_option(editor, &super::editor_options::RENDER_LINE_HIGHLIGHT_ONLY_WHEN_FOCUS)) => self.editor_option(editor, &super::editor_options::RENDER_LINE_HIGHLIGHT),
+            _ => "none",
+        };
+        // currentLineHighlight.ts `_shouldRenderInContent` and `_shouldRenderInMargin`: only the first needs empty selections.
+        let highlight_content = matches!(line_highlight, "line" | "all") && all_empty;
+        let highlight_margin = matches!(line_highlight, "gutter" | "all");
         let char_width = metrics.char_width;
         let fold_controls = self.fold_controls.opacity(cx.background_executor().now());
         let settings_file = self.edits_settings_file(editor);
@@ -2399,6 +2452,7 @@ impl Workbench {
         let coverage = self.coverage_lines(&editor.document().uri(), editor.document().lines.len(), cx);
         let fold_placeholder = self.color("editor.foldPlaceholderForeground");
         let rounded_selection = self.editor_option(editor, &ROUNDED_SELECTION);
+        let rulers = self.ruler_columns(editor, char_width);
         let render_whitespace = self.editor_option(editor, &RENDER_WHITESPACE);
         let colorization = self.bracket_pair_colorization(editor);
         let render_control_characters = self.editor_option(editor, &RENDER_CONTROL_CHARACTERS);
@@ -2454,15 +2508,14 @@ impl Workbench {
                     .when_some(coverage.get(&index).and_then(|line| self.coverage_gutter(*line)), |number, gutter| number.relative().child(gutter))
                     .on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, _, _| workbench.testing.coverage.line_numbers_target = Some(model_id)))
                     .children(line_number_label(metrics.line_numbers, index, primary_line, editor.document().lines.len()).filter(|_| segment.first));
-                let mut current_line = div().absolute().inset_0();
-                if line_highlight && all_empty && (0..selections.len()).any(|cursor_index| editor.head_view_line(cursor_index) == view_line) {
-                    if let Some(background) = colors.line_background {
-                        current_line = current_line.bg(background);
-                    }
-                    if let Some(border) = colors.line_border {
-                        current_line = current_line.border(px(line_border_width)).border_color(border);
-                    }
-                }
+                let has_cursor = (highlight_content || highlight_margin) && (0..selections.len()).any(|cursor_index| editor.head_view_line(cursor_index) == view_line);
+                let current_line = |part: &'static str| {
+                    div()
+                        .absolute()
+                        .debug_selector(move || format!("current-line-{part}-{view_line}"))
+                        .when_some(colors.line_background, |line, background| line.bg(background))
+                        .when_some(colors.line_border, |line, border| line.border(px(line_border_width)).border_color(border))
+                };
                 // The text scrolls left under the fixed margin and current line border.
                 let mut content = div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left - shift));
                 // selections.ts: inner corner pieces of every selection go before the rest (issue #77777).
@@ -2520,6 +2573,16 @@ impl Workbench {
                     pieces.push(rest);
                 }
                 content = content.children(inner_corners).children(pieces);
+                // view.ts: the rulers are over the selection and the current line, under the text. The ones a wrapped line
+                // clips away are drawn beside its text.
+                let clip = self.wrapped_segment_bounds(segment, scroll_left, char_width);
+                let ruler = |index: usize, left: f32, part: &'static str| ruler_line(left, rulers[index].1).debug_selector(move || format!("ruler-{model_id}-{index}-{part}-{view_line}"));
+                let (in_text, beside_text): (Vec<usize>, Vec<usize>) = (0..rulers.len()).partition(|&index| {
+                    let x = rulers[index].0 - scroll_left;
+                    clip.is_none_or(|(left, width)| x >= left && width.is_none_or(|width| x + 1. <= left + width))
+                });
+                content = content.children(in_text.into_iter().map(|index| ruler(index, rulers[index].0 + shift, "line")));
+                let rulers_beside: Vec<Div> = beside_text.into_iter().map(|index| ruler(index, rulers[index].0 - scroll_left, "beside")).collect();
                 let line_bracket_guides = editor.view_bracket_guides(view_line, bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice));
                 // indentGuides.ts: a visible column counts from the view line's left, past a wrap too, and from
                 // the left of its first char (`visibleRangeForPosition` of column 1): after a decoration's `before`, a
@@ -2634,7 +2697,7 @@ impl Workbench {
                 }
                 content = content.children(self.unicode_highlight_boxes(editor, index, unicode.as_ref(), char_width));
                 content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
-                content = content.children(self.marker_line_decorations(editor, index, char_width, |column| layout.x(column) * char_width));
+                content = content.children(self.marker_line_decorations(editor, index, char_width, &layout));
                 content = content.children(find_matches);
                 content = content.children(self.linked_editing_empty_boxes(editor, index, |column| layout.x(column) * char_width));
                 content = content.children(self.comment_range_highlights(editor, index, char_width, window));
@@ -2655,7 +2718,8 @@ impl Workbench {
                     .map(|(start, end, _)| start..end)
                     .collect();
                 let rendered_len = line_overflow(text, self.stop_rendering_line_after).map_or(text.chars().count(), |(limit, _, _)| limit);
-                let marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
+                let mut marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
+                marks.retain(|mark| !layout.is_hidden(*mark));
                 if !marks.is_empty() {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));
@@ -2708,7 +2772,9 @@ impl Workbench {
                 }
                 content = content.children(self.injected_text_elements(editor, index, &layout, &metrics, cx));
                 if render_control_characters {
-                    content = content.children(self.control_character_boxes(text, &layout, tab_size, char_width, rendered_len));
+                    // The window is at least as wide as any editor's text area, and the margin covers its left.
+                    let shown = scroll_left + shift - metrics.content_left()..scroll_left + shift + f32::from(window.viewport_size().width);
+                    content = content.children(control_characters::control_character_boxes(text, &layout, tab_size, char_width, rendered_len, shown));
                 }
                 // folding.css .inline-folded:after: an ellipsis 0.2em after the line's last char.
                 if collapsed == Some(true) && segment.last {
@@ -2775,9 +2841,10 @@ impl Workbench {
                     .overflow_hidden()
                     .text_color(colors.text)
                     .children(self.stack_frame_line(editor, index))
-                    .child(current_line)
-                    .child(self.wrapped_segment_clip(content, segment, shift, scroll_left, char_width))
+                    .when(has_cursor && highlight_content, |content| content.child(current_line("content").inset_0()))
+                    .child(self.wrapped_segment_clip(content, clip, shift, scroll_left))
                     .children(self.word_wrap_indicator(editor, segment, scroll_left, char_width))
+                    .children(rulers_beside)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         // The empty area under the lines (CONTENT_EMPTY) has its own press.
                         cx.stop_propagation();
@@ -2889,6 +2956,8 @@ impl Workbench {
                     .relative()
                     .flex()
                     .when(settings_file, |row| row.on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, window, cx| workbench.edit_setting_mouse_moved(model_id, index, window, cx))))
+                    // currentLineHighlight.css `.current-line-margin-both`: one border around the margin and the content.
+                    .when(has_cursor && highlight_margin, |row| row.child(current_line("margin").top_0().bottom_0().left_0().w(px(metrics.content_left())).when(highlight_content, |margin| margin.border_r_0())))
                     .children(self.diff_margin(editor, index, metrics))
                     .child(
                         div()
@@ -2910,6 +2979,16 @@ impl Workbench {
             .collect();
         schedule_background_tokenization(&editor.model, self.editors.active_tab_id(), cx);
         drawn
+    }
+
+    /// The x of each of `editor.rulers` in the lines, and its color (rulers.ts). An editor with its own options, as an
+    /// input's, has none.
+    pub(super) fn ruler_columns(&self, editor: &OpenEditor, char_width: f32) -> Vec<(f32, Rgba)> {
+        if self.is_interactive_input(editor) || is_comment_input(editor) {
+            return Vec::new();
+        }
+        let color = |ruler: &super::editor_options::Ruler| ruler.color.as_deref().and_then(|css| self.css_value_color(css)).unwrap_or_else(|| self.color("editorRuler.foreground"));
+        self.editor_option(editor, &super::editor_options::RULERS).iter().map(|ruler| (ruler.column as f32 * char_width, color(ruler))).collect()
     }
 
     /// The line decorations lane with the folding control of a region starting on `index`, collapsed or not
@@ -3234,8 +3313,8 @@ impl Workbench {
             _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
-        // `NavigationCommandRevealType.None` leaves the scroll.
-        let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
+        // `NavigationCommandRevealType.None` leaves the scroll, and so does coreCommands.ts `SelectAll`.
+        let reveal = if reveal && click_count < 4 { Reveal::All } else { Reveal::Nothing };
         self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
@@ -3742,6 +3821,11 @@ fn cursor_shape(style: &str, x: f32, line_height: f32, char_under: impl FnOnce()
     CursorShape { left: x, top, width, height, under: (style == "block").then_some(under), outline: style == "block-outline" }
 }
 
+/// rulers.css `.view-ruler`: a 1px line at the left of its column.
+fn ruler_line(x: f32, color: Rgba) -> Div {
+    div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(color)
+}
+
 /// A comment's reply or edit editor (simpleCommentEditor.ts).
 fn is_comment_input(editor: &OpenEditor) -> bool {
     editor.document().scheme == super::comments::INPUT_SCHEME
@@ -4078,8 +4162,9 @@ struct SliderDrag {
     state: Scrollbar,
 }
 
-/// The tracks a press reaches, and the vertical track's edge probe (edge_scrollbar.rs).
-type ScrollbarHitboxes = (Vec<(Hitbox, Bounds<Pixels>, Axis)>, Option<Hitbox>);
+/// The tracks a press reaches, the vertical track's edge probe (edge_scrollbar.rs) and the sliders: a slider's hover is
+/// read from its hitbox, so the view draws again when that hover changes and not on every pointer move.
+type ScrollbarHitboxes = (Vec<(Hitbox, Bounds<Pixels>, Axis)>, Option<Hitbox>, Vec<(Axis, Hitbox)>);
 
 /// tabs.css: the (focused, hovered) colors of a pill's action column, the active tab's while it is active.
 fn tab_action_overlay(active: bool, strokes: crate::theme::EditorTabStrokes) -> (Rgba, Rgba) {
@@ -4279,6 +4364,113 @@ mod tests {
         (dir, workbench, cx)
     }
 
+    /// dnd.ts _onEditorMouseDrop: releasing over text moves the selection in the editor that owns the drag.
+    fn drag_selection_onto_text(cx: &mut TestAppContext, split: bool) {
+        use crate::editor::{Position, Selection};
+        use gpui::{Modifiers, MouseButton, point, px};
+
+        let (dir, workbench, cx) = workbench_in(if split { "drag-split" } else { "drag" }, "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "abcDEFghi\n123456").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(file, true, window, cx);
+            if split {
+                workbench.execute_command("workbench.action.splitEditor", vec![], window, cx);
+                assert_eq!(workbench.groups_in_grid_order().len(), 2);
+            }
+            workbench.editors.active_mut().unwrap().set_selections(vec![Selection { anchor: Position::new(0, 3), head: Position::new(0, 6) }]);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (model_id, metrics) = workbench.update_in(cx, |workbench, window, _| {
+            let editor = workbench.editors.active().unwrap();
+            (editor.model_id, workbench.editor_metrics(editor, window))
+        });
+        let area = cx.debug_bounds(format!("text-area-{model_id}").leak()).unwrap();
+        let at = |line: f32, column: f32| area.origin + point(px(metrics.content_left() + column * metrics.char_width), px((line + 0.5) * metrics.line_height));
+        cx.simulate_mouse_down(at(0., 4.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(0., 5.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(1., 3.), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.text_drag.as_ref().unwrap().target, Some(Position::new(1, 3))));
+        cx.simulate_mouse_up(at(1., 3.), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.text_drag.is_none());
+            let editor = workbench.editors.active().unwrap();
+            assert_eq!(editor.document().lines, ["abcghi", "123DEF456"]);
+            assert_eq!(editor.selection(), Selection { anchor: Position::new(1, 3), head: Position::new(1, 6) });
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn releasing_selected_text_moves_it_in_the_editor(cx: &mut TestAppContext) {
+        drag_selection_onto_text(cx, false);
+    }
+
+    #[gpui::test]
+    fn releasing_selected_text_moves_it_in_the_active_split_editor(cx: &mut TestAppContext) {
+        drag_selection_onto_text(cx, true);
+    }
+
+    fn drag_across_editor_groups(cx: &mut TestAppContext, move_after_switch: bool) {
+        use crate::editor::{Position, Selection};
+        use gpui::{Modifiers, MouseButton, point, px};
+
+        let (dir, workbench, cx) = workbench_in(if move_after_switch { "drag-focus-move" } else { "drag-focus-release" }, "{}", cx);
+        let (left, right) = (dir.join("left.txt"), dir.join("right.txt"));
+        std::fs::write(&left, "abcXYZghi\n123456").unwrap();
+        std::fs::write(&right, "abcDEFghi\n123456").unwrap();
+        let (left_id, right_id, metrics) = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(left, true, window, cx);
+            let left_id = workbench.editors.active().unwrap().model_id;
+            workbench.execute_command("workbench.action.splitEditor", vec![], window, cx);
+            workbench.open_file(right, true, window, cx);
+            workbench.editors.active_mut().unwrap().set_selections(vec![Selection { anchor: Position::new(0, 3), head: Position::new(0, 6) }]);
+            let right = workbench.editors.active().unwrap();
+            (left_id, right.model_id, workbench.editor_metrics(right, window))
+        });
+        cx.run_until_parked();
+        let right = cx.debug_bounds(format!("text-area-{right_id}").leak()).unwrap();
+        let at = |line: f32, column: f32| point(px(metrics.content_left() + column * metrics.char_width), px((line + 0.5) * metrics.line_height));
+        cx.simulate_mouse_down(right.origin + at(0., 4.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(right.origin + at(0., 5.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(right.origin + at(1., 3.), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert_eq!(workbench.text_drag.as_ref().unwrap().target, Some(Position::new(1, 3)));
+            // An extension can focus another group without sending a key press.
+            workbench.execute_command("workbench.action.focusPreviousGroup", vec![], window, cx);
+            assert_eq!(workbench.editors.active().unwrap().model_id, left_id);
+        });
+        cx.run_until_parked();
+        let left = cx.debug_bounds(format!("text-area-{left_id}").leak()).unwrap();
+        if move_after_switch {
+            cx.simulate_mouse_move(left.origin + at(1., 3.), MouseButton::Left, Modifiers::none());
+            workbench.read_with(cx, |workbench, _| assert!(workbench.text_drag.is_none()));
+        }
+        cx.simulate_mouse_up(left.origin + at(1., 3.), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.text_drag.is_none());
+            assert_eq!(workbench.editors.active().unwrap().document().lines, ["abcXYZghi", "123456"]);
+            assert_eq!(workbench.editors.all_editors().find(|editor| editor.model_id == right_id).unwrap().document().lines, ["abcDEFghi", "123456"]);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn changing_editor_groups_during_a_drag_does_not_move_text_in_the_other_file(cx: &mut TestAppContext) {
+        drag_across_editor_groups(cx, true);
+    }
+
+    #[gpui::test]
+    fn releasing_immediately_after_a_group_switch_cancels_the_drag(cx: &mut TestAppContext) {
+        drag_across_editor_groups(cx, false);
+    }
+
     /// #886: a click on the right half of the letter before a zero-width non-joiner puts the caret before the joiner, so
     /// typed text lands there and Backspace deletes the letter, not the invisible character.
     #[gpui::test]
@@ -4342,6 +4534,39 @@ mod tests {
         assert_eq!(level(cx), zoomed);
         cx.simulate_event(gpui::PinchEvent { delta: -0.1, ..pinch });
         assert!(level(cx) < zoomed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// editorScrollbar.ts hands `editor.mouseWheelScrollSensitivity` and `editor.fastScrollSensitivity` to the text
+    /// area's scrollableElement.ts: a notch is 50px times the first, times the second with Alt, both read for the
+    /// editor's language; 0 is 1 and a fast sensitivity of 0 or less is 5 (rscode#1783).
+    #[gpui::test]
+    fn the_wheel_follows_the_editor_scroll_sensitivities(cx: &mut TestAppContext) {
+        let settings = r#"{"editor.mouseWheelScrollSensitivity": 0.2, "[plaintext]": {"editor.fastScrollSensitivity": 2}}"#;
+        let (dir, workbench, cx) = workbench_in("wheel-sensitivity", settings, cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "line\n".repeat(500)).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+        cx.run_until_parked();
+        let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let position = cx.debug_bounds(format!("text-area-{id}").leak()).unwrap().center();
+        let top = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top);
+        let notch = |modifiers: gpui::Modifiers, cx: &mut VisualTestContext| {
+            let delta = gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-40.)));
+            cx.simulate_event(gpui::ScrollEvent { position, delta, modifiers, ..Default::default() });
+            cx.run_until_parked();
+            top(cx)
+        };
+        assert_eq!(notch(gpui::Modifiers::none(), cx), 10., "a notch is 0.2 times 50px");
+        assert_eq!(notch(gpui::Modifiers { alt: true, ..Default::default() }, cx), 30., "Alt adds the language's fast sensitivity 2");
+        workbench.update(cx, |workbench, _| {
+            workbench.update_setting("editor.mouseWheelScrollSensitivity", json!(0));
+            workbench.update_setting("[plaintext]", json!({ "editor.fastScrollSensitivity": -1 }));
+        });
+        assert_eq!(notch(gpui::Modifiers::none(), cx), 80., "0 is the default 1");
+        assert_eq!(notch(gpui::Modifiers { alt: true, ..Default::default() }, cx), 330., "a fast sensitivity of -1 is the default 5");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -164,6 +164,11 @@ pub(crate) fn guess_compositor() -> &'static str {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn missing_display() -> bool {
+    std::env::var_os("GPUI_HEADLESS").is_none() && guess_compositor() == "headless"
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -190,6 +195,14 @@ use workbench::Workbench;
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
+    if let Some(cwd) = std::env::var_os(update::install::RELAUNCH_CWD) {
+        // SAFETY: still single-threaded. Do not pass the updater's directory to child processes.
+        unsafe { std::env::remove_var(update::install::RELAUNCH_CWD) };
+        if let Err(err) = std::env::set_current_dir(cwd) {
+            eprintln!("Update working directory unavailable, keeping the launch directory: {err}");
+        }
+    }
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {
         // An inherited one would reach the extension host and every program the app starts.
@@ -249,6 +262,11 @@ fn main() -> anyhow::Result<()> {
     if launch::send_to_running_instance(&socket, &args, &working_dir) {
         return Ok(());
     }
+    // A shell without a display can forward to an existing window, but must not claim the socket itself.
+    #[cfg(target_os = "linux")]
+    if missing_display() {
+        anyhow::bail!("Missing X server or $DISPLAY");
+    }
     let launches = launch::listen(&socket);
     #[cfg(unix)]
     let listening = launches.is_some();
@@ -303,6 +321,7 @@ fn main() -> anyhow::Result<()> {
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
     // storageMainService.ts: no storage during extension tests, so each test run starts empty.
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
+    let hidden_window_mode = launch::is_hidden_window_mode(parsed.flag("hidden-window"), extension_tests);
     let shared_storage = match extension_tests {
         true => Arc::new(Mutex::new(storage::Storage::in_memory())),
         // Port decision: in portable mode the shared data stays in `<portable>/shared-data` too.
@@ -318,12 +337,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
     let application = application();
-    // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
-    application.on_reopen(|cx| {
-        if cx.windows().is_empty() {
-            open_window_or_log(WindowRequest::default(), cx);
-        }
-    });
+    application.on_reopen(reopen);
     // app.ts `open-url` and `open-file`: the bundle's CFBundleURLTypes route `code-oss://` urls here, its
     // CFBundleDocumentTypes the files and folders opened from Finder or dropped on the Dock as `file://` urls.
     let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
@@ -363,8 +377,17 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
-        #[cfg(target_os = "macos")]
-        workbench::watch_macos_quit(cx);
+        if hidden_window_mode {
+            cx.set_global(launch::HiddenWindowMode);
+        }
+        // The Dock on macOS and the session end on Windows quit through the app's quit callback, not the workbench's Quit command.
+        workbench::watch_app_quit(cx);
+        // app.focus({ steal: true }) before the first window: on macOS AppKit ignores an activation requested after the
+        // key window is already ordered front (workbench/host.rs activate_window has the mechanism).
+        let hidden_application = exact_restore.is_some_and(|exact| exact.hide_application);
+        if !hidden_application && !hidden_window_mode {
+            cx.activate(true);
+        }
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
@@ -373,7 +396,7 @@ fn main() -> anyhow::Result<()> {
             if opened == 0 && cx.windows().is_empty() {
                 std::process::exit(1);
             }
-            if let Some(handle) = files_window {
+            if let Some(handle) = files_window.filter(|_| !hidden_window_mode) {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
         }
@@ -388,10 +411,8 @@ fn main() -> anyhow::Result<()> {
             launch::handle_launches(launches, cx);
         }
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
-        if exact_restore.is_some_and(|exact| exact.hide_application) {
+        if hidden_application {
             cx.hide();
-        } else {
-            cx.activate(true);
         }
     });
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
@@ -402,6 +423,8 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
+    // What the extensions stored in `deactivate`.
+    storage::flush_all();
     Ok(())
 }
 
@@ -566,11 +589,52 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
     }
 }
 
+/// A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
+/// AppKit can deliver a click made while the app starts before `applicationDidFinishLaunching:`. Then there is no
+/// `AppState` yet and the click does nothing, as with app.ts `windowsMainService?.`: the start opens its own windows.
+fn reopen(cx: &mut App) {
+    if cx.has_global::<AppState>() && cx.windows().is_empty() {
+        open_window_or_log(WindowRequest::default(), cx);
+    }
+}
+
+#[gpui::test]
+fn a_dock_click_before_the_app_finished_launching_opens_no_window(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        assert!(!cx.has_global::<AppState>());
+        reopen(cx);
+        assert!(cx.windows().is_empty());
+    });
+}
+
+/// windowImpl.ts: a hidden extension test window uses the saved bounds alone. Restoring
+/// fullscreen or maximizing can order the window front even if it starts hidden.
+fn hide_test_window(options: &mut WindowOptions) {
+    options.show = false;
+    options.focus = false;
+    options.window_bounds = options.window_bounds.map(|state| WindowBounds::Windowed(state.get_bounds()));
+}
+
+#[test]
+fn hidden_windows_keep_their_bounds_without_showing_or_taking_focus() {
+    let bounds = Bounds::new(point(px(10.), px(20.)), size(px(800.), px(600.)));
+    for state in [WindowBounds::Windowed(bounds), WindowBounds::Maximized(bounds), WindowBounds::Fullscreen(bounds)] {
+        let mut options = WindowOptions { window_bounds: Some(state), focus: true, show: true, ..Default::default() };
+        hide_test_window(&mut options);
+        assert!(!options.show && !options.focus);
+        assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(frame)) if frame == bounds));
+    }
+}
+
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     let (prepared, ui) = prepare_window(request, cx)?;
     let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
+    let hidden = cx.has_global::<launch::HiddenWindowMode>();
+    if hidden {
+        hide_test_window(&mut options);
+    }
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
     let enters_simple_full_screen = match options.window_bounds {
         Some(WindowBounds::Fullscreen(bounds)) if simple_full_screen => {
@@ -592,7 +656,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             workbench
         })
     })?;
-    if minimized {
+    if minimized && !hidden {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     if enters_simple_full_screen {
@@ -609,6 +673,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
     let (prepared, _) = prepare_window(request, cx)?;
     workbench::host::replace_workbench(handle, activate, cx, |window, cx| {
+        // The window keeps the appearance it opened with; the workbench it takes now starts from this theme.
+        window.set_background_appearance(prepared.theme.window_background());
         let workbench = build_workbench(prepared, window, cx);
         // A reload leaves the window where it is, another folder brings it to the front (`relaunch_with`).
         workbench.report_startup_timings(Some(if activate { "ReopenedWindow" } else { "ReloadedWindow" }), cx);
@@ -832,7 +898,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
 /// `getNewWindowState`, a restored window's size, place and mode (`ui`), the title bar and the frame. With whether it
 /// opens minimized and whether it uses simple full screen.
 fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>, cx: &mut App) -> (WindowOptions, bool, bool) {
-    let PreparedWindow { workspace, backup_folder, user_data, settings, window_decorations, extension_tests, .. } = prepared;
+    let PreparedWindow { workspace, backup_folder, user_data, settings, theme, window_decorations, extension_tests, .. } = prepared;
     // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
@@ -857,7 +923,8 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
+    // KWin's ext-background-effect draws the blur under the theme's translucent colors.
+    let options = WindowOptions { window_background: theme.window_background(), window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
     (options, minimized, simple_full_screen)
 }
 
@@ -915,6 +982,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     cx.observe_window_appearance(window, |workbench, _, cx| workbench.host_color_scheme_changed(cx)).detach();
     workbench.sync_app_icon();
     workbench.apply_proxy_settings();
+    workbench.apply_extensions_request_timeout();
     let window_logs = exthost::session::window_logs_path(&user_data);
     workbench.register_window_log(window_logs.join("renderer.log"));
     let home = home_dir().unwrap_or_default();
@@ -964,6 +1032,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         cx.quit();
     }
     workbench.restore_profile_state(storage.profile.clone(), application_storage);
+    workbench.start_kwin_blur(cx);
     workbench.restore_workspace_state(storage.workspace.clone());
     workbench.workspace_trust = workspace_trust;
     workbench.shared_storage = shared_storage;
@@ -1421,7 +1490,7 @@ fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
 }
 
 /// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev
-/// system extensions and, run from a checkout, the port's own (port/extensions, which a package copies into `extensions`).
+/// system extensions and, run from a checkout, the port's own (extensions/builtin, which a package copies into `extensions`).
 pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
     let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
     let mut extensions = scan_builtin_extensions(&extensions_dir)?;
@@ -1429,7 +1498,7 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
     let names = lists.into_iter().flatten().filter_map(|extension| extension["name"].as_str());
     extensions.extend(exthost::scan::scan_dev_system_extensions(app_root, names)?);
     if !product::is_bundled(app_root) {
-        extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions")))?);
+        extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../extensions/builtin")))?);
     }
     Ok(extensions)
 }
@@ -1437,7 +1506,9 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.blood") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
+    for port_extension in ["rscode.apache", "rscode.blood", "rscode.dotenv-intellisense", "rokartur.intl-peek"] {
+        assert!(ids.iter().any(|id| id == port_extension), "{port_extension} in {ids:?}");
+    }
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.

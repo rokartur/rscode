@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
-use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions, StoreKind, StorePage};
+use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions, StoreKind, StorePage, Stores};
 use exthost::scan::ScannedExtension;
 use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
@@ -247,6 +247,9 @@ pub struct Pane {
     /// The gallery's total for a gallery query, the pages after the first load on scroll.
     pub total: usize,
     pub loading: bool,
+    /// The query being loaded is the view's `show` or a store's Retry, not the pager's next page: the container shows
+    /// its progress bar.
+    showing: bool,
     /// The message of an empty or failed result (`IMessage`).
     pub message: Option<(Severity, String)>,
     /// A `setExpanded` waiting for the view's pane to be laid out.
@@ -279,7 +282,7 @@ impl Pane {
     /// The message of a list that shows nothing: none while a store's error row stands in for it.
     fn empty_message(&self) -> Option<(Severity, String)> {
         match () {
-            _ if self.no_stores => Some((Severity::Info, NO_STORES.into())),
+            _ if self.no_stores => Some((Severity::Info, no_stores_message())),
             _ if !self.extensions.is_empty() || self.has_store_errors() => None,
             _ => Some((Severity::Info, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViews#no extensions found"), "No extensions found.").into())),
         }
@@ -294,31 +297,35 @@ const STORES_GRACE: Duration = Duration::from_secs(2);
 struct StoresLoad {
     /// The viewlet's number of the load.
     id: usize,
-    started: Instant,
+    /// Cleared when the view begins listing partial results, even if a reply beats the grace timer to the UI.
+    waiting_since: Option<Instant>,
     /// The view's first load, its `show`.
     first: bool,
-    order: Option<exthost::stores::SortBy>,
+    options: QueryOptions,
     /// The rows of the loads before.
     base: usize,
-    /// In the setting's order.
-    pages: Vec<(String, PageState)>,
+    /// One slot per `Pane::stores` entry, including stores that join the load on Retry.
+    pages: Vec<PageState>,
 }
 
 enum PageState {
+    /// No more pages to ask for or the last request failed.
+    Idle,
     /// The viewlet's number of the query that is out.
     Asked(usize),
     Found(Vec<GalleryExtension>),
-    Failed,
 }
 
 impl StoresLoad {
     fn is_done(&self) -> bool {
-        !self.pages.iter().any(|(_, page)| matches!(page, PageState::Asked(_)))
+        !self.pages.iter().any(|page| matches!(page, PageState::Asked(_)))
     }
 }
 
 /// The message of a gallery view while every store is disabled.
-pub const NO_STORES: &str = "No stores are enabled.";
+pub fn no_stores_message() -> String {
+    crate::nls::localize_args("rscode/workbench/extensions#noStores", "No stores are enabled.", &[])
+}
 
 /// One store's share of a gallery view: the pages it answered, the results and total it reported, or its failure.
 #[derive(Clone, Debug, PartialEq)]
@@ -377,6 +384,8 @@ pub struct ExtensionsViewlet {
     pub(super) profile_change: Option<Task<()>>,
     /// The gallery queries sent for any view, counted across rebuilds of the views.
     pub(super) requests: usize,
+    /// The handle of the container's progress while a view's `show` is out.
+    progress: Option<u64>,
     /// The extension a manage menu was opened on, whose Install asks the store of that row: id and store.
     pub(super) menu_store: Option<(String, String)>,
 }
@@ -408,6 +417,7 @@ impl ExtensionsViewlet {
             profile_watcher: None,
             profile_change: None,
             requests: 0,
+            progress: None,
             menu_store: None,
         }
     }
@@ -489,6 +499,9 @@ impl Workbench {
         viewlet.development = development;
         viewlet.bisect = BisectState::read(&self.application_storage.lock().unwrap());
         self.rescan_installed_extensions();
+        if self.extensions_view_is_active() {
+            self.show_extensions_views(true, cx);
+        }
         self.show_extension_bisect_prompt();
         self.eventually_check_for_updates(UpdateScope::Immediate, cx);
         self.schedule_workspace_recommendations_prompt(cx);
@@ -618,46 +631,29 @@ impl Workbench {
 
     /// The extension the view or the editor shows, by id: installed, else from a gallery result.
     pub fn find_extension(&self, id: &str) -> Option<Extension> {
-        self.find_extension_in_rows(id, |_| usize::MAX)
-    }
-
-    /// `find_extension` among the first rows of each view, as many as `rows` says.
-    fn find_extension_in_rows(&self, id: &str, rows: impl Fn(&Pane) -> usize) -> Option<Extension> {
         let local = self.local_extensions();
         if let Some(extension) = local.iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(id)) {
             return Some(extension.clone());
         }
-        self.gallery_entries(id, rows).next().map(|gallery| self.gallery_extension(gallery, &local))
+        self.displayed_gallery().find(|gallery| gallery.id.eq_ignore_ascii_case(id)).map(|gallery| self.gallery_extension(gallery, &local))
     }
 
-    /// The gallery entries of `id` among the first rows of each view, as many as `rows` says, then in the editors.
-    fn gallery_entries(&self, id: &str, rows: impl Fn(&Pane) -> usize) -> impl Iterator<Item = &GalleryExtension> {
-        let from_panes = self.extensions_viewlet.panes.iter().flat_map(move |pane| pane.gallery.iter().flatten().take(rows(pane)));
+    /// Gallery metadata for a row or an open editor. A command using this must already know its store.
+    pub(super) fn displayed_gallery(&self) -> impl Iterator<Item = &GalleryExtension> {
+        let from_panes = self.extensions_viewlet.panes.iter().flat_map(|pane| pane.gallery.iter().flatten());
         let from_editor = self.extension_editors.iter().filter_map(|editor| editor.gallery.as_ref());
-        from_panes.chain(from_editor).filter(move |gallery| gallery.id.eq_ignore_ascii_case(id))
+        from_panes.chain(from_editor)
     }
 
-    /// The store of the manage menu that runs a command on `id`, for that command alone.
-    fn take_menu_store(&mut self, id: &str) -> Option<String> {
-        self.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(id)).map(|(_, store)| store)
-    }
-
-    /// The extension a command acts on: that of the manage menu's store, and of no other, else the one found by its id.
-    fn requested_extension(&mut self, id: &str) -> Option<Extension> {
-        let menu_store = self.take_menu_store(id);
-        let found = self.find_extension(id);
-        let Some(store) = menu_store.filter(|store| found.as_ref().and_then(Extension::store) != Some(store.as_str())) else { return found };
-        let gallery = self.gallery_entries(id, |_| usize::MAX).find(|gallery| gallery.store == store)?;
-        Some(self.gallery_extension(gallery, &self.local_extensions()))
-    }
-
-    /// The store an install or a download of `id` asks: the one its arguments name, the manage menu's, else that of the
-    /// extension as found by its id. Rows listed while a store is still out choose none, as a store before theirs may
-    /// have the extension too.
+    /// Only a row button or the manage menu invoking this command chooses a store. A result in a pane or an
+    /// editor can come from a later store while the first is still out, or from a filtered search.
     fn requested_store(&mut self, id: &str, args: &[Value]) -> Option<String> {
-        let menu_store = self.take_menu_store(id);
-        let settled = |pane: &Pane| pane.load.as_ref().map_or(usize::MAX, |load| load.base);
-        args.get(2).and_then(Value::as_str).map(str::to_owned).or(menu_store).or_else(|| self.find_extension_in_rows(id, settled)?.store().map(str::to_owned))
+        let explicit = args.get(2).and_then(Value::as_str).map(str::to_owned);
+        if self.context_menu.is_some() {
+            return explicit;
+        }
+        let menu = self.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(id));
+        explicit.or_else(|| menu.map(|(_, store)| store))
     }
 
     pub(super) fn register_extensions_view_commands(&mut self) {
@@ -805,14 +801,16 @@ impl Workbench {
             }
         });
         self.commands.register("workbench.extensions.action.install.anotherVersion", |workbench, args, window, cx| {
-            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.requested_extension(id)) {
-                workbench.install_another_version(&extension, window, cx);
+            if let Some(id) = args.first().and_then(Value::as_str) {
+                let store = workbench.requested_store(id, &args);
+                workbench.install_another_version(id.to_owned(), store, window, cx);
             }
             Outcome::done()
         });
         self.commands.register("workbench.extensions.action.installUnsigned", |workbench, args, window, cx| {
-            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.requested_extension(id)) {
-                workbench.install_unsigned(&extension, window, cx);
+            if let Some(id) = args.first().and_then(Value::as_str) {
+                let store = workbench.requested_store(id, &args);
+                workbench.install_unsigned(id.to_owned(), store, window, cx);
             }
             Outcome::done()
         });
@@ -824,7 +822,9 @@ impl Workbench {
         for (command, version_kind) in downloads {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
-                let store = workbench.requested_store(id, &args);
+                let store = workbench.requested_store(id, &args).or_else(|| {
+                    workbench.installed_for_gallery(id)?.description[exthost::stores::STORE_KEY].as_str().map(str::to_owned)
+                });
                 workbench.download_vsix(id.to_owned(), store, version_kind, window, cx);
                 Outcome::done()
             });
@@ -834,7 +834,7 @@ impl Workbench {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
                 let id = extension.identifier().id;
-                let store = extension.store().map(str::to_owned);
+                let store = workbench.requested_store(&id, &args);
                 workbench.open_extension_editor(extension, true, window, cx);
                 workbench.install_from_gallery(id, None, pre_release, store, cx)
             });
@@ -963,22 +963,45 @@ impl Workbench {
 
     /// `openExtensionsViewlet`: the view shows and its search box takes the focus.
     pub(super) fn open_extensions_viewlet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let first_open = self.extensions_viewlet.panes.is_empty();
         self.show_view_container(VIEWLET_ID, cx);
-        if first_open {
-            self.show_extensions_views(false, cx);
-        }
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
         cx.notify();
     }
 
+    /// A reload restores the Extensions container without its panes, and a container moved to the panel or the
+    /// secondary side bar has the same state until it shows again.
+    pub(super) fn ensure_extensions_views(&mut self, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.panes.is_empty() {
+            self.show_extensions_views(false, cx);
+        }
+    }
+
+    /// Rebuild the visible Extensions views once the installed-extension scan has run.
+    pub(super) fn ensure_extensions_views_when_ready(&mut self, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.user.is_some() && self.extensions_view_is_active() {
+            self.ensure_extensions_views(cx);
+        }
+    }
+
+    /// Whether the Extensions container is the visible view of its part.
+    fn extensions_view_is_active(&self) -> bool {
+        match self.container_location(VIEWLET_ID) {
+            super::layout::Part::SideBar => self.is_part_visible(super::layout::Part::SideBar) && self.side_bar_view == super::search_view::SideBarView::Extensions,
+            part @ (super::layout::Part::Panel | super::layout::Part::AuxiliaryBar) => self.is_part_visible(part) && self.active_container_in(part) == Some(VIEWLET_ID),
+            _ => false,
+        }
+    }
+
     /// `search(value)`: the box takes the text and the views show it at once.
     pub(super) fn search_extensions(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_view_container(VIEWLET_ID, cx);
+        let had_views = !self.extensions_viewlet.panes.is_empty();
         self.extensions_viewlet.search.set_value(value.to_owned());
         self.extensions_viewlet.search.select(value.chars().count(), value.chars().count());
+        self.show_view_container(VIEWLET_ID, cx);
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
-        self.show_extensions_views(true, cx);
+        if had_views || self.extensions_viewlet.panes.is_empty() {
+            self.show_extensions_views(true, cx);
+        }
     }
 
     /// The search box changed: `triggerSearch` waits 500 ms while the box has text, an empty box shows at once.
@@ -1018,6 +1041,7 @@ impl Workbench {
                 extensions: Vec::new(),
                 total: 0,
                 loading: false,
+                showing: false,
                 message: None,
                 expand: None,
                 scroll: UniformListScrollHandle::new(),
@@ -1032,7 +1056,22 @@ impl Workbench {
         for index in 0..self.extensions_viewlet.panes.len() {
             self.load_pane(index, cx);
         }
+        self.update_extensions_progress(cx);
         cx.notify();
+    }
+
+    /// extensionsViewlet.ts `progress`: `withProgress` at `ProgressLocation.Extensions` until every view's `show`
+    /// settles; a failed one and one a newer query replaced settle too.
+    fn update_extensions_progress(&mut self, cx: &mut Context<Self>) {
+        let showing = self.extensions_viewlet.panes.iter().any(|pane| pane.loading && pane.showing);
+        match self.extensions_viewlet.progress {
+            None if showing => self.extensions_viewlet.progress = Some(self.start_own_progress(&Value::from(5), cx)),
+            Some(handle) if !showing => {
+                self.extensions_viewlet.progress = None;
+                self.end_activity_progress(handle, cx);
+            }
+            _ => {}
+        }
     }
 
     /// `extensions.stores` changed: every view loads again from the stores now enabled.
@@ -1047,6 +1086,7 @@ impl Workbench {
             pane.total = 0;
             self.load_pane(index, cx);
         }
+        self.update_extensions_progress(cx);
         cx.notify();
     }
 
@@ -1061,7 +1101,10 @@ impl Workbench {
 
     /// `ExtensionsListView.show(query)`: local queries filter the installed extensions, the others ask the gallery.
     fn load_pane(&mut self, index: usize, cx: &mut Context<Self>) {
+        // A reload can finish synchronously, including when the last store was disabled.
+        // Retire both kinds of request even if this show does not send another one.
         let pane = &mut self.extensions_viewlet.panes[index];
+        pane.showing = true;
         pane.loading = false;
         pane.load = None;
         pane.request = 0;
@@ -1108,6 +1151,7 @@ impl Workbench {
         if expands {
             pane.expand = Some(count > 0);
         }
+        self.update_extensions_progress(cx);
         self.update_extensions_panes(cx);
     }
 
@@ -1159,7 +1203,7 @@ impl Workbench {
         let extension_ids: Vec<String> = gallery_options(&query).text.split_whitespace().filter_map(|word| word.strip_prefix("@id:")).map(str::to_owned).collect();
         if extension_ids.is_empty() {
             pane.stores = ids.iter().cloned().map(StorePaging::new).collect();
-            return self.query_stores(index, ids.into_iter().map(|id| (id, 1)).collect(), cx);
+            return self.query_stores(index, stores, ids.into_iter().map(|id| (id, 1)).collect(), cx);
         }
         pane.loading = true;
         let pane_query = pane.query.clone();
@@ -1200,21 +1244,24 @@ impl Workbench {
     /// The next page of each named store at once, merged after what the view lists (`model::merge_store_pages`); a
     /// store that fails keeps its error for its row, the others' results still show. A store that takes longer than
     /// `STORES_GRACE` does not hold back the others' rows.
-    fn query_stores(&mut self, index: usize, pages: Vec<(String, usize)>, cx: &mut Context<Self>) {
+    fn query_stores(&mut self, index: usize, stores: Stores, pages: Vec<(String, usize)>, cx: &mut Context<Self>) {
         let id = self.extensions_viewlet.next_request();
         let pane = &mut self.extensions_viewlet.panes[index];
         let first = pages.iter().all(|(_, page)| *page == 1) && pane.gallery.is_none();
-        let order = merge_order(&gallery_options(&Query::parse(&pane.query)));
+        let options = gallery_options(&Query::parse(&pane.query));
         let base = pane.gallery.as_ref().map_or(0, Vec::len);
         pane.loading = true;
-        pane.load = Some(StoresLoad { id, started: cx.background_executor().now(), first, order, base, pages: Vec::new() });
+        let slots = pane.stores.iter().map(|_| PageState::Idle).collect();
+        pane.load = Some(StoresLoad { id, waiting_since: Some(cx.background_executor().now()), first, options, base, pages: slots });
+        let stores = Arc::new(stores);
         for (store, page) in pages {
-            self.query_store(index, store, page, cx);
+            self.query_store(index, stores.clone(), store, page, cx);
         }
+        let grace = cx.background_executor().timer(STORES_GRACE);
         cx.spawn(async move |workbench, cx| {
-            cx.background_executor().timer(STORES_GRACE).await;
+            grace.await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let index = workbench.extensions_viewlet.panes.iter().position(|pane| pane.load.as_ref().is_some_and(|load| load.id == id));
+                let index = workbench.extensions_viewlet.panes.iter().position(|pane| pane.load.as_ref().is_some_and(|load| load.id == id && load.waiting_since.is_some()));
                 if let Some(index) = index {
                     workbench.show_store_answers(index, cx);
                 }
@@ -1224,17 +1271,15 @@ impl Workbench {
     }
 
     /// Asks `store` for `page` in the view's load.
-    fn query_store(&mut self, index: usize, store: String, page: usize, cx: &mut Context<Self>) {
+    fn query_store(&mut self, index: usize, stores: Arc<Stores>, store: String, page: usize, cx: &mut Context<Self>) {
         let request = self.extensions_viewlet.next_request();
         let pane = &mut self.extensions_viewlet.panes[index];
         let Some(load) = pane.load.as_mut() else { return };
-        let options = gallery_options(&Query::parse(&pane.query));
-        let snapshots: Vec<_> = pane.stores.iter().filter(|paging| paging.store == store).filter_map(|paging| Some((store.clone(), paging.snapshot.clone()?))).collect();
-        load.pages.retain(|(asked, _)| *asked != store);
-        load.pages.push((store.clone(), PageState::Asked(request)));
-        load.pages.sort_by_key(|(asked, _)| pane.stores.iter().position(|paging| paging.store == *asked));
-        let stores = self.stores.clone();
-        let fetch = cx.background_executor().spawn(async move { stores.search_pages_with_snapshots(&[(store, page)], &options, &snapshots).pop() });
+        let options = QueryOptions { page_number: page, ..load.options.clone() };
+        let Some(slot) = pane.stores.iter().position(|paging| paging.store == store) else { return };
+        let snapshot = pane.stores[slot].snapshot.clone();
+        load.pages[slot] = PageState::Asked(request);
+        let fetch = cx.background_executor().spawn(async move { stores.search_page(&store, &options, snapshot) });
         cx.spawn(async move |workbench, cx| {
             let answer = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| workbench.store_answered(request, page, answer, cx));
@@ -1245,59 +1290,68 @@ impl Workbench {
     /// The answer to the query `request`, none from a store disabled since; dropped once a newer query replaced it.
     fn store_answered(&mut self, request: usize, page: usize, answer: Option<StorePage>, cx: &mut Context<Self>) {
         let is_asked = |state: &PageState| matches!(state, PageState::Asked(asked) if *asked == request);
-        let Some((index, load)) = self.extensions_viewlet.panes.iter().enumerate().find_map(|(index, pane)| Some((index, pane.load.as_ref().filter(|load| load.pages.iter().any(|(_, state)| is_asked(state)))?))) else { return };
-        let waited = cx.background_executor().now().duration_since(load.started) >= STORES_GRACE;
-        let pane = &mut self.extensions_viewlet.panes[index];
-        let paging = answer.as_ref().and_then(|answer| pane.stores.iter_mut().find(|paging| paging.store == answer.store));
-        let state = match (answer, paging) {
-            (Some(StorePage { result: Ok((extensions, total)), snapshot, .. }), Some(paging)) => {
+        let Some((index, pane, slot)) = self.extensions_viewlet.panes.iter_mut().enumerate().find_map(|(index, pane)| {
+            let slot = pane.load.as_ref()?.pages.iter().position(is_asked)?;
+            Some((index, pane, slot))
+        }) else { return };
+        let load = pane.load.as_mut().expect("found above");
+        let waited = load.waiting_since.is_none_or(|started| cx.background_executor().now().duration_since(started) >= STORES_GRACE);
+        let paging = &mut pane.stores[slot];
+        load.pages[slot] = match answer {
+            Some(StorePage { result: Ok((extensions, total)), snapshot, .. }) => {
                 paging.snapshot = snapshot;
                 paging.pages_loaded = page;
                 paging.total = total;
                 paging.error = None;
                 PageState::Found(extensions)
             }
-            (Some(StorePage { result: Err(error), store, .. }), Some(paging)) => {
+            Some(StorePage { result: Err(error), store, .. }) => {
                 eprintln!("[extensions] store query failed: {store}: {error}");
                 paging.error = Some(error);
-                PageState::Failed
+                PageState::Idle
             }
-            _ => PageState::Failed,
+            None => PageState::Idle,
         };
-        let load = pane.load.as_mut().expect("found above");
-        if let Some((_, asked)) = load.pages.iter_mut().find(|(_, state)| is_asked(state)) {
-            *asked = state;
-        }
         if load.is_done() || waited {
             self.show_store_answers(index, cx);
+        } else if pane.has_store_errors() {
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Lists what the stores of the view's load answered so far in place of its earlier rows. The focused and the
     /// selected row stay on their extension, and the list does not move under the reader (`anchored_scroll_top`).
     fn show_store_answers(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(load) = &self.extensions_viewlet.panes[index].load else { return };
-        let (done, first, base) = (load.is_done(), load.first, load.base);
-        let pages: Vec<_> = load.pages.iter().filter_map(|(_, state)| if let PageState::Found(extensions) = state { Some(extensions.clone()) } else { None }).collect();
+        let Some(load) = &mut self.extensions_viewlet.panes[index].load else { return };
+        load.waiting_since = None;
+        let (done, first, base, order) = (load.is_done(), load.first, load.base, merge_order(&load.options));
+        // Only a partial result needs the originals for the next merge.
+        let pages: Vec<_> = load.pages.iter_mut().filter_map(|state| match state {
+            PageState::Found(extensions) if done => Some(std::mem::take(extensions)),
+            PageState::Found(extensions) => Some(extensions.clone()),
+            _ => None,
+        }).collect();
         if pages.is_empty() && !done {
+            cx.notify();
             return;
         }
-        let found = model::merge_store_pages(pages, load.order);
+        let found = model::merge_store_pages(pages, order);
         let local = self.local_extensions();
         let merged: Vec<Extension> = found.iter().map(|gallery| self.gallery_extension(gallery, &local)).collect();
         let viewlet = &mut self.extensions_viewlet;
         let pane = &mut viewlet.panes[index];
         let gallery = pane.gallery.get_or_insert_with(Vec::new);
-        let before = gallery.split_off(base);
-        let new_row = |row: usize| match row.checked_sub(base) {
-            None => Some(row),
-            Some(row) => before.get(row).and_then(|old| found.iter().position(|new| (&new.store, &new.id) == (&old.store, &old.id))).map(|row| base + row),
+        let new_row = |row: usize| {
+            if row < base {
+                return Some(row);
+            }
+            let old = gallery.get(row)?;
+            found.iter().position(|new| new.store == old.store && new.id.eq_ignore_ascii_case(&old.id)).map(|row| base + row)
         };
         let focused = viewlet.focused.filter(|(pane, _)| *pane == index).map(|(_, row)| row);
         let handle = pane.scroll.0.borrow().base_handle.clone();
         let offset = handle.offset();
-        let top = anchored_scroll_top(-f32::from(offset.y), f32::from(handle.bounds().size.height), focused, new_row);
+        let top = anchored_scroll_top(-f32::from(offset.y), f32::from(handle.bounds().size.height), focused, &new_row);
         handle.set_offset(gpui::point(offset.x, gpui::px(-top)));
         // The scroll of a keyboard move waits for the next frame with the row's earlier index.
         let mut scroll = pane.scroll.0.borrow_mut();
@@ -1308,6 +1362,7 @@ impl Workbench {
                 *place = new_row(row).map(|row| (index, row));
             }
         }
+        gallery.truncate(base);
         gallery.extend(found);
         pane.extensions.truncate(base);
         pane.extensions.extend(merged);
@@ -1328,7 +1383,8 @@ impl Workbench {
             return;
         }
         let pages = pane.stores.iter().filter(|paging| paging.has_more()).map(|paging| (paging.store.clone(), paging.pages_loaded + 1)).collect();
-        self.query_stores(index, pages, cx);
+        self.extensions_viewlet.panes[index].showing = false;
+        self.query_stores(index, self.stores.clone(), pages, cx);
     }
 
     /// The Retry of a store's error row: that store alone is asked again for the page it failed.
@@ -1340,11 +1396,13 @@ impl Workbench {
         }
         paging.error = None;
         let page = paging.pages_loaded + 1;
+        pane.showing = true;
         if pane.load.is_some() {
-            self.query_store(index, store.to_owned(), page, cx);
-            return cx.notify();
+            self.query_store(index, Arc::new(self.stores.clone()), store.to_owned(), page, cx);
+        } else {
+            self.query_stores(index, self.stores.clone(), vec![(store.to_owned(), page)], cx);
         }
-        self.query_stores(index, vec![(store.to_owned(), page)], cx);
+        self.update_extensions_progress(cx);
         cx.notify();
     }
 
@@ -1552,11 +1610,13 @@ impl Workbench {
         self.local_extensions().into_iter().filter(|extension| extension.outdated()).collect()
     }
 
-    /// `install(extension)` of the gallery's latest version over the installed one.
+    /// `install(extension)` of the gallery's latest version over the installed one, from the store the update
+    /// check found it in: a storeless install must not move to an earlier store that also carries the id.
     pub(super) fn update_extension(&mut self, extension: &Extension, cx: &mut Context<Self>) -> Outcome {
         let pre_release = extension.pre_release();
         let id = extension.identifier().id;
-        self.install_from_gallery(id, None, pre_release, None, cx)
+        let store = extension.store().filter(|store| !store.is_empty()).map(str::to_owned);
+        self.install_from_gallery(id, None, pre_release, store, cx)
     }
 
     pub(crate) fn registry_startup_delay(&self, cx: &App) -> Duration {
@@ -1597,7 +1657,7 @@ impl Workbench {
         self.check_for_updates_task(UpdateScope::All, cx).detach();
     }
 
-    fn check_for_updates_task(&mut self, scope: UpdateScope, cx: &mut Context<Self>) -> Task<()> {
+    fn check_for_updates_task(&mut self, scope: UpdateScope, cx: &mut Context<Self>) -> Task<Vec<String>> {
         let installed: Vec<_> = self.extensions_viewlet.installed.iter()
             .filter(|extension| extension.description["isBuiltin"] != true)
             .filter(|extension| {
@@ -1614,15 +1674,17 @@ impl Workbench {
             .map(exthost::stores::update_query)
             .collect();
         if installed.is_empty() {
-            return Task::ready(());
+            return Task::ready(Vec::new());
         }
         let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move { stores.updates(&installed) });
         cx.spawn(async move |workbench, cx| {
-            let found = match fetch.await {
-                Ok(found) => found,
-                Err(error) => return eprintln!("[extensions] checking for updates: {error:#}"),
-            };
+            let check = fetch.await;
+            let errors: Vec<String> = check.errors.iter().map(|error| format!("{error:#}")).collect();
+            for error in &errors {
+                eprintln!("[extensions] checking for updates: {error}");
+            }
+            let found = check.extensions;
             let _ = workbench.update(cx, |workbench, cx| {
                 let mut checked = std::collections::HashSet::with_capacity(found.len());
                 for gallery in found {
@@ -1633,6 +1695,7 @@ impl Workbench {
                 workbench.refresh_extensions_views(cx);
                 workbench.auto_update_extensions(&checked, cx);
             });
+            errors
         })
     }
 
@@ -1640,15 +1703,20 @@ impl Workbench {
     fn check_for_updates_and_notify(&mut self, cx: &mut Context<Self>) {
         let check = self.check_for_updates_task(UpdateScope::All, cx);
         cx.spawn(async move |workbench, cx| {
-            check.await;
+            let errors = check.await;
             let _ = workbench.update(cx, |workbench, cx| {
+                if let Some(error) = errors.first() {
+                    drop(workbench.prompt_notification(Severity::Error, error.clone(), &[]));
+                }
                 let outdated = workbench.outdated_extensions();
                 let message = match outdated.len() {
                     0 => localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#noUpdatesAvailable"), "All extensions are up to date.").into(),
-                    1 => "1 extension has an update available.".to_owned(),
-                    count => format!("{count} extensions have updates available."),
+                    1 => crate::nls::localize_args("rscode/workbench/extensions#oneUpdate", "1 extension has an update available.", &[]),
+                    count => crate::nls::localize_args("rscode/workbench/extensions#manyUpdates", "{0} extensions have updates available.", &[&count.to_string()]),
                 };
-                drop(workbench.prompt_notification(Severity::Info, message, &[]));
+                if errors.is_empty() || !outdated.is_empty() {
+                    drop(workbench.prompt_notification(Severity::Info, message, &[]));
+                }
                 cx.notify();
             });
         })
@@ -1773,25 +1841,28 @@ impl Workbench {
         Some((count, message))
     }
 
-    /// Downloads a gallery icon once; the row shows it when it arrives, drawn again by `view`.
-    pub(super) fn request_extension_icon(&mut self, url: &str, view: gpui::EntityId, cx: &mut Context<Self>) {
-        if self.extensions_viewlet.icons.contains_key(url) {
+    /// extensionsWidgets.ts `ExtensionIconWidget`: try the fallback on error, caching either image under the primary URL.
+    pub(super) fn request_extension_icon(&mut self, icon: &exthost::stores::Asset, view: gpui::EntityId, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.icons.contains_key(&icon.uri) {
             return;
         }
-        self.extensions_viewlet.icons.insert(url.to_owned(), None);
-        let url = url.to_owned();
-        let fetch = {
-            let url = url.clone();
-            cx.background_executor().spawn(async move {
-                let response = exthost::request::request(&exthost::request::Request { url: &url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) })?;
-                anyhow::ensure!(response.status == 200, "status {}", response.status);
-                Ok(response.body)
-            })
-        };
+        self.extensions_viewlet.icons.insert(icon.uri.clone(), None);
+        let icon = icon.clone();
+        let fetch = cx.background_executor().spawn(async move {
+            let get = |url: &str| {
+                let response = exthost::request::request(&exthost::request::Request { url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) }).ok()?;
+                if response.status != 200 {
+                    return None;
+                }
+                Some(Arc::new(Image::from_bytes(image_format(&response.body)?, response.body)))
+            };
+            let fallback = (!icon.fallback_uri.is_empty() && icon.fallback_uri != icon.uri).then_some(icon.fallback_uri.as_str());
+            let image = get(&icon.uri).or_else(|| fallback.and_then(get));
+            (icon.uri, image)
+        });
         cx.spawn(async move |workbench, cx| {
-            let bytes: anyhow::Result<Vec<u8>> = fetch.await;
+            let (url, image) = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let image = bytes.ok().and_then(|bytes| image_format(&bytes).map(|format| Arc::new(Image::from_bytes(format, bytes))));
                 workbench.extensions_viewlet.icons.insert(url, image);
                 App::notify(cx, view);
             });
@@ -1897,7 +1968,7 @@ fn copy_text(stores: &exthost::stores::Stores, extension: &Extension) -> String 
     if let Some(link) = gallery_link(extension) {
         let store = extension.store().unwrap_or_default();
         let store = stores.get(store).map_or(store, |store| store.name.as_str());
-        lines.push(format!("{store} Link: {link}"));
+        lines.push(crate::nls::localize_args("rscode/workbench/extensions#storeLink", "{0} Link: {1}", &[store, &link]));
     }
     lines.join("\n")
 }
