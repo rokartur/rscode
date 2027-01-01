@@ -921,6 +921,47 @@ fn an_item_action_gets_the_selected_items_with_the_item(cx: &mut TestAppContext)
     assert_eq!(run(cx), vec![item_arg("b")]);
 }
 
+/// views.css `.custom-view-tree-node-item .actions`: `display: none` until the row is hovered, selected or focused, so
+/// a long label has the whole row while its actions are hidden.
+#[gpui::test]
+fn a_rows_hidden_actions_take_no_room_from_its_label(cx: &mut TestAppContext) {
+    let long = |handle: &str, context: &str| {
+        let mut item = item(handle, None, 0);
+        item["label"] = json!({ "label": "a tree item label that is much longer than its side bar is wide" });
+        item["contextValue"] = json!(context);
+        item
+    };
+    let roots = [(Value::Null, json!([[0, long("plain", ""), long("acting", "pinnable")]]))];
+    let (workbench, cx, _receiver) = shown_tree("action-room", json!({}), &roots, false, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.menus.push(tree_menu_command("test.itemAction", "inline", "viewItem == pinnable"));
+        workbench.command_icons.insert("test.itemAction".into(), crate::menus::CommandIcon::Codicon("rocket".into()));
+        cx.notify();
+    });
+    draw(cx);
+    let width = |cx: &mut VisualTestContext, label: &'static str| cx.debug_bounds(label).expect("the row draws its label").size.width;
+    let full = width(cx, "tree-label-plain");
+    assert_eq!(width(cx, "tree-label-acting"), full, "hidden actions take no room");
+
+    let row = cx.debug_bounds("tree-row-acting").unwrap();
+    cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    draw(cx);
+    assert!(width(cx, "tree-label-acting") < full, "the hovered row's actions take their room from the label");
+    assert!(cx.debug_bounds("codicon-rocket").is_some(), "the hovered row shows its action");
+
+    let other = cx.debug_bounds("tree-row-plain").unwrap();
+    cx.simulate_mouse_move(other.center(), None, gpui::Modifiers::none());
+    draw(cx);
+    assert_eq!(width(cx, "tree-label-acting"), full, "the label takes the row back");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.tree_views.trees.get_mut(VIEW).unwrap().selection = std::rc::Rc::new(vec!["acting".to_owned()]);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(width(cx, "tree-label-acting") < full, "a selected row shows its actions");
+}
+
 /// treeView.ts `doRefresh`: a root refresh fetches expanded descendants before comparing selections. A
 /// subsequent refresh of one parent drops only the removed child and reports the change with `lastActive`.
 #[gpui::test]
