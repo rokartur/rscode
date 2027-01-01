@@ -93,6 +93,7 @@ pub(super) const FAST_SCROLL_SENSITIVITY: EditorOption<f32> = EditorOption { key
 pub(super) const FIND_ADD_EXTRA_SPACE_ON_TOP: EditorOption<bool> = EditorOption { key: "editor.find.addExtraSpaceOnTop", validate: |value| boolean(value, true) };
 /// `EditorFind.validate`: a boolean is `always` or `never`.
 pub(super) const FIND_AUTO_FIND_IN_SELECTION: EditorOption<&str> = EditorOption { key: "editor.find.autoFindInSelection", validate: |value| find_string_set(value, "never", &["never", "always", "multiline"]) };
+pub(super) const FIND_CLOSE_ON_RESULT: EditorOption<bool> = EditorOption { key: "editor.find.closeOnResult", validate: |value| boolean(value, false) };
 pub(super) const FIND_CURSOR_MOVE_ON_TYPE: EditorOption<bool> = EditorOption { key: "editor.find.cursorMoveOnType", validate: |value| boolean(value, true) };
 pub(super) const FIND_FIND_ON_TYPE: EditorOption<bool> = EditorOption { key: "editor.find.findOnType", validate: |value| boolean(value, true) };
 pub(super) const FIND_GLOBAL_FIND_CLIPBOARD: EditorOption<bool> = EditorOption { key: "editor.find.globalFindClipboard", validate: |value| boolean(value, false) };

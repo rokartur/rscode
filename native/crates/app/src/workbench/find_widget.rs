@@ -26,7 +26,7 @@ use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Event, Kind, QuickInput};
 use crate::theme::ThemeKind;
-use crate::workbench::editor_options::{FIND_ADD_EXTRA_SPACE_ON_TOP, FIND_AUTO_FIND_IN_SELECTION, FIND_CURSOR_MOVE_ON_TYPE, FIND_FIND_ON_TYPE, FIND_GLOBAL_FIND_CLIPBOARD, FIND_LOOP, FIND_SEED_SEARCH_STRING_FROM_SELECTION, SELECTED_TEXT_MATCH_MODE, SELECTION_HIGHLIGHT, SELECTION_HIGHLIGHT_MAX_LENGTH, SELECTION_HIGHLIGHT_MULTILINE};
+use crate::workbench::editor_options::{FIND_ADD_EXTRA_SPACE_ON_TOP, FIND_AUTO_FIND_IN_SELECTION, FIND_CLOSE_ON_RESULT, FIND_CURSOR_MOVE_ON_TYPE, FIND_FIND_ON_TYPE, FIND_GLOBAL_FIND_CLIPBOARD, FIND_LOOP, FIND_SEED_SEARCH_STRING_FROM_SELECTION, SELECTED_TEXT_MATCH_MODE, SELECTION_HIGHLIGHT, SELECTION_HIGHLIGHT_MAX_LENGTH, SELECTION_HIGHLIGHT_MULTILINE};
 
 const FIND_WIDGET_INITIAL_WIDTH: f32 = 419.;
 /// `new HistoryNavigator<string>(options.history, 100)` of `HistoryInputBox`.
@@ -530,10 +530,11 @@ impl Workbench {
             _ => AutoFindInSelection::Never,
         };
         let is_loop = self.active_editor_option(&FIND_LOOP);
+        let close_on_result = self.active_editor_option(&FIND_CLOSE_ON_RESULT);
         let cursor_move_on_type = self.active_editor_option(&FIND_CURSOR_MOVE_ON_TYPE);
         let global_find_clipboard = self.active_editor_option(&FIND_GLOBAL_FIND_CLIPBOARD);
         let (word_separators, word_segmenter_locales) = self.word_separators(false).unwrap_or((word_operations::DEFAULT_WORD_SEPARATORS.to_string(), Vec::new()));
-        FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, global_find_clipboard, cursor_move_on_type, word_separators, word_segmenter_locales, ..FindOptions::default() }
+        FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, close_on_result, global_find_clipboard, cursor_move_on_type, word_separators, word_segmenter_locales }
     }
 
     /// Typing in an input changes the state: the search string moves the cursor to the nearest match.
