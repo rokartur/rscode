@@ -847,6 +847,7 @@ impl Render for Workbench {
             .text_size(px(13.))
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, window, cx| workbench.key_up(event, window, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
+            .child(self.pointer_drag_listener(cx).absolute().inset_0())
             .child(grid)
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(title_bar_style::resize_edges(window))
@@ -888,6 +889,7 @@ impl Render for Workbench {
             .capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
                 workbench.cancel_keybinding_repeat();
                 workbench.cancel_terminal_selection_on_press(event.button);
+                workbench.extension_editor_gpui_press(window, cx);
                 workbench.user_activity(cx);
                 // menubar.ts: a press outside the focused bar is a focus out.
                 if workbench.menubar_focus.state == menubar::MenubarState::Focused {
@@ -1511,11 +1513,11 @@ impl Workbench {
     /// A terminal reveal can keep input in a different visible pane. Use its owner throughout the update.
     fn editors_changed_with_terminal(&mut self, terminal: Option<u32>, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.editors.closed_last_editor) {
-            self.close_group_if_empty(self.editors.id);
+            self.close_group_if_empty(self.editors.id, cx);
         }
         self.editors.record_active_tab();
         if let Some(opened) = self.editors.opened_editor.take() {
-            self.ensure_editor_limit(Some(opened));
+            self.ensure_editor_limit(Some(opened), cx);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
         for closed in std::mem::take(&mut self.editors.closed) {
@@ -1532,6 +1534,7 @@ impl Workbench {
         self.init_notebook_variables_view(None, cx);
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
+        self.drop_closed_extension_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
         self.sync_walkthrough_tabs();

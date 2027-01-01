@@ -16,7 +16,6 @@ use super::host_requests::uri_parts;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::text_files::SaveOptions;
 use crate::commands::Outcome;
-use crate::host_sync::tab_id;
 
 /// `MAX_CONFIRM_FILES` of platform/dialogs/common/dialogs.ts.
 const MAX_CONFIRM_FILES: usize = 10;
@@ -304,7 +303,7 @@ impl Workbench {
                     workbench.editors.move_editor(at, (index as usize).min(last));
                 }
             });
-            self.close_group_if_empty(group);
+            self.close_group_if_empty(group, cx);
         }
         self.editors_changed(cx);
         Outcome::done()
@@ -314,7 +313,7 @@ impl Workbench {
     fn find_tab(&self, id: &str) -> Option<(u32, usize)> {
         self.groups_in_grid_order().into_iter().find_map(|group| {
             let (editors, _) = self.editors.group_tabs(group);
-            editors.iter().position(|editor| tab_id(group, editor) == id).map(|index| (group, index))
+            editors.iter().position(|editor| self.host.published_tab_id(group, editor) == Some(id)).map(|index| (group, index))
         })
     }
 
@@ -475,7 +474,7 @@ impl Workbench {
                         std::mem::take(&mut w.editors.closed_last_editor)
                     };
                     let last = if group == w.editors.id { finish(w) } else { w.with_group(group, finish) };
-                    if last { w.close_group_if_empty(group); }
+                    if last { w.close_group_if_empty(group, cx); }
                     w.editors_changed(cx);
                 });
             }

@@ -506,9 +506,10 @@ impl Stores {
         self.stores.iter().find(|store| store.id == id)
     }
 
-    /// The store `@store:<text>` names: the one whose id or name is `text`, ignoring case.
+    /// Resolve an id before trying display names. An earlier store's name must not shadow a recorded id.
     pub fn find(&self, text: &str) -> Option<&Store> {
-        self.stores.iter().find(|store| store.id.eq_ignore_ascii_case(text) || store.name.eq_ignore_ascii_case(text))
+        self.stores.iter().find(|store| store.id.eq_ignore_ascii_case(text))
+            .or_else(|| self.stores.iter().find(|store| store.name.eq_ignore_ascii_case(text)))
     }
 
     /// The stores of `@store:<text>`: the store `find` gives when it is enabled; empty when there is none.
@@ -633,6 +634,12 @@ impl Stores {
     /// `getExtensions` across the enabled stores in order: each store is asked for the ids no earlier store had. An id
     /// that no store had while a store failed answers that store's error.
     pub fn get_extensions(&self, infos: &[ExtensionInfo], compatible: bool) -> anyhow::Result<Vec<GalleryExtension>> {
+        self.get_extensions_while(infos, compatible, || true).expect("an unconditional lookup stays live")
+    }
+
+    /// An ordered lookup can outlive its view while one store answers. Stop before asking another store and
+    /// discard any partial results when the view retires the query.
+    pub fn get_extensions_while(&self, infos: &[ExtensionInfo], compatible: bool, is_live: impl Fn() -> bool) -> Option<anyhow::Result<Vec<GalleryExtension>>> {
         let mut found: Vec<GalleryExtension> = Vec::new();
         let mut errors = Vec::new();
         for store in self.enabled() {
@@ -640,16 +647,22 @@ impl Stores {
             if wanted.is_empty() {
                 break;
             }
+            if !is_live() {
+                return None;
+            }
             match self.ask(store, &wanted, compatible) {
                 Ok(extensions) => found.extend(extensions),
                 Err(error) => errors.push(error),
             }
         }
+        if !is_live() {
+            return None;
+        }
         let missing = infos.iter().any(|info| !found.iter().any(|extension| extension.id.eq_ignore_ascii_case(&info.id)));
         if missing && !errors.is_empty() {
-            return Err(errors.remove(0));
+            return Some(Err(errors.remove(0)));
         }
-        Ok(infos.iter().filter_map(|info| found.iter().find(|extension| extension.id.eq_ignore_ascii_case(&info.id)).cloned()).collect())
+        Some(Ok(infos.iter().filter_map(|info| found.iter().find(|extension| extension.id.eq_ignore_ascii_case(&info.id)).cloned()).collect()))
     }
 
     /// `getExtensions` in one store, its answer kept to the ids asked: a store never answers for another's extension.

@@ -132,7 +132,7 @@ impl Workbench {
             "$disposeWebview" => {
                 if let Some((group, index)) = self.webview_editor_group(&handle) {
                     self.with_group(group, |workbench| workbench.editors.close(index));
-                    self.close_group_if_empty(group);
+                    self.close_group_if_empty(group, cx);
                     self.editors_changed(cx);
                 }
             }
@@ -240,7 +240,7 @@ impl Workbench {
             workbench.insert_moved_editor(editor);
         });
         if target != group {
-            self.close_group_if_empty(group);
+            self.close_group_if_empty(group, cx);
         }
         self.editors_changed(cx);
         if !preserve_focus {
@@ -361,8 +361,8 @@ impl Workbench {
         self.keybindings_editor.open || (overlay && !webview::DRAWN_BY_GPUI)
     }
 
-    /// Runs each render: the active panel's webview exists, the others hide or are released, and a webview
-    /// gives the keyboard back once GPUI focused one of its own elements.
+    /// Keep a webview for each visible panel, including the active tab of an unfocused group. Hide or release
+    /// the others and return the keyboard when GPUI focuses one of its own elements.
     pub(super) fn update_webview_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_views(cx);
         self.sync_media_fullscreen();
@@ -389,8 +389,7 @@ impl Workbench {
         // comes late and is ignored, so a press in it reaches the menu's block, which closes the menu.
         let its_menu = self.context_menu.as_ref().and_then(|menu| menu.webview.clone()).filter(|_| !webview::DRAWN_BY_GPUI);
         // The modal part covers the grid's webviews.
-        let modal = self.modal_group_open().then(|| self.editors.group_tabs(crate::editor::MODAL_GROUP)).and_then(|(editors, active)| active.map(|index| &editors[index]));
-        let modal = modal.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id));
+        let modal = self.modal_active_editor().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id));
         let mut gpui_focused = window.focused(cx).is_some();
         let mut created = Vec::new();
         let mut revived = Vec::new();
@@ -559,11 +558,8 @@ impl Workbench {
 
     /// The scheme, path and model id of each group's active editor, the modal group's included while it is open.
     fn visible_editor_documents(&self) -> Vec<(String, PathBuf, u32)> {
-        let active = self.groups_including_modal().filter_map(|group| {
-            let (editors, active) = self.editors.group_tabs(group);
-            active.map(|index| (editors[index].document().scheme.clone(), editors[index].document().path.clone(), editors[index].model_id))
-        });
-        active.collect()
+        self.groups_including_modal().filter_map(|group| self.editors.group_active_tab(group))
+            .map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id)).collect()
     }
 
     /// webviewEditor.ts `setEditorVisible(false)` and `clearInput`: a panel's webview without `retainContextWhenHidden` is released
@@ -620,12 +616,13 @@ impl Workbench {
             let bytes = self.host.read_file(read.resource);
             return cx.spawn(async move |_, _| (read.respond)(bytes.await.ok().and_then(Result::ok))).detach();
         }
+        // A README must validate its mount and select the owning group before dispatching a returned key.
+        if event.id.starts_with("extension-editor-") {
+            return self.handle_extension_editor_event(&event.id, &event.channel, &event.data, window, cx);
+        }
         // A panel's view may be an element (macOS), which GPUI already gave its keys; the other webviews never are.
         if event.channel == "did-keydown" && self.webview_panel_mut(&event.id).is_none() {
             return page_keydown(&event.data, false, window, cx);
-        }
-        if event.id.starts_with("extension-editor-") {
-            return self.handle_extension_editor_event(&event.id, &event.channel, &event.data, window, cx);
         }
         if event.id.starts_with(super::editor_insets::INSET_ID_PREFIX) {
             return self.handle_editor_inset_event(event);
@@ -1162,10 +1159,9 @@ fn prevented_by_host_page(data: &Value) -> bool {
     (meta && [90, 89, 80, 70, 83, 67, 86, 88].contains(&key_code)) || (data["shiftKey"] == true && key_code == 45)
 }
 
-/// webview.ts `handleKeyEvent`: every webview hands a key its host page sent back (`did-keydown`) to the keybindings.
-/// The extension editor's README, the welcome page's media, an editor inset and a notebook's outputs included: on Linux
-/// their view takes its keys from GPUI (`webview::page_takes_keystroke`), so this is the only way a key typed into them
-/// reaches a keybinding. An `element`'s view leaves GPUI each key its page did not prevent, and GPUI dispatches that
+/// webviewElement.ts `handleKeyEvent` hands a key returned by a live page (`did-keydown`) to the keybindings.
+/// On Linux the view takes its keys from GPUI (`webview::page_takes_keystroke`), so this is the only way a key
+/// reaches a binding. An `element`'s view leaves GPUI each key its page did not prevent, and GPUI dispatches that
 /// from the element: dispatching it here too would run its binding twice (Cmd+W would close two editors).
 pub(super) fn page_keydown(data: &Value, element: bool, window: &mut Window, cx: &mut App) {
     // Deferred: the keystroke interceptors update the workbench, which the webview's event handler is updating.
@@ -1174,9 +1170,9 @@ pub(super) fn page_keydown(data: &Value, element: bool, window: &mut Window, cx:
     }
 }
 
-/// The GPUI element that had the focus at a webview's last render. A click into the webview gives it the native keyboard
-/// at once, but GPUI's focus stays where it was until the host page reports `did-focus`, up to 250 ms later
-/// (docs/webviews.md, Traps). A render in between must not take the keyboard back, so only a focus that moved does.
+/// The last GPUI focus observed by a webview. A native click gives the view the keyboard while GPUI can still
+/// report the old focus handle. The page's `did-focus` may follow up to 250 ms later (docs/webviews.md, Traps).
+/// Only a change of focus on the GPUI side should take the keyboard back during that interval.
 #[derive(Default)]
 pub(super) struct GpuiFocus(pub(super) Option<FocusHandle>);
 
@@ -1606,7 +1602,7 @@ mod tests {
             drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0, "preserveFocus": true })], window, cx));
             window.focus(&workbench.editor_focus, cx);
             assert!(workbench.editor_focus.is_focused(window));
-            workbench.webview_panel_mut("h1").unwrap().webview = Some(Webview::for_focus_test(got_focus.clone(), keyboard.clone()));
+            workbench.webview_panel_mut("h1").unwrap().webview = Some(Webview::for_focus_test("h1", got_focus.clone(), keyboard.clone()));
             keyboard.set(true);
             got_focus.set(Some(window.focus_request_generation()));
             cx.notify();
@@ -1642,7 +1638,7 @@ mod tests {
             workbench.open_untitled(None, window, cx);
             let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
             drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": SIDE_GROUP, "preserveFocus": true })], window, cx));
-            workbench.webview_panel_mut("h1").unwrap().webview = Some(Webview::for_focus_test(got_focus.clone(), keyboard.clone()));
+            workbench.webview_panel_mut("h1").unwrap().webview = Some(Webview::for_focus_test("h1", got_focus.clone(), keyboard.clone()));
             window.blur(cx);
             let focus_request_generation = window.focus_request_generation_reader();
             keyboard.set(true);

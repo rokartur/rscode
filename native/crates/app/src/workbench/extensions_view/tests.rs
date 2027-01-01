@@ -381,6 +381,10 @@ fn a_new_search_retires_queued_store_requests(cx: &mut gpui::TestAppContext) {
         assert_eq!(viewlet.active_store_requests, OVERLAP);
         assert_eq!(pages.iter().filter(|state| matches!(state, PageState::Asked(_))).count(), OVERLAP);
         assert_eq!(pages.iter().filter(|state| matches!(state, PageState::Queued(..))).count(), 2);
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("@id:retired.lookup")], window, cx));
+        let viewlet = &workbench.extensions_viewlet;
+        assert_eq!(viewlet.active_store_requests, OVERLAP);
+        assert!(viewlet.panes[0].id_lookup.as_ref().unwrap().queued.is_some(), "id lookups share the same limit");
         drop(workbench.execute_command("workbench.extensions.search", vec![json!("current")], window, cx));
         let viewlet = &workbench.extensions_viewlet;
         assert_eq!(viewlet.active_store_requests, OVERLAP);
@@ -400,7 +404,100 @@ fn a_new_search_retires_queued_store_requests(cx: &mut gpui::TestAppContext) {
     assert!(requests.iter().all(|body| body.contains("current") && !body.contains("retired")));
 }
 
-/// Two pending stores must not hold back a third store's first page, even on a two-worker GPUI executor.
+/// Like GPUI's platform_scheduler.rs dedicated-thread tests, observe the shared dispatcher. Prove a normal
+/// `spawn` reaches it, then require both real gallery operations to complete without that dispatch.
+#[test]
+fn gallery_pages_and_id_lookups_run_without_a_shared_gpui_worker() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Dispatcher(AtomicBool);
+    impl gpui::PlatformDispatcher for Dispatcher {
+        fn is_main_thread(&self) -> bool { false }
+        fn dispatch(&self, runnable: gpui::RunnableVariant, _: gpui::Priority) {
+            self.0.store(true, Ordering::SeqCst);
+            runnable.run();
+        }
+        fn dispatch_on_main_thread(&self, _: gpui::RunnableVariant, _: gpui::Priority) { panic!("gallery I/O used the UI thread") }
+        fn dispatch_after(&self, _: Duration, _: gpui::RunnableVariant) { panic!("unexpected timer") }
+        fn spawn_realtime(&self, _: Box<dyn FnOnce() + Send>) { panic!("unexpected realtime thread") }
+    }
+
+    let shared = Arc::new(Dispatcher(AtomicBool::new(false)));
+    let executor = gpui::ForegroundExecutor::new(shared.clone()).background_executor();
+    futures::executor::block_on(executor.spawn(async {}));
+    assert!(shared.0.swap(false, Ordering::SeqCst), "the control task must use the shared dispatcher");
+    let live = Arc::new(());
+    let stores = Stores::new(vec![exthost::stores::test_support::vscode_store("third", &gallery())], &crate::VERSION);
+    let page = StoreQuery::Page {
+        stores: Arc::new(stores.clone()), store: "third".into(),
+        options: QueryOptions { text: "toml".into(), page_number: 1, ..Default::default() }, snapshot: None,
+    };
+    let ids = StoreQuery::Ids {
+        stores, query: "@id:redhat.toml".into(),
+        infos: vec![ExtensionInfo { id: "redhat.toml".into(), ..Default::default() }],
+    };
+    let run = |query: StoreQuery| futures::executor::block_on(query.spawn(&executor, Arc::downgrade(&live)));
+    let Some(StoreReply::Page(1, Some(page))) = run(page) else { panic!("the third store did not answer") };
+    assert_eq!(page.result.unwrap().0[0].store, "third");
+    assert!(!shared.0.load(Ordering::SeqCst), "search_page occupied a shared worker");
+    let Some(StoreReply::Ids(_, Ok(found))) = run(ids) else { panic!("the id lookup did not answer") };
+    assert_eq!(found[0].id, "redhat.toml");
+    assert!(!shared.0.load(Ordering::SeqCst), "get_extensions occupied a shared worker");
+}
+
+#[gpui::test]
+fn an_id_lookup_retired_before_io_never_reaches_a_store(cx: &mut gpui::TestAppContext) {
+    let (first, requests) = exthost::stores::test_support::serve_logged_gallery(Vec::new());
+    let (_fixture, workbench, cx) = workbench_on_stores("retired-id", both(first, gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for id in ["retired.lookup", "redhat.toml"] {
+            drop(workbench.execute_command("workbench.extensions.search", vec![json!(format!("@id:{id}"))], window, cx));
+        }
+        assert_eq!(workbench.extensions_viewlet.active_store_requests, 2);
+    });
+    cx.run_until_parked();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("redhat.toml") && !requests[0].contains("retired.lookup"));
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert_eq!(pane.extensions[0].store(), Some("mirror"));
+        assert!(pane.id_lookup.is_none() && !pane.loading);
+        assert_eq!(workbench.extensions_viewlet.active_store_requests, 0);
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
+    });
+}
+
+/// The first server retires the query while the worker is waiting for its answer. The miss must not
+/// trigger a second request, even though the same worker normally tries stores in order.
+#[gpui::test]
+fn an_id_lookup_retired_during_the_first_request_skips_the_next_store(cx: &mut gpui::TestAppContext) {
+    use exthost::stores::test_support::{Answer, serve_answers, serve_logged_gallery, vscode_store};
+    use futures::FutureExt;
+
+    let live = Arc::new(());
+    let token = Arc::downgrade(&live);
+    let owner = std::sync::Mutex::new(Some(live));
+    let first = serve_answers(move |_, body| {
+        if body.contains("redhat.toml") {
+            drop(owner.lock().unwrap().take());
+        }
+        Answer::Body(json!({"results": [{"extensions": [], "resultMetadata": []}]}).to_string().into_bytes())
+    });
+    let (second, requests) = serve_logged_gallery(Vec::new());
+    let query = StoreQuery::Ids {
+        stores: Stores::new(vec![vscode_store("first", &first), vscode_store("second", &second)], &crate::VERSION),
+        query: "@id:redhat.toml".into(),
+        infos: vec![ExtensionInfo { id: "redhat.toml".into(), ..Default::default() }],
+    };
+    let pending = query.spawn(&cx.background_executor, token.clone());
+    cx.run_until_parked();
+    assert_eq!(token.strong_count(), 0, "the first store received the request");
+    assert!(requests.lock().unwrap().is_empty(), "the second store must never be contacted");
+    assert!(pending.now_or_never().expect("the worker released its slot").is_none());
+}
+
+/// The UI lists the third store's rows while earlier replies are pending and sorts again on each arrival.
 #[gpui::test]
 fn a_third_store_lists_while_two_requests_are_still_pending(cx: &mut gpui::TestAppContext) {
     let mut stores = both(gallery(), gallery());
