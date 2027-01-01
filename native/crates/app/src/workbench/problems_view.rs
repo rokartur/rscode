@@ -230,9 +230,9 @@ pub fn filter_resources<'a>(resources: &'a [ResourceMarkers], options: &FilterOp
 }
 
 fn shown_resource<'a>(resource: &'a ResourceMarkers, options: &FilterOptions) -> Option<ShownResource<'a>> {
-    let path = crate::uri::Uri::parse(&resource.resource).map(|uri| uri.path).unwrap_or_else(|_| resource.path.to_string_lossy().into_owned());
+    let uri = crate::uri::Uri::parse(&resource.resource).unwrap_or_else(|_| crate::uri::Uri::file(&resource.path.to_string_lossy()));
     let basename = resource.path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let (visibility, highlights) = filter_resource(options, &path, &basename);
+    let (visibility, highlights) = filter_resource(options, &uri, &basename);
     if visibility == Visibility::Hidden {
         return None;
     }
@@ -838,7 +838,7 @@ impl Workbench {
         };
         match (self.problems.excluded_files, self.workspace()) {
             (false, _) => FilesExclude::ByRoot(Vec::new()),
-            (true, Some(workspace)) => FilesExclude::ByRoot(workspace.folders.iter().map(|folder| (folder.uri().path.clone(), files_exclude(Some(folder.fs_path())))).collect()),
+            (true, Some(workspace)) => FilesExclude::ByRoot(workspace.folders.iter().map(|folder| (folder.uri().clone(), files_exclude(Some(folder.fs_path())))).collect()),
             (true, None) => FilesExclude::Global(files_exclude(None)),
         }
     }
@@ -892,12 +892,12 @@ impl Workbench {
 
     fn problems_table_items(&self, resources: &[ResourceMarkers], options: &FilterOptions) -> Vec<TableItem> {
         let workspace = self.workspace();
-        let path_of = |resource: &str| crate::uri::Uri::parse(resource).map(|uri| uri.path).unwrap_or_default();
+        let uri_of = |resource: &str| crate::uri::Uri::parse(resource).unwrap_or_default();
         let file_label = |resource: &str| match crate::editor_history::file_path(resource) {
             Some(path) => crate::quick_input::path_label(&path, workspace),
             None => resource.to_owned(),
         };
-        table_items(resources, options, path_of, file_label)
+        table_items(resources, options, uri_of, file_label)
     }
 
     fn problems_body(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
