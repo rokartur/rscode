@@ -1297,3 +1297,118 @@ fn a_long_inline_deleted_line_scrolls_to_its_end(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A slow provider outside the viewport must not hold up the first change (rscode#2187).
+#[gpui::test]
+fn a_large_multi_diff_opens_before_distant_models_and_loads_a_jump(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-lazy", cx);
+    let options = large_review(&dir, 1000);
+    workbench.update_in(cx, |w, window, cx| drop(w.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let requests = || receiver.try_iter().filter(|message| message.method == "resolveTextContent").collect::<Vec<_>>();
+    let nearby = requests();
+    assert!(nearby.len() < 10, "{} provider requests before scrolling", nearby.len());
+    workbench.read_with(cx, |w, _| {
+        let input = w.editors.active_multi_diff().unwrap();
+        assert_eq!(input.files.len(), 1000);
+        assert!(input.opening.is_none() && input.files[0].diff.is_some());
+        assert!(!input.files[999].unloadable);
+        assert!(input.files[999].modified_editor.is_none());
+    });
+    workbench.update_in(cx, |w, window, cx| {
+        drop(w.execute_command("multiDiffEditor.focusFileList", vec![], window, cx));
+        assert!(w.multi_diff_file_list_command("list.focusLast", window, cx));
+        assert!(w.multi_diff_file_list_command("list.select", window, cx));
+    });
+    cx.run_until_parked();
+    let distant = requests();
+    assert!(distant.len() < 10);
+    let mut target = distant.into_iter().find(|message| message.args[0]["path"] == "/999").unwrap();
+    target.reply.take().unwrap().send(Ok(json!("one\ntwo\nthree\nfour"))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| {
+        let input = w.editors.active_multi_diff().unwrap();
+        assert_eq!(input.cursor.unwrap().0, 999);
+        assert!(input.files[999].diff.is_some());
+        assert!(input.files[999].modified_editor.is_some());
+        assert!(input.files[500].modified_editor.is_none());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn large_review(dir: &Path, count: usize) -> Value {
+    let mut resources = vec![json!({ "originalUri": file_uri(&dir.join("a.txt")), "modifiedUri": file_uri(&dir.join("b.txt")) })];
+    resources.extend((1..count).map(|i| json!({ "originalUri": { "scheme": "test", "path": format!("/{i}") }, "modifiedUri": file_uri(&dir.join(format!("z{i:03}.txt"))) })));
+    std::fs::write(dir.join(format!("z{:03}.txt", count - 1)), "one\nTWO\nthree\nfour").unwrap();
+    json!({ "multiDiffSourceUri": { "scheme": "test", "path": "/review" }, "title": "Changes", "resources": resources })
+}
+
+#[gpui::test]
+fn a_large_multi_diff_resolves_the_requested_range_first(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-priority", cx);
+    let mut options = large_review(&dir, 50);
+    options["reveal"] = json!({ "modifiedUri": file_uri(&dir.join("z049.txt")), "range": line_2() });
+    workbench.update_in(cx, |w, window, cx| drop(w.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let mut request = receiver.try_iter().find(|message| message.method == "resolveTextContent").unwrap();
+    assert_eq!(request.args[0]["path"], "/49");
+    request.reply.take().unwrap().send(Ok(json!("one\ntwo\nthree\nfour"))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| {
+        let input = w.editors.active_multi_diff().unwrap();
+        assert!(input.opening.is_none());
+        assert_eq!(input.cursor.unwrap().0, 49);
+        assert!(input.files[49].diff.is_some());
+        assert!(input.files[0].modified_editor.is_none());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn previous_change_in_a_deferred_file_lands_on_the_last_hunk_unless_superseded(cx: &mut TestAppContext) {
+    for moves in [false, true] {
+        let (dir, workbench, receiver, cx) = workbench_in(&format!("multi-diff-previous-{moves}"), cx);
+        let command = |cx: &mut VisualTestContext, id, args| workbench.update_in(cx, |w, window, cx| drop(w.execute_command(id, args, window, cx)));
+        command(cx, "_workbench.openMultiDiffEditor", vec![large_review(&dir, 50)]);
+        cx.run_until_parked();
+        command(cx, "multiDiffEditor.goToPreviousChange", vec![]);
+        cx.run_until_parked();
+        let mut request = receiver.try_iter().find(|message| message.method == "resolveTextContent" && message.args[0]["path"] == "/49").unwrap();
+        if moves {
+            command(cx, "multiDiffEditor.goToNextChange", vec![]);
+        }
+        request.reply.take().unwrap().send(Ok(json!("one\ntwo\nthree\nFOUR"))).unwrap();
+        cx.run_until_parked();
+        let cursor = workbench.read_with(cx, |w, _| w.editors.active_multi_diff().unwrap().cursor);
+        assert_eq!(cursor, if moves { Some((0, 2)) } else { Some((49, 4)) });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_deferred_file_can_fail_and_a_removed_files_reply_is_ignored(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-replaced", cx);
+    let mut options = large_review(&dir, 50);
+    let open = |cx: &mut VisualTestContext, options| {
+        workbench.update_in(cx, |w, window, cx| drop(w.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+        cx.run_until_parked();
+    };
+    open(cx, options.clone());
+    let mut requests = receiver.try_iter().filter(|message| message.method == "resolveTextContent");
+    let first = requests.next().unwrap();
+    assert_eq!(first.args[0]["path"], "/1");
+    first.reply.unwrap().send(Err(Value::Null)).unwrap();
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |w, _| w.editors.active_multi_diff().unwrap().files[1].unloadable));
+    let late = requests.next().unwrap();
+    assert_eq!(late.args[0]["path"], "/2");
+    options["resources"].as_array_mut().unwrap().truncate(1);
+    open(cx, options);
+    let _ = late.reply.unwrap().send(Ok(json!("obsolete")));
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| {
+        assert_eq!(w.editors.active_multi_diff().unwrap().files.len(), 1);
+        assert!(w.editors.model("test", Path::new("/2")).is_none());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
