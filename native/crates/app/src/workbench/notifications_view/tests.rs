@@ -82,12 +82,18 @@ fn classic_toasts_fit_whole_actions_and_keep_the_rest_in_the_center(cx: &mut Tes
         ui.toasts.iter().map(|toast| toast.key).collect::<Vec<_>>()
     });
     assert_eq!(keys.len(), 3);
+    // VisualTestContext takes static selectors. Reuse the same six across resizes.
+    let selectors: Vec<(&'static str, &'static str)> = keys.iter().map(|key| {
+        let toast: &str = format!("notification-toast-{key}").leak();
+        let button: &str = format!("notification-button-{key}-0").leak();
+        (toast, button)
+    }).collect();
     for (height, count) in [(300., 1), (800., 3), (300., 1)] {
         cx.simulate_resize(size(px(800.), px(height)));
         cx.run_until_parked();
         for (index, &key) in keys.iter().enumerate() {
-            let toast = cx.debug_bounds(&format!("notification-toast-{key}"));
-            let action = cx.debug_bounds(&format!("notification-button-{key}-0"));
+            let toast = cx.debug_bounds(selectors[index].0);
+            let action = cx.debug_bounds(selectors[index].1);
             assert_eq!(toast.is_some(), index < count);
             assert_eq!(action.is_some(), index < count);
             workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.toast_shown(key), index < count));
@@ -102,7 +108,7 @@ fn classic_toasts_fit_whole_actions_and_keep_the_rest_in_the_center(cx: &mut Tes
         });
         cx.run_until_parked();
     }
-    let button = cx.debug_bounds(&format!("notification-button-{}-0", keys[0])).unwrap();
+    let button = cx.debug_bounds(selectors[0].1).unwrap();
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
     assert_eq!(replies[2].try_recv().unwrap(), Some(Ok(json!(0))));
