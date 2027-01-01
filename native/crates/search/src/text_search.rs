@@ -921,7 +921,7 @@ struct Collector {
 
 impl Collector {
     fn add(&mut self, folder: &Path, result: TextSearchResult, on_file_match: &mut dyn FnMut(&Path, Vec<Value>)) {
-        let path = folder.join(result_path(&result));
+        let path = ripgrep::absolute_path(folder, result_path(&result));
         if self.current.as_ref().is_some_and(|(current, _)| *current != path) {
             self.flush(on_file_match);
         }
