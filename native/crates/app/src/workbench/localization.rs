@@ -156,7 +156,10 @@ impl Workbench {
             }
             let _ = workbench.update_in(cx, |workbench, _, cx| match workbench.write_locale(Some(&item.locale)) {
                 Ok(()) => relaunch(cx),
-                Err(error) => workbench.notify_error(error.to_string()),
+                Err(error) => {
+                    workbench.notify_error(error.to_string());
+                    cx.notify();
+                }
             });
         })
         .detach();

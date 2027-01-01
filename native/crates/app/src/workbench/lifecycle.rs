@@ -290,12 +290,16 @@ async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReas
     if reason == ShutdownReason::Close && !confirm_before_close(workbench, keyboard, cx).await {
         return true;
     }
-    if super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
-        return true;
-    }
+    let untitled_to_delete = match super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
+        super::workspace_editing::UntitledShutdown::Proceed(to_delete) => to_delete,
+        super::workspace_editing::UntitledShutdown::Veto => return true,
+    };
     let _ = workbench.update(cx, |workbench, cx| workbench.suspend_backups(true, cx));
     let veto = backup_tracker_before_shutdown(workbench, reason, cx).await;
     let _ = workbench.update(cx, |workbench, cx| workbench.suspend_backups(false, cx));
+    if !veto && let Some((user_data, untitled)) = untitled_to_delete {
+        super::workspace_editing::delete_untitled_workspace(&user_data, &untitled);
+    }
     veto
 }
 

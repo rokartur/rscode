@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{LazyLock, OnceLock};
 
 use config::json::{self, ParseOptions, Segment};
-use config::json_edit::{FormattingOptions, apply_edits, set_property};
+use config::json_edit::{FormattingOptions, apply_edits, try_set_property};
 use exthost::language_packs::Nls;
 use serde_json::Value;
 
@@ -323,9 +323,14 @@ pub fn process_zh_locale(locale: &str) -> String {
 
 /// localeService.ts `writeLocaleValue`: argv.json `locale` set, or removed for `None`.
 pub fn write_argv_locale(argv_file: &Path, locale: Option<&str>, options: impl FnOnce(&str) -> FormattingOptions) -> std::io::Result<()> {
-    let content = std::fs::read_to_string(argv_file).unwrap_or_default();
+    let content = match std::fs::read_to_string(argv_file) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
     let value = locale.map(Value::from);
-    let edits = set_property(&content, &[Segment::Key("locale".into())], value.as_ref(), &options(&content));
+    let edits = try_set_property(&content, &[Segment::Key("locale".into())], value.as_ref(), &options(&content))
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     if let Some(folder) = argv_file.parent() {
         std::fs::create_dir_all(folder)?;
     }

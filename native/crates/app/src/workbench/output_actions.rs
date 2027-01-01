@@ -304,6 +304,7 @@ impl Workbench {
                 };
                 if let Err(error) = self.set_default_log_level(level, extension_id.as_deref()) {
                     eprintln!("[logs] cannot write {}: {error}", self.output.argv_file.display());
+                    self.notify_error(error.to_string());
                 }
             }
             Event::Hide => self.quick_inputs.remove(id),

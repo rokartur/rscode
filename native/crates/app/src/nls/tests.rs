@@ -159,6 +159,23 @@ fn argv_locale_is_written_and_cleared() {
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
+#[test]
+fn argv_locale_edits_reject_invalid_input() {
+    let dir = std::env::temp_dir().join(format!("rscode-argv-locale-non-object-{}", std::process::id()));
+    let file = dir.join("argv.json");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let options = |_: &str| FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
+    for original in [b"// Runtime arguments\nnull\n".as_slice(), b"\xff"] {
+        std::fs::write(&file, original).unwrap();
+        for locale in [Some("fr"), None] {
+            assert_eq!(write_argv_locale(&file, locale, options).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(std::fs::read(&file).unwrap(), original);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Chromium's locale on Windows is a BCP 47 tag of the UI language (`en-US`, `pl-PL`).
 #[cfg(target_os = "windows")]
 #[test]

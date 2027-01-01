@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use config::json::{self, ParseOptions, Segment};
-use config::json_edit::{FormattingOptions, apply_edits, set_property};
+use config::json_edit::{FormattingOptions, apply_edits, try_set_property};
 use serde_json::Value;
 
 use super::{DEFAULT_LOG_LEVEL, LOG_LEVELS, log_level_name};
@@ -98,9 +98,14 @@ pub fn write_argv(file: &Path, levels: &DefaultLogLevels, options: impl FnOnce(&
     let mut entries: Vec<Value> = levels.default.map(|level| Value::from(log_level_name(level))).into_iter().collect();
     entries.extend(levels.extensions.iter().map(|(extension, level)| Value::from(format!("{extension}={}", log_level_name(*level)))));
     let value = (!entries.is_empty()).then_some(Value::Array(entries));
-    let content = std::fs::read_to_string(file).unwrap_or_default();
+    let content = match std::fs::read_to_string(file) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
     let options = options(&content);
-    let edits = set_property(&content, &[Segment::Key("log-level".into())], value.as_ref(), &options);
+    let edits = try_set_property(&content, &[Segment::Key("log-level".into())], value.as_ref(), &options)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -135,6 +140,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n\t// comment\n\t\"log-level\": [\n\t\t\"warn\",\n\t\t\"pub.ext=off\"\n\t]\n}\n");
         write_argv(&file, &DefaultLogLevels::default(), tabs).unwrap();
         assert_eq!(read_argv(&file), DefaultLogLevels::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn argv_log_level_edits_reject_invalid_input() {
+        let dir = std::env::temp_dir().join(format!("argv-log-levels-non-object-{}", std::process::id()));
+        let file = dir.join("argv.json");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tabs = |_: &str| FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
+        for original in [b"// Runtime arguments\n[]\n".as_slice(), b"\xff"] {
+            std::fs::write(&file, original).unwrap();
+            for default in [Some(4), None] {
+                let levels = DefaultLogLevels { default, ..DefaultLogLevels::default() };
+                assert_eq!(write_argv(&file, &levels, tabs).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+                assert_eq!(std::fs::read(&file).unwrap(), original);
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

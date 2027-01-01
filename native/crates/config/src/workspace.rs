@@ -308,13 +308,16 @@ pub fn stored_uri_folder(uri: &Uri, name: Option<&str>) -> Value {
 
 /// `rewriteWorkspaceFileForNewLocation`: the workspace file's text with its folders stored for `target`, relative
 /// where possible when it was untitled, else absolute as they were; the rest of the text kept.
-pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> String {
-    let raw = json::parse(content, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() }).unwrap_or_default();
-    let configured: Vec<Value> = raw["folders"].as_array().cloned().unwrap_or_default();
+pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> Result<String, String> {
+    let raw = json::parse(content, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() });
+    let Some(configured) = raw.as_ref().and_then(|workspace| workspace.get("folders")).and_then(Value::as_array) else {
+        let uri = Uri::file_or_given(&source.to_string_lossy()).to_string(false);
+        return Err(format!("{uri} looks like an invalid workspace file."));
+    };
     let from_untitled = is_untitled_workspace(source);
     let target_folder = target.parent().unwrap_or(Path::new("/"));
     let mut rewritten = Vec::new();
-    for entry in &configured {
+    for entry in configured {
         let Some((folder, _)) = stored_folders(std::slice::from_ref(entry), source).into_iter().next() else { continue };
         if folder.local_path().is_none() {
             rewritten.push(entry.clone());
@@ -324,8 +327,8 @@ pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> 
         rewritten.push(stored_folder(folder.fs_path(), absolute, entry["name"].as_str(), target_folder));
     }
     let options = crate::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
-    let edits = crate::json_edit::set_property(content, &[json::Segment::Key("folders".into())], Some(&Value::Array(rewritten)), &options);
-    crate::json_edit::apply_edits(content, &edits)
+    let edits = crate::json_edit::try_set_property(content, &[json::Segment::Key("folders".into())], Some(&Value::Array(rewritten)), &options)?;
+    Ok(crate::json_edit::apply_edits(content, &edits))
 }
 
 /// Node's `path.relative(from, to)` for absolute paths.
@@ -564,7 +567,7 @@ mod tests {
         let opened = Workspace::folder_uri(Uri::parse("vscode-vfs://github/").unwrap());
         assert_eq!((opened.folders[0].name.as_str(), opened.is_virtual()), ("github", true));
         assert_eq!(Workspace::folder_uri(Uri::parse("file:///src").unwrap()), Workspace::folder(PathBuf::from("/src")));
-        let rewritten = rewrite_for_new_location(r#"{ "folders": [{ "uri": "memfs:/a" }] }"#, Path::new("/src/a.code-workspace"), Path::new("/dst/b.code-workspace"));
+        let rewritten = rewrite_for_new_location(r#"{ "folders": [{ "uri": "memfs:/a" }] }"#, Path::new("/src/a.code-workspace"), Path::new("/dst/b.code-workspace")).unwrap();
         assert!(rewritten.contains(r#""uri": "memfs:/a""#), "{rewritten}");
     }
 
@@ -639,9 +642,19 @@ mod tests {
         let untitled = Path::new("/data/Workspaces/1/workspace.json");
         let path = Value::String(Uri::file("/src/a").fs_path());
         let content = format!("{{\n\t\"folders\": [\n\t\t{{\n\t\t\t\"path\": {path}\n\t\t}}\n\t],\n\t\"settings\": {{}}\n}}");
-        let rewritten = rewrite_for_new_location(&content, untitled, Path::new("/src/w.code-workspace"));
+        let rewritten = rewrite_for_new_location(&content, untitled, Path::new("/src/w.code-workspace")).unwrap();
         assert_eq!(rewritten, "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t}\n\t],\n\t\"settings\": {}\n}");
-        let saved = rewrite_for_new_location(&content, Path::new("/src/w.code-workspace"), Path::new("/other/w.code-workspace"));
+        let saved = rewrite_for_new_location(&content, Path::new("/src/w.code-workspace"), Path::new("/other/w.code-workspace")).unwrap();
         assert!(saved.contains(&format!("\"path\": {path}")), "an absolute path of a saved workspace stays absolute: {saved}");
+    }
+
+    #[test]
+    fn workspace_relocation_requires_a_folders_array() {
+        let source = Path::new("/src/w.code-workspace");
+        let target = Path::new("/dst/w.code-workspace");
+        let expected = "file:///src/w.code-workspace looks like an invalid workspace file.";
+        for content in ["null", "[]", "1", "{}", r#"{"folders":{}}"#] {
+            assert_eq!(rewrite_for_new_location(content, source, target).unwrap_err(), expected, "{content}");
+        }
     }
 }

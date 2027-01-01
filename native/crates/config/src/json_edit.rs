@@ -115,12 +115,26 @@ pub fn try_set_property(text: &str, path: &[Segment], value: Option<&Value>, opt
                     let previous = tree.node(children[index.min(children.len()) - 1]);
                     Edit { offset: previous.offset + previous.length, length: 0, content: format!(",{new_property}") }
                 }
-            } else if children.len() == 1 {
-                Edit { offset: parent_node.offset + 1, length: parent_node.length - 2, content: String::new() }
-            } else if children.len() - 1 == index {
-                let previous = tree.node(children[index - 1]);
-                let offset = previous.offset + previous.length;
-                Edit { offset, length: parent_node.offset + parent_node.length - 1 - offset, content: String::new() }
+            } else if index >= children.len() {
+                return Ok(Vec::new());
+            } else if index == children.len() - 1 {
+                let last = tree.node(children[index]);
+                let end = parent_node.offset + parent_node.length;
+                // The parser also returns arrays that end at EOF. Only remove through a closing bracket token.
+                let mut scanner = Scanner::new(&text[last.offset + last.length..end], true);
+                if scanner.scan() == SyntaxKind::CommaToken {
+                    scanner.scan();
+                }
+                if scanner.token() != SyntaxKind::CloseBracketToken {
+                    return Ok(Vec::new());
+                }
+                let offset = if index == 0 {
+                    parent_node.offset + 1
+                } else {
+                    let previous = tree.node(children[index - 1]);
+                    previous.offset + previous.length
+                };
+                Edit { offset, length: end - 1 - offset, content: String::new() }
             } else {
                 let to_remove = tree.node(children[index]);
                 Edit { offset: to_remove.offset, length: tree.node(children[index + 1]).offset - to_remove.offset, content: String::new() }
@@ -422,5 +436,31 @@ mod tests {
         set("[\n  1,\n  \"foo\",\n  \"bar\",\n]", &[at(2)], None, "[\n  1,\n  \"foo\"\n]");
         set("// This is a comment\n[\n  1,\n  \"foo\",\n  \"bar\"\n]", &[at(2)], None, "// This is a comment\n[\n  1,\n  \"foo\"\n]");
         set("[1,2]", &[at(1)], None, "[\n  1\n]");
+    }
+
+    #[test]
+    fn remove_from_empty_array() {
+        assert_eq!(try_set_property("[]", &[Segment::Index(0)], None, &options()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn remove_past_single_array_element() {
+        assert_eq!(try_set_property("[1]", &[Segment::Index(1)], None, &options()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn remove_past_multiple_array_elements() {
+        for index in [2, 5, usize::MAX] {
+            assert_eq!(try_set_property("[1, 2]", &[Segment::Index(index)], None, &options()), Ok(Vec::new()), "index {index}");
+        }
+        set("[1, 2]", &[Segment::Index(5)], Some(json!(3)), "[\n  1,\n  2,\n  3\n]");
+    }
+
+    #[test]
+    fn remove_final_element_from_unclosed_array() {
+        for (content, index) in [("[\"é", 0), ("[1", 0), ("[1, 2", 1), ("[1, 2 // ]", 1), ("[[1]", 0)] {
+            assert_eq!(try_set_property(content, &[Segment::Index(index)], None, &options()), Ok(Vec::new()), "{content:?}");
+        }
+        set("[[1] /* ] */,]", &[Segment::Index(0)], None, "[]");
     }
 }

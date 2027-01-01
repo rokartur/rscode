@@ -2,10 +2,11 @@
 //! the startup prompt, Install Workspace Recommended Extensions and the two Configure Recommended Extensions commands.
 
 use crate::nls::localize_key;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use config::json::{ParseOptions, Segment, parse_tree};
-use config::json_edit::{FormattingOptions, apply_edits, set_property};
+use config::json::{NodeType, ParseOptions, Segment, parse_tree};
+use config::json_edit::{FormattingOptions, apply_edits, set_property, try_set_property};
 use exthost::stores::ExtensionInfo;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -342,24 +343,60 @@ fn folder_extensions_file(folder: &Path) -> PathBuf {
 /// adding appends to `recommendations` and drops it from `unwantedRecommendations`; JSONEditingService creates a
 /// missing file.
 fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> std::io::Result<()> {
-    let mut text = std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
-    let value = recommendations::read_json(file).unwrap_or_default();
-    let config = prefix.iter().fold(&value, |value, key| &value[*key]);
+    let mut text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => "{}".into(),
+        Err(error) => return Err(error),
+    };
+    let invalid_file = || {
+        let message = localize_key(
+            Some("vs/workbench/services/configuration/common/jsonEditingService#errorInvalidFile"),
+            "Unable to write into the file. Please open the file to correct errors/warnings in the file and try again.",
+        );
+        Error::new(ErrorKind::InvalidData, message.into_owned())
+    };
+    let mut errors = Vec::new();
+    let tree = parse_tree(&text, &mut errors, ParseOptions { allow_empty_content: true, ..ParseOptions::default() });
+    if !errors.is_empty() {
+        return Err(invalid_file());
+    }
+    let property = |parent: Option<usize>, key: &str| -> std::io::Result<Option<usize>> {
+        let Some(parent) = parent.map(|id| tree.node(id)) else { return Ok(None) };
+        if parent.kind != NodeType::Object {
+            return Err(invalid_file());
+        }
+        let mut matches = parent.children.iter().map(|&id| tree.node(id)).filter(|node| node.children.first().is_some_and(|&name| tree.node(name).value == key));
+        let value = matches.next().and_then(|node| node.children.get(1).copied());
+        if matches.next().is_some() {
+            return Err(invalid_file());
+        }
+        Ok(value)
+    };
+    let config = prefix.iter().try_fold(tree.root, |parent, key| property(parent, key))?;
     let path = |key: &str, index: usize| prefix.iter().map(|key| Segment::Key((*key).into())).chain([Segment::Key(key.into()), Segment::Index(index)]).collect::<Vec<_>>();
-    let index_in = |key: &str| config[key].as_array().and_then(|ids| ids.iter().position(|entry| entry.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(id))));
+    let index_in = |list: Option<usize>| -> std::io::Result<Option<usize>> {
+        let Some(list) = list else { return Ok(None) };
+        let list = tree.node(list);
+        if list.kind != NodeType::Array {
+            return Err(invalid_file());
+        }
+        Ok(list.children.iter().position(|&entry| tree.node(entry).value.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(id))))
+    };
+    let recommended = index_in(property(config, "recommendations")?)?;
+    let unwanted = index_in(property(config, "unwantedRecommendations")?)?;
     let mut writes = Vec::new();
     if add {
         writes.push((path("recommendations", usize::MAX), Some(json!(id))));
-        writes.extend(index_in("unwantedRecommendations").map(|index| (path("unwantedRecommendations", index), None)));
+        writes.extend(unwanted.map(|index| (path("unwantedRecommendations", index), None)));
     } else {
-        writes.extend(index_in("recommendations").map(|index| (path("recommendations", index), None)));
+        writes.extend(recommended.map(|index| (path("recommendations", index), None)));
     }
     if writes.is_empty() {
         return Ok(());
     }
     let options = FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
     for (path, value) in writes {
-        let edits = set_property(&text, &path, value.as_ref(), &options);
+        let edits = try_set_property(&text, &path, value.as_ref(), &options).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
         text = apply_edits(&text, &edits);
     }
     if let Some(parent) = file.parent() {
@@ -376,6 +413,84 @@ mod tests {
     use crate::theme::load_theme;
     use exthost::scan::scan_extension;
     use gpui::TestAppContext;
+
+    #[test]
+    fn malformed_recommendation_preserves_the_unwanted_entry() {
+        let dir = std::env::temp_dir().join(format!("rscode-invalid-recommendations-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let result: Vec<_> = [
+            ("extensions.json", &[][..], r#"{"recommendations":false,"unwantedRecommendations":["pub.ext","pub.other"]}"#),
+            ("unwanted-string.json", &[][..], r#"{"recommendations":[],"unwantedRecommendations":"pub.ext"}"#),
+            ("project.code-workspace", &["extensions"][..], r#"{"folders":[],"extensions":{"recommendations":false,"unwantedRecommendations":["pub.ext","pub.other"]}}"#),
+            ("workspace-unwanted-string.code-workspace", &["extensions"][..], r#"{"folders":[],"extensions":{"recommendations":[],"unwantedRecommendations":"pub.ext"}}"#),
+            ("duplicate-extensions.json", &[][..], r#"{"recommendations":[],"unwantedRecommendations":["pub.other"],"unwantedRecommendations":["pub.ext"]}"#),
+            ("duplicate-project.code-workspace", &["extensions"][..], r#"{"folders":[],"extensions":{"unwantedRecommendations":["pub.other"]},"extensions":{"unwantedRecommendations":["pub.ext"]}}"#),
+        ]
+        .into_iter()
+        .map(|(name, prefix, content)| {
+            let file = dir.join(name);
+            std::fs::write(&file, content).unwrap();
+            let written = write_recommendation(&file, prefix, "pub.ext", true);
+            (name, content, written, std::fs::read_to_string(file).unwrap())
+        })
+        .collect();
+        std::fs::remove_dir_all(dir).unwrap();
+        for (name, before, written, after) in result {
+            assert_eq!(after, before, "{name}");
+            assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{name}");
+        }
+    }
+
+    #[test]
+    fn unclosed_unwanted_recommendations_leave_both_lists_unchanged() {
+        let dir = std::env::temp_dir().join(format!("rscode-unclosed-unwanted-recommendations-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let content = r#"{"recommendations":[],"unwantedRecommendations":["pub.ext""#;
+        std::fs::write(&file, content).unwrap();
+        let written = write_recommendation(&file, &[], "pub.ext", true);
+        let after = std::fs::read_to_string(file).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(after, content);
+        assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn adding_a_recommendation_also_removes_its_unwanted_entry() {
+        let dir = std::env::temp_dir().join(format!("rscode-move-recommendation-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project.code-workspace");
+        let content = "{\n\t\"folders\": [],\n\t// Keep this comment\n\t\"extensions\": { \"unwantedRecommendations\": [\"pub.ext\", \"pub.other\"], },\n}\n";
+        std::fs::write(&file, content).unwrap();
+        let written = write_recommendation(&file, &["extensions"], "pub.ext", true);
+        let after = std::fs::read_to_string(&file).unwrap();
+        let config = recommendations::read_workspace_file_config(&file).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        written.unwrap();
+        assert!(after.contains("// Keep this comment"));
+        assert_eq!(config.recommendations, Some(vec!["pub.ext".into()]));
+        assert_eq!(config.unwanted_recommendations, Some(vec!["pub.other".into()]));
+    }
+
+    #[test]
+    fn removing_from_malformed_recommendations_field_returns_invalid_data() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/services/configuration/common/jsonEditingService": {
+                "errorInvalidFile": "Datei ungültig"
+            }
+        }));
+        let dir = std::env::temp_dir().join(format!("rscode-remove-invalid-recommendations-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let content = r#"{"recommendations":"pub.ext"}"#;
+        std::fs::write(&file, content).unwrap();
+        let error = write_recommendation(&file, &[], "pub.ext", false).unwrap_err();
+        let after = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Datei ungültig");
+        assert_eq!(after, content);
+    }
 
     #[gpui::test]
     fn product_distribution_offers_review_once_and_skips_builtins(cx: &mut TestAppContext) {

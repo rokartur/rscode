@@ -246,6 +246,68 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
+/// workspaces.ts `doParseStoredWorkspace`: a source without a `folders` array cannot be relocated.
+#[gpui::test]
+fn save_workspace_as_refuses_an_invalid_source_before_entering(cx: &mut TestAppContext) {
+    use crate::workspace_trust::{Startup, TrustUri, WorkspaceTrust};
+
+    let (dir, workbench, cx) = workbench_with_folders("save-invalid-workspace", &["folder"], json!({}), cx);
+    let user_data = dir.join("user-data");
+    let source = super::create_untitled_workspace(&user_data, &[file_folder_to_add(dir.join("folder"), None)]).unwrap();
+    let workspace = Workspace::open(source.clone());
+    let target = dir.join("saved.code-workspace");
+    let destination = "// Existing workspace\n{\"folders\": []}\n";
+    std::fs::write(&target, destination).unwrap();
+    let target_uri = TrustUri::File(target.clone());
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    cx.update(|_, cx| {
+        cx.set_global(crate::AppState {
+            args: Vec::new(),
+            runtime: exthost::Runtime::Bun,
+            user_data: user_data.clone(),
+            app_root: dir.clone(),
+            builtins: Vec::new(),
+            user_extensions_folder: dir.join("extensions"),
+            shared_storage: shared_storage.clone(),
+        });
+    });
+    workbench.update(cx, |workbench, _| {
+        workbench.folder.as_mut().unwrap().workspace = workspace.clone();
+        workbench.shared_storage = shared_storage.clone();
+        let mut storage = workbench.workspace_storage.lock().unwrap();
+        workbench.workspace_trust = WorkspaceTrust::new(shared_storage, Startup { enabled: true, workspace: Some(&workspace), empty_window_trusted: true, workspace_storage: &mut storage, user_data: &user_data });
+        workbench.workspace_trust.set_workspace_trust(true, &mut storage, true).unwrap();
+        assert!(workbench.workspace_trust.is_trusted());
+        assert!(!workbench.workspace_trust.is_uri_trusted(&target_uri));
+    });
+
+    // The open workspace still has its folders after the source is changed on disk.
+    std::fs::write(&source, "[]").unwrap();
+    cx.executor().allow_parking();
+    workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));
+    cx.run_until_parked();
+    let (active, target_trusted, notified) = workbench.read_with(cx, |workbench, _| {
+        let active = workbench.workspace().unwrap().file.clone().unwrap();
+        let notified = workbench.notifications.model.items.iter().any(|item| item.message.raw.ends_with("looks like an invalid workspace file."));
+        (active, workbench.workspace_trust.is_uri_trusted(&target_uri), notified)
+    });
+    let source_text = std::fs::read_to_string(&source);
+    let target_text = std::fs::read_to_string(&target).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(target_text, destination);
+    assert_eq!(source_text.unwrap(), "[]");
+    assert_eq!(active, source);
+    assert!(!target_trusted);
+    assert!(notified);
+}
+
+#[test]
+fn workspace_save_paths_follow_platform_case_sensitivity() {
+    let source = Path::new("project.code-workspace");
+    assert!(super::same_path(source, source));
+    assert_eq!(super::same_path(source, Path::new("Project.code-workspace")), !cfg!(target_os = "linux"));
+}
+
 /// abstractWorkspaceEditingService.ts `updateFolders`: replacing the folder of a single-folder window (one of any
 /// scheme: `includesSingleFolderWorkspace` is `extUri.isEqual` with its folder) creates an untitled workspace of the
 /// folder added, not of both.
@@ -977,6 +1039,127 @@ fn save_workspace_as_does_not_default_into_or_delete_untitled_workspace_siblings
     std::fs::write(&untitled_file, "{}").unwrap();
     delete_untitled_workspace(&user_data, &untitled_file);
     assert!(!untitled_dir.exists(), "an empty untitled workspace folder is removed");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn same_path_detects_the_same_existing_file_across_aliases_and_keeps_distinct_files_apart() {
+    use super::same_path;
+    let dir = std::env::temp_dir().join(format!("rscode-same-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("project.code-workspace");
+    let alias = dir.join("Project-Alias.code-workspace");
+    let other = dir.join("other.code-workspace");
+    std::fs::write(&original, "{}").unwrap();
+    std::fs::write(&other, "{}").unwrap();
+    std::os::unix::fs::symlink(&original, &alias).unwrap();
+
+    assert!(same_path(&original, &alias), "symlink to the same workspace file matches");
+    assert!(!same_path(&original, &other), "distinct workspace files stay distinct");
+    assert!(!same_path(&original, &dir.join("missing.code-workspace")), "missing target does not match");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn shutdown_save_safeguards_validate_targets_and_defer_untitled_deletion(cx: &mut TestAppContext) {
+    use super::{UntitledShutdown, save_untitled_before_shutdown, save_untitled_target_before_shutdown};
+    use crate::workbench::lifecycle::ShutdownReason;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-shutdown-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let user_data = dir.join("user-data");
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    std::fs::create_dir_all(user_data.join("User")).unwrap();
+
+    let untitled = super::create_untitled_workspace(&user_data, &[file_folder_to_add(dir.join("folder"), None)]).unwrap();
+    let valid_untitled_content = std::fs::read_to_string(&untitled).unwrap();
+    let occupied = dir.join("occupied.code-workspace");
+    let occupied_content = r#"{ "folders": [{ "path": "folder" }] }"#;
+    std::fs::write(&occupied, occupied_content).unwrap();
+
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    cx.update(|cx| {
+        cx.set_global(crate::AppState {
+            args: Vec::new(),
+            runtime: exthost::Runtime::Bun,
+            user_data: user_data.clone(),
+            app_root: dir.clone(),
+            builtins: Vec::new(),
+            user_extensions_folder: dir.join("extensions"),
+            shared_storage: shared_storage.clone(),
+        });
+    });
+
+    let ws_occupied = Workspace::open(occupied.clone());
+    let settings_occupied = Arc::new(Mutex::new(Settings::load(Registry::core(), user_data.join("User"), Some(ws_occupied.clone()))));
+    let _occupied_window = cx.add_window(|_, cx| {
+        Workbench::new(theme.clone(), app_root.clone(), Some(ws_occupied), Languages::new(&[]), settings_occupied, HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+
+    let ws_untitled = Workspace::open(untitled.clone());
+    let settings_untitled = Arc::new(Mutex::new(Settings::load(Registry::core(), user_data.join("User"), Some(ws_untitled.clone()))));
+    let (wb_untitled, cx_untitled) = cx.add_window_view(|_, cx| {
+        Workbench::new(theme, app_root, Some(ws_untitled), Languages::new(&[]), settings_untitled.clone(), HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+
+    use futures::FutureExt;
+    let run_target = |cx_untitled: &mut gpui::VisualTestContext, target: std::path::PathBuf, checked: bool| {
+        let weak = wb_untitled.downgrade();
+        let untitled = untitled.clone();
+        let user_data = user_data.clone();
+        let task = cx_untitled.update(|window, cx| {
+            window.spawn(cx, async move |cx| save_untitled_target_before_shutdown(&weak, &untitled, &user_data, target, checked, cx))
+        });
+        cx_untitled.run_until_parked();
+        task.now_or_never().expect("shutdown save task finished")
+    };
+
+    // 1. Target open in another window is refused and left untouched.
+    assert_eq!(run_target(cx_untitled, occupied.clone(), true), UntitledShutdown::Veto);
+    assert_eq!(std::fs::read_to_string(&occupied).unwrap(), occupied_content);
+    assert!(untitled.exists());
+
+    // 2. Malformed untitled source vetoes, keeps the file, and does not persist "don't ask again".
+    std::fs::write(&untitled, "[]").unwrap();
+    let failed_target = dir.join("failed.code-workspace");
+    assert_eq!(run_target(cx_untitled, failed_target.clone(), true), UntitledShutdown::Veto);
+    assert!(!failed_target.exists());
+    assert!(untitled.exists());
+    assert_ne!(settings_untitled.lock().unwrap().get_value(Some("window.confirmSaveUntitledWorkspace"), &Default::default()), Some(json!(false)));
+
+    // Restore valid untitled workspace content.
+    std::fs::write(&untitled, &valid_untitled_content).unwrap();
+
+    // 3. Matching alias (symlink on Unix) succeeds without scheduling deletion of the untitled file.
+    #[cfg(unix)]
+    {
+        let alias = dir.join("alias.code-workspace");
+        std::os::unix::fs::symlink(&untitled, &alias).unwrap();
+        assert_eq!(run_target(cx_untitled, alias, false), UntitledShutdown::Proceed(None));
+        assert!(untitled.exists());
+    }
+
+    // 4. Valid distinct target succeeds, writes the file, and defers untitled deletion until shutdown is confirmed.
+    let saved = dir.join("saved.code-workspace");
+    assert_eq!(run_target(cx_untitled, saved.clone(), false), UntitledShutdown::Proceed(Some((user_data.clone(), untitled.clone()))));
+    assert!(saved.exists());
+    assert!(untitled.exists(), "untitled file stays readable until shutdown is confirmed");
+
+    // 5. `save_untitled_before_shutdown` with confirmSaveUntitledWorkspace=false also defers deletion.
+    wb_untitled.update(cx_untitled, |workbench, _| workbench.update_setting("window.confirmSaveUntitledWorkspace", json!(false)));
+    let deferred = cx_untitled.update(|window, cx| {
+        let weak = wb_untitled.downgrade();
+        window.spawn(cx, async move |cx| save_untitled_before_shutdown(&weak, ShutdownReason::Close, cx).await)
+    });
+    cx_untitled.run_until_parked();
+    assert_eq!(deferred.now_or_never(), Some(UntitledShutdown::Proceed(Some((user_data, untitled.clone())))));
+    assert!(untitled.exists(), "untitled file stays readable until backup tracker confirms shutdown");
 
     std::fs::remove_dir_all(dir).unwrap();
 }
