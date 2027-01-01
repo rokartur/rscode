@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use exthost::main_thread::serialized_error;
 use files::glob::{self, Options};
 use futures::channel::oneshot;
-use gpui::{Context, IntoElement, Window};
+use gpui::{Context, IntoElement, Styled, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -73,6 +73,14 @@ struct Provider {
     supports_side_by_side_diff: bool,
 }
 
+#[derive(Clone, Copy)]
+enum PendingPlacement {
+    Default,
+    /// Resolve a fresh column from the source group and tab only once the provider is ready.
+    Group(u32, u32),
+    Replace(u32, u32),
+}
+
 struct PendingOpen {
     id: u64,
     view_type: String,
@@ -81,8 +89,7 @@ struct PendingOpen {
     reply: oneshot::Sender<Result<Value, Value>>,
     /// A diff's original side and label: the resource is its modified side.
     diff: Option<(Side, Option<String>)>,
-    /// Group and model id of the tab to replace once the provider registers.
-    replaces: Option<(u32, u32)>,
+    placement: PendingPlacement,
 }
 
 /// The open with picker's resource, the active editor's id, and the editor id of each item handle. `reopen`: the
@@ -209,6 +216,10 @@ impl Workbench {
     /// `_workbench.open` and `_workbench.openWith` through editorResolverService.ts: without an override the custom
     /// editor that ranks above the text editor opens the resource; `default` is the text editor.
     pub(super) fn open_with_resolver(&mut self, resource: &Value, override_id: Option<&str>, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.open_with_resolver_in_group(resource, override_id, options, None, window, cx)
+    }
+
+    pub(super) fn open_with_resolver_in_group(&mut self, resource: &Value, override_id: Option<&str>, mut options: Value, source: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let view_type = match (override_id, uri_parts(resource)) {
             (Some("default"), _) | (None, Err(_)) => None,
             (Some(view_type), _) => Some(view_type.to_owned()),
@@ -224,17 +235,28 @@ impl Workbench {
         };
         match view_type {
             Some(view_type) if self.is_notebook_type(&view_type) => {
-                self.detach_custom_editors(resource);
-                self.open_notebook(resource.clone(), view_type, options, window, cx)
+                if source.is_none() {
+                    self.detach_custom_editors(resource);
+                }
+                self.open_notebook_in_group(resource.clone(), view_type, options, source, window, cx)
             }
             Some(view_type) => match media_kind(&view_type) {
                 Some(kind) => {
                     self.detach_custom_editors(resource);
                     self.open_media_preview(kind, &view_type, resource, &options, window, cx)
                 }
-                None => self.open_custom_editor(view_type, resource.clone(), None, options, window, cx),
+                None => {
+                    let placement = source.map_or(PendingPlacement::Default, |(group, tab)| PendingPlacement::Group(group, tab));
+                    self.queue_custom_editor(view_type, resource.clone(), None, options, placement, window, cx)
+                },
             },
             None => {
+                if let Some(source) = source {
+                    return Outcome::Ready(self.with_source_editor_group(source, &mut options, cx, |workbench, options, _, cx| {
+                        workbench.detach_custom_editors(resource);
+                        workbench.api_open_editor(&[resource.clone(), json!([null, options])], window, cx)
+                    }));
+                }
                 self.detach_custom_editors(resource);
                 self.api_open_editor_resolving(vec![resource.clone(), json!([null, options])], window, cx)
             }
@@ -248,11 +270,11 @@ impl Workbench {
         (view_type != TEXT_EDITOR_ID).then_some(view_type)
     }
 
-    /// editorResolverService.ts `resolveEditor` of a diff: the custom editor its modified side opens in by the diff
-    /// editor's associations and priorities, None for the text diff editor.
+    /// editorResolverService.ts `resolveEditor` of a diff: the custom editor or media preview its modified side opens
+    /// in by the diff editor's associations and priorities, None for the text diff editor.
     pub(super) fn custom_diff_editor_for(&self, modified: &Side) -> Option<String> {
         let (view_type, _) = self.default_editor(&modified.scheme, &modified.path, true, true);
-        (view_type != TEXT_EDITOR_ID && media_kind(&view_type).is_none() && !self.is_notebook_type(&view_type)).then_some(view_type)
+        (view_type != TEXT_EDITOR_ID && !self.is_notebook_type(&view_type)).then_some(view_type)
     }
 
     /// `getDefaultEditorSelection` `conflictingDefault`: without a user association for the resource, more than one
@@ -331,6 +353,7 @@ impl Workbench {
                     "id": contribution["viewType"],
                     "displayName": contribution["displayName"],
                     "providerDisplayName": provider,
+                    "builtin": is_builtin,
                     "selector": contribution.get("selector").cloned().unwrap_or_else(|| json!([])),
                     "priority": { "editor": editor, "diff": diff },
                     "when": contribution["when"],
@@ -572,7 +595,8 @@ impl Workbench {
         let options = json!({ "preserveFocus": preserve_focus });
         if editor_id != TEXT_EDITOR_ID && !own_tab {
             let replaces = self.editors.active_tab().map(|tab| (group, tab.model_id));
-            return self.queue_custom_editor(editor_id.to_owned(), resource.clone(), diff, options, replaces, window, cx);
+            let placement = replaces.map_or(PendingPlacement::Default, |(group, tab)| PendingPlacement::Replace(group, tab));
+            return self.queue_custom_editor(editor_id.to_owned(), resource.clone(), diff, options, placement, window, cx);
         }
         let notebook_dirty = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
         let replaced = |editor: &OpenEditor| match editor.document().scheme.as_str() {
@@ -849,21 +873,21 @@ impl Workbench {
     /// Opens `resource` in the custom editor of `view_type` once its provider is registered, activating
     /// `onCustomEditor:<viewType>` for it (customEditors.ts).
     pub(super) fn open_custom_editor(&mut self, view_type: String, resource: Value, diff: Option<(Side, Option<String>)>, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.queue_custom_editor(view_type, resource, diff, options, None, window, cx)
+        self.queue_custom_editor(view_type, resource, diff, options, PendingPlacement::Default, window, cx)
     }
 
-    fn queue_custom_editor(&mut self, view_type: String, resource: Value, diff: Option<(Side, Option<String>)>, options: Value, replaces: Option<(u32, u32)>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn queue_custom_editor(&mut self, view_type: String, resource: Value, diff: Option<(Side, Option<String>)>, options: Value, placement: PendingPlacement, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let activation = self.host.activate_by_event(&format!("onCustomEditor:{view_type}"));
         let custom_editors = &mut self.webview_panels.custom_editors;
         custom_editors.next_open_id += 1;
         let id = custom_editors.next_open_id;
-        if replaces.is_some() && !custom_editors.providers.contains_key(&view_type) {
+        if matches!(placement, PendingPlacement::Group(..) | PendingPlacement::Replace(..)) && !custom_editors.providers.contains_key(&view_type) {
             cx.spawn(async move |workbench, cx| {
                 let error = match activation.await {
                     // RevivalPool waits for a resolver even after the activation event has completed.
                     Ok(Ok(_)) => return,
                     Ok(Err(error)) => error,
-                    Err(_) => serialized_error("Custom editor activation was canceled"),
+                    Err(_) => serialized_error(&crate::nls::localize_args("rscode/workbench/errors#customEditorCanceled", "Custom editor activation was canceled", &[])),
                 };
                 let _ = workbench.update(cx, |workbench, _| {
                     let pending = &mut workbench.webview_panels.custom_editors.pending;
@@ -874,7 +898,7 @@ impl Workbench {
             }).detach();
         }
         let (reply, receiver) = oneshot::channel();
-        custom_editors.pending.push(PendingOpen { id, view_type, resource, options, reply, diff, replaces });
+        custom_editors.pending.push(PendingOpen { id, view_type, resource, options, reply, diff, placement });
         self.open_pending_custom_editors(window, cx);
         Outcome::Pending(receiver)
     }
@@ -904,17 +928,62 @@ impl Workbench {
     fn show_custom_editor_input(&mut self, open: &mut PendingOpen, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
         match open.diff.take() {
             Some((original, label)) => self.show_custom_editor_diff(&open.view_type, original, &open.resource, label, &open.options, window, cx),
-            None => self.show_custom_editor(&open.view_type, &open.resource, &open.options, window, cx),
+            None => self.show_custom_editor(&open.view_type, &open.resource, &open.options, None, window, cx),
         }
+    }
+
+    /// Place an open in the still-live source group and keep any later focus changes.
+    pub(super) fn with_source_editor_group<T>(&mut self, (group, tab): (u32, u32), options: &mut Value, cx: &mut Context<Self>, show: impl FnOnce(&mut Self, &Value, Option<u32>, &mut Context<Self>) -> Result<T, Value>) -> Result<T, Value> {
+        let closed = || serialized_error(&crate::nls::localize_args("rscode/workbench/errors#sourceEditorClosed", "The source editor was closed", &[]));
+        let (tabs, active) = self.editors.group_tabs(group);
+        if !tabs.iter().any(|editor| editor.model_id == tab) {
+            return Err(closed());
+        }
+        let previous_tab = active.map(|index| tabs[index].model_id).filter(|&model| model != tab);
+        options["position"] = if group == crate::editor::MODAL_GROUP
+            && self.modal_group_open() && self.setting("workbench.editor.useModal") != json!("off")
+        {
+            json!(super::modal_editor_group::MODAL_GROUP_POSITION)
+        } else {
+            json!(self.groups_in_grid_order().iter().position(|&id| id == group).ok_or_else(closed)?)
+        };
+        let focused = self.editors.id;
+        let later_group = (focused != group).then_some(focused);
+        if later_group.is_some() || previous_tab.is_some() {
+            options["preserveFocus"] = json!(true);
+        }
+        let shown = show(self, options, later_group, cx);
+        let restore_tab = previous_tab.and_then(|tab| self.editors.group_tabs(group).0.iter().position(|editor| editor.model_id == tab));
+        if let Some(index) = restore_tab.filter(|_| self.editors.id == group) {
+            self.editors.activate(index);
+        }
+        let restore_group = self.editors.id != focused && self.editors.group(focused).is_some();
+        if restore_group {
+            self.activate_group(focused);
+        }
+        if restore_group || restore_tab.is_some() {
+            self.editors_changed(cx);
+        }
+        shown
     }
 
     /// A custom text editor attaches to its existing tab, so in that case there is nothing to close.
     fn show_pending_custom_editor(&mut self, open: &mut PendingOpen, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
-        let Some((group, tab)) = open.replaces else { return self.show_custom_editor_input(open, window, cx) };
+        if let PendingPlacement::Group(group, tab) = open.placement {
+            // A document editor's new placeholder would otherwise be sent to a different group.
+            if self.editors.locked.contains(&group) && !self.webview_panels.custom_editors.providers[&open.view_type].text {
+                return Err(serialized_error(&crate::nls::localize_args("rscode/workbench/errors#sourceGroupLocked", "The source editor group is locked", &[])));
+            }
+            let (view_type, resource) = (&open.view_type, &open.resource);
+            return self.with_source_editor_group((group, tab), &mut open.options, cx, |workbench, options, later_group, cx| {
+                workbench.show_custom_editor(view_type, resource, options, later_group, window, cx)
+            });
+        }
+        let PendingPlacement::Replace(group, tab) = open.placement else { return self.show_custom_editor_input(open, window, cx) };
         let active_group = self.editors.id;
         let (tabs, active) = self.editors.group_tabs(group);
         let index = tabs.iter().position(|editor| editor.model_id == tab).filter(|_| group == active_group || self.editors.group(group).is_some())
-            .ok_or_else(|| serialized_error("The editor to replace was closed"))?;
+            .ok_or_else(|| serialized_error(&crate::nls::localize_args("rscode/workbench/errors#replacedEditorClosed", "The editor to replace was closed", &[])))?;
         let previous_tab = active.filter(|active| *active != index).map(|active| tabs[active].model_id);
         let notebook_dirty = self.host.notebooks.editor(tab).and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
         let may_close = !tabs[index].is_dirty() && !notebook_dirty;
@@ -950,7 +1019,7 @@ impl Workbench {
 
     /// A custom text editor attaches a webview to the resource's text editor, opened or shown as `$tryShowTextDocument`
     /// does; a custom document gets a webview panel's editor of its own, one per resource and view type.
-    fn show_custom_editor(&mut self, view_type: &str, resource: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
+    fn show_custom_editor(&mut self, view_type: &str, resource: &Value, options: &Value, later_group: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
         let (_, path) = uri_parts(resource)?;
         let provider = &self.webview_panels.custom_editors.providers[view_type];
         let (text, extension, retain) = (provider.text, provider.extension.clone(), provider.options["retainContextWhenHidden"] == true);
@@ -991,9 +1060,19 @@ impl Workbench {
             // editorResolverService.ts `moveExistingEditorForResource`: a singleton editor in another group moves here.
             let (group, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
             if group != self.editors.id {
+                // A delayed Settings open keeps the group the user switched to, but the moved view no longer owns its keyboard.
+                let keep_group = later_group == Some(group) && group != crate::editor::MODAL_GROUP;
+                if keep_group
+                    && let Some(view) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_ref())
+                    && view.has_keyboard()
+                {
+                    view.release_keyboard();
+                }
                 let editor = self.with_group(group, |workbench| workbench.editors.take_editor(index));
                 self.insert_moved_editor(editor);
-                self.close_group_if_empty(group);
+                if !keep_group {
+                    self.close_group_if_empty(group);
+                }
             }
             let (_, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
             self.editors.activate(index);
@@ -1089,7 +1168,12 @@ impl Workbench {
     }
 
     /// A custom editor diff's webview, or its sides' split as a side by side editor's.
-    pub(super) fn custom_editor_diff_body(&self, inline: bool, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn custom_editor_diff_body(&mut self, inline: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let tab = self.editors.active_tab().expect("the diff editor's tab");
+        let shown = (tab.document().scheme.clone(), tab.document().path.clone(), tab.model_id);
+        if !self.claim_webviews(&shown, window, cx) {
+            return gpui::div().flex_1().min_h_0();
+        }
         let tab = self.editors.active_tab().expect("the diff editor's tab");
         let background = self.color("editor.background");
         let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side), background);
@@ -1117,8 +1201,12 @@ impl Workbench {
     }
 
     /// Removes the active group's custom text editors of `resource`, as reopening it with another editor does.
-    fn detach_custom_editors(&mut self, resource: &Value) {
-        let tabs: Vec<u32> = self.editors.editors.iter().map(|editor| editor.model_id).collect();
+    pub(super) fn detach_custom_editors(&mut self, resource: &Value) {
+        self.detach_custom_editors_in_group(self.editors.id, resource);
+    }
+
+    pub(super) fn detach_custom_editors_in_group(&mut self, group: u32, resource: &Value) {
+        let tabs: Vec<u32> = self.editors.group_tabs(group).0.iter().map(|editor| editor.model_id).collect();
         self.detach_custom_text_editors(|panel| panel.editor.is_some_and(|tab| tabs.contains(&tab)) && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource));
     }
 
@@ -1159,11 +1247,17 @@ impl Workbench {
         if let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(tab) && panel.view_type == view_type) {
             return Ok(panel.handle.clone());
         }
+        let provider = &self.webview_panels.custom_editors.providers[view_type];
+        let settings = (provider.extension.clone(), provider.options["retainContextWhenHidden"] == true, provider.options["enableFindWidget"] == true);
+        self.push_custom_text_editor(tab, view_type, custom, settings)
+    }
+
+    /// A webview for the custom text editor of `tab`, with the provider's extension, `retainContextWhenHidden` and
+    /// `enableFindWidget`.
+    fn push_custom_text_editor(&mut self, tab: u32, view_type: &str, custom: CustomEditor, (extension, retain, find_enabled): (Value, bool, bool)) -> Result<String, Value> {
         self.detach_custom_text_editors(|panel| panel.editor == Some(tab));
         let (scheme, path) = uri_parts(&custom.resource)?;
         let (scheme, title) = (scheme.to_owned(), path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
-        let provider = &self.webview_panels.custom_editors.providers[view_type];
-        let (extension, retain, find_enabled) = (provider.extension.clone(), provider.options["retainContextWhenHidden"] == true, provider.options["enableFindWidget"] == true);
         let handle = self.next_custom_editor_handle();
         let mut panel = WebviewPanel::new(handle.clone(), scheme, path, view_type, title, &extension, Value::Null, retain, Some(custom));
         panel.editor = Some(tab);
@@ -1173,18 +1267,21 @@ impl Workbench {
     }
 
     /// customEditorInput.ts `copy`: the copy of a custom text editor's tab that a split makes gets a webview of its own.
-    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32) {
-        self.copy_custom_editor_diff(source, copy);
+    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        self.copy_custom_editor_diff(source, copy, cx);
         let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
         let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
         let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
+        // `CustomEditorInput.copy` needs no provider: a copy made while the host restarts resolves once it registers.
+        let settings = (json!({ "id": panel.extension_id }), panel.retain_context_when_hidden, panel.find_enabled);
         let view_type = panel.view_type.clone();
-        self.attach_custom_text_editor(copy, &view_type, custom).expect("the resource of an open panel");
+        self.push_custom_text_editor(copy, &view_type, custom, settings).expect("the resource of an open panel");
     }
 
     /// customEditorDiffInput.ts `copy`: a split custom editor diff gets webviews of its own.
-    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32) {
-        let is_side = |panel: &&WebviewPanel| panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.tab == source);
+    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        self.copy_media_preview_diff(source, copy, cx);
+        let is_side = |panel: &&WebviewPanel| panel.media.is_none() && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.tab == source);
         let sides: Vec<_> = self
             .webview_panels
             .panels
@@ -1194,12 +1291,13 @@ impl Workbench {
                 let custom = side.custom.as_ref().expect("a diff side");
                 let part = custom.diff.as_ref().expect("a diff side");
                 let diff = DiffPart { side: part.side, original: part.original.clone(), modified: part.modified.clone(), joint: part.joint, tab: copy };
-                (side.scheme.clone(), side.path.clone(), side.view_type.clone(), side.title.clone(), side.find_enabled, custom.resource.clone(), diff)
+                let extension = json!({ "id": side.extension_id });
+                (side.scheme.clone(), side.path.clone(), side.view_type.clone(), side.title.clone(), side.find_enabled, extension, side.retain_context_when_hidden, custom.resource.clone(), diff)
             })
             .collect();
-        for (scheme, path, view_type, title, find_enabled, resource, diff) in sides {
+        // The sides' own extension and options, as for a copied custom text editor: no provider needs to be registered.
+        for (scheme, path, view_type, title, find_enabled, extension, retain, resource, diff) in sides {
             let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: Some(diff) };
-            let (extension, retain) = self.custom_editor_provider(&view_type).expect("the provider of an open diff");
             let mut panel = WebviewPanel::new(self.next_custom_editor_handle(), scheme, path, &view_type, title, &extension, Value::Null, retain, Some(custom));
             panel.find_enabled = find_enabled;
             self.webview_panels.panels.push(panel);
@@ -1334,6 +1432,18 @@ impl Workbench {
         }
     }
 
+    /// mainThreadCustomEditors.ts `dispose`, when the host stops: its providers go, and with them the navigation and
+    /// outline of their editors, so the next host registers its view types again. Nothing is sent: the host that
+    /// resolved them is gone.
+    pub(super) fn dispose_custom_editor_providers(&mut self, cx: &mut Context<Self>) {
+        self.webview_panels.custom_editors.providers.clear();
+        for custom in self.webview_panels.panels.iter_mut().filter_map(|panel| panel.custom.as_mut()) {
+            custom.navigation = Navigation::None;
+            custom.outline = None;
+        }
+        self.outline_providers_changed(cx);
+    }
+
     /// The provider's disposables end the navigation of its editors (`MainThreadCustomTextEditorNavigation.dispose`).
     fn dispose_custom_text_editor_navigations(&mut self, view_type: &str, cx: &mut Context<Self>) {
         for panel in self.webview_panels.panels.iter_mut().filter(|panel| panel.view_type == view_type) {
@@ -1413,6 +1523,8 @@ pub(super) fn resource_matcher(scheme: &str, path: &Path) -> Option<impl Fn(&str
     if matches!(scheme, "extension" | WEBVIEW_PANEL_SCHEME | "vscode-workspace-trust" | "vscode-settings") {
         return None;
     }
+    // `resource.path`, without the query: a git resource's holds a path of its own.
+    let path = crate::editor::split_query(scheme, path).0;
     let full_path = format!("{scheme}:{}", path.display());
     let basename = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     Some(move |pattern: &str| {
@@ -1480,7 +1592,11 @@ fn memento_contributions(memento: &Value) -> Vec<Contribution> {
         contributions.push(Contribution {
             view_type: view_type.to_owned(),
             display_name: editor["displayName"].as_str().unwrap_or_default().to_owned(),
-            provider: editor["providerDisplayName"].as_str().unwrap_or_default().to_owned(),
+            // The stored name is in the language of the session that wrote it.
+            provider: match editor["builtin"] == true {
+                true => crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
+                false => editor["providerDisplayName"].as_str().unwrap_or_default().to_owned(),
+            },
             patterns: selectors.filter_map(|selector| selector["filenamePattern"].as_str()).map(str::to_owned).collect(),
             rank: rank_of(editor["priority"]["editor"].as_str(), true),
             diff_rank: rank_of(editor["priority"]["diff"].as_str(), true),
@@ -1635,7 +1751,17 @@ mod tests {
         assert!(matches("*.png"));
         assert!(matches("**/x/*.png"));
         assert!(!matches("*.bin"));
+        let git = resource_matcher("git", Path::new(r#"/w/x/Image.PNG?{"path":"/w/x/Image.PNG","ref":""}"#)).expect("git resources match globs");
+        assert!(git("*.png") && git("**/x/*.png"));
         assert!(resource_matcher(WEBVIEW_PANEL_SCHEME, Path::new("webview-panel/a.png")).is_none());
+    }
+
+    /// The memento is read in another display language than the one that wrote it.
+    #[test]
+    fn a_stored_built_in_provider_is_named_in_the_display_language() {
+        let editors = json!({ "editors": [{ "id": "image", "providerDisplayName": "Integriert", "builtin": true }, { "id": "pdf", "providerDisplayName": "PDF Tools", "builtin": false }] });
+        let providers: Vec<String> = memento_contributions(&editors).into_iter().map(|editor| editor.provider).collect();
+        assert_eq!(providers, ["Built-in", "PDF Tools"]);
     }
 
     /// textCodeEditor.ts `getName` and editorTypePicker.ts `builtinProviderLabel`: the untitled picker's text editor row.

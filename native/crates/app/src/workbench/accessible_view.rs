@@ -594,18 +594,10 @@ impl Workbench {
     /// `_accessibleViewHelpDialogContent`.
     fn accessible_view_help_dialog_content(&self, provider: Provider) -> String {
         let mut hint = localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#intro"), "In the accessible view, you can:\n").into_owned();
+        hint += &format!(" - {}\n", localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleViewNextPreviousHint", "Show the next item{0} or previous item{1}.", &["<keybinding:editor.action.accessibleViewNext>", "<keybinding:editor.action.accessibleViewPrevious>"]));
+        hint += &format!(" - {}\n", localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#toolbar"), "Navigate to the toolbar (Shift+Tab)."));
         if matches!(provider, Provider::Notification(_)) {
-            hint += " - ";
-            hint += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#notificationLinks"), "If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it.");
-            hint.push('\n');
-            hint += &localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#toolbar"), "Navigate to the toolbar (Shift+Tab).");
-            hint.push('\n');
-            hint += &localize_args("vs/workbench/contrib/accessibility/browser/accessibleView#accessibleViewNextPreviousHint", "Show the next item{0} or previous item{1}.", &["<keybinding:editor.action.accessibleViewNext>", "<keybinding:editor.action.accessibleViewPrevious>"]);
-            hint.push('\n');
-        }
-        hint += " - Navigate to the toolbar (Shift+Tab).\n";
-        if matches!(provider, Provider::Notification(_)) {
-            hint += " - If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it.\n";
+            hint += &format!(" - {}\n", localize_key(Some("vs/workbench/contrib/accessibility/browser/accessibleView#notificationLinks"), "If a notification contains links, they are available in the toolbar. Use Left and Right Arrow to find a link and Enter to open it."));
         }
         hint
     }
@@ -835,7 +827,10 @@ impl Workbench {
         let lines = &shown.lines;
         let head = shown.selection.head;
         let mut leftover = 0;
-        let moved = match (keystroke.key.as_str(), modifiers.platform, modifiers.alt || modifiers.control) {
+        let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
+        let primary = crate::keybindings::ctrl_cmd(crate::keybindings::OS, modifiers);
+        let secondary = crate::keybindings::win_ctrl(crate::keybindings::OS, modifiers);
+        let moved = match (keystroke.key.as_str(), primary, modifiers.alt || secondary) {
             ("escape", false, false) => {
                 self.hide_accessible_view(window, cx);
                 return true;
@@ -868,10 +863,14 @@ impl Workbench {
                 leftover = rest;
                 position
             }
-            ("up", true, false) => Position::default(),
-            ("down", true, false) => cursor::last_position(lines),
-            ("left", true, false) | ("home", false, false) => cursor::line_start(lines, head),
-            ("right", true, false) | ("end", false, false) => cursor::line_end(lines, head),
+            ("up", true, false) if mac => Position::default(),
+            ("down", true, false) if mac => cursor::last_position(lines),
+            ("home", true, false) if !mac => Position::default(),
+            ("end", true, false) if !mac => cursor::last_position(lines),
+            ("left", true, false) if mac => cursor::line_start(lines, head),
+            ("home", false, false) => cursor::line_start(lines, head),
+            ("right", true, false) if mac => cursor::line_end(lines, head),
+            ("end", false, false) => cursor::line_end(lines, head),
             ("pageup", false, false) | ("pagedown", false, false) => {
                 let down = keystroke.key == "pagedown";
                 let line = if down { (head.line + visible_lines).min(lines.len() - 1) } else { head.line.saturating_sub(visible_lines) };

@@ -95,6 +95,9 @@ impl Workbench {
             return Some(true);
         };
         let shown = self.editors.active().is_some_and(|editor| Rc::ptr_eq(&editor.model, &change.model));
+        if shown && self.editors.active().is_some_and(crate::editor::OpenEditor::needs_model_sync) {
+            self.sync_editors(cx);
+        }
         self.send_model_change(&change, shown, cursor.source);
         let search_view = self.model_listeners(&change, cx);
         if shown {
@@ -140,6 +143,8 @@ impl Workbench {
         if change.is_none() && !moved {
             return;
         }
+        // coreCommands.ts and the mouse set `CursorChangeReason.Explicit`; an edit, an API call or a jump does not.
+        self.cursor_glide.borrow_mut().explicit = change.is_none() && matches!(source, "keyboard" | "mouse");
         self.find_editor_edited(change);
         self.record_navigation(Some(if change.is_some() { Reason::Edit } else { Reason::of_source(source) }));
         if change.is_none() {

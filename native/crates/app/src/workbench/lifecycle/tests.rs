@@ -37,6 +37,10 @@ fn open_on<'a>(cx: &'a mut TestAppContext, settings_json: &str, workspace: fn(Pa
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     static OPENED: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("code-gpui-lifecycle-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
+    // The `fsPath` of the stored URI: Windows reads the drive letter back in lower case (windows_state.rs `scratch`).
+    // Elsewhere the path stays as it is: `fsPath` would also drop the leading `/` of a `TMPDIR` such as `/C:/tmp`.
+    #[cfg(windows)]
+    let dir = PathBuf::from(Uri::file(&dir.to_string_lossy()).fs_path());
     std::fs::create_dir_all(dir.join(".vscode")).unwrap();
     std::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
     std::fs::create_dir_all(dir.join("User")).unwrap();
@@ -117,14 +121,23 @@ fn closing_the_last_window_saves_it_before_quitting_from_the_dock(cx: &mut TestA
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(target_os = "macos")]
+/// Windows ends the session (shutdown, restart, logoff) and macOS quits from the Dock through the app's quit
+/// callback, not the workbench's Quit command: the open windows are saved there so the next start restores them
+/// (windowsMainService.ts `getWindowsToOpen` with `window.restoreWindows` `all`), and the storages are flushed.
 #[gpui::test]
-fn native_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
+fn app_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
     let (_, window, dir) = open(cx, r#"{ "window.restoreWindows": "one" }"#);
     use_app_state(&dir, window);
-    window.update(|_, cx| watch_macos_quit(cx));
+    window.update(|_, cx| watch_app_quit(cx));
+    let state = dir.join("state.vscdb");
+    let mut storage = storage::Storage::open(&state);
+    storage.set("pub.ext", "last change".into());
 
+    // The test scheduler can give the quit observers no tick at all.
+    cx.executor().set_block_on_ticks(1000..=1000);
     cx.quit();
+    assert_eq!(storage::read_item(&state, "pub.ext").as_deref(), Some("last change"), "a storage nobody drops is flushed");
+    drop(storage);
 
     let restored = crate::last_session_windows(&dir, false, false);
     assert_eq!(restored.len(), 1);

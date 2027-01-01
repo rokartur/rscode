@@ -34,7 +34,7 @@ const RESOURCES: [(&str, fn() -> String); 6] = [
     ("settings", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#settings"), "Settings").into_owned()),
     ("keybindings", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#keybindings"), "Keyboard Shortcuts").into_owned()),
     ("tasks", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#tasks"), "Tasks").into_owned()),
-    ("mcp", || "MCP Servers".into()),
+    ("mcp", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#mcp"), "MCP Servers").into_owned()),
     ("snippets", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#snippets"), "Snippets").into_owned()),
     ("extensions", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#extensions"), "Extensions").into_owned()),
 ];
@@ -478,6 +478,8 @@ impl Workbench {
 
     /// The template of `profile`: its files, its user global state and its extensions (`getLocalExtensions`).
     fn profile_template(&self, profile: &Profile, name: &str) -> Value {
+        // Before the locks: `local_extensions` locks `profile_storage` and, in a virtual workspace, `settings` again.
+        let extensions = self.profile_extensions(profile);
         let settings = self.settings.lock().unwrap();
         let global_state = match self.user_data_profiles.state.as_ref().is_some_and(|state| state.current.id == profile.id) {
             true => None,
@@ -485,7 +487,6 @@ impl Workbench {
         };
         let current = self.profile_storage.lock().unwrap();
         let global_state = global_state.as_ref().unwrap_or(&current);
-        let extensions = self.profile_extensions(profile);
         profile_template::export_template(profile, name, Flags::ALL, &settings.registry, &settings.configuration, global_state, &extensions)
     }
 

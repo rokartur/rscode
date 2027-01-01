@@ -49,6 +49,37 @@ fn menu_bar_items_and_view_titles_resolve_per_scope() {
 }
 
 #[test]
+fn gaps_of_a_pack_are_filled_and_its_own_texts_stay() {
+    let module = "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution";
+    let mut contents = json!({ module: { "layoutControl": "Aus dem Paket" }, "vs/example": { "a": "b" } });
+    fill_gaps(&mut contents, "de");
+    assert_eq!(contents[module]["layoutControl"], "Aus dem Paket");
+    assert_eq!(contents[module]["saveLayout"], "Layout speichern");
+    assert_eq!(contents["vs/example"], json!({ "a": "b" }));
+    let mut unknown = json!({ "vs/example": { "a": "b" } });
+    fill_gaps(&mut unknown, "nb");
+    assert_eq!(unknown, json!({ "vs/example": { "a": "b" } }), "a language without gaps");
+    let mut broken = json!([]);
+    fill_gaps(&mut broken, "de");
+    assert_eq!(broken, json!([]), "contents that are no object");
+}
+
+#[test]
+fn a_malformed_pack_leaves_the_texts_english() {
+    for pack in ["", "[]", "false", "\"contents\"", "{}"] {
+        assert_eq!(pack_contents(pack, "de"), None, "{pack}");
+    }
+    assert_eq!(pack_contents(r#"{ "contents": [] }"#, "de"), Some(json!([])));
+    assert_eq!(pack_contents(r#"{ "contents": { "vs/a": { "b": "c" } } }"#, "nb"), Some(json!({ "vs/a": { "b": "c" } })));
+}
+
+#[test]
+fn views_registered_on_demand_resolve_without_the_reference() {
+    let contents = json!({ "vs/workbench/contrib/comments/browser/commentsTreeViewer": { "comments.view.title": "Kommentare" } });
+    assert_eq!(scoped(&contents, "workbench.panel.comments", "Comments"), "Kommentare");
+}
+
+#[test]
 fn the_build_index_holds_workbench_messages() {
     assert!(INDEX.lines().any(|line| line == "vs/workbench/contrib/localization/common/localizationsActions\tchooseLocale\tSelect Display Language"));
     assert!(INDEX.lines().any(|line| line == "vs/workbench/services/localization/electron-browser/localeService\trestart\t&&Restart"), "an object key with a comment");
@@ -97,6 +128,22 @@ fn chinese_locales() {
     assert_eq!(process_zh_locale("zh-hans-cn"), "zh-cn");
     assert_eq!(process_zh_locale("zh-hant-tw"), "zh-tw");
     assert_eq!(process_zh_locale("fr-fr"), "fr-fr");
+}
+
+#[test]
+fn extension_host_nls_keeps_the_requested_locale_with_and_without_a_pack() {
+    let mut nls = Nls::english("fr-ca");
+    for (language, available) in [("en", json!({})), ("fr", json!({ "*": "fr" }))] {
+        nls.language = language.into();
+        let (name, value) = extension_host_env(&nls);
+        assert_eq!(name, "VSCODE_NLS_CONFIG");
+        let config: Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(config["userLocale"], "fr-ca");
+        assert_eq!(config["locale"], "fr-ca");
+        assert_eq!(config["resolvedLanguage"], language);
+        assert_eq!(config["availableLanguages"], available);
+        assert!(config["osLocale"].is_string());
+    }
 }
 
 #[test]

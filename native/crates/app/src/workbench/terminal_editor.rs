@@ -124,8 +124,14 @@ impl Workbench {
 
     /// `createTerminal({ location: { viewColumn } })`: the instance joins no group and opens as an editor.
     pub(super) fn create_terminal_editor(&mut self, profile: Option<Profile>, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_terminal_editor_in(profile, None, target, window, cx);
+    }
+
+    /// `create_terminal_editor` started in `cwd`, or in the initial cwd without one.
+    pub(super) fn create_terminal_editor_in(&mut self, profile: Option<Profile>, cwd: Option<PathBuf>, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
         let profile = profile.unwrap_or_else(|| self.default_terminal_profile());
-        let launch = self.shell_launch_config(&profile, self.terminal_initial_cwd());
+        let cwd = cwd.unwrap_or_else(|| self.terminal_initial_cwd());
+        let launch = self.shell_launch_config(&profile, cwd);
         let id = self.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
         self.open_terminal_editor(id, target, window, cx);
     }
@@ -266,7 +272,7 @@ impl Workbench {
 
     /// `TerminalEditorInput.getName`: the instance's title.
     pub(super) fn terminal_editor_name(&self, path: &Path) -> String {
-        instance_id(path).and_then(|id| self.terminal_view.instance(id)).map(|instance| instance.title()).unwrap_or_default()
+        instance_id(path).and_then(|id| self.terminal_view.instance(id)).map(|instance| self.terminal_title(instance)).unwrap_or_default()
     }
 
     /// `TerminalEditorInput.getIcon`: the instance's icon.
@@ -412,11 +418,16 @@ impl Workbench {
         let terminal = stored["state"].as_array()?.iter().find(|terminal| terminal["id"] == *id)?;
         let (launch, details, replay) = (&terminal["shellLaunchConfig"], &terminal["processDetails"], &terminal["replayEvent"]["events"][0]);
         let cwd = PathBuf::from(details["cwd"].as_str()?);
+        let mut args: Vec<String> = launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
+        // Builds from before rscode#1652 saved the injected arguments.
+        if args.iter().any(|arg| arg.contains(crate::terminal::injection::SCRIPTS_DIR)) {
+            args.clear();
+        }
         // A name only for a title the API gave, a freshly resolved environment.
         let launch = ShellLaunchConfig {
             name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
             executable: PathBuf::from(launch["executable"].as_str()?),
-            args: launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
+            args,
             env: self.terminal_environment(&Default::default()),
             cwd,
             icon: details["icon"]["id"].as_str().map(str::to_owned),

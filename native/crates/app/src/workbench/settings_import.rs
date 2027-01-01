@@ -1,9 +1,9 @@
-//! `workbench.action.importSettings` and its first-run offer (port feature, Artur): pick an installed VS Code,
+//! `workbench.action.importSettings` and its first-run offer (port feature, Artur): pick an installed VS Code (Stable or Insiders),
 //! Cursor or VSCodium, see what will be imported, and write it into the current profile; the extensions are
 //! installed again from Open VSX, and the ones Open VSX cannot give are copied from that editor's extensions folder.
 
 use exthost::extension_management::Job;
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 use serde_json::Value;
 
 use super::Workbench;
@@ -34,7 +34,7 @@ impl Workbench {
             return;
         }
         self.application_storage.lock().unwrap().set(OFFERED_KEY, "true".into());
-        let reply = self.prompt_notification(Severity::Info, "Import settings, keyboard shortcuts, snippets and extensions from VS Code, Cursor or VSCodium?", &["Import", "Not Now"]);
+        let reply = self.prompt_notification(Severity::Info, crate::nls::localize_args("rscode/workbench/settingsImport#offer", "Import settings, keyboard shortcuts, snippets and extensions from VS Code (Stable or Insiders), Cursor or VSCodium?", &[]), &[&crate::nls::localize_args("rscode/workbench/settingsImport#import", "Import", &[]), &crate::nls::localize_args("rscode/workbench/settingsImport#notNow", "Not Now", &[])]);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(choice))) = reply.await else { return };
             if choice.as_u64() == Some(0) {
@@ -47,11 +47,11 @@ impl Workbench {
     fn pick_settings_import_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sources = import_sources();
         if sources.is_empty() {
-            self.notify_error("No VS Code, Cursor or VSCodium user data was found.");
+            self.notify_error(crate::nls::localize_args("rscode/workbench/settingsImport#noSource", "No VS Code (Stable or Insiders), Cursor or VSCodium user data was found.", &[]));
             return;
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select the editor to import from".into());
+        input.placeholder = Some(crate::nls::localize_args("rscode/workbench/settingsImport#selectSource", "Select the editor to import from", &[]));
         let items = sources.iter().enumerate().map(|(handle, source)| {
             Entry::Item(Item { handle: handle as i64, label: source.name.into(), description: Some(source.user_dir.display().to_string()), ..Item::default() })
         });
@@ -65,20 +65,36 @@ impl Workbench {
         .detach();
     }
 
-    /// What will be imported, all checked; the unchecked parts are left out.
     fn pick_settings_import_contents(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        let import = settings_import::read(&source);
+        let Some(generation) = self.quick_inputs.idle_generation() else { return };
+        let profile = self.user_data_profiles.state.as_ref().map(|state| state.current.id.clone());
+        let read_source = source.clone();
+        cx.spawn_in(window, async move |workbench, cx| {
+            // File reads, including a possibly busy source SQLite database, must not block the workbench.
+            let import = cx.background_spawn(async move { settings_import::read(&read_source) }).await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let current_profile = workbench.user_data_profiles.state.as_ref().map(|state| state.current.id.as_str());
+                if workbench.quick_inputs.idle_generation() == Some(generation) && current_profile == profile.as_deref() {
+                    workbench.show_settings_import_contents(source, import, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What will be imported, all checked; the unchecked parts are left out.
+    fn show_settings_import_contents(&mut self, source: Source, import: Import, window: &mut Window, cx: &mut Context<Self>) {
         let parts = [
             (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/settingsResource#settings"), "Settings").into_owned(), import.settings.len()),
             (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/keybindingsResource#keybindings"), "Keyboard Shortcuts").into_owned(), import.keybindings.len()),
             (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/snippetsResource#snippets"), "Snippets").into_owned(), import.snippets.len()),
             (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/extensionsResource#extensions"), "Extensions").into_owned(), import.extensions.len()),
             (crate::nls::localize_key(Some("vs/workbench/services/userDataProfile/browser/globalStateResource#globalState"), "UI State").into_owned(), import.ui_state.len()),
-            ("Recently Opened".to_owned(), import.recently_opened.len()),
+            (crate::nls::localize_args("rscode/workbench/settingsImport#recentlyOpened", "Recently Opened", &[]), import.recently_opened.len()),
         ];
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.title = Some(format!("Import from {}", source.name));
-        input.placeholder = Some("Select what to import into the current profile".into());
+        input.title = Some(crate::nls::localize_args("rscode/workbench/settingsImport#title", "Import from {0}", &[source.name]));
+        input.placeholder = Some(crate::nls::localize_args("rscode/workbench/settingsImport#selectContents", "Select what to import into the current profile", &[]));
         input.can_select_many = true;
         let items: Vec<Entry> = parts
             .iter()
@@ -87,7 +103,7 @@ impl Workbench {
             .map(|(handle, (label, count))| Entry::Item(Item { handle: handle as i64, label: label.clone(), description: Some(count.to_string()), picked: true, ..Item::default() }))
             .collect();
         if items.is_empty() {
-            self.notify_error(format!("{} has nothing to import.", source.name));
+            self.notify_error(crate::nls::localize_args("rscode/workbench/settingsImport#nothing", "{0} has nothing to import.", &[source.name]));
             return;
         }
         input.set_items(items);
@@ -138,13 +154,10 @@ impl Workbench {
                 enablement.set_user_state(&Identifier { id: id.clone(), uuid: None }, EnablementState::DisabledGlobally);
             }
         }
-        let message = format!(
-            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files, {} UI state entries, {recently_opened} recently opened entries; installing {} extensions from Open VSX, else from {name}'s extensions folder.",
-            written.settings,
-            written.keybindings,
-            written.snippets,
-            import.ui_state.len(),
-            missing.len()
+        let message = crate::nls::localize_args(
+            "rscode/workbench/settingsImport#done",
+            "Imported from {0}: {1} settings, {2} keyboard shortcuts, {3} snippet files, {4} UI state entries, {5} recently opened entries; installing {6} extensions from Open VSX, else from {0}'s extensions folder.",
+            &[name, &written.settings.to_string(), &written.keybindings.to_string(), &written.snippets.to_string(), &import.ui_state.len().to_string(), &recently_opened.to_string(), &missing.len().to_string()],
         );
         drop(self.prompt_notification(Severity::Info, message, &[]));
         cx.notify();
@@ -163,16 +176,16 @@ impl Workbench {
                     continue;
                 };
                 let Ok(reply) = workbench.update(cx, |workbench, _| workbench.host.run_extensions(Job::InstallFolder(folder))) else { return };
-                match reply.await.unwrap_or_else(|_| Err("The extension host is not running.".into())) {
+                match reply.await.unwrap_or_else(|_| Err(crate::nls::localize_args("rscode/workbench/extensions#hostNotRunning", "The extension host is not running.", &[]))) {
                     Ok(running) => drop(workbench.update(cx, |workbench, cx| workbench.set_running_extensions(running, cx))),
-                    Err(error) => failed.push((id, format!("{reason} Copying it from {name} failed: {error}"))),
+                    Err(error) => failed.push((id, crate::nls::localize_args("rscode/workbench/settingsImport#copyFailed", "{0} Copying it from {1} failed: {2}", &[&reason, name, &error.to_string()]))),
                 }
             }
             if failed.is_empty() {
                 return;
             }
             let lines: Vec<String> = failed.iter().map(|(id, reason)| format!("{id}: {reason}")).collect();
-            let message = format!("Extensions from {name} that were not installed:\n{}", lines.join("\n"));
+            let message = crate::nls::localize_args("rscode/workbench/settingsImport#notInstalled", "Extensions from {0} that were not installed:\n{1}", &[name, &lines.join("\n")]);
             let _ = workbench.update(cx, |workbench, _| workbench.notify_error(message));
         })
         .detach();
@@ -231,7 +244,17 @@ pub(super) mod tests {
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
             workbench
         });
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.pick_settings_import_contents(source.clone(), window, cx);
+            assert!(workbench.quick_inputs.current().is_none(), "the source read must not open the preview synchronously");
+            drop(workbench.choose(QuickInput::new(0, Kind::QuickPick), window, cx));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "a newer picker supersedes the deferred preview");
+
         workbench.update_in(cx, |workbench, window, cx| workbench.pick_settings_import_contents(source, window, cx));
+        cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let keybindings = workbench.read_with(cx, |workbench, _| workbench.user_data_profiles.state.as_ref().unwrap().current.keybindings_resource.clone());

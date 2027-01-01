@@ -11,6 +11,35 @@ use crate::workbench::Workbench;
 use storage::Storage;
 
 #[gpui::test]
+fn only_paste_reads_the_clipboard_in_quick_open(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.quickOpen", vec![], window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("needle");
+
+    let reads = cx.clipboard_read_count();
+    for (command, value, extra_reads) in [
+        ("editor.action.selectAll", "needle", 0),
+        ("editor.action.clipboardCopyAction", "needle", 0),
+        ("editor.action.clipboardCutAction", "", 0),
+        ("undo", "needle", 0),
+        ("redo", "", 0),
+        ("editor.action.clipboardPasteAction", "needle", 1),
+    ] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(matches!(workbench.execute_command(command, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{command}");
+            assert_eq!(workbench.quick_inputs.current().unwrap().input_box.value, value, "{command}");
+        });
+        assert_eq!(cx.clipboard_read_count(), reads + extra_reads, "{command}");
+    }
+}
+
+#[gpui::test]
 fn dragging_the_header_moves_the_quick_input_and_a_double_click_puts_it_back(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -95,6 +124,55 @@ fn the_quick_input_stays_open_while_the_window_is_inactive(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(!shown(cx), "a real focus out hides it");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn quick_navigate_waits_for_a_real_release_after_a_focus_snapshot(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        let input = workbench.quick_inputs.get_mut(id).unwrap();
+        input.set_items(vec![Entry::Item(Item { handle: 1, label: "One".into(), ..Item::default() })]);
+        input.set_active_items(&[1]);
+        input.quick_navigate = crate::keybindings::parse_keybinding("ctrl+q");
+    });
+    cx.run_until_parked();
+    let accepts = || host.try_iter().filter(|message| message.method == "$onDidAccept").count();
+
+    // Ctrl was released in another window. Keep the picker and its one-shot binding.
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(Modifiers::none());
+    assert_eq!(accepts(), 0);
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        assert_eq!(input.held_modifiers, Modifiers::none());
+        assert!(!input.quick_navigate.is_empty());
+        assert!(input.selected_handles().is_empty());
+    });
+
+    // Return holding Ctrl. The first keyup in the picker accepts its active item once.
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(Modifiers::control());
+    assert_eq!(accepts(), 0);
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 1);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().selected_handles()), [1]);
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 0);
 }
 
 #[gpui::test]

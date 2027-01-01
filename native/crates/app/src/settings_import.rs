@@ -1,12 +1,12 @@
 //! Settings import (port feature, Artur; no upstream counterpart): settings, keybindings, snippets and the extension
-//! list of a VS Code, Cursor or VSCodium user data folder, written into the current profile. Settings and
+//! list of a VS Code (Stable or Insiders), Cursor or VSCodium user data folder, written into the current profile. Settings and
 //! extensions of what the port removed by decision (AI, sign-in, Microsoft services, telemetry, remote) are left out.
 
 use std::path::{Path, PathBuf};
 
 use config::configuration::Configuration;
 use config::json::{self, ParseOptions, Segment};
-use config::json_edit::{apply_edits, set_property};
+use config::json_edit::{apply_edits, set_property, try_set_property};
 use config::service::{formatting_options, write_user_data_file};
 use serde_json::{Map, Value};
 
@@ -39,7 +39,12 @@ pub fn sources(home: &Path) -> Vec<Source> {
 fn sources_in(home: &Path, support: &Path) -> Vec<Source> {
     let source = |name, folder: &str, extensions: &str, shared: &str| Source { name, user_dir: support.join(folder).join("User"), extensions_dir: home.join(extensions).join("extensions"), shared_dir: home.join(shared) };
     // VSCodium keeps Code - OSS's sharedDataFolderName.
-    let all = [source("VS Code", "Code", ".vscode", ".vscode-shared"), source("Cursor", "Cursor", ".cursor", ".cursor-shared"), source("VSCodium", "VSCodium", ".vscode-oss", ".vscode-oss-shared")];
+    let all = [
+        source("VS Code", "Code", ".vscode", ".vscode-shared"),
+        source("VS Code Insiders", "Code - Insiders", ".vscode-insiders", ".vscode-insiders-shared"),
+        source("Cursor", "Cursor", ".cursor", ".cursor-shared"),
+        source("VSCodium", "VSCodium", ".vscode-oss", ".vscode-oss-shared"),
+    ];
     all.into_iter().filter(|source| source.user_dir.is_dir() || source.extensions_dir.is_dir()).collect()
 }
 
@@ -227,7 +232,7 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
         let mut text = std::fs::read_to_string(target.settings).unwrap_or_else(|_| "{}".into());
         let options = formatting_options(&text, configuration, target.settings);
         for (key, value) in &import.settings {
-            let edits = set_property(&text, &[Segment::Key(key.clone())], Some(value), &options);
+            let edits = try_set_property(&text, &[Segment::Key(key.clone())], Some(value), &options)?;
             text = apply_edits(&text, &edits);
             written.settings += 1;
         }
@@ -247,7 +252,7 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
         let options = formatting_options(&text, configuration, target.keybindings);
         for entry in import.keybindings.iter().filter(|entry| !existing.contains(entry)) {
             // jsonEdit.ts appends with index -1; the port's index is clamped to the array's length.
-            let edits = set_property(&text, &[Segment::Index(usize::MAX)], Some(entry), &options);
+            let edits = try_set_property(&text, &[Segment::Index(usize::MAX)], Some(entry), &options)?;
             text = apply_edits(&text, &edits);
             written.keybindings += 1;
         }

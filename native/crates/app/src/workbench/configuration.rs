@@ -240,14 +240,21 @@ impl Workbench {
             self.restore_product_icon_theme();
         }
         if ["workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"].iter().any(|key| affects(change, key)) {
-            self.customize_theme();
+            self.customize_theme(cx);
             self.semantic_tokens_settings_changed(true, cx);
             // themeService.ts fires `onDidColorThemeChange` for customizations too.
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
+        if ["window.glass.opacity", "window.glass.blur"].iter().any(|key| affects(change, key)) {
+            self.customize_theme(cx);
+        }
         if affects(change, crate::languages::PREFER_TREE_SITTER) {
             self.refresh_tokenizations(cx);
+        }
+        // workspaceWatcher.ts `onDidChangeConfiguration`.
+        if ["files.watcherExclude", "files.watcherInclude"].iter().any(|key| affects(change, key)) {
+            self.start_file_watcher(cx);
         }
         // filesConfigurationService.ts `onDidChangeReadonly` on the `files.readonly*` settings.
         if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
@@ -255,11 +262,18 @@ impl Workbench {
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
-        if affects(change, "workbench.editor.labelFormat") {
+        let label_format_changed = affects(change, "workbench.editor.labelFormat");
+        if label_format_changed {
             self.editor_groups.tab_descriptions.borrow_mut().clear();
+        }
+        if label_format_changed || affects(change, "workbench.editor.showTabIndex") {
+            self.invalidate_wrapped_tab_widths();
         }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
+        }
+        if affects(change, "workbench.editor.openPositioning") || affects(change, "workbench.editor.focusRecentEditorAfterClose") {
+            self.read_editor_group_settings();
         }
         if affects(change, "scm.repositories.selectionMode") {
             self.scm_selection_mode_changed();
@@ -325,6 +339,9 @@ impl Workbench {
             let source = crate::timeline::LOCAL_HISTORY_SOURCE.to_string();
             self.load_timeline(true, Some(vec![source]), super::timeline_view::TRIGGER_AUTOMATIC, cx);
         }
+        if affects(change, "terminal.integrated") {
+            self.configure_terminals();
+        }
         if affects(change, "editor.defaultFormatter") {
             self.refresh_language_status(cx);
         }
@@ -333,6 +350,9 @@ impl Workbench {
         }
         if ["http.proxy", "http.noProxy", "http.proxyAuthorization"].iter().any(|key| affects(change, key)) {
             self.apply_proxy_settings();
+        }
+        if affects(change, exthost::stores::REQUEST_TIMEOUT_SETTING) {
+            self.apply_extensions_request_timeout();
         }
         if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None) {
             self.editors_changed(cx);
@@ -354,6 +374,12 @@ impl Workbench {
             exthost::request::set_session_proxy(proxy);
         }
         exthost::request::set_proxy_authorization(user_local("http.proxyAuthorization").and_then(|value| value.as_str().map(str::to_owned)));
+    }
+
+    /// extensionGalleryService.ts `getRequestTimeout`, which reads the setting for each request.
+    pub fn apply_extensions_request_timeout(&self) {
+        let settings = self.settings.lock().unwrap();
+        exthost::stores::set_request_timeout(settings.configuration.get_value(Some(exthost::stores::REQUEST_TIMEOUT_SETTING), &Default::default()).as_ref());
     }
 
     pub(super) fn model_creation_options(&self) -> Vec<CreationOptions> {

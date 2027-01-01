@@ -312,3 +312,20 @@ fn cmd_d_and_select_all_take_the_word_separators() {
     run(Action::SelectHighlights, &mut find, &mut editor, &no_dash);
     assert_eq!(selections(&editor), [[1, 9, 1, 12]]);
 }
+
+/// The highlighter runs on every render: an empty selection is answered without reading the cursor's line.
+#[test]
+fn selection_highlights_of_an_empty_selection_do_not_read_the_line() {
+    let line = "a".repeat(200_000);
+    let (find, mut editor) = setup(&[line.as_str()]);
+    let mode = context("findOptions");
+    let options = SelectionHighlightOptions { enabled: true, multiline: false, max_length: 200 };
+    select(&mut editor, &[[1, 200_001, 1, 200_001]]);
+    let before = SESSION_WORD_LOOKUPS.get();
+    for _ in 0..200 {
+        assert_eq!(selection_highlight_query(&find, &editor, &mode, options), None);
+    }
+    assert_eq!(SESSION_WORD_LOOKUPS.get(), before);
+    let _ = create_session(&editor, &find, &mode);
+    assert_eq!(SESSION_WORD_LOOKUPS.get(), before + 1);
+}

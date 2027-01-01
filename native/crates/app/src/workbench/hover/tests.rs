@@ -547,6 +547,15 @@ fn adjacent_links_to_one_href_are_two_links() {
     assert_eq!(links, [1, 1, 2]);
 }
 
+/// An icon-only link is a tab stop between its neighbors, and a link's icon and text are one.
+#[test]
+fn a_links_icon_belongs_to_its_tab_stop() {
+    let markdown = serde_json::json!({ "value": "[$(a) one](command:x) [$(copy)](command:y) $(b) [two](command:z) [$(c)](command:untrusted)", "supportThemeIcons": true, "isTrusted": { "enabledCommands": ["x", "y", "z"] } });
+    let mut blocks = super::markdown_blocks(&markdown);
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans.len(), spans[0].link.as_deref().unwrap().to_owned())).collect();
+    assert_eq!(links, [(2, "command:x".to_owned()), (1, "command:y".to_owned()), (1, "command:z".to_owned())]);
+}
+
 /// hoverWidget.ts `addFocusTrap`: in a trapFocus hover Tab moves from the container through its links and back to the
 /// container, Shift+Tab the other way, and Enter opens the focused link.
 #[gpui::test]
@@ -1037,13 +1046,13 @@ fn each_markdown_section_keeps_its_own_trust() {
         { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } },
     ]);
     let mut blocks = super::markdown_blocks(&markdown);
-    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans[0].link_index, spans[0].link.clone())).collect();
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans[0].link_index, spans[0].link.as_deref().map(str::to_owned))).collect();
     assert_eq!(links, [(1, Some("https://example.com".to_owned())), (2, Some("command:git.viewCommit".to_owned()))]);
     assert_eq!(super::markdown_value(&markdown), "[spoof](command:git.viewCommit) [site](https://example.com)\n\n[abc1234](command:git.viewCommit)");
 }
 
 /// The sections git's hover.ts `getHistoryItemHover` sends: the stats keep their text, and the commands section's links
-/// run. Copy, an icon-only link, has nothing to click (ledger.md Later "markdown icon links and images").
+/// run, Copy's too, which is an icon alone.
 #[test]
 fn a_git_history_item_tooltip_keeps_its_stats_and_commands() {
     let markdown = serde_json::json!([
@@ -1054,8 +1063,128 @@ fn a_git_history_item_tooltip_keeps_its_stats_and_commands() {
     let mut blocks = super::markdown_blocks(&markdown);
     let text = crate::markdown::plain_text(&blocks);
     assert!(text.contains("Ana, 2 days ago (December 9, 2026 at 6:00 PM)") && text.contains("3 files changed,\u{a0}12 insertions(+),\u{a0}4 deletions(-)"), "{text:?}");
-    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect();
-    assert_eq!(links, ["mailto:ana@example.com", "command:git.viewCommit?%5B%5D", "https://github.com/o/r/commit/abc1234"]);
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)).collect();
+    assert_eq!(links, ["mailto:ana@example.com", "command:git.viewCommit?%5B%5D", "command:git.copyContentToClipboard?%22abc1234%22", "https://github.com/o/r/commit/abc1234"]);
+}
+
+/// An icon is content of its `<a>` (markdownRenderer.ts `renderLabelWithIcons`), so a click on it opens the link, also
+/// when the icon is all the link has; one beside the link opens nothing.
+#[gpui::test]
+fn a_click_on_a_links_icon_opens_the_link(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-icon-link", cx);
+    let markdown = serde_json::json!({ "value": "$(account)[$(copy)](command:workbench.action.toggleSidebarVisibility) [$(github) Open](command:workbench.action.toggleSidebarVisibility)", "supportThemeIcons": true, "isTrusted": true });
+    let (_, cx) = cx.add_window_view(|_, _| HoverMarkdown(workbench.clone(), markdown));
+    cx.run_until_parked();
+    let mut click = |icon: &'static str| {
+        let before = workbench.read_with(cx, |workbench, _| workbench.side_bar_visible());
+        let center = cx.debug_bounds(icon).unwrap_or_else(|| panic!("no {icon}")).center();
+        cx.simulate_click(center, gpui::Modifiers::default());
+        workbench.read_with(cx, |workbench, _| workbench.side_bar_visible()) != before
+    };
+    assert_eq!([click("codicon-account"), click("codicon-copy"), click("codicon-github")], [false, true, true]);
+}
+
+/// hover.css `a:hover` colors the whole link. The native title appears over the still-open commit hover.
+#[gpui::test]
+fn a_commit_link_shows_its_title_and_highlights_its_icon_from_the_text(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-commit-link", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.activeForeground": "#FF0000" }), &serde_json::json!({}));
+    });
+    let markdown = serde_json::json!({
+        "value": "[$(git-commit) abc1234](command:git.viewCommit \"Open Commit\") $(history)",
+        "supportThemeIcons": true, "isTrusted": { "enabledCommands": ["git.viewCommit"] }
+    });
+    let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
+    show_markdown_hover(&workbench, markdown, target, cx);
+    let icon = cx.debug_bounds("codicon-git-commit").unwrap();
+    let history = cx.debug_bounds("codicon-history").unwrap();
+    let scale = cx.update(|window, _| window.scale_factor());
+    let active = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| {
+        scene.monochrome_sprites.iter().any(|sprite| icon.contains(&sprite.bounds.center().map(|v| px(v.0 / scale))) && sprite.color == gpui::rgb(0xFF0000).into())
+    });
+    // Measure the link transition before GPUI's delayed native tooltip refreshes the window.
+    cx.simulate_mouse_move(history.center(), None, Modifiers::none());
+    wait(cx, 100);
+    assert!(!active(cx));
+    let part_draws = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, cx| {
+        workbench.part_views.values().map(|view| view.read(cx).renders).sum::<usize>()
+    });
+    let before = part_draws(cx);
+    cx.simulate_mouse_move(point((icon.right() + history.left()) / 2., icon.center().y), None, Modifiers::none());
+    wait(cx, 100);
+    assert!(active(cx));
+    assert_eq!(part_draws(cx) - before, 0, "changing the active link should reuse the cached parts");
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_some());
+    cx.simulate_mouse_move(icon.center(), None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_some(), "the icon shares the commit title");
+    cx.simulate_mouse_move(history.center(), None, Modifiers::none());
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_none());
+    assert!(!active(cx));
+    assert!(shown(&workbench, cx).is_some());
+}
+
+#[gpui::test]
+fn a_wrapped_link_keeps_its_title_until_the_pointer_leaves_the_link(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-wrapped-link", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.foreground": "#0000FF", "textLink.activeForeground": "#0000FF" }), &serde_json::json!({}));
+    });
+    let value = format!("plain [other](https://example.com) [**start** {}end](https://example.org)", "word ".repeat(20));
+    let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
+    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": value }), target, cx);
+    let first = point(hover.left() + px(105.), hover.top() + px(12.));
+    let second = point(hover.left() + px(25.), first.y + px(super::LINE_HEIGHT));
+    cx.simulate_mouse_move(first, None, Modifiers::none());
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_some());
+    cx.simulate_mouse_move(second, None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_some(), "moving within one link keeps its title");
+    cx.simulate_mouse_move(point(hover.left() + px(65.), first.y), None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_none(), "another link has its own delay");
+    wait(cx, 1000);
+    assert!(cx.debug_bounds("title-tooltip").is_some());
+    cx.simulate_mouse_move(point(second.x, first.y), None, Modifiers::none());
+    wait(cx, 50);
+    assert!(cx.debug_bounds("title-tooltip").is_none());
+}
+
+#[gpui::test]
+fn scrolling_a_hover_highlights_the_link_under_a_stationary_pointer(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-scroll-link", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.theme.set_customizations(&serde_json::json!({ "textLink.foreground": "#0000FF", "textLink.activeForeground": "#FF0000" }), &serde_json::json!({}));
+    });
+    let value = format!("{}\n\n[$(git-commit) abc1234](https://example.org)\n\n[Second $(copy)](https://example.org/2){}", "Intro\n\n".repeat(4), "\n\nParagraph".repeat(60));
+    let target = Bounds::new(point(px(300.), px(400.)), size(px(16.), px(22.)));
+    show_markdown_hover(&workbench, serde_json::json!({ "value": value, "supportThemeIcons": true }), target, cx);
+    let position = cx.debug_bounds("codicon-git-commit").unwrap().center();
+    let scale = cx.update(|window, _| window.scale_factor());
+    let colors = |cx: &mut gpui::VisualTestContext| ["codicon-git-commit", "codicon-copy"].map(|name| {
+        let icon = cx.debug_bounds(name).unwrap();
+        cx.read_rendered_frame(|scene, _| {
+            scene.monochrome_sprites.iter().find(|sprite| icon.contains(&sprite.bounds.center().map(|v| px(v.0 / scale)))).expect("the link icon is visible").color
+        })
+    });
+    let (active, normal): (gpui::Hsla, gpui::Hsla) = (gpui::rgb(0xFF0000).into(), gpui::rgb(0x0000FF).into());
+    let scroll = |lines, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+        wait(cx, 500);
+    };
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    wait(cx, 100);
+    assert_eq!(colors(cx), [active, normal]);
+    scroll(-0.04, cx);
+    assert_eq!(colors(cx), [active, normal], "still over the first icon");
+    scroll(-0.5, cx);
+    assert_eq!(colors(cx), [normal, active], "over the second link's text");
+    scroll(-0.5, cx);
+    assert_eq!(colors(cx), [normal, normal], "over plain text");
 }
 
 /// git's hover.ts `appendShortStats` (1.150.0): the files, then the insertions and deletions in `<span style="color:…">`,

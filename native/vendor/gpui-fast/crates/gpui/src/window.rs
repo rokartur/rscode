@@ -1666,6 +1666,8 @@ pub struct Window {
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
     pub(crate) focus_generation: u64,
+    #[cfg(target_os = "windows")]
+    focus_requests: std::rc::Rc<std::cell::Cell<u64>>,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
@@ -2594,17 +2596,15 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        if !active {
+                            // The compositor can take Tab in Alt+Tab and report Alt up only on return.
+                            window.pending_modifier.saw_other_input = true;
+                        }
                         if active && let Some(tabs) = window.platform_window.tabbed_windows() {
                             SystemWindowTabController::sync_tab_group(cx, tabs);
                         }
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
-                        if !active {
-                            // A modifier held across an application switch is not a standalone tap in this
-                            // window: without this, releasing Alt after Alt+Tab emits a lone `alt` keystroke
-                            // (upstream's ModifierKeyEmitter resets its key status on blur).
-                            window.pending_modifier.saw_other_input = true;
-                        }
                         window
                             .activation_observers
                             .clone()
@@ -2886,6 +2886,8 @@ impl Window {
             focus: None,
             focus_enabled: true,
             focus_generation: 0,
+            #[cfg(target_os = "windows")]
+            focus_requests: Default::default(),
             pending_input: None,
             pending_modifier: ModifierState::default(),
             pending_input_observers: SingleSubscriberSet::new(),
@@ -3160,9 +3162,27 @@ impl Window {
         })
     }
 
+    /// The current focus request generation, including requests for the already focused handle.
+    #[cfg(target_os = "windows")]
+    pub fn focus_request_generation(&self) -> u64 {
+        self.focus_requests.get()
+    }
+
+    /// Read the focus request generation from a native callback without borrowing the window.
+    #[cfg(target_os = "windows")]
+    pub fn focus_request_generation_reader(&self) -> impl Fn() -> u64 + use<> {
+        let requests = self.focus_requests.clone();
+        move || requests.get()
+    }
+
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle, cx: &mut App) {
-        if !self.focus_enabled || self.focus == Some(handle.id) {
+        if !self.focus_enabled {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        self.focus_requests.set(self.focus_requests.get().wrapping_add(1));
+        if self.focus == Some(handle.id) {
             return;
         }
 
@@ -6934,16 +6954,19 @@ impl Window {
             PlatformInput::MouseMove(mouse_move) => {
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
+                self.pending_modifier.saw_other_input |= mouse_move.pressed_button.is_some();
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
+                self.pending_modifier.saw_other_input = true;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
                 self.mouse_position = mouse_up.position;
                 self.modifiers = mouse_up.modifiers;
+                self.pending_modifier.saw_other_input = true;
                 PlatformInput::MouseUp(mouse_up)
             }
             PlatformInput::MousePressure(mouse_pressure) => {
@@ -7355,43 +7378,35 @@ impl Window {
 
         if let Some(event) = event.downcast_ref::<ModifiersChangedEvent>() {
             if event.is_snapshot {
-                // A focus snapshot reports modifiers already held on activation. Synchronize
-                // them without treating a single held modifier as a fresh standalone tap.
-                self.pending_modifier = ModifierState {
-                    modifiers: event.modifiers,
-                    saw_other_input: true,
+                // A modifier pressed in another window must not become a tap on release here.
+                self.pending_modifier.saw_other_input = true;
+            } else if event.modifiers.number_of_modifiers() == 0
+                && self.pending_modifier.modifiers.number_of_modifiers() == 1
+                && !self.pending_modifier.saw_other_input
+            {
+                let key = match self.pending_modifier.modifiers {
+                    modifiers if modifiers.shift => Some("shift"),
+                    modifiers if modifiers.control => Some("control"),
+                    modifiers if modifiers.alt => Some("alt"),
+                    modifiers if modifiers.platform => Some("platform"),
+                    modifiers if modifiers.function => Some("function"),
+                    _ => None,
                 };
-            } else {
-                if event.modifiers.number_of_modifiers() == 0
-                    && self.pending_modifier.modifiers.number_of_modifiers() == 1
-                    && !self.pending_modifier.saw_other_input
-                {
-                    let key = match self.pending_modifier.modifiers {
-                        modifiers if modifiers.shift => Some("shift"),
-                        modifiers if modifiers.control => Some("control"),
-                        modifiers if modifiers.alt => Some("alt"),
-                        modifiers if modifiers.platform => Some("platform"),
-                        modifiers if modifiers.function => Some("function"),
-                        _ => None,
-                    };
-                    if let Some(key) = key {
-                        keystroke = Some(Keystroke {
-                            key: key.to_string(),
-                            key_char: None,
-                            modifiers: Modifiers::default(),
-                        });
-                    }
+                if let Some(key) = key {
+                    keystroke = Some(Keystroke {
+                        key: key.to_string(),
+                        key_char: None,
+                        modifiers: Modifiers::default(),
+                    });
                 }
-
-                if self.pending_modifier.modifiers.number_of_modifiers() == 0
-                    && event.modifiers.number_of_modifiers() == 1
-                {
-                    self.pending_modifier.saw_other_input = false
-                } else if event.modifiers.number_of_modifiers() > 1 {
-                    self.pending_modifier.saw_other_input = true
-                }
-                self.pending_modifier.modifiers = event.modifiers;
+            } else if self.pending_modifier.modifiers.number_of_modifiers() == 0
+                && event.modifiers.number_of_modifiers() == 1
+            {
+                self.pending_modifier.saw_other_input = false;
+            } else if event.modifiers.number_of_modifiers() > 1 {
+                self.pending_modifier.saw_other_input = true;
             }
+            self.pending_modifier.modifiers = event.modifiers;
         } else if let Some(key_down_event) = event.downcast_ref::<KeyDownEvent>() {
             self.pending_modifier.saw_other_input = true;
             keystroke = Some(key_down_event.keystroke.clone());
@@ -12106,6 +12121,46 @@ mod tests {
             .expect("window exists");
         cx.run_until_parked();
         assert_eq!(handled.get(), 1);
+    }
+
+    #[gpui::test]
+    fn switching_windows_during_alt_does_not_trigger_a_standalone_tap(cx: &mut TestAppContext) {
+        use crate::{KeyBinding, Modifiers, VisualContext as _};
+
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new(
+                "alt",
+                StandaloneModifierAction,
+                Some("StandaloneModifier"),
+            )]);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let focus_handle = cx.focus_handle();
+            window.focus(&focus_handle, cx);
+            StandaloneModifierView {
+                focus_handle,
+                action_count: 0,
+            }
+        });
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let platform_window = cx.test_window(cx.window_handle());
+        for still_down in [false, true] {
+            cx.simulate_modifiers_change(alt);
+            platform_window.simulate_active_status_change(false);
+            platform_window.simulate_active_status_change(true);
+            if still_down {
+                cx.simulate_modifiers_change(alt);
+            }
+            cx.simulate_modifiers_change(Modifiers::default());
+            cx.update(|_, cx| assert_eq!(view.read(cx).action_count, 0));
+        }
+
+        cx.simulate_modifiers_change(alt);
+        cx.simulate_modifiers_change(Modifiers::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).action_count, 1));
     }
 
     #[gpui::test]

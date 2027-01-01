@@ -239,6 +239,21 @@ impl Workbench {
         self.workspace_storage.lock().unwrap().set(INPUT_HISTORY_KEY, Value::Array(raw).to_string());
     }
 
+    /// scmService.ts `onWillSaveHistory`: an input at the end of its history saves its text as the last entry.
+    pub(super) fn store_scm_input_drafts(&mut self) {
+        let inputs: Vec<(u64, String)> = self.scm.model.providers.iter().map(|provider| (provider.handle, provider.input.value.clone())).collect();
+        let mut changed = false;
+        for (handle, value) in inputs {
+            let Some(history) = self.scm_input_history(handle) else { continue };
+            if history.is_at_end() {
+                changed |= history.replace_last(&value) != value;
+            }
+        }
+        if changed {
+            self.save_scm_input_history();
+        }
+    }
+
     /// `SCMInput.setValue(value, false)` of `$setInputBoxValue`, before the model takes the value: the draft becomes
     /// the last entry and the new value the draft.
     pub(super) fn record_scm_input_value(&mut self, method: &str, args: &[Value]) {
@@ -378,7 +393,7 @@ impl Workbench {
         let launch = self.launch_external_terminal(Some(root.clone()), cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {
-            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&format!("Opening {} in an external terminal: {error}", root.display())));
+            let result = launch.await.map(|()| Value::Null).map_err(|error| crate::commands::error_value(&crate::nls::localize_args("rscode/workbench/errors#externalTerminal", "Unable to open '{0}' in an external terminal: {1}", &[&root.to_string_lossy(), &error.to_string()])));
             let _ = sender.send(result);
         })
         .detach();
@@ -429,8 +444,7 @@ impl Workbench {
     /// nested.
     pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
-        self.icon("ellipsis", 22., 16., foreground)
-            .id(id)
+        self.toolbar_context_menu(menu, None, &context, self.icon("ellipsis", 22., 16., foreground).id(id), cx)
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
@@ -453,6 +467,7 @@ impl Workbench {
     fn show_more_actions(&mut self, view: &str, menu: MenuId, context: &crate::contextkey::KeyContext, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         let actions = self.menu_actions_outside(menu, "navigation", context);
         let actions = self.view_secondary_actions(view, actions);
+        let actions = self.with_hidden_toolbar_actions(menu, context, actions);
         self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
@@ -467,7 +482,7 @@ impl Workbench {
     /// with the other selected repositories after it.
     pub(super) fn show_scm_source_control_menu(&mut self, provider: u64, selection: Vec<u64>, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(provider) = self.scm.model.provider(provider) else { return };
-        let mut context = self.scm_context(provider, None, None, window);
+        let mut context = Self::scm_repository_context_from(&self.key_context(window), provider);
         let kind = self.setting("terminal.sourceControlRepositoriesKind");
         context.insert("config.terminal.sourceControlRepositoriesKind".into(), json!(kind.as_str().unwrap_or("integrated")));
         context.insert_if_absent("remoteName".into(), json!(""));
@@ -701,8 +716,27 @@ fn history_item_arg(history_item: &HistoryItem) -> Value {
 type Row = (MenuId, &'static str, fn() -> String, &'static str, f64, Option<&'static str>, Option<&'static str>, Option<&'static str>);
 const SCM_MENUS: &[Row] = &[
     (MenuId::ScmTitle, "", || crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmViewPane#sortAction"), "View & Sort").into_owned(), "0_view&sort", 1., Some("view == 'workbench.scm' && scmRepositoryCount != 0"), None, None),
-    // Not listed: setListViewModeNavigation and setTreeViewModeNavigation, `isHiddenByDefault` and the port has no
-    // toolbar context menu that shows a hidden action.
+    // `isHiddenByDefault` (menu_hide.rs `HIDDEN_BY_DEFAULT`): in the "..." until the toolbar's context menu shows them.
+    (
+        MenuId::ScmTitle,
+        "workbench.scm.action.setListViewModeNavigation",
+        || crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmViewPane#setListViewMode"), "View as List").into_owned(),
+        "navigation",
+        -1000.,
+        Some("view == 'workbench.scm' && scmRepositoryCount != 0 && scmViewMode == 'tree'"),
+        None,
+        None,
+    ),
+    (
+        MenuId::ScmTitle,
+        "workbench.scm.action.setTreeViewModeNavigation",
+        || crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmViewPane#setTreeViewMode"), "View as Tree").into_owned(),
+        "navigation",
+        -1000.,
+        Some("view == 'workbench.scm' && scmRepositoryCount != 0 && scmViewMode == 'list'"),
+        None,
+        None,
+    ),
     (
         MenuId::ScmTitle,
         "workbench.scm.action.collapseAllRepositories",
@@ -970,7 +1004,9 @@ const SCM_MENUS: &[Row] = &[
 ];
 
 /// The codicons of the actions above (`icon` of their `Action2`).
-const SCM_ICONS: [(&str, &str); 6] = [
+const SCM_ICONS: [(&str, &str); 8] = [
+    ("workbench.scm.action.setListViewModeNavigation", "list-tree"),
+    ("workbench.scm.action.setTreeViewModeNavigation", "list-flat"),
     ("workbench.scm.action.collapseAllRepositories", "collapse-all"),
     ("workbench.scm.action.expandAllRepositories", "expand-all"),
     ("workbench.scm.action.graph.revealCurrentHistoryItem", "target"),
