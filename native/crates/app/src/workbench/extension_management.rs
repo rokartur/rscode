@@ -232,7 +232,7 @@ impl Workbench {
                             workbench.editors.close(index);
                         }
                     });
-                    self.close_group_if_empty(group);
+                    self.close_group_if_empty(group, cx);
                 }
             }
             self.editors_changed(cx);

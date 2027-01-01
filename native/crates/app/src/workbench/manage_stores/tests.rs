@@ -745,7 +745,9 @@ fn check_newly_signed_row(cx: &mut gpui::TestAppContext, during_warning: bool) {
         assert!(workbench.dialogs.is_empty() && workbench.user_trusted_publishers().is_empty());
         assert!(workbench.extension_editors[0].gallery.as_ref().unwrap().is_signed);
         let pane = &workbench.extensions_viewlet.panes[0];
-        assert_eq!(pane.gallery.as_ref().unwrap().iter().map(|gallery| gallery.is_signed).collect::<Vec<_>>(), [false, true]);
+        // The two gallery results come first, followed by the open editor from the mirror.
+        let displayed = workbench.displayed_gallery().map(|gallery| (gallery.store.as_str(), gallery.is_signed)).collect::<Vec<_>>();
+        assert_eq!(displayed, [("open-vsx", false), ("mirror", true), ("mirror", true)]);
         let row = &pane.extensions[1];
         assert!(row.gallery.as_ref().unwrap().is_signed);
         let actions = workbench.manage_extension_actions(row, false, window);
