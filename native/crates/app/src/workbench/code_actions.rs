@@ -467,7 +467,7 @@ impl Workbench {
     fn apply_code_action_in_save(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, (retrigger, preview): (bool, bool), window: AnyWindowHandle, close: Option<Rc<super::actions::CloseOrigin>>, cx: &mut Context<Self>) -> Task<()> {
         let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
-            true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
+            true => Some(self.host.call_cancellable("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
             false => None,
         };
         cx.spawn(async move |workbench, cx| {
@@ -496,7 +496,7 @@ impl Workbench {
                         true
                     } else {
                         guard.rejected.set(true);
-                        w.notify_error("Save As stopped because a source action could not be applied to this draft safely.");
+                        w.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#sourceActionStopped", "Save As stopped because a source action could not be applied to this draft safely.", &[]));
                         false
                     }
                 }).unwrap_or(false)
@@ -570,7 +570,7 @@ impl Workbench {
                 for (index, item) in set.valid.iter().enumerate().take(resolve_count) {
                     let supports_resolve = workbench.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
                     if supports_resolve && item.action["edit"].is_null() {
-                        resolving.push((index, workbench.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])));
+                        resolving.push((index, workbench.host.call_cancellable("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])));
                     }
                 }
                 resolving
@@ -1409,4 +1409,4 @@ fn keybinding_for_action(bindings: &[(String, bool, String)], action: &Value) ->
 
 mod on_save;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

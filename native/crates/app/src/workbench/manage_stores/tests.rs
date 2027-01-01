@@ -163,7 +163,7 @@ fn no_enabled_store_offers_manage_stores(cx: &mut gpui::TestAppContext) {
     let (_fixture, workbench, cx) = workbench_on_stores("none", json!([{ "id": "open-vsx", "enabled": false }, { "id": "zed-community", "enabled": false }]), cx);
     let message = |workbench: &Workbench| (workbench.extensions_viewlet.panes[0].no_stores, workbench.extensions_viewlet.panes[0].message.as_ref().map(|(_, message)| message.clone()));
     search(&workbench, cx, "toml");
-    assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (true, Some(super::super::extensions_view::NO_STORES.to_owned())));
+    assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (true, Some(super::super::extensions_view::no_stores_message())));
     search(&workbench, cx, "@store:\"Open VSX\" toml");
     assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (false, Some("No extensions found.".to_owned())));
 }
@@ -504,6 +504,33 @@ fn a_view_applies_only_the_answer_to_its_last_query(cx: &mut gpui::TestAppContex
     cx.run_until_parked();
     let offline = |workbench: &Workbench| workbench.extensions_viewlet.panes.iter().any(|pane| pane.message.as_ref().is_some_and(|(_, message)| message.starts_with("Unable to search the Marketplace")));
     assert_eq!(workbench.read_with(cx, |workbench, _| (found(workbench), offline(workbench))), (false, true));
+}
+
+#[gpui::test]
+fn disabling_the_last_store_retires_the_pending_id_query_and_its_progress(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("disable-id", both(gallery(), gallery()), cx);
+    let shown = |workbench: &Workbench| workbench.scoped_progress_bar(crate::workbench::extensions_view::VIEWLET_ID).is_some();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("@id:redhat.toml")], window, cx));
+        assert!(workbench.extensions_viewlet.panes[0].loading);
+        assert!(shown(workbench));
+        let mut stores = workbench.stores.all().to_vec();
+        for store in &mut stores {
+            store.enabled = false;
+        }
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        workbench.reload_extensions_panes(cx);
+        assert!(!shown(workbench));
+        assert!(!workbench.extensions_viewlet.panes[0].loading);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert!(pane.no_stores && pane.message.is_some());
+        assert_eq!(pane.total, 0);
+        assert!(pane.extensions.is_empty());
+        assert!(!shown(workbench));
+    });
 }
 
 /// extensionsViewlet.ts `progress`: the container shows its bar while a view's gallery query is out. It goes with the
