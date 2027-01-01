@@ -190,6 +190,45 @@ fn a_disposed_document_drops_its_undo_stack(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn workspace_backup_move_waits_for_custom_writes_and_invalidates_old_replies(cx: &mut TestAppContext) {
+    use futures::FutureExt;
+
+    let dir = scratch();
+    let user = dir.join("user");
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    open_document(&workbench, &receiver, &dir, cx);
+    host_event(&workbench, "$onDidEdit", vec![resource(&dir), json!(VIEW_TYPE), json!(1), json!("Edit")], cx);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let backup = next(&receiver, "$backup");
+    let (shutdown, moving) = workbench.update(cx, |w, cx| {
+        w.suspend_backups(true, cx);
+        let tracker = &w.lifecycle.backups;
+        (tracker.custom_operations().pop().unwrap(), tracker.operations_before_move().pop().unwrap())
+    });
+    assert!(moving.clone().now_or_never().is_none());
+    answer(backup, json!("first"), cx);
+    assert!(moving.now_or_never().is_some());
+    assert!(shutdown.now_or_never().is_some());
+    workbench.update(cx, |w, cx| {
+        let covered = w.backup_documents_before_shutdown(cx).now_or_never().flatten().expect("already backed up");
+        assert!(w.document_backups_current(&covered));
+        std::fs::rename(w.lifecycle.backups.home.as_ref().unwrap(), dir.join("disconnected")).unwrap();
+        w.move_workspace_backups(&user, "next", &dir.join("next.code-workspace")).unwrap();
+        assert!(!w.document_backups_current(&covered), "a concurrent shutdown cannot rely on the old folder");
+        w.suspend_backups(false, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    answer(next(&receiver, "$backup"), json!("second"), cx);
+    let saved = backups::resolve(&backups::list(&user.join("Backups/next"))[0]).unwrap();
+    assert_eq!(saved.meta.unwrap()["backupId"], "second");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_dirty_document_backs_up_and_opens_from_its_backup(cx: &mut TestAppContext) {
     let dir = scratch();
     let resource = resource(&dir);
