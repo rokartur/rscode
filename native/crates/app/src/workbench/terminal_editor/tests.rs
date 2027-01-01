@@ -647,6 +647,28 @@ fn a_paste_tells_the_host_the_selection_is_cleared(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// terminal.clipboard.contribution.ts `copyAndClearSelection`: the selection is copied and gone, so the next Ctrl+C
+/// interrupts. A selection of blank cells has no text and is cleared too.
+#[gpui::test]
+fn copy_and_clear_selection_copies_the_text_and_clears(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "copy-and-clear", "");
+    let id = workbench.read_with(cx, |workbench, _| workbench.active_terminal_editor().unwrap());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    for (output, copied) in [("", "before"), ("some output", "some output")] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.terminal_data(id, output.as_bytes(), window, cx);
+            let instance = workbench.terminal_view.instance_mut(id).unwrap();
+            instance.start_selection(ghostty_vt::SelectionType::Simple, 0, 0, ghostty_vt::Side::Left);
+            instance.extend_selection(0, 20, ghostty_vt::Side::Right);
+            assert!(instance.term.has_selection(), "{output:?} is not selected");
+            workbench.execute_command("workbench.action.terminal.copyAndClearSelection", Vec::new(), window, cx);
+            assert!(!workbench.terminal_view.instance(id).unwrap().term.has_selection(), "{output:?} is still selected");
+        });
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref().map(str::trim_end), Some(copied));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminal.clipboard.contribution.ts `handleMouseEvent`: `middleClickBehavior: paste` pastes the clipboard through
 /// the paste checks; `default` does not.
 #[gpui::test]
@@ -890,6 +912,88 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
     });
 }
 
+/// ptyService.ts `serializeTerminalState` stores the launch without the arguments terminalProcess.ts injects, so a
+/// revived shell gets shell integration again (rscode#1652). Older builds stored bash with the injected ones.
+#[cfg(unix)]
+#[gpui::test]
+fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-integration-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+    let launches = |workbench: &Workbench| {
+        let ids = workbench.terminal_view.group_instances().concat();
+        ids.into_iter()
+            .map(|id| {
+                let launch = &workbench.terminal_view.instance(id).unwrap().launch;
+                (launch.executable.clone(), launch.args.clone(), launch.env.get("VSCODE_INJECTION").cloned())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        for (shell, args) in [("/bin/bash", vec![]), ("/bin/zsh", vec!["-l".to_owned()])] {
+            let launch = crate::terminal::ShellLaunchConfig { executable: shell.into(), args, cwd: std::env::temp_dir(), ..Default::default() };
+            workbench.add_terminal(launch, None, window, cx);
+        }
+        workbench.persist_terminal_state();
+        let mut stored = workbench.stored_buffer_state().unwrap();
+        assert_eq!(stored["state"][0]["shellLaunchConfig"]["args"], serde_json::json!([]));
+        assert_eq!(stored["state"][1]["shellLaunchConfig"]["args"], serde_json::json!(["-l"]));
+        let script = app_root.join(crate::terminal::injection::SCRIPTS_DIR).join("shellIntegration-bash.sh");
+        stored["state"][0]["shellLaunchConfig"]["args"] = serde_json::json!(["--init-file", script]);
+        workbench.workspace_storage.lock().unwrap().set("terminal.integrated.bufferState", stored.to_string());
+        workbench.workspace_storage.clone()
+    });
+
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.revive_terminals(window, cx);
+        let injected = Some("1".to_owned());
+        assert_eq!(launches(workbench), [("/bin/bash".into(), vec![], injected.clone()), ("/bin/zsh".into(), vec!["-l".to_owned()], injected)]);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A zsh whose startup files cannot be copied starts as the user configured it.
+#[cfg(unix)]
+#[gpui::test]
+fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-no-integration-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| {
+        let launch = crate::terminal::ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into()], cwd: std::env::temp_dir(), nonce: "nonce".into(), ..Default::default() };
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared.injected_args, Some(vec!["-il".to_owned()]));
+        let zdotdir = dir.join("CachedData/shell-integration-zsh");
+        assert_eq!(prepared.env.get("ZDOTDIR").map(Path::new), Some(zdotdir.as_path()));
+        assert!(zdotdir.join(".zshrc").is_file());
+
+        // No scripts to copy there.
+        workbench.app_root = dir.clone();
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared, launch);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminalService.ts `_shouldReviveProcesses`, case by case.
 #[test]
 fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {
@@ -1028,6 +1132,56 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
     });
 }
 
+/// terminalService.ts `createContributedTerminalProfile` ends with terminalGroupService.ts `setActiveInstanceByIndex`,
+/// which selects the last panel pane only: a terminal the provider opened in the editor area keeps the keyboard.
+#[gpui::test]
+fn a_contributed_editor_keeps_the_keys(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-contributed-terminal-editor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let user_settings = serde_json::json!({ "terminal.integrated.defaultLocation": "editor", (crate::terminal::profiles::setting("defaultProfile")): "Ext Shell" });
+    std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    let create_terminal = |workbench: &mut Workbench, ext_host_id: &str, location: u32, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+        let config = serde_json::json!({ "name": "Ext Shell", "isExtensionCustomPtyTerminal": true, "location": location });
+        let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(ext_host_id), config] };
+        drop(workbench.handle_terminal_request(request, window, cx));
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let description = serde_json::json!({ "contributes": { "terminal": { "profiles": [{ "id": "ext.shell", "title": "Ext Shell" }] } } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description: description.into() });
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$registerProfileProvider".into(), args: vec![serde_json::json!("ext.shell"), serde_json::json!("Pub.ext")] };
+        drop(workbench.handle_terminal_request(register, window, cx));
+        create_terminal(workbench, "ext-panel", 1, window, cx);
+        assert_eq!(workbench.terminal_view.group_instances().concat().len(), 1, "a terminal in the panel");
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    let activation = messages.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == "onTerminalProfile:ext.shell").expect("the extension activates");
+    let _ = activation.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    let create = messages.try_iter().find(|message| message.method == "$createContributedProfileTerminal").expect("the provider is asked");
+    assert_eq!(create.args[1]["location"], 2);
+
+    // The provider's terminal opens before its call answers.
+    let editor = workbench.update_in(cx, |workbench, window, cx| {
+        create_terminal(workbench, "ext-editor", 2, window, cx);
+        workbench.active_terminal_editor().expect("the terminal opens in the editor area")
+    });
+    let _ = create.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(editor), "keys go to the new terminal");
+        assert!(workbench.terminal_view.focus.is_focused(window), "the new terminal holds the focus");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A workbench with no terminal, for the requests an extension's `Terminal.show` and commands send.
 fn extension_host_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1046,6 +1200,29 @@ fn create_extension_terminal_editor(workbench: &mut Workbench, ext_host_id: &str
     let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(ext_host_id), config] };
     drop(workbench.handle_terminal_request(request, window, cx));
     workbench.active_terminal_editor().expect("a view column opens a terminal editor")
+}
+
+/// terminalEnvironment.ts `getCwd`: a `Uri` cwd gives its `fsPath`, because Windows cannot start a shell in
+/// the URI's own `/c:/...` path.
+#[gpui::test]
+fn an_extension_terminal_starts_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    let (folder, share) = if cfg!(windows) { (r"c:\my project", r"\\server\share\project") } else { ("/my project", "//server/share/project") };
+    let folder_path = if cfg!(windows) { "/c:/my project" } else { "/my project" };
+    let cases = [
+        (serde_json::json!({ "$mid": 1, "scheme": "file", "authority": "", "path": folder_path }), folder),
+        (serde_json::json!({ "$mid": 1, "scheme": "file", "authority": "server", "path": "/share/project" }), share),
+        (serde_json::json!(folder), folder),
+    ];
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (index, (cwd, expected)) in cases.into_iter().enumerate() {
+            let config = serde_json::json!({ "name": "Ext", "isExtensionCustomPtyTerminal": true, "location": 2, "cwd": cwd });
+            let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(format!("ext-{index}")), config] };
+            drop(workbench.handle_terminal_request(request, window, cx));
+            let id = workbench.active_terminal_editor().expect("the terminal opens in the editor area");
+            assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.cwd, Path::new(expected));
+        }
+    });
 }
 
 /// `Terminal.show(preserveFocus)` of the extension host.
@@ -1429,8 +1606,8 @@ fn set_collection(workbench: &gpui::Entity<Workbench>, value: &str, cx: &mut gpu
 /// environmentVariableService.ts `@throttle(1000) _persistCollectionsEventually`: the first change is written at once,
 /// the changes within the next second once at its end, and a change still waiting at quit is written then.
 #[gpui::test]
-fn environment_collections_are_written_at_most_once_a_second(cx: &mut TestAppContext) {
-    let (workbench, cx) = collections_window(cx);
+fn environment_collections_are_written_at_most_once_a_second(app_cx: &mut TestAppContext) {
+    let (workbench, cx) = collections_window(app_cx);
     let storage = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.clone());
     // The collections written since the last call, `None` when none was: each call clears the key, so a second write
     // of the same value is seen too (`Storage::set` skips a value already stored).
@@ -1463,7 +1640,8 @@ fn environment_collections_are_written_at_most_once_a_second(cx: &mut TestAppCon
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     set_collection(&workbench, "fifth", cx);
     assert_eq!(written(), None, "within a second of the last write");
-    cx.quit();
+    // Quit through the owning context. Its cleanup drops the visual context returned by collections_window.
+    app_cx.quit();
     assert!(has(written(), "fifth"), "the waiting change is written at quit");
 }
 

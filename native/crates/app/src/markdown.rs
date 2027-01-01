@@ -2,8 +2,10 @@
 //! marked) into the blocks and styled text the views draw.
 
 use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+use regex::Regex;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -27,6 +29,8 @@ pub struct Inline {
     pub spans: Vec<Span>,
     /// The byte offset in `text` each icon sits at, and its codicon id.
     pub icons: Vec<(usize, String)>,
+    /// The icons inside a link: the index in `icons` and the link as a span with an empty range, as an icon has no text.
+    pub icon_links: Vec<(usize, Span)>,
     /// The paragraph is a `history-item-hover-references` section's (scmHistory.ts `toHistoryItemHoverContent`): its
     /// labels as flex items 4px apart, their codicons at scm.css' sizes. The hover sets it, the parse never does.
     pub labels: bool,
@@ -39,8 +43,10 @@ pub struct Span {
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
-    /// The link target, kept only where `isLinkAllowed` lets it through.
-    pub link: Option<String>,
+    /// The link target, kept only where `isLinkAllowed` lets it through. The spans and icons of a link share it.
+    pub link: Option<Arc<str>>,
+    /// The title of the allowed link, shared by its text and icons.
+    pub link_title: Option<Arc<str>>,
     /// Which `<a>` of the markdown the span belongs to, counted from 1; 0 outside links.
     pub link_index: usize,
     /// The link has the keyboard focus (`a:focus`); the workbench hover sets it, parsing never does.
@@ -57,6 +63,8 @@ pub struct Span {
 /// `border-radius` of the innermost span.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HtmlStyle {
+    /// The full name of a boxed label, before the view truncates it.
+    pub title: Option<Arc<str>>,
     pub color: Option<String>,
     pub background_color: Option<String>,
     pub inline_block: bool,
@@ -146,8 +154,12 @@ fn parse_blocks(markdown: &MarkdownString, label_images: bool) -> Vec<Block> {
         None => markdown.value.to_owned(),
     };
     let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), html_spans: Vec::new(), html_span_count: 0, links: 0, image_alt: None, label_images };
-    for event in Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH) {
-        builder.event(event);
+    let parser = Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH);
+    if value.contains("://") {
+        // Escapes and character references can split one URL across consecutive text events.
+        TextMergeStream::new(parser).for_each(|event| builder.event(event));
+    } else {
+        parser.for_each(|event| builder.event(event));
     }
     match builder.stack.pop() {
         Some(Container::Root(blocks)) => blocks,
@@ -170,7 +182,8 @@ enum Style {
     Bold,
     Italic,
     Strike,
-    Link(Option<String>, usize),
+    Image,
+    Link { target: Option<Arc<str>>, title: Option<Arc<str>>, index: usize },
 }
 
 struct Builder<'a, 'b> {
@@ -193,7 +206,7 @@ impl Builder<'_, '_> {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
-            Event::Text(text) => self.text(&text, false),
+            Event::Text(text) => self.text_with_links(&text),
             Event::Code(text) => self.text(&text, true),
             Event::SoftBreak => self.text(" ", false),
             Event::HardBreak => self.text("\n", false),
@@ -222,10 +235,8 @@ impl Builder<'_, '_> {
             Tag::Emphasis => return self.styles.push(Style::Italic),
             Tag::Strikethrough => return self.styles.push(Style::Strike),
             Tag::Image { .. } if self.label_images => return self.image_alt = Some(String::new()),
-            Tag::Link { dest_url, .. } => {
-                self.links += 1;
-                return self.styles.push(Style::Link(self.allowed_link(&dest_url), self.links));
-            }
+            Tag::Image { .. } => return self.styles.push(Style::Image),
+            Tag::Link { dest_url, title, .. } => return self.start_link(&dest_url, &title),
             _ => return,
         };
         self.stack.push(container);
@@ -234,6 +245,7 @@ impl Builder<'_, '_> {
     fn end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => drop(self.styles.pop()),
+            TagEnd::Image if !self.label_images => drop(self.styles.pop()),
             TagEnd::Image => {
                 if let Some(alt) = self.image_alt.take() {
                     let label = if alt.is_empty() {
@@ -279,6 +291,48 @@ impl Builder<'_, '_> {
         }
     }
 
+    fn start_link(&mut self, href: &str, title: &str) {
+        self.links += 1;
+        let target = self.allowed_link(href);
+        // markdownRenderer.ts effectiveTitle: Git's author and GitHub's issue links have no title.
+        // Show their destination, but never use a command URI as the title of an action.
+        let title = target.as_ref().and_then(|link| {
+            if !title.is_empty() {
+                Some(Arc::from(title))
+            } else {
+                let (scheme, _) = link.split_once(':')?;
+                ["mailto", "https", "http"].iter().any(|name| scheme.eq_ignore_ascii_case(name)).then(|| link.clone())
+            }
+        });
+        self.styles.push(Style::Link { target, title, index: self.links });
+    }
+
+    /// marked.js `Tokenizer.url`: bare HTTP(S) URLs in ordinary text get the same checks as explicit links.
+    fn text_with_links(&mut self, text: &str) {
+        if !text.contains("://")
+            || self.image_alt.is_some()
+            || matches!(self.stack.last(), Some(Container::Code { .. }))
+            || self.styles.iter().any(|style| matches!(style, Style::Link { .. } | Style::Image))
+        {
+            return self.text(text, false);
+        }
+        static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i:https?)://[a-zA-Z0-9-][^\s<]*").unwrap());
+        let mut offset = 0;
+        for found in URL.find_iter(text) {
+            let href = trim_web_url(found.as_str());
+            if offset < found.start() {
+                self.text(&text[offset..found.start()], false);
+            }
+            self.start_link(href, "");
+            self.text(href, false);
+            self.styles.pop();
+            offset = found.start() + href.len();
+        }
+        if offset < text.len() {
+            self.text(&text[offset..], false);
+        }
+    }
+
     /// Text of a tight list item has no paragraph around it, so it opens one.
     fn text(&mut self, text: &str, code: bool) {
         if let Some(alt) = &mut self.image_alt {
@@ -306,6 +360,8 @@ impl Builder<'_, '_> {
             let offset = last.text.len();
             last.text.push_str(&inline.text);
             last.spans.extend(inline.spans.into_iter().map(|span| Span { range: span.range.start + offset..span.range.end + offset, ..span }));
+            let icons = last.icons.len();
+            last.icon_links.extend(inline.icon_links.into_iter().map(|(icon, span)| (icon + icons, Span { range: span.range.start + offset..span.range.end + offset, ..span })));
             last.icons.extend(inline.icons.into_iter().map(|(at, icon)| (at + offset, icon)));
             return;
         }
@@ -319,7 +375,8 @@ impl Builder<'_, '_> {
                 Style::Bold => span.bold = true,
                 Style::Italic => span.italic = true,
                 Style::Strike => span.strike = true,
-                Style::Link(link, index) => (span.link, span.link_index) = (link.clone(), *index),
+                Style::Image => {}
+                Style::Link { target, title, index } => (span.link, span.link_title, span.link_index) = (target.clone(), title.clone(), *index),
             }
         }
         for (number, html) in &self.html_spans {
@@ -328,6 +385,7 @@ impl Builder<'_, '_> {
             }
             if html.background_color.is_some() {
                 span.html.background_color.clone_from(&html.background_color);
+                span.html.title.clone_from(&html.title);
                 span.html_box = *number;
             }
         }
@@ -348,6 +406,10 @@ impl Builder<'_, '_> {
                 inline.spans.push(Span { range: start..inline.text.len(), ..span.clone() });
             }
             if let Some(icon) = icon {
+                if span.link.is_some() {
+                    let at = inline.text.len();
+                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, link: span.link.clone(), link_title: span.link_title.clone(), link_index: span.link_index, ..Span::default() }));
+                }
                 inline.icons.push((inline.text.len(), icon.to_owned()));
             }
             rest = after;
@@ -371,7 +433,7 @@ impl Builder<'_, '_> {
 
     /// The link checks of `renderMarkdown`: `data:` and `javascript:` links, and `command:` links the string does not
     /// trust, drop to their text.
-    fn allowed_link(&self, href: &str) -> Option<String> {
+    fn allowed_link(&self, href: &str) -> Option<Arc<str>> {
         let lower = href.to_ascii_lowercase();
         if href.is_empty() || lower.starts_with("data:") || lower.contains("javascript:") {
             return None;
@@ -383,8 +445,26 @@ impl Builder<'_, '_> {
                 return None;
             }
         }
-        Some(href.to_owned())
+        Some(href.into())
     }
+}
+
+/// marked.js `inlineGfm._backpedal`: keep parenthesized parts through the next closing parenthesis,
+/// leaving sentence punctuation and unmatched trailing parentheses outside the link.
+fn trim_web_url(url: &str) -> &str {
+    let mut chars = url.char_indices();
+    let mut end = 0;
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '(' => match chars.find(|&(_, ch)| ch == ')') {
+                Some((close, _)) => end = close + 1,
+                None => break,
+            },
+            '?' | '!' | '.' | ',' | ':' | ';' | '*' | '_' | '\'' | '"' | '~' | ')' => {}
+            _ => end = at + ch.len_utf8(),
+        }
+    }
+    &url[..end]
 }
 
 /// The first `$(name)` or `$(name~modifier)` of `text`: the text before it, the codicon id, the rest.
@@ -421,8 +501,45 @@ fn html_span_tag(html: &str) -> Option<HtmlTag> {
     if !tag[..name_end].eq_ignore_ascii_case("span") {
         return None;
     }
-    let style = html_attribute(&tag[name_end..], "style").and_then(span_style).unwrap_or_default();
+    let mut style = html_attribute(&tag[name_end..], "style").and_then(span_style).unwrap_or_default();
+    if style.background_color.is_some()
+        && let Some(title) = html_attribute(&tag[name_end..], "title").filter(|title| !title.is_empty())
+    {
+        style.title = Some(label_title(title));
+    }
     Some(HtmlTag::Open(style))
+}
+
+/// Decode scmHistory.ts labels and extension-supplied numeric references once, so &amp;lt; stays &lt;.
+fn label_title(title: &str) -> Arc<str> {
+    let Some((head, tail)) = title.split_once('&') else { return title.into() };
+    let mut decoded = String::with_capacity(title.len());
+    decoded.push_str(head);
+    for part in tail.split('&') {
+        let reference = part.split_once(';').and_then(|(name, rest)| {
+            let ch = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let digits = name.strip_prefix('#')?;
+                    let (digits, radix) = digits.strip_prefix(['x', 'X']).map_or((digits, 10), |hex| (hex, 16));
+                    if digits.starts_with('+') {
+                        return None;
+                    }
+                    let code = u32::from_str_radix(digits, radix).ok()?;
+                    char::from_u32(code).filter(|ch| *ch != '\0').unwrap_or(char::REPLACEMENT_CHARACTER)
+                }
+            };
+            Some((ch, rest))
+        });
+        let (ch, rest) = reference.unwrap_or(('&', part));
+        decoded.push(ch);
+        decoded.push_str(rest);
+    }
+    decoded.into()
 }
 
 /// The value of the first attribute named `name` among `attributes`, as the HTML tokenizer reads them.

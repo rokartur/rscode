@@ -2,7 +2,7 @@
 //! and blinking caret, its caret keys, mouse selection, text commands and the platform input handler. The quick
 //! input, the Explorer's inline editor and the editor find widget's two inputs each own an `InputBox` and an `InputView`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -322,6 +322,19 @@ pub struct InputLook {
     pub password: bool,
     pub placeholder: Option<String>,
     pub focused: bool,
+}
+
+/// Reading the clipboard can block on another application. Only Paste needs its contents.
+fn input_paste_text(id: InputId, command: &str, read: impl FnOnce() -> Option<gpui::ClipboardItem>) -> Option<String> {
+    if command != "editor.action.clipboardPasteAction" {
+        return None;
+    }
+    let text = read().and_then(|item| item.text()).unwrap_or_default();
+    // The find widget's textareas and the SCM input editor keep line breaks.
+    Some(match id {
+        InputId::Find | InputId::Replace | InputId::ScmInput => super::find_widget::textarea_value(&text),
+        _ => text.replace(['\r', '\n'], ""),
+    })
 }
 
 /// What Chromium does with Ctrl and a caret or delete key in an `<input>` off macOS: by words, and Home and End to the
@@ -716,16 +729,14 @@ impl Workbench {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected)),
             _ => {}
         }
-        let pasted = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        if let Some(text) = input_paste_text(id, command, || cx.read_from_clipboard()) {
+            return Some(self.edit_input_box(id, window, cx, |input| input.insert(None, &text)));
+        }
         Some(self.edit_input_box(id, window, cx, |input| match command {
             "undo" => input.undo(false),
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
-            // The find widget's textareas and the SCM input editor keep the line breaks of what is pasted, a
-            // single-line input drops them.
-            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace | InputId::ScmInput) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
-            "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
             _ => {}
         }))
     }
@@ -1308,14 +1319,8 @@ impl Workbench {
                                 if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                                     return;
                                 }
-                                let (x, y) = match event.delta {
-                                    ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-                                    ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
-                                };
-                                let (_, delta_top) = crate::list_tree::wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
                                 let mut text = layout.borrow_mut();
-                                let next = (text.scroll_y + delta_top).clamp(0., max_scroll_y);
-                                if next != text.scroll_y {
+                                if let Some(next) = wheel_scroll_top(event, text.scroll_y, max_scroll_y) {
                                     text.scroll_y = next;
                                     text.wheel_scrolled = true;
                                     cx.stop_propagation();
@@ -1329,6 +1334,41 @@ impl Workbench {
                 .size_full(),
             )
     }
+}
+
+/// The scroll top the wheel moves an input editor to, or `None` at its bounds, where it yields the wheel
+/// (`alwaysConsumeMouseWheel: false`).
+fn wheel_scroll_top(event: &ScrollEvent, scroll_top: f32, max_scroll_top: f32) -> Option<f32> {
+    let (x, y) = match event.delta {
+        ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
+        ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
+    };
+    let (_, delta_top) = crate::list_tree::wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
+    let next = (scroll_top + delta_top).clamp(0., max_scroll_top);
+    (next != scroll_top).then_some(next)
+}
+
+/// Takes the wheel over its parent, an SCM input drawn without its editor, before the Changes list does, and scrolls
+/// `scroll_top` up to `max_scroll_top`.
+pub(super) fn input_preview_wheel(scroll_top: Rc<Cell<f32>>, max_scroll_top: f32) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let view = window.current_view();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                if let Some(next) = wheel_scroll_top(event, scroll_top.get(), max_scroll_top) {
+                    scroll_top.set(next);
+                    cx.stop_propagation();
+                    cx.notify(view);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 #[cfg(test)]
@@ -1372,6 +1412,18 @@ pub fn utf16_to_chars(text: &str, offset: usize) -> usize {
 
 pub fn chars_to_utf16(text: &str, chars: usize) -> usize {
     text.chars().take(chars).map(char::len_utf16).sum()
+}
+
+#[test]
+fn only_paste_reads_the_input_clipboard() {
+    for command in ["editor.action.selectAll", "undo", "redo", "editor.action.clipboardCopyAction", "editor.action.clipboardCutAction"] {
+        assert_eq!(input_paste_text(InputId::QuickInput, command, || panic!("{command} read the clipboard")), None);
+    }
+    let paste = |id| input_paste_text(id, "editor.action.clipboardPasteAction", || Some(gpui::ClipboardItem::new_string("a\r\nb\rc\nd".into())));
+    assert_eq!(paste(InputId::QuickInput).as_deref(), Some("abcd"));
+    for id in [InputId::Find, InputId::Replace, InputId::ScmInput] {
+        assert_eq!(paste(id).as_deref(), Some("a\nb\nc\nd"));
+    }
 }
 
 #[cfg(test)]

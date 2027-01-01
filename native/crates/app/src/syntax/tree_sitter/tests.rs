@@ -269,7 +269,7 @@ fn a_failed_backend_queues_no_edits() {
     let mut backend = TreeSitterBackend::new(grammar, &lines);
     let mut edit = |backend: &mut TreeSitterBackend| {
         lines[0].insert(0, 'x');
-        backend.accept_edit(&lines, 0, 0, "", "x");
+        backend.accept_edit(0, 0, "", "x");
     };
     edit(&mut backend);
     assert_eq!((backend.pending.len(), backend.shifts.len()), (1, 1), "an edit waits for the first step");
@@ -324,8 +324,8 @@ fn a_theme_change_recolors_without_parsing_again() {
     run_jobs(&document);
     let dark = load_theme(&extensions, "Dark Modern").unwrap();
     let light = load_theme(&extensions, "Light Modern").unwrap();
-    let dark_runs = document.tokens.highlights(&dark, &languages, &document.lines, 0, 4);
-    let light_runs = document.tokens.highlights(&light, &languages, &document.lines, 0, 4);
+    let dark_runs = document.tokens.highlights(&dark, &languages, &document.lines, 0, 4, crate::syntax::BracketPairColorization::default());
+    let light_runs = document.tokens.highlights(&light, &languages, &document.lines, 0, 4, crate::syntax::BracketPairColorization::default());
     assert_ne!(dark_runs, light_runs);
     assert!(document.tokens.next_tree_sitter_job().is_none());
     let keyword = &scoped_tokens(&document, 0)[0].2;
@@ -422,7 +422,7 @@ fn the_tree_a_parse_replaces_is_freed_by_the_next_job() {
     let replaced = Arc::downgrade(&backend.parsed.as_ref().unwrap().1);
     let mut edit = |backend: &mut TreeSitterBackend| {
         lines[0].insert(0, 'x');
-        backend.accept_edit(&lines, 0, 0, "", "x");
+        backend.accept_edit(0, 0, "", "x");
         backend.next_job().unwrap()
     };
 
@@ -441,9 +441,9 @@ fn outline_readers_follow_their_own_version_of_the_mirror() {
     let mut backend = TreeSitterBackend::new(grammar, &["a".into()]);
     let read = |tree: &ParsedTree, mirror: &MirrorText| (tree.version_id(), mirror.text.text().to_owned());
     assert_eq!(backend.tree_text().read(read).now_or_never(), Some(Some((1, "a".into()))));
-    backend.accept_edit(&["ab".into()], 0, 1, "", "b");
+    backend.accept_edit(0, 1, "", "b");
     let stale = backend.tree_text();
-    backend.accept_edit(&["abc".into()], 0, 2, "", "c");
+    backend.accept_edit(0, 2, "", "c");
     assert_eq!(stale.read(read).now_or_never(), Some(None));
     let mut waiting = Box::pin(backend.tree_text().read(read));
     assert!(waiting.as_mut().now_or_never().is_none());
@@ -488,7 +488,7 @@ fn multi_byte_edits_before_reparse_do_not_panic_on_render() {
         let document = editor.document();
         for line in 0..document.lines.len() {
             let text = &document.lines[line];
-            let _ = document.tokens.highlights(&theme, &languages, &document.lines, line, 4);
+            let _ = document.tokens.highlights(&theme, &languages, &document.lines, line, 4, crate::syntax::BracketPairColorization::default());
             let _ = document.tokens.html_tokens(&theme, &document.lines, line);
             let _ = document.tokens.bracket_match(&theme, &languages, &document.lines, (line, 0));
             for (end_offset, _, _) in document.tokens.line_tokens(&document.lines, line) {

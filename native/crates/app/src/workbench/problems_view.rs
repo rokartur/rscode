@@ -3,13 +3,14 @@
 //! source, code and position, its related information below. A click opens the marker's location. The filter box
 //! and its menu (markersViewActions.ts, markersFilterOptions.ts) pick what shows.
 
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, Task, Window, div, prelude::*, px};
+use config::workspace::Workspace;
+use gpui::{Bounds, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -22,7 +23,7 @@ use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::markers::{ERROR, INFO, Marker, ReadOptions, WARNING};
 use crate::markers_filter::{FilesExclude, FilterOptions, Highlights, Visibility, filter_marker, filter_related, filter_resource, marker_code, marker_lines};
-use crate::menus::MenuAction;
+use crate::menus::{MenuAction, MenuId, menu_group_actions};
 
 /// markers.ts `Markers.MARKERS_CONTAINER_ID` and `MARKERS_VIEW_ID`.
 pub const MARKERS_CONTAINER_ID: &str = "workbench.panel.markers";
@@ -68,6 +69,37 @@ pub struct ProblemsView {
     anchor: Option<Row>,
     /// The light bulb of the selected marker's row, which Cmd+. opens.
     selected_light_bulb: Rc<Cell<Bounds<Pixels>>>,
+    /// What the view last showed; a change of `collapsed`, `collapsed_markers`, `toggled_lines` or `multiline` drops it.
+    pub(super) list: RefCell<Option<Rc<ProblemsList>>>,
+}
+
+/// What the markers in a `ProblemsList` come from: it stays as built while all of it is the same.
+#[derive(PartialEq)]
+struct ListKey {
+    markers: u64,
+    /// The active editor's resource, with "Show Active File Only".
+    active_file: Option<Option<String>>,
+    text: String,
+    show_warnings: bool,
+    show_errors: bool,
+    show_infos: bool,
+    files_exclude: FilesExclude,
+    /// The table, with the workspace its file labels are relative to.
+    table: Option<Option<Workspace>>,
+}
+
+/// `MarkersModel.cachedSortedResources` with what the filter keeps of it.
+pub(super) struct ProblemsList {
+    key: ListKey,
+    /// Every marker, the ones filtered out too.
+    total: usize,
+    resources: Vec<ResourceMarkers>,
+    options: FilterOptions,
+    /// The markers the filter keeps.
+    shown: usize,
+    /// The resources the tree shows, by index in `resources`, each with the bottom of its last row.
+    bottoms: Vec<(usize, f32)>,
+    table: Option<Vec<TableItem>>,
 }
 
 /// A row of the tree: a resource by `URI.toString()`, a marker by resource and index, or a marker's related
@@ -112,6 +144,7 @@ impl ProblemsView {
             selection: Vec::new(),
             anchor: None,
             selected_light_bulb: Rc::default(),
+            list: RefCell::default(),
         }
     }
 
@@ -128,6 +161,7 @@ impl ProblemsView {
         self.active_file = memento["activeFile"] == true;
         self.multiline = memento["multiline"] != false;
         self.table = memento["viewMode"].as_str().map(|mode| mode == "table");
+        self.list.take();
     }
 
     fn memento(&self) -> Value {
@@ -152,6 +186,26 @@ impl ProblemsView {
     fn shows_all_lines(&self, key: &(String, usize)) -> bool {
         self.multiline != self.toggled_lines.contains(key)
     }
+
+    fn line_count(&self, key: &(String, usize), marker: &Marker) -> usize {
+        if self.shows_all_lines(key) { marker_lines(&marker.message).len() } else { 1 }
+    }
+
+    /// The height of a resource's row and, unless collapsed, of its markers with their related information.
+    fn resource_height(&self, shown: &ShownResource) -> f32 {
+        let mut rows = 1;
+        if !self.collapsed.contains(&shown.resource.resource) {
+            let mut key = (shown.resource.resource.clone(), 0);
+            for marker in &shown.markers {
+                key.1 = marker.index;
+                rows += self.line_count(&key, marker.marker);
+                if !self.collapsed_markers.contains(&key) {
+                    rows += marker.related.len();
+                }
+            }
+        }
+        ROW_HEIGHT * rows as f32
+    }
 }
 
 /// A resource the filter keeps, with the markers and related information it keeps.
@@ -165,43 +219,43 @@ pub struct ShownMarker<'a> {
     pub index: usize,
     pub marker: &'a Arc<Marker>,
     pub highlights: Highlights,
-    pub related: Vec<(&'a Value, Highlights)>,
+    /// The related information the filter keeps, each with its index in the marker's own list.
+    pub related: Vec<(usize, &'a Value, Highlights)>,
 }
 
 /// markersTreeViewer.ts `Filter` over the tree: a resource shows when the filter keeps it or one of its markers; a
 /// marker's related information shows under it.
 pub fn filter_resources<'a>(resources: &'a [ResourceMarkers], options: &FilterOptions) -> Vec<ShownResource<'a>> {
-    let mut shown = Vec::new();
-    for resource in resources {
-        let path = crate::uri::Uri::parse(&resource.resource).map(|uri| uri.path).unwrap_or_else(|_| resource.path.to_string_lossy().into_owned());
-        let basename = resource.path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let (visibility, highlights) = filter_resource(options, &path, &basename);
-        if visibility == Visibility::Hidden {
+    resources.iter().filter_map(|resource| shown_resource(resource, options)).collect()
+}
+
+fn shown_resource<'a>(resource: &'a ResourceMarkers, options: &FilterOptions) -> Option<ShownResource<'a>> {
+    let path = crate::uri::Uri::parse(&resource.resource).map(|uri| uri.path).unwrap_or_else(|_| resource.path.to_string_lossy().into_owned());
+    let basename = resource.path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let (visibility, highlights) = filter_resource(options, &path, &basename);
+    if visibility == Visibility::Hidden {
+        return None;
+    }
+    let mut markers = Vec::new();
+    for (index, marker) in resource.markers.iter().enumerate() {
+        let (marker_visibility, highlights) = filter_marker(options, marker, visibility);
+        if marker_visibility == Visibility::Hidden {
             continue;
         }
-        let mut markers = Vec::new();
-        for (index, marker) in resource.markers.iter().enumerate() {
-            let (marker_visibility, highlights) = filter_marker(options, marker, visibility);
-            if marker_visibility == Visibility::Hidden {
-                continue;
-            }
-            let related: Vec<(&Value, Highlights)> = related_information(marker)
-                .iter()
-                .filter_map(|related| {
-                    let basename = related_basename(related);
-                    let (visibility, highlights) = filter_related(options, &basename, related["message"].as_str().unwrap_or_default(), marker_visibility);
-                    (visibility == Visibility::Visible).then_some((related, highlights))
-                })
-                .collect();
-            if marker_visibility == Visibility::Visible || !related.is_empty() {
-                markers.push(ShownMarker { index, marker, highlights, related });
-            }
-        }
-        if visibility == Visibility::Visible || !markers.is_empty() {
-            shown.push(ShownResource { resource, highlights, markers });
+        let related: Vec<(usize, &Value, Highlights)> = related_information(marker)
+            .iter()
+            .enumerate()
+            .filter_map(|(index, related)| {
+                let basename = related_basename(related);
+                let (visibility, highlights) = filter_related(options, &basename, related["message"].as_str().unwrap_or_default(), marker_visibility);
+                (visibility == Visibility::Visible).then_some((index, related, highlights))
+            })
+            .collect();
+        if marker_visibility == Visibility::Visible || !related.is_empty() {
+            markers.push(ShownMarker { index, marker, highlights, related });
         }
     }
-    shown
+    (visibility == Visibility::Visible || !markers.is_empty()).then_some(ShownResource { resource, highlights, markers })
 }
 
 fn related_information(marker: &Marker) -> &[Value] {
@@ -249,6 +303,20 @@ fn marker_json(marker: &Marker) -> String {
     String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
+fn copy_markers(markers: &[Arc<Marker>], cx: &mut gpui::App) {
+    if !markers.is_empty() {
+        let markers: Vec<String> = markers.iter().map(|marker| marker_json(marker)).collect();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("[{}]", markers.join(","))));
+    }
+}
+
+fn copy_marker_messages(markers: &[Arc<Marker>], cx: &mut gpui::App) {
+    if !markers.is_empty() {
+        let messages: Vec<&str> = markers.iter().map(|marker| marker.message.as_str()).collect();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(messages.join("\n")));
+    }
+}
+
 fn related_basename(related: &Value) -> String {
     let path = super::host_requests::uri_parts(&related["resource"]).map(|(_, path)| path).unwrap_or_default();
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
@@ -263,17 +331,21 @@ pub struct ResourceMarkers {
 
 /// markersModel.ts: each resource's markers by severity then position; resources by their first marker's severity,
 /// then path.
-pub fn resource_markers(mut markers: Vec<Arc<Marker>>) -> Vec<ResourceMarkers> {
-    markers.sort_by(|a, b| b.severity.cmp(&a.severity).then((a.start_line, a.start_column, a.end_line, a.end_column).cmp(&(b.start_line, b.start_column, b.end_line, b.end_column))));
+pub fn resource_markers(markers: Vec<Arc<Marker>>) -> Vec<ResourceMarkers> {
+    let mut indices: HashMap<String, usize> = HashMap::new();
     let mut resources: Vec<ResourceMarkers> = Vec::new();
     for marker in markers {
-        match resources.iter_mut().find(|resource| resource.resource == marker.resource) {
-            Some(resource) => resource.markers.push(marker),
+        match indices.get(&marker.resource) {
+            Some(&index) => resources[index].markers.push(marker),
             None => {
                 let path = crate::editor_history::file_path(&marker.resource).unwrap_or_else(|| PathBuf::from(&marker.resource));
+                indices.insert(marker.resource.clone(), resources.len());
                 resources.push(ResourceMarkers { resource: marker.resource.clone(), path, markers: vec![marker] });
             }
         }
+    }
+    for resource in &mut resources {
+        resource.markers.sort_by(|a, b| b.severity.cmp(&a.severity).then((a.start_line, a.start_column, a.end_line, a.end_column).cmp(&(b.start_line, b.start_column, b.end_line, b.end_column))));
     }
     resources.sort_by(|a, b| b.markers[0].severity.cmp(&a.markers[0].severity).then_with(|| a.path.cmp(&b.path)));
     resources
@@ -343,6 +415,7 @@ impl Workbench {
         });
         self.commands.register("workbench.actions.treeView.workbench.panel.markers.view.collapseAll", |workbench, _, _, cx| {
             workbench.problems.collapsed = workbench.diagnostics.service.read(ReadOptions::default()).iter().map(|marker| marker.resource.clone()).collect();
+            workbench.problems.list.take();
             workbench.select_problems_row(None, cx);
             Outcome::done()
         });
@@ -386,24 +459,16 @@ impl Workbench {
         });
         // `MARKER_COPY_ACTION_ID` and `MARKER_COPY_MESSAGE_ACTION_ID`: the selected markers, or every marker shown.
         self.commands.register("problems.action.copy", |workbench, _, _, cx| {
-            let markers: Vec<String> = workbench.selected_problem_markers().iter().map(|marker| marker_json(marker)).collect();
-            if !markers.is_empty() {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("[{}]", markers.join(","))));
-            }
+            copy_markers(&workbench.selected_problem_markers(), cx);
             Outcome::done()
         });
         self.commands.register("problems.action.copyMessage", |workbench, _, _, cx| {
-            let messages: Vec<String> = workbench.selected_problem_markers().iter().map(|marker| marker.message.clone()).collect();
-            if !messages.is_empty() {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(messages.join("\n")));
-            }
+            copy_marker_messages(&workbench.selected_problem_markers(), cx);
             Outcome::done()
         });
         self.commands.register("problems.action.copyRelatedInformationMessage", |workbench, _, _, cx| {
-            let Some(Row::Related(uri, index, related)) = workbench.problems.selected.clone() else { return Outcome::done() };
-            let marker = workbench.problems_resources().into_iter().find(|resource| resource.resource == uri).and_then(|resource| resource.markers.get(index).cloned());
-            if let Some(message) = marker.as_ref().and_then(|marker| related_information(marker).get(related)).and_then(|related| related["message"].as_str()) {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.to_owned()));
+            if let Some(message) = workbench.focused_related_message() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(message));
             }
             Outcome::done()
         });
@@ -422,6 +487,7 @@ impl Workbench {
             self.commands.register(id, move |workbench, _, _, cx| {
                 workbench.problems.multiline = multiline;
                 workbench.problems.toggled_lines.clear();
+                workbench.problems.list.take();
                 workbench.problems_state_changed(cx);
                 Outcome::done()
             });
@@ -473,9 +539,9 @@ impl Workbench {
 
     /// The tree's rows in order: each resource, then, unless collapsed, its markers with their related information.
     fn problems_rows(&self) -> Vec<Row> {
-        let resources = self.problems_resources();
+        let list = self.problems_list();
         let mut rows = Vec::new();
-        for resource in filter_resources(&resources, &self.problems_filter_options()) {
+        for resource in filter_resources(&list.resources, &list.options) {
             let uri = resource.resource.resource.clone();
             rows.push(Row::Resource(uri.clone()));
             if self.problems.collapsed.contains(&uri) {
@@ -484,7 +550,7 @@ impl Workbench {
             for marker in &resource.markers {
                 rows.push(Row::Marker(uri.clone(), marker.index));
                 if !self.problems.collapsed_markers.contains(&(uri.clone(), marker.index)) {
-                    rows.extend((0..marker.related.len()).map(|related| Row::Related(uri.clone(), marker.index, related)));
+                    rows.extend(marker.related.iter().map(|(related, ..)| Row::Related(uri.clone(), marker.index, *related)));
                 }
             }
         }
@@ -564,6 +630,53 @@ impl Workbench {
         true
     }
 
+    /// markersView.ts `onContextMenu` shows `MenuId.ProblemsPanelContext`: the right-clicked row only takes the focus, the
+    /// selection stays (listWidget.ts `MouseController.onContextMenu` `setFocus`), then the menu's rows whose `when` holds for it. markersView.ts
+    /// `getMenuActions` puts the marker's quick fixes, then a separator, before them.
+    fn show_problems_context_menu(&mut self, row: &Row, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.problems_focus, cx);
+        let mut actions = Vec::new();
+        if let Some(marker) = self.problems_row_marker(row) {
+            self.show_problems_light_bulb(&marker, cx);
+            if let Some(set) = self.problems_quick_fix_set(&marker) {
+                actions.extend(self.problems_quick_fix_actions(&marker, &set));
+                actions.push(MenuAction::Separator);
+            }
+        }
+        self.problems.selected = Some(row.clone());
+        cx.notify();
+        let context = self.key_context(window);
+        actions.extend(menu_group_actions(&self.menus, MenuId::ProblemsPanelContext, &context, |_| true));
+        self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
+        // The items copy what was right-clicked: a diagnostics update while the menu is open moves the rows' indices.
+        let markers: Rc<[Arc<Marker>]> = self.selected_problem_markers().into();
+        let related = self.focused_related_message();
+        if let Some(menu) = self.context_menu.as_mut() {
+            let copied = markers.clone();
+            menu.item_runs.insert("problems.action.copy".into(), Rc::new(move |_, _, cx| copy_markers(&copied, cx)));
+            menu.item_runs.insert("problems.action.copyMessage".into(), Rc::new(move |_, _, cx| copy_marker_messages(&markers, cx)));
+            if let Some(message) = related {
+                menu.item_runs.insert("problems.action.copyRelatedInformationMessage".into(), Rc::new(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.clone()))));
+            }
+        }
+    }
+
+    fn focused_related_message(&self) -> Option<String> {
+        let Some(Row::Related(uri, index, related)) = &self.problems.selected else { return None };
+        let list = self.problems_list();
+        let marker = list.resources.iter().find(|resource| resource.resource == *uri)?.markers.get(*index)?;
+        related_information(marker).get(*related)?["message"].as_str().map(str::to_owned)
+    }
+
+    /// The table's right-click: its row is the marker's, the marker's index among its resource's as the tree's.
+    pub(super) fn show_problems_marker_context_menu(&mut self, marker: &Arc<Marker>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.problems_list();
+        let Some(resource) = list.resources.iter().find(|resource| resource.resource == marker.resource) else { return };
+        let Some(index) = resource.markers.iter().position(|known| Arc::ptr_eq(known, marker)) else { return };
+        self.show_problems_context_menu(&Row::Marker(resource.resource.clone(), index), position, window, cx);
+    }
+
     /// A click on a marker or related information row: selects it and opens its range, beside the active group with
     /// Ctrl, Cmd or Alt held (listService.ts `onPointer` `sideBySide`).
     fn problems_row_clicked(&mut self, row: Row, event: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,13 +694,15 @@ impl Workbench {
 
     fn problems_row_marker(&self, row: &Row) -> Option<Arc<Marker>> {
         let Row::Marker(uri, index) = row else { return None };
-        self.problems_resources().into_iter().find(|resource| resource.resource == *uri).and_then(|resource| resource.markers.get(*index).cloned())
+        let list = self.problems_list();
+        list.resources.iter().find(|resource| resource.resource == *uri).and_then(|resource| resource.markers.get(*index).cloned())
     }
 
     /// `getSelectedMarkers` over `getFocusedSelectedElements`: the selection when it holds the focused row, else the
     /// focused row; a resource gives its markers. Nothing focused gives every resource's markers.
     fn selected_problem_markers(&self) -> Vec<Arc<Marker>> {
-        let resources = self.problems_resources();
+        let list = self.problems_list();
+        let resources = &list.resources;
         let Some(focus) = &self.problems.selected else { return resources.iter().flat_map(|resource| resource.markers.clone()).collect() };
         let rows = if self.problems.selection.contains(focus) { self.problems.selection.clone() } else { vec![focus.clone()] };
         let mut markers: Vec<Arc<Marker>> = Vec::new();
@@ -609,13 +724,14 @@ impl Workbench {
     /// markersView.ts `openFileAtElement`, in `SIDE_GROUP` when `side`; Enter on a resource row toggles it.
     fn open_problems_row(&mut self, side: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.problems.selected.clone() else { return };
-        let resources = self.problems_resources();
-        let marker_at = |uri: &str, index: usize| resources.iter().find(|resource| resource.resource == uri).and_then(|resource| resource.markers.get(index)).cloned();
+        let list = self.problems_list();
+        let marker_at = |uri: &str, index: usize| list.resources.iter().find(|resource| resource.resource == uri).and_then(|resource| resource.markers.get(index)).cloned();
         match row {
             Row::Resource(uri) => {
                 if !self.problems.collapsed.remove(&uri) {
                     self.problems.collapsed.insert(uri);
                 }
+                self.problems.list.take();
                 cx.notify();
             }
             Row::Marker(uri, index) => {
@@ -713,89 +829,112 @@ impl Workbench {
         )
     }
 
-    /// `updateFilter`'s `FilterOptions`: `files.exclude` per workspace folder while "Show Excluded Files" is off.
-    fn problems_filter_options(&self) -> FilterOptions {
-        let view = &self.problems;
+    /// `updateFilter`'s `files.exclude` per workspace folder while "Show Excluded Files" is off.
+    fn problems_files_exclude(&self) -> FilesExclude {
         let files_exclude = |resource: Option<&std::path::Path>| {
             let overrides = config::configuration::Overrides { resource, override_identifier: None };
             let value = self.settings.lock().unwrap().get_value(Some("files.exclude"), &overrides);
             value.and_then(|value| value.as_object().cloned()).unwrap_or_default()
         };
-        let exclude = match (view.excluded_files, self.workspace()) {
+        match (self.problems.excluded_files, self.workspace()) {
             (false, _) => FilesExclude::ByRoot(Vec::new()),
             (true, Some(workspace)) => FilesExclude::ByRoot(workspace.folders.iter().map(|folder| (folder.fs_path().to_string_lossy().into_owned(), files_exclude(Some(folder.fs_path())))).collect()),
             (true, None) => FilesExclude::Global(files_exclude(None)),
-        };
-        FilterOptions::new(&view.text, exclude, view.show_warnings, view.show_errors, view.show_infos)
+        }
     }
 
-    /// `getResourceMarkers`: every resource, or only the active editor's with "Show Active File Only".
-    fn problems_resources(&self) -> Vec<ResourceMarkers> {
-        let mut resources = resource_markers(self.diagnostics.service.read(ReadOptions::default()));
-        if self.problems.active_file {
-            let active = self.editors.active().map(|editor| editor.document().uri_string());
+    /// `getResourceMarkers`, every resource, or only the active editor's with "Show Active File Only", and what the
+    /// filter keeps of them, built again only when one of them changed.
+    fn problems_list(&self) -> Rc<ProblemsList> {
+        let view = &self.problems;
+        let key = ListKey {
+            markers: self.diagnostics.service.revision(),
+            active_file: view.active_file.then(|| self.editors.active().map(|editor| editor.document().uri_string())),
+            text: view.text.clone(),
+            show_warnings: view.show_warnings,
+            show_errors: view.show_errors,
+            show_infos: view.show_infos,
+            files_exclude: self.problems_files_exclude(),
+            table: self.problems_table_mode().then(|| self.workspace().cloned()),
+        };
+        if let Some(list) = view.list.borrow().as_ref().filter(|list| list.key == key) {
+            return list.clone();
+        }
+        let markers = self.diagnostics.service.read(ReadOptions::default());
+        let total = markers.len();
+        let mut resources = resource_markers(markers);
+        if let Some(active) = &key.active_file {
             resources.retain(|resource| Some(&resource.resource) == active.as_ref());
         }
-        resources
+        let options = FilterOptions::new(&key.text, key.files_exclude.clone(), key.show_warnings, key.show_errors, key.show_infos);
+        let table = key.table.is_some().then(|| self.problems_table_items(&resources, &options));
+        let mut shown = table.as_ref().map_or(0, Vec::len);
+        let mut bottoms = Vec::new();
+        if table.is_none() {
+            let mut bottom = 0.;
+            for (index, resource) in resources.iter().enumerate() {
+                let Some(resource) = shown_resource(resource, &options) else { continue };
+                shown += resource.markers.len();
+                bottom += view.resource_height(&resource);
+                bottoms.push((index, bottom));
+            }
+        }
+        let list = Rc::new(ProblemsList { key, total, resources, options, shown, bottoms, table });
+        view.list.replace(Some(list.clone()));
+        list
     }
 
     /// `getFilterStats`: every marker, and the markers the filter shows.
     fn problems_counts(&self) -> (usize, usize) {
-        let total = self.diagnostics.service.read(ReadOptions::default()).len();
-        let resources = self.problems_resources();
-        let shown = match self.problems_table_mode() {
-            true => self.problems_table_items(&resources).len(),
-            false => filter_resources(&resources, &self.problems_filter_options()).iter().map(|resource| resource.markers.len()).sum(),
-        };
-        (total, shown)
+        let list = self.problems_list();
+        (list.total, list.shown)
     }
 
-    fn problems_table_items(&self, resources: &[ResourceMarkers]) -> Vec<TableItem> {
-        let markers: Vec<Arc<Marker>> = resources.iter().flat_map(|resource| resource.markers.iter().cloned()).collect();
+    fn problems_table_items(&self, resources: &[ResourceMarkers], options: &FilterOptions) -> Vec<TableItem> {
         let workspace = self.workspace();
-        let path_of = |marker: &Marker| crate::uri::Uri::parse(&marker.resource).map(|uri| uri.path).unwrap_or_default();
-        let file_label = |marker: &Marker| match crate::editor_history::file_path(&marker.resource) {
+        let path_of = |resource: &str| crate::uri::Uri::parse(resource).map(|uri| uri.path).unwrap_or_default();
+        let file_label = |resource: &str| match crate::editor_history::file_path(resource) {
             Some(path) => crate::quick_input::path_label(&path, workspace),
-            None => marker.resource.clone(),
+            None => resource.to_owned(),
         };
-        table_items(&markers, &self.problems_filter_options(), path_of, file_label)
+        table_items(resources, options, path_of, file_label)
     }
 
     fn problems_body(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let resources = self.problems_resources();
-        let shown = filter_resources(&resources, &self.problems_filter_options());
+        let problems = self.problems_list();
         let focused = self.problems_focus.is_focused(window);
         let list = div()
             .id("problems-tree")
             .track_focus(&self.problems_focus)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.problems_tree_key_down(event, window, cx)))
             .flex().flex_col().text_size(px(13.));
-        let total = self.diagnostics.service.read(ReadOptions::default()).len();
-        let table = self.problems_table_mode().then(|| self.problems_table_items(&resources));
-        let filtered = match &table {
-            Some(items) => items.len(),
-            None => shown.iter().map(|resource| resource.markers.len()).sum(),
-        };
-        if filtered == 0 {
-            let list = list.child(self.problems_message(total, &resources, cx));
+        if problems.shown == 0 {
+            let list = list.child(self.problems_message(problems.total, &problems.resources, cx));
             return div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("problems-tree", None, list, cx).flex_1());
         }
-        if let Some(items) = table {
-            return div().flex_1().min_h_0().flex().flex_col().child(self.problems_table(&items, list, window, cx));
+        if let Some(items) = &problems.table {
+            return div().flex_1().min_h_0().flex().flex_col().child(self.problems_table(items, list, window, cx));
         }
         let selected = |row: Row| self.problems.selection.contains(&row);
         let is_focus = |row: &Row| self.problems.selected.as_ref() == Some(row);
         // listView.ts renders only the rows in view: one built per marker made a frame of 3000 markers take 27 ms.
-        let view = self.list_view_range("problems-tree", window);
-        let mut top = 0.;
+        let view = self.list_view_range("problems-tree", f32::from(window.viewport_size().height));
+        let bottoms = &problems.bottoms;
+        let first = bottoms.partition_point(|(_, bottom)| *bottom <= view.start);
+        let end = (bottoms.partition_point(|(_, bottom)| *bottom < view.end) + 1).min(bottoms.len());
+        // The height of the first `count` resources.
+        let height_of = |count: usize| if count == 0 { 0. } else { bottoms[count - 1].1 };
+        let mut top = height_of(first);
         let mut in_view = |height: f32| {
             let shown = top + height > view.start && top < view.end;
             top += height;
             shown
         };
+        // A resource's rows are all here when one is in view: a selected row out of view makes the guides active.
         // (the row, or none out of view; its height; its depth; selected)
         let mut rows: Vec<(Option<gpui::AnyElement>, f32, usize, bool)> = Vec::new();
-        for resource in &shown {
+        for (index, _) in &bottoms[first..end] {
+            let resource = &shown_resource(&problems.resources[*index], &problems.options).expect("`bottoms` has only shown resources");
             let collapsed = self.problems.collapsed.contains(&resource.resource.resource);
             let row = Row::Resource(resource.resource.resource.clone());
             let element = in_view(ROW_HEIGHT).then(|| self.list_row_selection(self.problems_resource_row(resource, collapsed, cx), selected(row.clone()), is_focus(&row), focused).into_any_element());
@@ -807,12 +946,11 @@ impl Workbench {
                 let key = (marker.marker.resource.clone(), marker.index);
                 let related_collapsed = self.problems.collapsed_markers.contains(&key);
                 let row = Row::Marker(key.0.clone(), key.1);
-                let lines = if self.problems.shows_all_lines(&key) { marker_lines(&marker.marker.message).len() } else { 1 };
-                let height = ROW_HEIGHT * lines as f32;
+                let height = ROW_HEIGHT * self.problems.line_count(&key, marker.marker) as f32;
                 let element = in_view(height).then(|| self.list_row_selection(self.problems_marker_row(marker, related_collapsed, focused, cx), selected(row.clone()), is_focus(&row), focused).into_any_element());
                 rows.push((element, height, 2, selected(row)));
                 if !related_collapsed {
-                    for (index, (related, highlights)) in marker.related.iter().enumerate() {
+                    for &(index, related, ref highlights) in &marker.related {
                         let row = Row::Related(key.0.clone(), key.1, index);
                         let element = in_view(ROW_HEIGHT).then(|| self.list_row_selection(self.problems_related_row(&key, index, related, highlights, cx), selected(row.clone()), is_focus(&row), focused).into_any_element());
                         rows.push((element, ROW_HEIGHT, 3, selected(row)));
@@ -826,7 +964,7 @@ impl Workbench {
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
         let space = |height: f32| div().h(px(height)).flex_none().into_any_element();
         let mut children = Vec::new();
-        let mut out_of_view = 0.;
+        let mut out_of_view = height_of(first);
         for (index, (row, height, _, _)) in rows.into_iter().enumerate() {
             let Some(row) = row else {
                 out_of_view += height;
@@ -838,6 +976,7 @@ impl Workbench {
             // `.monaco-tl-row` starts at the rows' 4px margin, its guides 16px further (TreeGuides adds 3px to the inset).
             children.push(div().relative().flex_none().child(row).children(guides.row(index, 4.)).into_any_element());
         }
+        out_of_view += height_of(bottoms.len()) - height_of(end);
         if out_of_view > 0. {
             children.push(space(out_of_view));
         }
@@ -929,6 +1068,10 @@ impl Workbench {
                     // `updateCount`: the visible markers.
                     .child(shown.markers.len().to_string()),
             )
+            .on_mouse_down(MouseButton::Right, {
+                let row = Row::Resource(key.clone());
+                cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_problems_context_menu(&row, event.position, window, cx))
+            })
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
                 if workbench.problems_selection_click(&Row::Resource(key.clone()), event.modifiers(), cx) {
                     return;
@@ -937,6 +1080,7 @@ impl Workbench {
                 if !workbench.problems.collapsed.remove(&key) {
                     workbench.problems.collapsed.insert(key.clone());
                 }
+                workbench.problems.list.take();
                 cx.notify();
             }))
     }
@@ -979,6 +1123,7 @@ impl Workbench {
         let multiline_toggle = (lines.len() > 1).then(|| {
             self.icon(if all_lines { "chevron-up" } else { "chevron-down" }, 20., 16., foreground)
                 .id(gpui::SharedString::from(format!("problems-multiline-{}-{}", key.0, key.1)))
+                .debug_selector(|| "problems-multiline-toggle".into())
                 .ml(px(4.))
                 .rounded(px(4.))
                 .cursor_pointer()
@@ -988,6 +1133,7 @@ impl Workbench {
                     if !workbench.problems.toggled_lines.remove(&toggle_key) {
                         workbench.problems.toggled_lines.insert(toggle_key.clone());
                     }
+                    workbench.problems.list.take();
                     cx.notify();
                 }))
         });
@@ -998,6 +1144,7 @@ impl Workbench {
         let twistie = has_related.then(|| {
             self.icon(if related_collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground)
                 .id(gpui::SharedString::from(format!("problems-twistie-{}-{}", key.0, key.1)))
+                .debug_selector(|| "problems-twistie".into())
                 .absolute()
                 .left(px(20.))
                 .top(px(3.))
@@ -1006,6 +1153,7 @@ impl Workbench {
                     if !workbench.problems.collapsed_markers.remove(&twistie_key) {
                         workbench.problems.collapsed_markers.insert(twistie_key.clone());
                     }
+                    workbench.problems.list.take();
                     cx.notify();
                 }))
         });
@@ -1063,6 +1211,10 @@ impl Workbench {
                 }
             }))
             .child(div().flex_1().min_w_0().flex().flex_col().child(first).children(rest))
+            .on_mouse_down(MouseButton::Right, {
+                let row = Row::Marker(selected_key.0.clone(), selected_key.1);
+                cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_problems_context_menu(&row, event.position, window, cx))
+            })
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 workbench.problems_row_clicked(Row::Marker(selected_key.0.clone(), selected_key.1), event, window, cx);
             }))
@@ -1085,10 +1237,15 @@ impl Workbench {
             .pr(px(6.))
             .cursor_pointer()
             .whitespace_nowrap()
+            .debug_selector(|| "problems-related-row".into())
             .child(self.filter_match(&basename, &highlights.uri).flex_none())
             .child(div().ml(px(4.)).opacity(0.7).flex_none().child(crate::nls::localize_args("vs/workbench/contrib/markers/browser/messages#markers.panel.at.ln.col.number", "[Ln {0}, Col {1}]", &[&related["startLineNumber"].to_string(), &related["startColumn"].to_string()])))
             .child(div().opacity(0.7).pr(px(4.)).flex_none().child(":"))
             .child(self.filter_match(&message, &highlights.message))
+            .on_mouse_down(MouseButton::Right, {
+                let row = row.clone();
+                cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_problems_context_menu(&row, event.position, window, cx))
+            })
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 workbench.problems_row_clicked(row.clone(), event, window, cx);
             }))
@@ -1100,6 +1257,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::workbench::code_actions::tests::{answer, edit_action, open as open_quick_fix, test_dir};
+
+    /// codeAction.ts `CodeActionTriggerType.Invoke`.
+    const QUICK_FIX_INVOKE: u64 = 1;
 
     fn marker(resource: &str, severity: u8, line: usize) -> Arc<Marker> {
         Arc::new(Marker::new("owner", resource, &json!({ "severity": severity, "message": "m", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 })).unwrap())
@@ -1111,6 +1272,47 @@ mod tests {
         let resources = resource_markers(markers);
         let order: Vec<(&str, Vec<(u8, usize)>)> = resources.iter().map(|resource| (resource.resource.as_str(), resource.markers.iter().map(|marker| (marker.severity, marker.start_line)).collect())).collect();
         assert_eq!(order, [("file:///a.ts", vec![(ERROR, 7), (WARNING, 2), (WARNING, 9)]), ("file:///c.ts", vec![(ERROR, 5)]), ("file:///b.ts", vec![(WARNING, 3)])]);
+    }
+
+    /// xorshift: a number below `end`.
+    fn random(state: &mut u64, end: usize) -> usize {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state % end as u64) as usize
+    }
+
+    /// `resource_markers` without its map: all the markers sorted, then the resources scanned for each.
+    fn scanned_resource_markers(mut markers: Vec<Arc<Marker>>) -> Vec<ResourceMarkers> {
+        markers.sort_by(|a, b| b.severity.cmp(&a.severity).then((a.start_line, a.start_column, a.end_line, a.end_column).cmp(&(b.start_line, b.start_column, b.end_line, b.end_column))));
+        let mut resources: Vec<ResourceMarkers> = Vec::new();
+        for marker in markers {
+            match resources.iter_mut().find(|resource| resource.resource == marker.resource) {
+                Some(resource) => resource.markers.push(marker),
+                None => {
+                    let path = crate::editor_history::file_path(&marker.resource).unwrap_or_else(|| PathBuf::from(&marker.resource));
+                    resources.push(ResourceMarkers { resource: marker.resource.clone(), path, markers: vec![marker] });
+                }
+            }
+        }
+        resources.sort_by(|a, b| b.markers[0].severity.cmp(&a.markers[0].severity).then_with(|| a.path.cmp(&b.path)));
+        resources
+    }
+
+    #[test]
+    fn the_grouped_markers_are_those_of_a_scan_in_the_same_order() {
+        let state = &mut 0x2545_f491_4f6c_dd1d;
+        // Markers that compare equal keep the order they came in: compared by address.
+        let order = |resources: Vec<ResourceMarkers>| -> Vec<(String, PathBuf, Vec<*const Marker>)> { resources.into_iter().map(|resource| (resource.resource, resource.path, resource.markers.iter().map(Arc::as_ptr).collect())).collect() };
+        for _ in 0..200 {
+            let markers: Vec<Arc<Marker>> = (0..random(state, 80))
+                .map(|_| {
+                    let scheme = ["file", "file", "untitled"][random(state, 3)];
+                    marker(&format!("{scheme}:///w/{}.ts", random(state, 15)), [INFO, WARNING, ERROR][random(state, 3)], 1 + random(state, 4))
+                })
+                .collect();
+            assert_eq!(order(resource_markers(markers.clone())), order(scanned_resource_markers(markers)));
+        }
     }
 
     #[test]
@@ -1240,6 +1442,216 @@ mod tests {
         });
     }
 
+    /// markers.contribution.ts `MenuId.ProblemsPanelContext`: a right-click on a row focuses it and shows Copy (the tree is
+    /// visible) and, on a marker, Copy Message; Copy Message copies the message, Copy the marker as markersModel.ts
+    /// `Marker.toString` does, in a list.
+    #[gpui::test]
+    fn right_clicking_a_row_shows_the_problems_context_menu(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-context-menu", "one\ntwo\n");
+        workbench.update(cx, |workbench, cx| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let marker = |line: usize| json!({ "severity": ERROR, "message": format!("bad {line}"), "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+            let related = json!([{ "resource": { "scheme": "file", "path": "/w/other.ts" }, "message": "declared here", "startLineNumber": 4, "startColumn": 2, "endLineNumber": 4, "endColumn": 5 }]);
+            let mut second = marker(2);
+            second["relatedInformation"] = related;
+            workbench.diagnostics.service.change_one("test", &resource, &[marker(1), second], false);
+            cx.notify();
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            workbench.read_with(cx, |workbench, _| match &workbench.context_menu {
+                Some(menu) => menu.levels[0].actions.iter().map(|action| match action {
+                    MenuAction::Command { title, .. } => title.clone(),
+                    _ => "---".into(),
+                }).collect::<Vec<_>>(),
+                None => Vec::new(),
+            })
+        };
+        let right_click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+            cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        right_click("problems-resource-row", cx);
+        assert_eq!(titles(cx), ["Copy"]);
+        cx.simulate_keystrokes("escape");
+        let resource = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri_string());
+        workbench.update(cx, |workbench, _| workbench.problems.selection = vec![Row::Marker(resource.clone(), 0)]);
+        right_click("problems-marker-1", cx);
+        assert_eq!(titles(cx), ["Copy", "Copy Message"]);
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.problems.selected, Some(Row::Marker(resource.clone(), 1)), "the right-clicked row takes the focus");
+            assert_eq!(workbench.problems.selection, [Row::Marker(resource.clone(), 0)], "the selection stays");
+        });
+        run(&workbench, cx, "problems.action.copyMessage");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), "bad 2", "the menu acts on the right-clicked row, not the first");
+        cx.simulate_keystrokes("escape");
+        // A related information row: no Copy, and its own Copy Message.
+        right_click("problems-related-row", cx);
+        assert_eq!(titles(cx), ["Copy Message"]);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.problems.selected.clone()), Some(Row::Related(resource.clone(), 1, 0)));
+        cx.simulate_keystrokes("escape");
+        // The table has no tree: Copy is left out.
+        workbench.update(cx, |workbench, cx| {
+            workbench.problems.table = Some(true);
+            cx.notify();
+        });
+        right_click("problems-table-row-0", cx);
+        assert_eq!(titles(cx), ["Copy Message"]);
+    }
+
+    /// markersView.ts `getMenuActions`: the Problems context menu lists the marker's quick fixes before its Copy items.
+    #[gpui::test]
+    fn the_problems_context_menu_lists_the_markers_quick_fixes_before_copy(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, receiver) = open_quick_fix("let x = y\n", cx);
+        answer(&receiver, json!([]), cx);
+        let path = test_dir().join("a.ts");
+        let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
+        let marker = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
+        let marker = workbench.update_in(cx, |workbench, _, cx| {
+            workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
+            workbench.diagnostics.service.read(crate::markers::ReadOptions::default()).remove(0)
+        });
+        workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(&marker, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let contexts = answer(&receiver, json!([edit_action("Fix", "f"), edit_action("Fix Two", "g")]), cx);
+        assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": QUICK_FIX_INVOKE })), "{contexts:?}");
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.actions.view.problems", vec![], window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let bounds = cx.debug_bounds("problems-marker-0").expect("the Problems marker row is drawn");
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            workbench.read_with(cx, |workbench, _| match &workbench.context_menu {
+                Some(menu) => menu.levels[0].actions.iter().map(|action| match action {
+                    crate::menus::MenuAction::Command { title, .. } => title.clone(),
+                    crate::menus::MenuAction::Submenu { title, .. } => title.clone(),
+                    crate::menus::MenuAction::Separator => "---".into(),
+                }).collect::<Vec<_>>(),
+                None => Vec::new(),
+            })
+        };
+        assert_eq!(titles(cx), ["Fix", "Fix Two", "---", "Copy", "Copy Message"]);
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("problems.quickFix.0", vec![], window, cx));
+        cx.run_until_parked();
+        for message in receiver.try_iter() {
+            if let Some(work) = message.files {
+                work.run(&mut files::disk::Disk);
+            }
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "flet x = y"));
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("problems.quickFix.1", vec![], window, cx));
+        cx.run_until_parked();
+        for message in receiver.try_iter() {
+            if let Some(work) = message.files {
+                work.run(&mut files::disk::Disk);
+            }
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "gflet x = y"));
+    }
+
+    /// A diagnostics update drops the marker's cached quick fixes; selecting its command then warns that the fix is stale
+    /// instead of silently doing nothing.
+    #[gpui::test]
+    fn a_stale_problems_quick_fix_warns_instead_of_doing_nothing(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, receiver) = open_quick_fix("let x = y\n", cx);
+        answer(&receiver, json!([]), cx);
+        let path = test_dir().join("a.ts");
+        let change_marker = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, _, cx| {
+                let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
+                let marker = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
+                workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
+                workbench.diagnostics.service.read(crate::markers::ReadOptions::default()).remove(0)
+            })
+        };
+        let marker = change_marker(cx);
+        workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(&marker, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let contexts = answer(&receiver, json!([edit_action("Fix", "f")]), cx);
+        assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": QUICK_FIX_INVOKE })), "{contexts:?}");
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.actions.view.problems", vec![], window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let bounds = cx.debug_bounds("problems-marker-0").expect("the Problems marker row is drawn");
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        change_marker(cx);
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("problems.quickFix.0", vec![], window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.active().unwrap().document().lines[0], "let x = y", "the stale fix applies nothing");
+            let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+            assert_eq!(messages, ["The quick fix is no longer available because the diagnostics changed."]);
+        });
+    }
+
+
+/// markersView.ts copy actions act on the markers that were right-clicked, also when diagnostics change while the
+    /// menu is open.
+    #[gpui::test]
+    fn the_context_menu_copies_the_right_clicked_marker_after_a_diagnostics_update(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-menu-update", "one\ntwo\nthree\n");
+        let marker = |line: usize| json!({ "severity": ERROR, "message": format!("bad {line}"), "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2,
+            "relatedInformation": [{ "resource": { "scheme": "file", "path": "/w/other.ts" }, "message": format!("declared {line}"), "startLineNumber": 4, "startColumn": 2, "endLineNumber": 4, "endColumn": 5 }] });
+        let resource = workbench.update(cx, |workbench, _| workbench.editors.active().unwrap().document().uri_string());
+        run(&workbench, cx, "workbench.actions.view.problems");
+        // (the row, the keys that pick the item in its menu, what it copies)
+        for (selector, keys, copied) in [("problems-marker-0", "down down enter", "bad 2"), ("problems-marker-0", "down enter", "\"message\": \"bad 2\""), ("problems-related-row", "down enter", "declared 2")] {
+            workbench.update(cx, |workbench, cx| {
+                workbench.diagnostics.service.change_one("test", &resource, &[marker(2)], false);
+                cx.notify();
+            });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+            cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            workbench.update(cx, |workbench, cx| {
+                workbench.diagnostics.service.change_one("test", &resource, &[marker(1), marker(2)], false);
+                cx.notify();
+            });
+            cx.simulate_keystrokes(keys);
+            let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+            assert!(text.contains(copied) && !text.contains("bad 1\"") && !text.contains("declared 1"), "{selector} {keys}: {text}");
+        }
+    }
+
+    /// The filter hides related information without renumbering what it keeps: the row copies its own message.
+    #[gpui::test]
+    fn a_filtered_related_information_row_copies_its_own_message(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-filtered-related", "one\n");
+        workbench.update(cx, |workbench, cx| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let related = |message: &str| json!({ "resource": { "scheme": "file", "path": "/w/other.ts" }, "message": message, "startLineNumber": 4, "startColumn": 2, "endLineNumber": 4, "endColumn": 5 });
+            let marker = json!({ "severity": ERROR, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2, "relatedInformation": [related("first location"), related("declared here")] });
+            workbench.diagnostics.service.change_one("test", &resource, &[marker], false);
+            workbench.problems.text = "declared".into();
+            cx.notify();
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let bounds = cx.debug_bounds("problems-related-row").expect("the matching row is drawn");
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        run(&workbench, cx, "problems.action.copyRelatedInformationMessage");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), "declared here");
+    }
+
     /// listWidget.ts `style`: the focused tree outlines its focused row, not the selected ones; abstractTree.ts draws
     /// the indent guides.
     #[gpui::test]
@@ -1290,6 +1702,170 @@ mod tests {
         let last = cx.debug_bounds("problems-marker-599").expect("the last row is drawn");
         assert!(cx.debug_bounds("problems-marker-0").is_none(), "a row scrolled out of view is not drawn");
         assert_eq!(last.bottom(), list.bottom(), "the rows out of view keep their height");
+    }
+
+    /// The row at `y` in the tree's content, by a walk over every row.
+    fn row_at(workbench: &Workbench, y: f32) -> Option<Row> {
+        let mut bottom = 0.;
+        workbench.problems_rows().into_iter().find(|row| {
+            let lines = match row {
+                Row::Marker(uri, index) if workbench.problems.shows_all_lines(&(uri.clone(), *index)) => marker_lines(&workbench.problems_row_marker(row).unwrap().message).len(),
+                _ => 1,
+            };
+            bottom += ROW_HEIGHT * lines as f32;
+            y < bottom
+        })
+    }
+
+    #[gpui::test]
+    fn a_scrolled_tree_shows_the_rows_a_walk_over_all_of_them_finds(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::explorer_actions::list_multi_select_key;
+        use crate::workbench::goto_symbol::tests::{open, run};
+        use crate::workbench::list_scroll::ListId;
+        let (workbench, cx, _, _) = open(cx, "problems-walk", "one\n");
+        let state = &mut 0x2545_f491_4f6c_dd1d;
+        workbench.update(cx, |workbench, cx| {
+            let related = json!({ "resource": { "scheme": "file", "path": "/w/other.ts" }, "message": "declared here", "startLineNumber": 4, "startColumn": 2, "endLineNumber": 4, "endColumn": 5 });
+            for file in 0..60 {
+                let uri = format!("file:///w/{file}.ts");
+                let markers: Vec<Value> = (1..=1 + random(state, 6))
+                    .map(|line| {
+                        let severity = [crate::markers::HINT, INFO, WARNING, ERROR][random(state, 4)];
+                        json!({ "severity": severity, "message": format!("{}end", "bad\n".repeat(random(state, 3))), "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2, "relatedInformation": vec![related.clone(); random(state, 3)] })
+                    })
+                    .collect();
+                workbench.diagnostics.service.change_one("test", &uri, &markers, false);
+                for keys in [&mut workbench.problems.collapsed_markers, &mut workbench.problems.toggled_lines] {
+                    if random(state, 3) == 0 {
+                        keys.insert((uri.clone(), random(state, 3)));
+                    }
+                }
+                if random(state, 4) == 0 {
+                    workbench.problems.collapsed.insert(uri);
+                }
+            }
+            cx.notify();
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        let tree = ListId::Scrollable("problems-tree");
+        let max = workbench.read_with(cx, |workbench, _| workbench.list_scroller(tree).max_position().y);
+        assert!(max > 3000., "the tree is longer than the view: {max}");
+        for step in 0..60 {
+            // The ends too: past the last row the scroll position is clamped.
+            let scroll_top = random(state, max as usize + 200) as f32 - 100.;
+            workbench.update(cx, |workbench, cx| workbench.set_list_scroll(tree, gpui::point(0., scroll_top), cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let (bounds, scrolled, drawn_max) = workbench.read_with(cx, |workbench, _| {
+                let scroller = workbench.list_scroller(tree);
+                (scroller.bounds(), scroller.position().y, scroller.max_position().y)
+            });
+            assert_eq!(drawn_max, max, "step {step}: the rows out of view keep their height");
+            let y = random(state, f32::from(bounds.size.height) as usize) as f32 + 0.5;
+            cx.simulate_click(gpui::point(bounds.right() - px(40.), bounds.top() + px(y)), list_multi_select_key());
+            workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems.selected, row_at(workbench, scrolled + y), "step {step}"));
+        }
+    }
+
+    #[gpui::test]
+    fn each_toggle_of_the_rows_changes_the_kept_heights(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-heights", "one\n");
+        workbench.update(cx, |workbench, cx| {
+            let related = json!([{ "resource": { "scheme": "file", "path": "/w/other.ts" }, "message": "declared here", "startLineNumber": 4, "startColumn": 2, "endLineNumber": 4, "endColumn": 5 }]);
+            let marker = json!({ "severity": ERROR, "message": "bad\nworse", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2, "relatedInformation": related });
+            workbench.diagnostics.service.change_one("test", "file:///w/a.ts", &[marker], false);
+            cx.notify();
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        let height = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.problems_list().bottoms[0].1);
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        // The resource, the two lines of its marker and the related information.
+        assert_eq!(height(cx), 4. * ROW_HEIGHT);
+        for (selector, rows) in [("problems-multiline-toggle", 3.), ("problems-twistie", 3.), ("problems-resource-row", 1.)] {
+            click(selector, cx);
+            assert_eq!(height(cx), rows * ROW_HEIGHT, "{selector}");
+            click(selector, cx);
+            assert_eq!(height(cx), 4. * ROW_HEIGHT, "{selector} again");
+        }
+        for (command, rows) in [("problems.action.open", 1.), ("problems.action.open", 4.), ("problems.action.showSinglelineMessage", 3.), ("problems.action.showMultilineMessage", 4.), ("workbench.actions.treeView.workbench.panel.markers.view.collapseAll", 1.)] {
+            run(&workbench, cx, command);
+            assert_eq!(height(cx), rows * ROW_HEIGHT, "{command}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_is_built_again_only_after_a_change_of_what_it_shows(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::open;
+        let (workbench, cx, _, dir) = open(cx, "problems-kept-list", "one\n");
+        std::fs::write(dir.join("b.ts"), "one\n").unwrap();
+        let publish = |workbench: &mut Workbench, name: &str, severity: u8| {
+            let marker = json!({ "severity": severity, "message": "m", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+            workbench.diagnostics.service.change_one("test", &crate::editor::uri_string("file", &dir.join(name)), &[marker], false);
+        };
+        let exclude = |workbench: &mut Workbench, pattern: &str| {
+            workbench.settings.lock().unwrap().update_value("files.exclude", Some(&json!({ pattern: true })), config::service::Target::User, None, &[]).unwrap();
+        };
+        let mut shows = |change: &str, files: &[&str], apply: &dyn Fn(&mut Workbench)| {
+            workbench.update(cx, |workbench, _| {
+                let before = workbench.problems_list();
+                assert!(Rc::ptr_eq(&before, &workbench.problems_list()), "before {change}: nothing changed");
+                apply(workbench);
+                let list = workbench.problems_list();
+                let shown: Vec<String> = match &list.table {
+                    Some(items) => items.iter().map(|item| item.file.to_string()).collect(),
+                    None => list.bottoms.iter().map(|(index, _)| list.resources[*index].path.file_name().unwrap().to_string_lossy().into_owned()).collect(),
+                };
+                assert_eq!(shown, files, "{change}");
+                assert_eq!(list.shown, files.len(), "{change}");
+            });
+        };
+        shows("the first markers", &["a.txt", "b.ts"], &|workbench| {
+            publish(workbench, "a.txt", ERROR);
+            publish(workbench, "b.ts", WARNING);
+        });
+        shows("one more file", &["a.txt", "b.ts", "c.ts"], &|workbench| publish(workbench, "c.ts", INFO));
+        shows("no infos", &["a.txt", "b.ts"], &|workbench| workbench.problems.show_infos = false);
+        shows("a filter text", &["b.ts"], &|workbench| workbench.problems.text = "b.ts".into());
+        shows("no filter", &["a.txt", "b.ts", "c.ts"], &|workbench| (workbench.problems.text, workbench.problems.show_infos) = (String::new(), true));
+        shows("excluded files hidden", &["a.txt", "c.ts"], &|workbench| {
+            workbench.problems.excluded_files = true;
+            exclude(workbench, "**/b.ts");
+        });
+        shows("another files.exclude", &["a.txt", "b.ts"], &|workbench| exclude(workbench, "**/c.ts"));
+        shows("the active file only", &["a.txt"], &|workbench| (workbench.problems.excluded_files, workbench.problems.active_file) = (false, true));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let before = workbench.problems_list();
+            workbench.open_file(dir.join("b.ts"), true, window, cx);
+            let list = workbench.problems_list();
+            assert!(!Rc::ptr_eq(&before, &list));
+            assert_eq!(list.resources.iter().map(|resource| resource.path.clone()).collect::<Vec<_>>(), [dir.join("b.ts")], "another active file");
+            workbench.problems.active_file = false;
+            workbench.problems.table = Some(true);
+            let files = |workbench: &Workbench| workbench.problems_list().table.as_ref().unwrap().iter().map(|item| item.file.to_string()).collect::<Vec<_>>();
+            assert_eq!(files(workbench), ["a.txt", "b.ts", "c.ts"], "the table");
+            let workspace = &mut workbench.folder.as_mut().unwrap().workspace;
+            workspace.folders[0].name = "one".into();
+            workspace.folders.push(config::workspace::WorkspaceFolder::file("/other".into(), "two".into()));
+            assert_eq!(files(workbench), ["one \u{2022} a.txt", "one \u{2022} b.ts", "one \u{2022} c.ts"], "labels with a second folder");
+        });
+    }
+
+    #[gpui::test]
+    fn the_kept_list_holds_no_replaced_markers(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, _) = crate::workbench::goto_symbol::tests::open(cx, "problems-replaced", "one\n");
+        workbench.update(cx, |workbench, cx| {
+            let marker = json!({ "severity": ERROR, "message": "m", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+            workbench.change_many_markers("ts", &json!([[{ "scheme": "file", "path": "/w/a.ts" }, [marker]]]), cx);
+            let marker = Arc::downgrade(&workbench.problems_list().resources[0].markers[0]);
+            workbench.clear_markers("ts", cx);
+            assert!(marker.upgrade().is_none(), "a hidden view builds no new list that would free them");
+        });
     }
 
     /// The resource row's name after the twistie (tree.css: 8px indent, 16px wide, 6px after, moved 3px right),
