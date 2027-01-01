@@ -14,7 +14,7 @@ use anyhow::Context as _;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
 use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions, StoreKind, StorePage, Stores};
 use exthost::scan::ScannedExtension;
-use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
+use gpui::{App, Context, FocusHandle, Image, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -311,6 +311,17 @@ enum StoreReply {
 }
 
 impl StoreQuery {
+    /// A page or a filtered id lookup uses its store's endpoint. An ordered lookup can move on to any
+    /// enabled store, so all multi-store id lookups share one slot independent of individual endpoints.
+    fn endpoint<'a>(stores: &'a Stores, store: Option<&str>) -> Option<&'a str> {
+        if let Some(id) = store {
+            return stores.get(id).map(|store| store.url.as_str());
+        }
+        let mut enabled = stores.enabled();
+        let first = enabled.next()?;
+        enabled.next().is_none().then_some(first.url.as_str())
+    }
+
     fn spawn(self, executor: &gpui::BackgroundExecutor, live: Weak<()>) -> Task<Option<StoreReply>> {
         executor.dedicated().name("extension-search").spawn(move |_| async move {
             live.upgrade()?;
@@ -418,8 +429,9 @@ pub struct ExtensionsViewlet {
     pub(super) profile_change: Option<Task<()>>,
     /// The gallery queries sent for any view, counted across rebuilds of the views.
     pub(super) requests: usize,
-    /// Includes blocking requests of a retired search until they return.
-    active_store_requests: usize,
+    /// Request number to endpoint, including retired searches until their blocking I/O returns.
+    /// `None` is the one ordered lookup across stores.
+    active_store_requests: HashMap<usize, Option<String>>,
     /// The handle of the container's progress while a view's `show` is out.
     progress: Option<u64>,
     /// The extension and source of an open manage menu, captured by the selected action before the menu closes.
@@ -453,7 +465,7 @@ impl ExtensionsViewlet {
             profile_watcher: None,
             profile_change: None,
             requests: 0,
-            active_store_requests: 0,
+            active_store_requests: HashMap::new(),
             progress: None,
             menu_store: None,
         }
@@ -472,14 +484,25 @@ impl ExtensionsViewlet {
     }
 
     fn next_store_query(&mut self) -> Option<(usize, Weak<()>, StoreQuery)> {
+        // A retired search still owns its worker. Leave its replacement in the live pane's queue and
+        // skip ahead to other endpoints. Replacing the pane again discards that queued search for free.
+        let available = |stores: &Stores, store: Option<&str>| {
+            let endpoint = StoreQuery::endpoint(stores, store);
+            !self.active_store_requests.values().any(|active| active.as_deref() == endpoint)
+        };
         for pane in &mut self.panes {
-            if let Some(lookup) = &mut pane.id_lookup && let Some((stores, infos)) = lookup.queued.take() {
+            if let Some(lookup) = &mut pane.id_lookup
+                && lookup.queued.as_ref().is_some_and(|(stores, _)| available(stores, None))
+                && let Some((stores, infos)) = lookup.queued.take()
+            {
                 let query = StoreQuery::Ids { stores, query: pane.query.clone(), infos };
                 return Some((pane.request, Arc::downgrade(&lookup.live), query));
             }
         }
         let (index, slot) = self.panes.iter().enumerate().find_map(|(index, pane)| {
-            let slot = pane.load.as_ref()?.pages.iter().position(|state| matches!(state, PageState::Queued(..)))?;
+            let slot = pane.load.as_ref()?.pages.iter().zip(&pane.stores).position(|(state, paging)| {
+                matches!(state, PageState::Queued(stores, _) if available(stores, Some(&paging.store)))
+            })?;
             Some((index, slot))
         })?;
         let request = self.next_request();
@@ -490,6 +513,15 @@ impl ExtensionsViewlet {
         let paging = &pane.stores[slot];
         let query = StoreQuery::Page { stores, store: paging.store.clone(), options, snapshot: paging.snapshot.clone() };
         Some((request, Arc::downgrade(&load.live), query))
+    }
+
+    fn dispatch_store_query(&mut self, request: usize, live: Weak<()>, query: StoreQuery, executor: &gpui::BackgroundExecutor) -> Task<Option<StoreReply>> {
+        let endpoint = match &query {
+            StoreQuery::Page { stores, store, .. } => StoreQuery::endpoint(stores, Some(store)),
+            StoreQuery::Ids { stores, .. } => StoreQuery::endpoint(stores, None),
+        };
+        self.active_store_requests.insert(request, endpoint.map(str::to_owned));
+        query.spawn(executor, live)
     }
 
     /// The view a gallery answer is for: the one showing its query whose last query it answers.
@@ -1361,24 +1393,27 @@ impl Workbench {
     /// A blocking gallery request must not occupy a worker of the shared GPUI executor. Only the live views
     /// supply work as a slot frees up. An HTTP request already in progress keeps its slot until it returns.
     fn start_store_requests(&mut self, cx: &mut Context<Self>) {
-        while self.extensions_viewlet.active_store_requests < exthost::stores::OVERLAP {
+        while self.extensions_viewlet.active_store_requests.len() < exthost::stores::OVERLAP {
             let Some((request, live, query)) = self.extensions_viewlet.next_store_query() else { return };
-            self.extensions_viewlet.active_store_requests += 1;
-            let fetch = query.spawn(cx.background_executor(), live);
+            let fetch = self.extensions_viewlet.dispatch_store_query(request, live, query, cx.background_executor());
             cx.spawn(async move |workbench, cx| {
                 let answer = fetch.await;
-                let _ = workbench.update(cx, |workbench, cx| {
-                    workbench.extensions_viewlet.active_store_requests -= 1;
-                    match answer {
-                        Some(StoreReply::Page(page, result)) => workbench.store_answered(request, page, result, cx),
-                        Some(StoreReply::Ids(query, result)) => workbench.ids_answered(request, &query, result, cx),
-                        None => {}
-                    }
-                    workbench.start_store_requests(cx);
-                });
+                let _ = workbench.update(cx, |workbench, cx| workbench.store_request_finished(request, answer, cx));
             })
             .detach();
         }
+    }
+
+    fn store_request_finished(&mut self, request: usize, answer: Option<StoreReply>, cx: &mut Context<Self>) {
+        if self.extensions_viewlet.active_store_requests.remove(&request).is_none() {
+            return;
+        }
+        match answer {
+            Some(StoreReply::Page(page, result)) => self.store_answered(request, page, result, cx),
+            Some(StoreReply::Ids(query, result)) => self.ids_answered(request, &query, result, cx),
+            None => {}
+        }
+        self.start_store_requests(cx);
     }
 
     /// The answer to the query `request`, none from a store disabled since; dropped once a newer query replaced it.
@@ -1954,7 +1989,7 @@ impl Workbench {
                 if response.status != 200 {
                     return None;
                 }
-                Some(Arc::new(Image::from_bytes(image_format(&response.body)?, response.body)))
+                Some(Arc::new(Image::from_bytes(crate::editor::gutter_icon::image_format(&response.body)?, response.body)))
             };
             let fallback = (!icon.fallback_uri.is_empty() && icon.fallback_uri != icon.uri).then_some(icon.fallback_uri.as_str());
             let image = get(&icon.uri).or_else(|| fallback.and_then(get));
@@ -2011,18 +2046,6 @@ fn gallery_options(query: &Query) -> QueryOptions {
 /// stores rank so; none keeps each store's relevance.
 fn merge_order(options: &QueryOptions) -> Option<exthost::stores::SortBy> {
     options.sort_by.or(options.text.is_empty().then_some(exthost::stores::SortBy::InstallCount))
-}
-
-/// The image format by its magic bytes; gallery icons are PNG, JPEG or SVG.
-fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
-        [0xFF, 0xD8, ..] => Some(ImageFormat::Jpeg),
-        [b'G', b'I', b'F', ..] => Some(ImageFormat::Gif),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(ImageFormat::Webp),
-        _ if String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).contains("<svg") => Some(ImageFormat::Svg),
-        _ => None,
-    }
 }
 
 /// `shouldAutoUpdateExtension` with auto update off: the extension is selected, or its publisher is and it is not skipped.

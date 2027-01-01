@@ -354,13 +354,13 @@ fn answer(workbench: &mut Workbench, index: usize, ids: &[String], cx: &mut Cont
     let store = &workbench.extensions_viewlet.panes[0].stores[index].store;
     let rows: Vec<_> = ids.iter().map(|id| GalleryExtension { id: id.clone(), store: store.clone(), is_signed: true, ..GalleryExtension::default() }).collect();
     let page = StorePage { snapshot: None, store: store.clone(), result: Ok((rows, ids.len())) };
-    workbench.store_answered(request, 1, Some(page), cx);
+    workbench.store_request_finished(request, Some(StoreReply::Page(1, Some(page))), cx);
 }
 
 fn fail(workbench: &mut Workbench, index: usize, cx: &mut Context<Workbench>) {
     let store = workbench.extensions_viewlet.panes[0].stores[index].store.clone();
     let page = StorePage { snapshot: None, store, result: Err("offline".into()) };
-    workbench.store_answered(request(workbench, index), 1, Some(page), cx);
+    workbench.store_request_finished(request(workbench, index), Some(StoreReply::Page(1, Some(page))), cx);
 }
 
 /// Queue more stores than there are I/O slots, then replace the search before the simulated dedicated workers
@@ -371,30 +371,30 @@ fn a_new_search_retires_queued_store_requests(cx: &mut gpui::TestAppContext) {
     use exthost::stores::test_support::{serve_logged_gallery, vscode_store};
     let (url, requests) = serve_logged_gallery(Vec::new());
     let count = OVERLAP + 2;
-    let stores = (0..count).map(|index| vscode_store(&format!("store-{index}"), &url)).collect();
+    let stores = (0..count).map(|index| vscode_store(&format!("store-{index}"), &format!("{url}/{index}"))).collect();
     let (_fixture, workbench, cx) = workbench_on_stores("retired-search", both(gallery(), gallery()), cx);
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.stores = Stores::new(stores, &crate::VERSION);
         drop(workbench.execute_command("workbench.extensions.search", vec![json!("retired")], window, cx));
         let viewlet = &workbench.extensions_viewlet;
         let pages = &viewlet.panes[0].load.as_ref().unwrap().pages;
-        assert_eq!(viewlet.active_store_requests, OVERLAP);
+        assert_eq!(viewlet.active_store_requests.len(), OVERLAP);
         assert_eq!(pages.iter().filter(|state| matches!(state, PageState::Asked(_))).count(), OVERLAP);
         assert_eq!(pages.iter().filter(|state| matches!(state, PageState::Queued(..))).count(), 2);
         drop(workbench.execute_command("workbench.extensions.search", vec![json!("@id:retired.lookup")], window, cx));
         let viewlet = &workbench.extensions_viewlet;
-        assert_eq!(viewlet.active_store_requests, OVERLAP);
+        assert_eq!(viewlet.active_store_requests.len(), OVERLAP);
         assert!(viewlet.panes[0].id_lookup.as_ref().unwrap().queued.is_some(), "id lookups share the same limit");
         drop(workbench.execute_command("workbench.extensions.search", vec![json!("current")], window, cx));
         let viewlet = &workbench.extensions_viewlet;
-        assert_eq!(viewlet.active_store_requests, OVERLAP);
+        assert_eq!(viewlet.active_store_requests.len(), OVERLAP);
         let load = viewlet.panes[0].load.as_ref().unwrap();
         assert!(!load.is_done() && load.pages.iter().all(|state| matches!(state, PageState::Queued(..))));
     });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {
         let viewlet = &workbench.extensions_viewlet;
-        assert_eq!(viewlet.active_store_requests, 0);
+        assert!(viewlet.active_store_requests.is_empty());
         assert!(viewlet.panes[0].load.is_none() && !viewlet.panes[0].loading);
         assert!(viewlet.panes[0].stores.iter().all(|store| store.pages_loaded == 1));
         assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
@@ -404,25 +404,27 @@ fn a_new_search_retires_queued_store_requests(cx: &mut gpui::TestAppContext) {
     assert!(requests.iter().all(|body| body.contains("current") && !body.contains("retired")));
 }
 
-/// Like GPUI's platform_scheduler.rs dedicated-thread tests, observe the shared dispatcher. Prove a normal
-/// `spawn` reaches it, then require both real gallery operations to complete without that dispatch.
+/// Use GPUI's production scheduler, as in its platform_scheduler.rs dedicated-thread tests. The test
+/// scheduler simulates dedicated threads on the UI test thread, which cannot wait for a held HTTP reply.
+#[derive(Default)]
+struct GalleryDispatcher(std::sync::atomic::AtomicBool);
+
+impl gpui::PlatformDispatcher for GalleryDispatcher {
+    fn is_main_thread(&self) -> bool { false }
+    fn dispatch(&self, runnable: gpui::RunnableVariant, _: gpui::Priority) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        runnable.run();
+    }
+    fn dispatch_on_main_thread(&self, _: gpui::RunnableVariant, _: gpui::Priority) { panic!("gallery I/O used the UI thread") }
+    fn dispatch_after(&self, _: Duration, _: gpui::RunnableVariant) { panic!("unexpected timer") }
+    fn spawn_realtime(&self, _: Box<dyn FnOnce() + Send>) { panic!("unexpected realtime thread") }
+}
+
+/// Prove a normal `spawn` reaches the shared dispatcher, then require both real gallery operations to avoid it.
 #[test]
 fn gallery_pages_and_id_lookups_run_without_a_shared_gpui_worker() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    struct Dispatcher(AtomicBool);
-    impl gpui::PlatformDispatcher for Dispatcher {
-        fn is_main_thread(&self) -> bool { false }
-        fn dispatch(&self, runnable: gpui::RunnableVariant, _: gpui::Priority) {
-            self.0.store(true, Ordering::SeqCst);
-            runnable.run();
-        }
-        fn dispatch_on_main_thread(&self, _: gpui::RunnableVariant, _: gpui::Priority) { panic!("gallery I/O used the UI thread") }
-        fn dispatch_after(&self, _: Duration, _: gpui::RunnableVariant) { panic!("unexpected timer") }
-        fn spawn_realtime(&self, _: Box<dyn FnOnce() + Send>) { panic!("unexpected realtime thread") }
-    }
-
-    let shared = Arc::new(Dispatcher(AtomicBool::new(false)));
+    use std::sync::atomic::Ordering;
+    let shared = Arc::new(GalleryDispatcher::default());
     let executor = gpui::ForegroundExecutor::new(shared.clone()).background_executor();
     futures::executor::block_on(executor.spawn(async {}));
     assert!(shared.0.swap(false, Ordering::SeqCst), "the control task must use the shared dispatcher");
@@ -445,6 +447,114 @@ fn gallery_pages_and_id_lookups_run_without_a_shared_gpui_worker() {
     assert!(!shared.0.load(Ordering::SeqCst), "get_extensions occupied a shared worker");
 }
 
+/// A retired, blocked request must not multiply with each edit to the query. Exercise the real dispatcher
+/// for the held request and let the normal search command fetch and display all the healthy replies.
+#[gpui::test]
+fn repeated_searches_cannot_give_one_slow_store_all_the_workers(cx: &mut gpui::TestAppContext) {
+    use crate::workbench::manage_stores::tests::gallery_entry;
+    use exthost::stores::OVERLAP;
+    use exthost::stores::test_support::{Answer, serve_answers, serve_gallery};
+    use futures::FutureExt;
+    use std::sync::mpsc;
+
+    let (arrived, slow_requests) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let slow = serve_answers(move |_, body| {
+        let _ = arrived.send(body.to_owned());
+        if body.contains("held") {
+            let _ = held.recv_timeout(Duration::from_secs(30));
+        }
+        Answer::Body(json!({"results": [{"extensions": [], "resultMetadata": []}]}).to_string().into_bytes())
+    });
+    let entries = (0..=OVERLAP).map(|index| {
+        let id = format!("healthy.term{index}");
+        let entry = gallery_entry(&id, &[], &[]);
+        (id, entry)
+    }).collect();
+    let (_fixture, workbench, cx) = workbench_on_stores("slow-store-slots", both(slow, serve_gallery(entries)), cx);
+    let dispatcher = Arc::new(GalleryDispatcher::default());
+    let executor = gpui::ForegroundExecutor::new(dispatcher.clone()).background_executor();
+    let live = Arc::new(());
+    let (request, mut pending) = workbench.update(cx, |workbench, _| {
+        let query = StoreQuery::Page {
+            stores: Arc::new(workbench.stores.clone()), store: "open-vsx".into(),
+            options: QueryOptions { text: "held".into(), page_number: 1, ..Default::default() }, snapshot: None,
+        };
+        let viewlet = &mut workbench.extensions_viewlet;
+        let request = viewlet.next_request();
+        (request, viewlet.dispatch_store_query(request, Arc::downgrade(&live), query, &executor))
+    });
+    assert!(slow_requests.recv_timeout(Duration::from_secs(10)).unwrap().contains("held"));
+    assert!(!dispatcher.0.load(std::sync::atomic::Ordering::SeqCst));
+    drop(live);
+
+    for index in 0..=OVERLAP {
+        let filtered = index == OVERLAP;
+        let query = if filtered { format!("@store:mirror term{index}") } else { format!("term{index}") };
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.extensions.search", vec![json!(query)], window, cx));
+            let viewlet = &workbench.extensions_viewlet;
+            assert_eq!(viewlet.active_store_requests.len(), 2, "one held request and one healthy search");
+            let load = viewlet.panes[0].load.as_ref().unwrap();
+            if !filtered {
+                assert!(matches!(load.pages[0], PageState::Queued(..)));
+            }
+            assert!(matches!(load.pages.last(), Some(PageState::Asked(_))));
+        });
+        if !filtered {
+            wait(cx);
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let viewlet = &workbench.extensions_viewlet;
+            assert_eq!(viewlet.active_store_requests.len(), 1);
+            assert!(viewlet.active_store_requests.contains_key(&request));
+            let pane = &viewlet.panes[0];
+            assert_eq!(pane.extensions.len(), 1);
+            assert_eq!(pane.extensions[0].store(), Some("mirror"));
+            assert_eq!(pane.extensions[0].identifier().id, format!("healthy.term{index}"));
+            assert_eq!(pane.loading, !filtered);
+            assert_eq!(workbench.scoped_progress_bar(VIEWLET_ID).is_some(), !filtered);
+        });
+    }
+    assert!(slow_requests.try_recv().is_err());
+    assert!((&mut pending).now_or_never().is_none(), "Mirror finished before the first store replied");
+    release.send(()).unwrap();
+    let reply = futures::executor::block_on(pending);
+    workbench.update(cx, |workbench, cx| workbench.store_request_finished(request, reply, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.extensions_viewlet.active_store_requests.is_empty());
+        assert_eq!(workbench.extensions_viewlet.panes[0].extensions[0].store(), Some("mirror"));
+    });
+    assert!(slow_requests.try_recv().is_err(), "retired searches must not be replayed");
+}
+
+/// A filtered lookup shares the page's slot for the same endpoint, but another store can answer immediately.
+#[gpui::test]
+fn filtered_id_lookups_share_the_worker_limit_of_their_store(cx: &mut gpui::TestAppContext) {
+    use exthost::stores::test_support::serve_logged_gallery;
+    let (first, requests) = serve_logged_gallery(Vec::new());
+    let (_fixture, workbench, cx) = workbench_on_stores("filtered-id-slots", both(first, gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("@store:open-vsx retired")], window, cx));
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("@store:open-vsx @id:redhat.toml")], window, cx));
+        let viewlet = &workbench.extensions_viewlet;
+        assert_eq!(viewlet.active_store_requests.len(), 1);
+        assert!(viewlet.panes[0].id_lookup.as_ref().unwrap().queued.is_some());
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("@store:mirror @id:redhat.toml")], window, cx));
+        let viewlet = &workbench.extensions_viewlet;
+        assert_eq!(viewlet.active_store_requests.len(), 2);
+        assert!(viewlet.panes[0].id_lookup.as_ref().unwrap().queued.is_none());
+    });
+    cx.run_until_parked();
+    assert!(requests.lock().unwrap().is_empty());
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.extensions_viewlet.panes[0].extensions[0].store(), Some("mirror"));
+        assert!(workbench.extensions_viewlet.active_store_requests.is_empty());
+    });
+}
+
 #[gpui::test]
 fn an_id_lookup_retired_before_io_never_reaches_a_store(cx: &mut gpui::TestAppContext) {
     let (first, requests) = exthost::stores::test_support::serve_logged_gallery(Vec::new());
@@ -453,7 +563,8 @@ fn an_id_lookup_retired_before_io_never_reaches_a_store(cx: &mut gpui::TestAppCo
         for id in ["retired.lookup", "redhat.toml"] {
             drop(workbench.execute_command("workbench.extensions.search", vec![json!(format!("@id:{id}"))], window, cx));
         }
-        assert_eq!(workbench.extensions_viewlet.active_store_requests, 2);
+        assert_eq!(workbench.extensions_viewlet.active_store_requests.len(), 1);
+        assert!(workbench.extensions_viewlet.panes[0].id_lookup.as_ref().unwrap().queued.is_some());
     });
     cx.run_until_parked();
     let requests = requests.lock().unwrap();
@@ -463,7 +574,7 @@ fn an_id_lookup_retired_before_io_never_reaches_a_store(cx: &mut gpui::TestAppCo
         let pane = &workbench.extensions_viewlet.panes[0];
         assert_eq!(pane.extensions[0].store(), Some("mirror"));
         assert!(pane.id_lookup.is_none() && !pane.loading);
-        assert_eq!(workbench.extensions_viewlet.active_store_requests, 0);
+        assert!(workbench.extensions_viewlet.active_store_requests.is_empty());
         assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
     });
 }
@@ -505,7 +616,7 @@ fn a_third_store_lists_while_two_requests_are_still_pending(cx: &mut gpui::TestA
     let (_fixture, workbench, cx) = workbench_on_stores("third-store", stores, cx);
     workbench.update_in(cx, |workbench, window, cx| {
         drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx));
-        assert_eq!(workbench.extensions_viewlet.active_store_requests, 3);
+        assert_eq!(workbench.extensions_viewlet.active_store_requests.len(), 3);
     });
     wait(cx);
     workbench.update(cx, |workbench, cx| {
@@ -521,7 +632,7 @@ fn a_third_store_lists_while_two_requests_are_still_pending(cx: &mut gpui::TestA
         let pane = &workbench.extensions_viewlet.panes[0];
         assert_eq!(pane.extensions.iter().map(Extension::store).collect::<Vec<_>>(), [Some("open-vsx"), Some("third")]);
         assert!(pane.has_store_errors() && !pane.loading);
-        assert_eq!(workbench.extensions_viewlet.active_store_requests, 0);
+        assert!(workbench.extensions_viewlet.active_store_requests.is_empty());
     });
 }
 
@@ -577,7 +688,7 @@ fn a_retry_lists_its_rows_while_the_load_it_joined_is_out(cx: &mut gpui::TestApp
         assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_some());
         drop(workbench.execute_command("workbench.extensions.search", vec![json!("yaml")], window, cx));
         let error = StorePage { snapshot: None, store: "open-vsx".into(), result: Err("stale".into()) };
-        workbench.store_answered(previous, 1, Some(error), cx);
+        workbench.store_request_finished(previous, Some(StoreReply::Page(1, Some(error))), cx);
         let pane = &workbench.extensions_viewlet.panes[0];
         assert!(pane.extensions.is_empty() && !pane.has_store_errors() && pane.loading);
         answer(workbench, 0, &["next.yaml".into()], cx);

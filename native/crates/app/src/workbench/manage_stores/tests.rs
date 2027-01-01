@@ -741,7 +741,7 @@ fn check_newly_signed_row(cx: &mut gpui::TestAppContext, during_warning: bool) {
         });
         cx.run_until_parked();
     }
-    workbench.update_in(cx, |workbench, window, cx| {
+    workbench.update_in(cx, |workbench, window, _| {
         assert!(workbench.dialogs.is_empty() && workbench.user_trusted_publishers().is_empty());
         assert!(workbench.extension_editors[0].gallery.as_ref().unwrap().is_signed);
         let pane = &workbench.extensions_viewlet.panes[0];
@@ -840,6 +840,50 @@ fn replacing_a_gallery_closes_only_its_pages_and_renaming_keeps_them(cx: &mut gp
     });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.extension_editors.len(), 2));
+}
+
+/// editorGroupView.ts `doCloseEditor`: only the group losing its last tab can close. The empty
+/// group is either already active or the one activated when the gallery group closes.
+#[gpui::test]
+fn retiring_a_gallery_group_preserves_the_other_empty_group(cx: &mut gpui::TestAppContext) {
+    use crate::editor_grid::Direction;
+
+    let mut stores = both(gallery(), gallery()).as_array().unwrap().clone();
+    let (fixture, workbench, cx) = workbench_on_stores("retire-group", json!(stores), cx);
+    let path = fixture.dir.join("keep.txt");
+    std::fs::write(&path, "keep").unwrap();
+    let (file, empty) = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(path.clone(), true, window, cx);
+        let file = workbench.editors.id;
+        let empty = workbench.add_group_beside(Direction::Right);
+        workbench.activate_group(empty);
+        (file, empty)
+    });
+    for gallery_active in [false, true] {
+        search(&workbench, cx, "@store:mirror toml");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let group = workbench.add_group_beside(Direction::Right);
+            workbench.activate_group(group);
+            let extension = workbench.extensions_viewlet.panes[0].extensions[0].clone();
+            assert_eq!(extension.store(), Some("mirror"));
+            workbench.open_extension_editor(extension, false, window, cx);
+            if !gallery_active {
+                workbench.activate_group(empty);
+            }
+            assert_eq!(workbench.editors.group_ids_mru(), if gallery_active { [group, empty, file] } else { [empty, group, file] });
+            stores[1]["url"] = json!(gallery());
+            workbench.write_stores(stores.clone(), cx);
+            assert_eq!(workbench.editors.group_ids_mru(), [empty, file]);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.extension_editors.is_empty());
+            assert_eq!(workbench.groups_in_grid_order(), [file, empty]);
+            assert_eq!(workbench.editors.id, empty);
+            assert!(workbench.editors.editors.is_empty());
+            assert!(workbench.editors.group_tabs(file).0[0].document().is("file", &path));
+        });
+    }
 }
 
 #[gpui::test]

@@ -1528,37 +1528,41 @@ impl Workbench {
         let minimap_enabled = self.minimap_enabled(editor);
         let viewport = self.editors.viewport;
         let lines = editor.visible_lines(viewport);
-        let zones = editor.zones_between(lines.clone());
-        let zones_above: f32 = zones.iter().filter(|zone| zone.0 == lines.start).map(|zone| zone.1).sum();
-        let lines_top = editor.line_top(lines.start, viewport) - zones_above - editor.scroll.top;
-        let first_line = lines.start;
+        let (zones_above, zones) = editor.visible_zones(viewport);
+        let lines_top = viewport.line_top(lines.start) + zones_above - editor.scroll.top;
         let mut rows = Vec::new();
         // The glide's overlay is drawn over these rows (`cursor_glide_overlay`).
         self.cursor_glide.borrow_mut().in_text_area = Some(editor.model_id);
-        let drawn_lines = self.editor_lines(editor, lines, metrics, window, cx);
+        let mut drawn_lines = self.editor_lines(editor, lines.clone(), metrics, window, cx).into_iter();
         self.cursor_glide.borrow_mut().in_text_area = None;
         // The parts no line covers, where the rulers are drawn apart from the lines.
         let mut line_top = lines_top;
         let mut uncovered = vec![(0., lines_top.max(0.))];
-        for (index, row) in drawn_lines.into_iter().enumerate() {
-            let zones_height: f32 = zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| zone.1).sum();
-            uncovered.push((line_top, zones_height));
-            line_top += zones_height + metrics.line_height;
-            // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
-            rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
-                if self.suppresses_mouse_down(editor, zone.2) {
-                    // mouseTarget.ts `_getZoneAtCoord`: the upper half presses the end of the line above, the lower half the start of the line below.
-                    let line_below = zone.0;
-                    let (upper, lower) = if line_below > 0 { ((line_below - 1, f32::MAX), (line_below, 0.)) } else { ((line_below, 0.), (line_below, 0.)) };
-                    return body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0());
-                }
-                body.on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    cx.stop_propagation();
-                    window.blur(cx);
-                })
-            }));
-            rows.push(row);
+        let mut zones = zones.into_iter().peekable();
+        // A zone can be visible above the first line or below the last one drawn.
+        for line_below in lines.start..=lines.end {
+            while let Some((_, height, id)) = zones.next_if(|zone| zone.0 == line_below) {
+                uncovered.push((line_top, height));
+                line_top += height;
+                let body = self.view_zone_body(editor, id, height, metrics.content_left(), cx);
+                let body = if self.suppresses_mouse_down(editor, id) {
+                    // mouseTarget.ts `getZoneAtCoord`: both halves target the only adjacent line at either end.
+                    let upper = line_below.checked_sub(1).map_or_else(|| (editor.model_line(0), 0.), |line| (editor.model_line(line), f32::MAX));
+                    let lower = if line_below < view_line_count { (editor.model_line(line_below), 0.) } else { upper };
+                    body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0())
+                } else {
+                    // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
+                    body.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.blur(cx);
+                    })
+                };
+                rows.push(body);
+            }
+            if let Some(row) = drawn_lines.next() {
+                rows.push(row);
+                line_top += metrics.line_height;
+            }
         }
         uncovered.push((line_top, (self.editors.viewport.height - line_top).max(0.)));
         let minimap_width = self.minimap.info.as_ref().map_or(0., |(info, _)| info.width as f32);
@@ -2650,6 +2654,7 @@ impl Workbench {
             }
         }
         let decorations = visible_model_lines.map_or_else(Vec::new, |(start, end)| Self::decorations_on(editor, start..=end));
+        let gutter_icons = if metrics.glyph_margin { self.gutter_icon_decorations(&decorations) } else { Vec::new() };
         // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
         let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
             editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
@@ -3115,6 +3120,8 @@ impl Workbench {
                             _ => {}
                         }
                     }));
+                let gutter_icon = Self::gutter_icon_on(&gutter_icons, &segment).map(|icon| Self::gutter_icon_element(icon, metrics.glyph_margin_width(), metrics.line_height, (metrics.font_size, metrics.char_width)));
+                let has_gutter_icon = gutter_icon.is_some();
                 div()
                     .w_full()
                     .h(px(metrics.line_height))
@@ -3129,8 +3136,9 @@ impl Workbench {
                             .relative()
                             .flex_none()
                             .on_mouse_move(cx.listener(|workbench, _: &MouseMoveEvent, _, _| workbench.debug_hover_glyph_margin_moved()))
-                            .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, cx))
-                            .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
+                            .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, gutter_icon, cx))
+                            // An icon set on the light bulb's line after it showed: the next update hides the light bulb.
+                            .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).filter(|_| !has_gutter_icon).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
                             .children(self.edit_setting_glyph(editor, index, metrics.glyph_margin_width(), metrics.line_height, edit_setting_line, cx)),
                     )
                     .child(self.gutter_mouse(number, index, cx))

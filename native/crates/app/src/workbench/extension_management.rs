@@ -227,12 +227,17 @@ impl Workbench {
                     (document.scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME && retired.contains(&document.path)).then_some(index)
                 }).collect();
                 if !tabs.is_empty() {
+                    // Closing a tab sets a window-wide flag. Handle this group's last tab here, before
+                    // editors_changed can apply the flag to the restored or newly activated group.
+                    let pending = self.editors.id != group && self.editors.closed_last_editor;
                     self.with_group(group, |workbench| {
                         for index in tabs {
                             workbench.editors.close(index);
                         }
                     });
-                    self.close_group_if_empty(group, cx);
+                    if std::mem::replace(&mut self.editors.closed_last_editor, pending) {
+                        self.close_group_if_empty(group, cx);
+                    }
                 }
             }
             self.editors_changed(cx);
