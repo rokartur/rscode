@@ -486,6 +486,24 @@ impl OpenEditor {
         self.word_query = Some((version, word, found));
     }
 
+    /// selectionClipboard.ts `SelectionClipboard`: every cursor must select text. Check the
+    /// combined UTF-16 length before copying (including the document's own line breaks).
+    #[cfg(target_os = "linux")]
+    pub fn primary_selection_text(&self) -> Option<String> {
+        const LIMIT: usize = 65_536;
+        let model = self.text_model();
+        let mut remaining = LIMIT;
+        for selection in &self.selections {
+            let (start, end) = (selection.start(), selection.end());
+            if selection.is_empty() || end.line >= model.document.lines.len() {
+                return None;
+            }
+            let length = model.offset_at(end).checked_sub(model.offset_at(start))?;
+            remaining = remaining.checked_sub(length)?;
+        }
+        (remaining < LIMIT).then(|| self.copy_text(false).text)
+    }
+
     /// `getPlainTextToCopy`: each selection in document order; with `emptySelectionClipboard` an empty one
     /// as its whole line with the line break, once per line. Several pieces also travel apart as
     /// `multicursorText`; `isFromEmptySelection` holds for one empty cursor only, `isBlock` for a column selection.
@@ -2152,6 +2170,27 @@ pub(super) mod tests {
             editor.expand_line_selection();
             assert_eq!(editor.selections, [Selection { anchor: at(0, 0), head: expected }]);
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn primary_selection_uses_document_order_and_requires_every_cursor_to_select_text() {
+        let mut editor = editor("one\ntwo\nthree", "\r\n");
+        assert_eq!(editor.primary_selection_text(), None);
+        editor.set_selections(vec![range((2, 2), (2, 0)), range((0, 0), (1, 1))]);
+        assert_eq!(editor.primary_selection_text().as_deref(), Some("one\r\nt\r\nth"));
+        editor.set_selections(vec![range((2, 0), (2, 0)), range((0, 0), (0, 2))]);
+        assert_eq!(editor.primary_selection_text(), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn primary_selection_checks_the_utf16_limit_before_copying() {
+        let mut editor = editor(&"😀".repeat(32_769), "\n");
+        editor.set_selections(vec![range((0, 0), (0, 32_768))]);
+        assert_eq!(editor.primary_selection_text().unwrap().encode_utf16().count(), 65_536);
+        editor.select_all();
+        assert_eq!(editor.primary_selection_text(), None);
     }
 
     #[test]

@@ -483,6 +483,13 @@ impl Workbench {
             workbench.copy_editor_text(true, cx);
             Outcome::done()
         });
+        #[cfg(target_os = "linux")]
+        self.commands.register("editor.action.selectionClipboardPaste", |workbench, _, window, cx| {
+            if workbench.editor_focus.is_focused(window) {
+                workbench.paste_primary_selection(cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("editor.action.clipboardPasteAction", |workbench, args, window, cx| {
             if workbench.run_in_webview("paste", &args) {
                 return Outcome::done();

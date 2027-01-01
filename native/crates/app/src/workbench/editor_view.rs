@@ -1872,22 +1872,26 @@ impl Workbench {
                 }
                 workbench.hide_content_hover(cx);
                 workbench.debug_hover_mouse_down(event.position, window, cx);
+                #[cfg(target_os = "linux")]
+                workbench.cancel_primary_paste(group, model_id);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_any_mouse_up(cx.listener(|workbench, _, _, cx| workbench.middle_scroll_mouse_up(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _, _, _| workbench.end_middle_press(group, model_id)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(move |workbench, _, _, _| workbench.end_middle_press(group, model_id)))
             .capture_key_down(cx.listener(|workbench, event: &gpui::KeyDownEvent, _, cx| {
                 workbench.definition_link_key_down(event.keystroke.modifiers, cx);
                 workbench.end_middle_scroll(cx);
                 workbench.cancel_text_drag(cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
-                workbench.selecting_text = None;
+                workbench.end_text_selection(cx);
                 workbench.cancel_text_drag(cx);
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, cx| {
-                workbench.selecting_text = None;
+                workbench.end_text_selection(cx);
                 // Outside releases run in capture, before the focused editor's row can handle the drop.
                 if workbench.row_editor_active(model_id) {
                     workbench.cancel_text_drag(cx);
@@ -2003,7 +2007,28 @@ impl Workbench {
                             workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                             workbench.click_text(last, f32::MAX, event.modifiers, event.modifiers.shift, event.click_count, cx);
                         }),
-                    ))
+                    ).map(|lines| {
+                        #[cfg(target_os = "linux")]
+                        let lines = lines.on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                                if workbench.row_line_active(model_id, 0) {
+                                    window.focus(&workbench.editor_focus, cx);
+                                    let last = workbench.editors.active().unwrap().document().lines.len() - 1;
+                                    workbench.begin_primary_paste(last, f32::MAX, event.position, cx);
+                                }
+                            }),
+                        ).on_mouse_up(
+                            MouseButton::Middle,
+                            cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
+                                if workbench.row_line_active(model_id, 0) {
+                                    let last = workbench.editors.active().unwrap().document().lines.len() - 1;
+                                    workbench.finish_primary_paste(last, event, window, cx);
+                                }
+                            }),
+                        );
+                        lines
+                    }))
                     // rulers.ts: also below the last line and beside the view zones. The lines draw their own part.
                     .child(div().absolute().left(px(metrics.content_left())).right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().children(
                         self.ruler_columns(editor, metrics.char_width).into_iter().enumerate().flat_map(|(index, (x, color))| {
@@ -3289,9 +3314,16 @@ impl Workbench {
                             return;
                         }
                         window.focus(&workbench.editor_focus, cx);
-                        workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                        cx.stop_propagation();
                         let visible = visible_at(workbench, event.position.x);
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
+                        #[cfg(target_os = "linux")]
+                        if workbench.begin_primary_paste(index, visible, event.position, cx) {
+                            workbench.keep_click_at_row_end(view_line, visible);
+                            workbench.show_long_line(index, visible, char_width, cx);
+                            return;
+                        }
+                        workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.column_select_text(index, mouse_visible_at(workbench, event.position.x), event.modifiers.shift, cx);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
@@ -3316,12 +3348,15 @@ impl Workbench {
                         if !workbench.row_line_active(model_id, index) {
                             return;
                         }
-                        if workbench.links_mouse_up(index, visible_at(workbench, event.position.x), event.modifiers, true, window, cx) {
+                        let visible = visible_at(workbench, event.position.x);
+                        if workbench.links_mouse_up(index, visible, event.modifiers, true, window, cx)
+                            || (workbench.at_line_end(index, visible) && workbench.release_fold_click(index, false, event.modifiers, true, cx))
+                        {
+                            workbench.end_middle_press(workbench.editors.id, model_id);
                             return;
                         }
-                        if workbench.at_line_end(index, visible_at(workbench, event.position.x)) {
-                            workbench.release_fold_click(index, false, event.modifiers, true, cx);
-                        }
+                        #[cfg(target_os = "linux")]
+                        workbench.finish_primary_paste(index, event, window, cx);
                     }))
                     .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                         if event.bounds.contains(&event.event.position) && workbench.row_line_active(model_id, index) {
@@ -3451,8 +3486,8 @@ impl Workbench {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, cx.listener(press))
             .on_mouse_down(MouseButton::Middle, cx.listener(press))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| { workbench.release_fold_click(index, true, event.modifiers, false, cx); }))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| { workbench.release_fold_click(index, true, event.modifiers, true, cx); }));
         lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().child(icon)).child(chevron)
     }
 
@@ -3464,9 +3499,9 @@ impl Workbench {
 
     /// folding.ts `onEditorMouseUp`: a release on the line pressed toggles its region, with Alt the regions around
     /// it, with Shift or the middle button the ones inside it first; then the line's start is revealed.
-    fn release_fold_click(&mut self, line: usize, icon: bool, modifiers: gpui::Modifiers, middle: bool, cx: &mut Context<Self>) {
+    fn release_fold_click(&mut self, line: usize, icon: bool, modifiers: gpui::Modifiers, middle: bool, cx: &mut Context<Self>) -> bool {
         if self.fold_mouse_down.take() != Some((line, icon)) {
-            return;
+            return false;
         }
         let editor = self.editors.active_mut().expect("folding controls show only with an editor open");
         let before = (editor.selections.clone(), editor.folding.hidden().to_vec());
@@ -3474,7 +3509,9 @@ impl Workbench {
             let moved = editor.selections != before.0;
             self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal: Reveal::CenterIfOutside(Position::new(line, 0)) }, cx);
             self.folds_changed(&before.1);
+            return true;
         }
+        false
     }
 
     /// The view lines changed with the folds: the host hears the new visible ranges (`onDidScrollChange` fires
@@ -3733,7 +3770,20 @@ impl Workbench {
         self.active_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd"
     }
 
-    /// The middle button selects a column (`editor.scrollOnMiddleClick` off): from the pointer, or with
+    fn end_text_selection(&mut self, _cx: &mut Context<Self>) {
+        if self.selecting_text.take().is_some() {
+            #[cfg(target_os = "linux")]
+            self.publish_primary_selection(_cx);
+        }
+    }
+
+    fn end_middle_press(&mut self, _group: u32, _model_id: u32) {
+        #[cfg(target_os = "linux")]
+        self.cancel_primary_paste(_group, _model_id);
+        self.selecting_text = None;
+    }
+
+    /// Without the selection clipboard the middle button selects a column (`editor.scrollOnMiddleClick` off): from the pointer, or with
     /// Shift or while dragging from where the last column selection started. `visible` is the pointer's mouse
     /// column, past the line's end too.
     fn column_select_text(&mut self, line: usize, visible: f32, extend: bool, cx: &mut Context<Self>) {

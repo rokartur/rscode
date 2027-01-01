@@ -163,6 +163,8 @@ pub(super) const SCROLL_ON_MIDDLE_CLICK: EditorOption<bool> = EditorOption { key
 /// `EditorScrollbar.validate`: clamped to 0 to 1000.
 pub(super) const SCROLLBAR_HORIZONTAL_SCROLLBAR_SIZE: EditorOption<usize> = EditorOption { key: "editor.scrollbar.horizontalScrollbarSize", validate: |value| clamped_int(value, 12, 0, 1000) };
 pub(super) const SCROLLBAR_VERTICAL_SCROLLBAR_SIZE: EditorOption<usize> = EditorOption { key: "editor.scrollbar.verticalScrollbarSize", validate: |value| clamped_int(value, 14, 0, 1000) };
+#[cfg(target_os = "linux")]
+pub(super) const SELECTION_CLIPBOARD: EditorOption<bool> = EditorOption { key: "editor.selectionClipboard", validate: |value| boolean(value, true) };
 pub(super) const SELECTED_TEXT_MATCH_MODE: EditorOption<&str> = EditorOption { key: "editor.selectedTextMatchMode", validate: |value| string_set(value, "findOptions", &["findOptions", "caseSensitive", "caseInsensitive"]) };
 pub(super) const SELECTION_HIGHLIGHT: EditorOption<bool> = EditorOption { key: "editor.selectionHighlight", validate: |value| boolean(value, true) };
 pub(super) const SELECTION_HIGHLIGHT_MAX_LENGTH: EditorOption<usize> = EditorOption { key: "editor.selectionHighlightMaxLength", validate: |value| clamped_int(value, 200, 0, MAX_SAFE_SMALL_INTEGER) };

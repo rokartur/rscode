@@ -155,6 +155,8 @@ impl Workbench {
         }
         if moved {
             self.output_cursor_moved();
+            #[cfg(target_os = "linux")]
+            self.primary_selection_changed(source, cx);
         }
         self.snippet_state_changed(cx);
         self.suggest_editor_changed(change.is_some(), source, cx);
