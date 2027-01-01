@@ -20,6 +20,9 @@ pub const DEFAULT_WINDOW_TITLE: &str = if cfg!(target_os = "macos") {
 /// windowTitle.ts `defaultWindowTitleSeparator`.
 pub const DEFAULT_WINDOW_TITLE_SEPARATOR: &str = if cfg!(target_os = "macos") { " \u{2014} " } else { " - " };
 
+/// workbench.contribution.ts: the native hover delay in milliseconds.
+pub const DEFAULT_WORKBENCH_HOVER_DELAY: u64 = if cfg!(target_os = "macos") { 1500 } else { 500 };
+
 /// terminal/common/terminal.ts `DEFAULT_LINE_HEIGHT`.
 pub const DEFAULT_TERMINAL_LINE_HEIGHT: f64 = if cfg!(target_os = "linux") { 1.1 } else { 1. };
 
@@ -172,6 +175,9 @@ impl Registry {
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
             apply_platform_font_defaults(&mut settings);
+            if let Some(schema) = settings.get_mut("workbench.hover.delay") {
+                schema["default"] = json!(DEFAULT_WORKBENCH_HOVER_DELAY);
+            }
             // The macOS dump holds the macOS defaults; desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`.
             for (key, default) in [
                 ("window.openWithoutArgumentsInNewWindow", "on"),
@@ -830,6 +836,15 @@ mod tests {
         let registry = Registry::with_extensions(&[]);
         let expected = if cfg!(target_os = "macos") { "off" } else { "on" };
         assert_eq!(registry.properties["window.openWithoutArgumentsInNewWindow"].default, json!(expected));
+    }
+
+    #[test]
+    fn the_workbench_hover_delay_follows_the_platform() {
+        let expected = if cfg!(target_os = "macos") { 1500 } else { 500 };
+        for stable in [false, true] {
+            let registry = Registry::build_with_extensions(stable, &[]);
+            assert_eq!(registry.properties["workbench.hover.delay"].default, json!(expected));
+        }
     }
 
     /// workbench.contribution.ts registers windowTitle.ts's defaults, which differ on macOS.

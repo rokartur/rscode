@@ -476,7 +476,7 @@ impl Workbench {
     }
 
     fn hover_delay(&self) -> Duration {
-        Duration::from_millis(self.setting("workbench.hover.delay").as_u64().unwrap_or(1500))
+        Duration::from_millis(self.setting("workbench.hover.delay").as_u64().unwrap_or(config::registry::DEFAULT_WORKBENCH_HOVER_DELAY))
     }
 
     /// setupManagedHover's `onFocus`: an action item the keyboard focused shows its hover after the delay while it

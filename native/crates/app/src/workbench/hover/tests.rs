@@ -174,27 +174,34 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) 
 #[gpui::test]
 fn clicks_cancel_pending_hovers_and_alt_locks_a_shown_one(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-lock", cx);
+    let delay = 750;
+    workbench.update(cx, |workbench, _| {
+        let mut settings = workbench.settings.lock().unwrap();
+        settings.configuration.local_user.set_value("workbench.hover.delay", delay.into());
+        settings.configuration.layers_changed();
+    });
     let width = cx.update(|window, _| window.viewport_size().width);
     let panel = point(title_bar_end(width) - px(49.), px(18.5));
     let outside = point(width / 2., px(300.));
 
     cx.simulate_mouse_move(panel, None, Modifiers::none());
-    wait(cx, 1000);
+    wait(cx, delay - 1);
+    assert_eq!(shown(&workbench, cx), None);
     cx.simulate_mouse_down(panel, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(panel, MouseButton::Left, Modifiers::none());
-    wait(cx, 1000);
+    wait(cx, delay);
     assert_eq!(shown(&workbench, cx), None, "the click cancelled the pending hover");
 
     cx.simulate_mouse_move(outside, None, Modifiers::none());
     wait(cx, 1000);
     cx.simulate_mouse_move(panel, None, Modifiers::none());
-    wait(cx, 1400);
+    wait(cx, delay - 1);
     cx.simulate_mouse_move(outside, None, Modifiers::none());
     wait(cx, 300);
     assert_eq!(shown(&workbench, cx), None, "leaving before the delay ended");
 
     cx.simulate_mouse_move(panel, None, Modifiers::none());
-    wait(cx, 1500);
+    wait(cx, delay);
     assert!(shown(&workbench, cx).is_some());
     // Modifier changes reach the workbench through the focused element.
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.status_bar_focus, cx));
@@ -302,6 +309,7 @@ fn a_hovered_extension_entry_s_icons_follow_its_label_color(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    let delay = if cfg!(target_os = "macos") { 1500 } else { 500 };
     let (workbench, cx) = open_workbench("hover", cx);
     let width = cx.update(|window, _| window.viewport_size().width);
     // Title bar right: 12px inset, 22px items 4px apart; Toggle Secondary Side Bar is last, Toggle Panel before it.
@@ -311,7 +319,7 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     let shown = |cx: &mut gpui::VisualTestContext| shown(&workbench, cx);
 
     cx.simulate_mouse_move(secondary, None, Modifiers::none());
-    wait(cx, 1499);
+    wait(cx, delay - 1);
     assert_eq!(shown(cx), None);
     wait(cx, 1);
     assert_eq!(shown(cx).as_deref(), Some(TOGGLE_SECONDARY_SIDE_BAR));
@@ -331,19 +339,19 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     // Past the 200ms the delay applies again; a click hides the hover until the pointer leaves the target.
     wait(cx, 200);
     cx.simulate_mouse_move(panel, None, Modifiers::none());
-    wait(cx, 1500);
+    wait(cx, delay);
     assert!(shown(cx).is_some());
     cx.simulate_mouse_down(panel, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(panel, MouseButton::Left, Modifiers::none());
     assert_eq!(shown(cx), None);
     cx.simulate_mouse_move(panel + point(px(1.), px(0.)), None, Modifiers::none());
-    wait(cx, 1500);
+    wait(cx, delay);
     assert_eq!(shown(cx), None);
 
     // A key no keybinding takes hides it too. The click toggled the panel, which moved the focus.
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.status_bar_focus, cx));
     cx.simulate_mouse_move(secondary, None, Modifiers::none());
-    wait(cx, 1500);
+    wait(cx, delay);
     assert!(shown(cx).is_some());
     cx.simulate_keystrokes("x");
     assert_eq!(shown(cx), None);
