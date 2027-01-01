@@ -324,6 +324,11 @@ impl Placement {
         self.applied.get().map(|(_, hole, _)| hole.logical)
     }
 
+    #[cfg(test)]
+    pub(crate) fn placed_frame(&self) -> Option<Bounds<Pixels>> {
+        self.frame.get().map(|(_, frame)| frame)
+    }
+
     pub(crate) fn hide_clip(&self) {
         if let PlacementTarget::Clip(_, clip) = &self.target {
             clip.hide();
@@ -1629,6 +1634,28 @@ mod tests {
         assert_eq!(page.applied_hole(), None);
         assert_eq!(page.retry.failures.get(), 0);
         assert!(page.retry.queued.get().is_none());
+    }
+
+    /// A page scrolled past its view or a list squeezed to nothing leaves the view its own corner and no area.
+    #[gpui::test]
+    fn a_frame_with_no_area_hides_the_view_until_the_next_one_places_it(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px, size};
+
+        let cx = cx.add_empty_window();
+        let overlay = Rc::new(Overlay::default());
+        let (page, clip) = (Placement::recorded(&overlay), Placement::recorded(&overlay));
+        let frame = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(400.)));
+        cx.update(|window, cx| {
+            for empty in [size(px(500.), px(0.)), size(px(0.), px(400.))] {
+                page.place(window, frame, cx);
+                clip.place_in_clip(window, frame, frame, Vec::new(), None, cx);
+                assert_eq!((page.placed_frame(), clip.placed_frame()), (Some(frame), Some(frame)));
+                let empty = Bounds::new(frame.origin, empty);
+                page.place(window, empty, cx);
+                clip.place_in_clip(window, empty, frame, Vec::new(), None, cx);
+                assert_eq!((page.placed_frame(), clip.placed_frame()), (None, None), "{empty:?}");
+            }
+        });
     }
 
     #[test]

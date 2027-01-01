@@ -2186,6 +2186,37 @@ mod tests {
         assert!(up_inside < px(0.), "a wheel up inside the README leaves the page");
         assert_eq!(up_from_start, px(0.), "a wheel up from the README's start scrolls the page up");
     }
+
+    /// rscode#2136: a panel can leave the editor too short for the tabs under the page's header. The README's box
+    /// then starts below the page, over the panel, and its webview hides until a taller editor shows it again.
+    #[gpui::test]
+    fn the_readme_hides_while_a_short_editor_shows_none_of_it(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = show_long_description(cx, 1400.);
+        // The README's box, the page, and the rectangle the webview was last placed over.
+        let readme = |cx: &mut gpui::VisualTestContext| {
+            let (id, placed) = workbench.read_with(cx, |workbench, _| {
+                let view = recorded(workbench, 0);
+                (view.id.clone(), view.placement.placed_frame())
+            });
+            let area = cx.all_debug_bounds().into_iter().find(|(selector, _)| *selector == id).expect("the page draws the README's box").1;
+            (area, cx.debug_bounds("extension-editor-page").unwrap(), placed)
+        };
+        let (area, page, placed) = readme(cx);
+        assert!(area.top() < page.bottom());
+        assert_eq!(placed, Some(area.intersect(&page)));
+        // As when the terminal panel opens: the editor ends 40px above the README.
+        cx.simulate_resize(gpui::size(px(1400.), px(600.) - (page.bottom() - area.top()) - px(40.)));
+        cx.run_until_parked();
+        let (area, page, placed) = readme(cx);
+        assert!(area.top() >= page.bottom(), "the README's box starts below the page");
+        assert_eq!(placed, None);
+        cx.simulate_resize(gpui::size(px(1400.), px(600.)));
+        cx.run_until_parked();
+        let (area, page, placed) = readme(cx);
+        assert!(area.top() < page.bottom());
+        assert_eq!(placed, Some(area.intersect(&page)));
+    }
+
     /// A Zed extension's page names its authors without their email and the parts the port leaves out, from the store's
     /// row or, once installed, from its `extension.toml`.
     #[test]
