@@ -1,0 +1,36 @@
+{
+	"name": "language-pack-lo",
+	"displayName": "Lao Language Pack",
+	"description": "Language pack that translates the RSCode UI to Lao.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"author": {
+		"name": "Bone NI",
+		"url": "https://github.com/bounkirdni-2025"
+	},
+	"license": "Apache-2.0",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Language Packs"
+	],
+	"keywords": [
+		"lp-lo"
+	],
+	"contributes": {
+		"localizations": [
+			{
+				"languageId": "lo",
+				"languageName": "Lao",
+				"localizedLanguageName": "ພາສາລາວ",
+				"translations": [
+					{
+						"id": "vscode",
+						"path": "./translations/main.i18n.json"
+					}
+				]
+			}
+		]
+	}
+}
