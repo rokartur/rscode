@@ -36,6 +36,33 @@ fn show_message(workbench: &gpui::Entity<Workbench>, args: Vec<Value>, cx: &mut 
 }
 
 #[gpui::test]
+fn modern_ui_remeasures_a_live_notification_with_its_details(cx: &mut TestAppContext) {
+    use super::{Position::*, notification_insets};
+    let (workbench, cx) = workbench(cx);
+    let _reply = show_message(&workbench, vec![json!(1), json!("Hello"), json!({}), json!([{"title": "OK", "handle": 0}])], cx);
+    let key = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items[0].key);
+    for (modern, row) in [(true, 34.), (false, 42.), (true, 34.)] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_setting("workbench.experimental.modernUI", json!(modern));
+            let mut item = workbench.notifications.model.item(key).unwrap().clone();
+            assert!(item.expanded);
+            assert_eq!(workbench.notification_height(&item, window), 2. * row);
+            item.expanded = false;
+            assert_eq!(workbench.notification_height(&item, window), row);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(notification_insets(BottomLeft, false, false, true, true), (7., 29.));
+    assert_eq!(notification_insets(BottomRight, false, true, false, true), (3., 3.));
+    assert_eq!(notification_insets(BottomRight, false, false, false, true), (7., 11.));
+    assert_eq!(notification_insets(TopRight, false, true, true, false), (3., 3.));
+    assert_eq!(notification_insets(TopRight, false, false, true, true), (7., 42.));
+    assert_eq!(notification_insets(TopRight, true, true, false, false), (4., 32.));
+    assert_eq!(notification_insets(BottomRight, true, false, false, true), (8., 32.));
+}
+
+#[gpui::test]
 fn extension_message_answers_the_picked_item_and_shows_in_the_bell(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(cx);
     let commands = json!([{ "title": "Yes", "handle": 0, "isCloseAffordance": false }, { "title": "No", "handle": 1, "isCloseAffordance": false }]);

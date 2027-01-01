@@ -202,7 +202,7 @@ impl Workbench {
         }
         let panes = ids.iter().filter(|id| self.debug_views().iter().any(|(view, _)| view == *id)).map(|&id| self.debug_view_pane(id, window, cx)).collect();
         let ordered = self.ordered_panes(&ids, panes, window, cx);
-        frame.child(self.pane_view_element(container, ordered, window, cx)).child(div().h(px(5.)).flex_none())
+        frame.child(self.pane_view_element(container, ordered, window, cx)).children(self.modern_ui().then(|| div().h(px(5.)).flex_none()))
     }
 
     /// welcomeView.ts contents with the debuggers' `viewsWelcome` for the `debug` view.

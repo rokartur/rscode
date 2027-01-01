@@ -554,7 +554,8 @@ impl Workbench {
     /// (`workbench.reduceTransparency` on, or the macOS setting frostedGlass.css's `prefers-reduced-transparency`
     /// reads whatever the setting says) and no high contrast theme.
     pub(super) fn frosted_glass_enabled(&self) -> bool {
-        self.setting("workbench.modernUIFrostedGlass") != false
+        self.modern_ui()
+            && self.setting("workbench.modernUIFrostedGlass") != false
             && self.setting("workbench.reduceTransparency") != "on"
             && !system_reduces_transparency()
             && !self.theme.kind.is_high_contrast()
