@@ -580,7 +580,7 @@ impl Workbench {
     /// `ManageExtensionAction`: enablement, auto update, install and uninstall, then the extension context menu; its
     /// Install asks the store of the extension it was opened on.
     pub(super) fn show_manage_extension_menu(&mut self, extension: Extension, in_editor: bool, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.extensions_viewlet.menu_store = extension.store().map(|store| (extension.identifier().id, store.to_owned()));
+        self.extensions_viewlet.menu_store = extension.store().map(|id| Box::new((extension.identifier().id, self.stores.get(id).cloned())));
         let actions = self.manage_extension_actions(&extension, in_editor, window);
         let anchor = gpui::Bounds::new(position, gpui::size(px(0.), px(0.)));
         self.show_context_menu_actions(actions, &Default::default(), anchor, vec![json!(extension.identifier().id)], window, cx);
@@ -751,7 +751,7 @@ fn install_dropdown(id: String, has_pre_release: bool, store: Option<&str>) -> B
 
 /// An unsigned extension of a store that signs its repository: it installs only through Install Anyway
 /// (`installUnsigned`).
-fn needs_install_anyway(stores: &exthost::stores::Stores, gallery: &exthost::stores::GalleryExtension) -> bool {
+pub(super) fn needs_install_anyway(stores: &exthost::stores::Stores, gallery: &exthost::stores::GalleryExtension) -> bool {
     !gallery.is_signed && stores.requires_signature(gallery)
 }
 

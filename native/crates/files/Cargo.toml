@@ -18,6 +18,7 @@ serde_json.workspace = true
 notify = "9"
 # NSFileManager trashItemAtURL, as Electron's shell.trashItem.
 trash = "5"
+stdio = { path = "../stdio" }
 
 [target.'cfg(unix)'.dependencies]
 # errno.h's EMFILE, which std's io::ErrorKind names only on nightly.

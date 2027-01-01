@@ -153,6 +153,17 @@ impl QuickInputs {
 }
 
 impl Workbench {
+    /// quickInputController.ts previousFocusElement tracks the control that yielded focus on
+    /// entry. A picker kept open on blur may have lost focus to several controls since then.
+    pub(super) fn focus_quick_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quick_inputs.focus.contains_focused(window, cx)
+            && let Some(previous) = window.focused(cx)
+        {
+            self.quick_inputs.previous_focus = Some(previous);
+        }
+        window.focus(&self.quick_inputs.focus, cx);
+    }
+
     /// `QuickInputController.show`: the widget shows the input, hiding the one it showed before.
     pub fn show_quick_input(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let inputs = &mut self.quick_inputs;
@@ -166,7 +177,6 @@ impl Workbench {
                 }
             }
             None => {
-                inputs.previous_focus = window.focused(cx).filter(|focused| *focused != inputs.focus);
                 inputs.closing = None;
                 inputs.drag = None;
                 inputs.opened += 1;
@@ -178,7 +188,7 @@ impl Workbench {
         inputs.input.reset();
         inputs.hovered = None;
         inputs.revealed = None;
-        window.focus(&self.quick_inputs.focus, cx);
+        self.focus_quick_input(window, cx);
         if self.quick_inputs.focus_out.is_none() {
             let focus = self.quick_inputs.focus.clone();
             self.quick_inputs.focus_out = Some(cx.on_focus_out(&focus, window, |workbench, _, window, cx| workbench.quick_input_focus_lost(window, cx)));
@@ -266,15 +276,19 @@ impl Workbench {
         }
     }
 
-    /// The `blur` of the widget: it hides unless it ignores focus out.
+    /// The `blur` of the widget: it hides unless it or `workbench.quickOpen.closeOnFocusLost` ignores focus out.
     fn quick_input_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // GPUI reports a window deactivation as focus out; the DOM keeps the active element there (dom.ts trackFocus).
         if self.quick_inputs.focus.contains_focused(window, cx) {
             return;
         }
-        if self.quick_inputs.current().is_some_and(|input| !input.ignore_focus_out) {
+        let Some(input) = self.quick_inputs.current() else { return };
+        if !input.ignore_focus_out && self.setting("workbench.quickOpen.closeOnFocusLost") != false {
             self.hide_quick_input(false, window, cx);
             self.flush_quick_input_events(window, cx);
+        } else if self.quick_inputs.input.marked.take().is_some() {
+            // Keep the text, but a blurred input's IME no longer owns keyboard events.
+            cx.notify();
         }
     }
 
@@ -397,7 +411,7 @@ impl Workbench {
         }
         self.commands.register("workbench.action.focusQuickOpen", |workbench, _, window, cx| {
             if workbench.quick_inputs.current().is_some() {
-                window.focus(&workbench.quick_inputs.focus, cx);
+                workbench.focus_quick_input(window, cx);
             }
             Outcome::done()
         });
@@ -440,6 +454,7 @@ impl Workbench {
         };
         let widget = div()
             .id("quick-input-widget")
+            .debug_selector(|| "quick-input-widget".into())
             .absolute()
             // quickInput.css `-webkit-app-region: no-drag`: the widget can lie over the title bar.
             .occlude()

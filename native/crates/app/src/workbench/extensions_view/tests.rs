@@ -1,7 +1,7 @@
 //! The views each search shows (extensionsViewlet.ts context keys and `when` clauses) and the gallery dates.
 
 use super::*;
-use crate::workbench::manage_stores::tests::{both, gallery, installs, red_hat_in, search, wait, workbench_on_stores};
+use crate::workbench::manage_stores::tests::{both, gallery, installs, red_hat_in, search, unsigned_gallery, wait, workbench_on_stores};
 
 fn titles(value: &str, has_installed: bool) -> Vec<std::borrow::Cow<'static, str>> {
     visible_views(value, has_installed, true, false).into_iter().map(|view| view.title).collect()
@@ -363,6 +363,71 @@ fn fail(workbench: &mut Workbench, index: usize, cx: &mut Context<Workbench>) {
     workbench.store_answered(request(workbench, index), 1, Some(page), cx);
 }
 
+/// Queue more stores than there are I/O slots, then replace the search before the simulated dedicated workers
+/// get a turn. Neither the old queue nor dispatched work that has not started yet may contact a store.
+#[gpui::test]
+fn a_new_search_retires_queued_store_requests(cx: &mut gpui::TestAppContext) {
+    use exthost::stores::OVERLAP;
+    use exthost::stores::test_support::{serve_logged_gallery, vscode_store};
+    let (url, requests) = serve_logged_gallery(Vec::new());
+    let count = OVERLAP + 2;
+    let stores = (0..count).map(|index| vscode_store(&format!("store-{index}"), &url)).collect();
+    let (_fixture, workbench, cx) = workbench_on_stores("retired-search", both(gallery(), gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("retired")], window, cx));
+        let viewlet = &workbench.extensions_viewlet;
+        let pages = &viewlet.panes[0].load.as_ref().unwrap().pages;
+        assert_eq!(viewlet.active_store_requests, OVERLAP);
+        assert_eq!(pages.iter().filter(|state| matches!(state, PageState::Asked(_))).count(), OVERLAP);
+        assert_eq!(pages.iter().filter(|state| matches!(state, PageState::Queued(..))).count(), 2);
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("current")], window, cx));
+        let viewlet = &workbench.extensions_viewlet;
+        assert_eq!(viewlet.active_store_requests, OVERLAP);
+        let load = viewlet.panes[0].load.as_ref().unwrap();
+        assert!(!load.is_done() && load.pages.iter().all(|state| matches!(state, PageState::Queued(..))));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let viewlet = &workbench.extensions_viewlet;
+        assert_eq!(viewlet.active_store_requests, 0);
+        assert!(viewlet.panes[0].load.is_none() && !viewlet.panes[0].loading);
+        assert!(viewlet.panes[0].stores.iter().all(|store| store.pages_loaded == 1));
+        assert!(workbench.scoped_progress_bar(VIEWLET_ID).is_none());
+    });
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), count);
+    assert!(requests.iter().all(|body| body.contains("current") && !body.contains("retired")));
+}
+
+/// Two pending stores must not hold back a third store's first page, even on a two-worker GPUI executor.
+#[gpui::test]
+fn a_third_store_lists_while_two_requests_are_still_pending(cx: &mut gpui::TestAppContext) {
+    let mut stores = both(gallery(), gallery());
+    stores.as_array_mut().unwrap().push(json!({ "id": "third", "type": "vscode", "name": "Third", "url": gallery() }));
+    let (_fixture, workbench, cx) = workbench_on_stores("third-store", stores, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.search", vec![json!("toml")], window, cx));
+        assert_eq!(workbench.extensions_viewlet.active_store_requests, 3);
+    });
+    wait(cx);
+    workbench.update(cx, |workbench, cx| {
+        answer(workbench, 2, &["third.toml".into()], cx);
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert_eq!(pane.extensions[0].store(), Some("third"));
+        assert!(pane.loading && workbench.scoped_progress_bar(VIEWLET_ID).is_some());
+        fail(workbench, 1, cx);
+        answer(workbench, 0, &["first.toml".into()], cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let pane = &workbench.extensions_viewlet.panes[0];
+        assert_eq!(pane.extensions.iter().map(Extension::store).collect::<Vec<_>>(), [Some("open-vsx"), Some("third")]);
+        assert!(pane.has_store_errors() && !pane.loading);
+        assert_eq!(workbench.extensions_viewlet.active_store_requests, 0);
+    });
+}
+
 /// A failed store can retry while the other one is out. The first request's reply cannot settle its retry.
 #[gpui::test]
 fn retry_asks_a_store_while_another_is_out(cx: &mut gpui::TestAppContext) {
@@ -544,7 +609,7 @@ fn a_late_row_does_not_change_the_store_of_a_specific_version(cx: &mut gpui::Tes
 /// Install Anyway skips the signature check for the package of the row its menu was opened on, not another store's.
 #[gpui::test]
 fn a_late_row_does_not_change_the_store_of_an_unsigned_install(cx: &mut gpui::TestAppContext) {
-    let (fixture, workbench, cx) = workbench_on_stores("late-unsigned", both(gallery(), gallery()), cx);
+    let (fixture, workbench, cx) = workbench_on_stores("late-unsigned", both(gallery(), unsigned_gallery()), cx);
     run_from_a_menu_under_a_late_row(&workbench, "workbench.extensions.action.installUnsigned", false, cx);
     workbench.update(cx, |workbench, cx| {
         assert!(workbench.dialogs.first().expect("the confirmation").dialog.message.contains("unknown source"));

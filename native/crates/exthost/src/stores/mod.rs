@@ -159,6 +159,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Settings affecting the source or its trust policy. A display-name change preserves the source.
+    pub fn same_source(&self, other: &Store) -> bool {
+        self.id == other.id && self.kind == other.kind && self.url == other.url && self.origin == other.origin && self.verify == other.verify && self.public_key == other.public_key
+    }
+
     /// The `signing` capability its `verify` gives: `gallery` is upstream's product gallery, which signs every public
     /// extension.
     pub fn signing(&self) -> Option<Signing> {
@@ -564,13 +569,7 @@ impl Stores {
     pub fn check_install_source(&self, id: &str, installed: Option<&ScannedExtension>, source: &Store) -> anyhow::Result<()> {
         let selected = self.install_store(id, installed, Some(&source.id))?;
         let active = self.enabled_store(id, &source.id)?;
-        if selected.as_deref() != Some(source.id.as_str())
-            || active.kind != source.kind
-            || active.url != source.url
-            || active.origin != source.origin
-            || active.verify != source.verify
-            || active.public_key != source.public_key
-        {
+        if selected.as_deref() != Some(source.id.as_str()) || !active.same_source(source) {
             bail!(InstallError::SourceChanged(id.into()));
         }
         Ok(())
@@ -810,7 +809,7 @@ impl Stores {
 }
 
 /// NSURLSession opens 6 connections to an HTTP/1.1 host. A request past them waits with its timeout running.
-const OVERLAP: usize = 6;
+pub const OVERLAP: usize = 6;
 
 /// `ask` for each item, `OVERLAP` at once, the answers in the items' order. A thread ends with its first failure, so a
 /// store that never answers costs one timeout and not one per item.

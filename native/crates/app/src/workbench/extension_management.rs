@@ -178,7 +178,17 @@ impl Workbench {
         }
         self.register_store_searches(&previous);
         let stores = &self.stores;
-        self.extensions_viewlet.gallery.retain(|_, gallery| stores.get(&gallery.store).is_some_and(|store| store.enabled));
+        // A store id can survive a change of endpoint or signing policy. An old editor must never supply a UUID
+        // or an unsigned package's details to a command on the replacement store.
+        let current = |gallery: &GalleryExtension| {
+            previous.get(&gallery.store).zip(stores.get(&gallery.store)).is_some_and(|(old, active)| active.enabled && active.same_source(old))
+        };
+        self.extensions_viewlet.gallery.retain(|_, gallery| current(gallery));
+        for editor in &mut self.extension_editors {
+            if editor.gallery.as_ref().is_some_and(|gallery| !current(gallery)) {
+                editor.gallery = None;
+            }
+        }
         self.reload_extensions_panes(cx);
         self.refresh_extensions_views(cx);
     }
@@ -198,6 +208,35 @@ impl Workbench {
 
     fn check_install_source(&self, id: &str, source: &Store) -> anyhow::Result<()> {
         self.stores.check_install_source(id, self.installed_for_gallery(id), source)
+    }
+
+    /// Only these built-ins take the store argument of an Install button. Capture the menu's row before dispatch,
+    /// then validate its source when `CommandService.executeCommand` resumes after activation.
+    pub(super) fn take_extension_menu_args(&mut self, command: &str, args: &[Value]) -> Option<crate::commands::BuiltinArgs> {
+        let (id, source) = *self.extensions_viewlet.menu_store.take()?;
+        if !args.first()?.as_str()?.eq_ignore_ascii_case(&id) || !matches!(command,
+            "extensions.install" | "extensions.installPreRelease"
+            | "workbench.extensions.action.install.anotherVersion" | "workbench.extensions.action.installUnsigned"
+            | "workbench.extensions.action.switchToPreRlease" | "workbench.extensions.action.switchToRelease"
+            | "workbench.extensions.action.download" | "workbench.extensions.action.downloadPreRelease" | "workbench.extensions.action.downloadSpecificVersion"
+        ) {
+            return None;
+        }
+        Some(Box::new(move |workbench| {
+            let source = source.ok_or_else(|| install_error(&exthost::stores::vscode::InstallError::SourceChanged(id.clone()).into()))?;
+            // The installed copy's priority is resolved by the command itself.
+            workbench.stores.check_install_source(&id, None, &source).map_err(|error| install_error(&error))?;
+            Ok(vec![Value::String(id), Value::Bool(false), Value::String(source.id)])
+        }))
+    }
+
+    /// Validate every source of a shared publisher prompt in one update, before trusting any of its publishers.
+    fn check_install_sources(&self, extensions: &[GalleryExtension], stores: &Stores) -> anyhow::Result<()> {
+        for extension in extensions {
+            let source = stores.get(&extension.store).context("Missing gallery source")?;
+            self.check_install_source(&extension.id, source)?;
+        }
+        Ok(())
     }
 
     fn refuse_gallery_install(&mut self, error: anyhow::Error, cx: &mut Context<Self>) -> Outcome {
@@ -229,7 +268,10 @@ impl Workbench {
         let lookup = self.gallery_for_prompt(id.clone(), version.clone(), pre_release, store, cx);
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let (extension, source) = match lookup.await {
+            let (extension, source) = match lookup.await.and_then(|(extension, source)| {
+                workbench.update(cx, |workbench, _| workbench.check_install_source(&id, &source))??;
+                Ok((extension, source))
+            }) {
                 Ok(found) => found,
                 Err(error) => {
                     let error = install_error(&error);
@@ -307,16 +349,7 @@ impl Workbench {
                 let (mut selection, others, installed_extensions, stores) = lookup.await?;
                 let requested = selection.last().expect("lookup always includes the requested extension");
                 let source = stores.get(&requested.store).context("Missing gallery source")?.clone();
-                let trust = workbench.update(cx, |workbench, cx| {
-                    workbench.check_install_source(&lower, &source)?;
-                    workbench.check_trusted_publishers(&selection, others, cx)
-                })??;
-                if let Some(trust) = trust {
-                    if !trust.await.unwrap_or(false) {
-                        anyhow::bail!(super::trusted_publishers::CANCELED);
-                    }
-                    workbench.update(cx, |workbench, _| workbench.check_install_source(&lower, &source))??;
-                }
+                confirm_install_publishers(&workbench, &selection, others, &stores, cx).await?;
                 cx.background_executor()
                     .spawn(async move {
                         // `installExtensions`: the dependencies and pack members install before the extension.
@@ -403,7 +436,13 @@ impl Workbench {
                 return cx.update(|window, cx| drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#no versions"), "This extension has no other versions."), None, &[&localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")], None, cx)));
             };
             let input = version_pick(&versions, current.as_deref(), &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#selectVersion"), "Select Version to Install"));
-            let picked = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx))?;
+            let Some(picked) = workbench.update_in(cx, |workbench, window, cx| {
+                if let Err(error) = workbench.check_install_source(&id, &source) {
+                    notify_failure(workbench, install_error(&error), cx);
+                    return None;
+                }
+                Some(workbench.choose(input, window, cx))
+            })? else { return Ok(()) };
             let Some(picked) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return Ok(()) };
             let version = &versions[picked as usize];
             workbench.update(cx, |workbench, cx| {
@@ -431,20 +470,23 @@ impl Workbench {
             let error = exthost::stores::vscode::InstallError::SourceChanged(id);
             return notify_failure(self, install_error(&error.into()), cx);
         }
-        let shown = store.as_deref().and_then(|store| {
-            let source = self.stores.get(store).filter(|source| source.enabled)?;
-            let gallery = self.displayed_gallery().find(|row| row.store == store && row.id.eq_ignore_ascii_case(&id))?;
-            Some((gallery.clone(), source.clone()))
-        });
-        let lookup = match shown {
-            Some(shown) => Task::ready(Ok(shown)),
-            None => self.gallery_for_prompt(id.clone(), None, false, store, cx),
-        };
+        // Always resolve the candidate at the selected source. An editor can outlive the search that opened it.
+        let lookup = self.gallery_for_prompt(id.clone(), None, false, store, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let (extension, source) = match lookup.await {
                 Ok(found) => found,
                 Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, install_error(&error), cx)),
             };
+            let valid = workbench.update(cx, |workbench, cx| {
+                if let Err(error) = workbench.check_install_source(&id, &source) {
+                    notify_failure(workbench, install_error(&error), cx);
+                    return false;
+                }
+                super::extensions_list_view::needs_install_anyway(&workbench.stores, &extension)
+            })?;
+            if !valid {
+                return Ok(());
+            }
             let message = crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsActions#not signed", "'{0}' is an extension from an unknown source. Are you sure you want to install?", &[extension.display_name_or_id()]);
             let answer = cx.update(|window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, Some(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#not signed detail"), "Extension is not signed.")), &[&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install anyway"), "Install Anyway"), &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx))?;
             if !matches!(answer.await, Ok((0, _))) {
@@ -454,7 +496,7 @@ impl Workbench {
                 if let Err(error) = workbench.check_install_source(&id, &source) {
                     return notify_failure(workbench, install_error(&error), cx);
                 }
-                drop(workbench.install_from_gallery_verifying(id, None, false, Some(source.id), false, cx));
+                drop(workbench.install_from_gallery_verifying(id, Some(extension.version), extension.is_pre_release_version, Some(source.id), false, cx));
             })
         })
         .detach();
@@ -564,13 +606,14 @@ impl Workbench {
     pub(crate) fn install_gallery_extensions(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Task<Vec<(String, String)>> {
         let stores = self.stores.clone();
         let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), ..ExtensionInfo::default() }).collect();
-        let lookup = cx.background_executor().spawn(async move { stores.get_extensions(&infos, false) });
+        let lookup = cx.background_executor().spawn(async move { (stores.get_extensions(&infos, false), stores) });
         let mut notification = Notification::new(Severity::Info, localize_key(Some("vs/workbench/services/userDataProfile/browser/userDataProfileImportExportService#installing extensions"), "Installing Extensions..."));
         notification.progress = Some(Progress { total: Some(ids.len() as f64), worked: Some(0.), ..Progress::default() });
         let progress = self.notify(notification);
         cx.spawn_in(window, async move |workbench, cx| {
             let mut failed = Vec::new();
-            let found = match lookup.await {
+            let (found, stores) = lookup.await;
+            let found = match found {
                 Ok(found) => found,
                 Err(error) => {
                     failed.extend(ids.iter().map(|id| (id.clone(), format!("{error:#}"))));
@@ -580,21 +623,15 @@ impl Workbench {
             for id in ids.iter().filter(|id| !found.iter().any(|extension| extension.id == **id)) {
                 failed.push((id.clone(), crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsWorkbenchService#not found", "The extension '{0}' cannot be installed because it was not found.", &[id])));
             }
-            let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&found, Vec::new(), cx));
-            let trusted = match trust {
-                Ok(Ok(None)) => Ok(()),
-                Ok(Ok(Some(answer))) => match answer.await.unwrap_or(false) {
-                    true => Ok(()),
-                    false => Err(super::trusted_publishers::CANCELED.to_owned()),
-                },
-                Ok(Err(error)) => Err(format!("{error:#}")),
-                Err(_) => return failed,
-            };
-            if let Err(error) = trusted {
+            if let Err(error) = confirm_install_publishers(&workbench, &found, Vec::new(), &stores, cx).await {
+                let error = install_error(&error);
                 failed.extend(found.iter().map(|extension| (extension.id.clone(), error.clone())));
             } else {
                 for (index, extension) in found.iter().enumerate() {
                     let installed = workbench.update(cx, |workbench, cx| {
+                        if let Err(error) = workbench.check_install_sources(std::slice::from_ref(extension), &stores) {
+                            return Outcome::Ready(Err(serialized_error(&install_error(&error))));
+                        }
                         if let Some(item) = progress.and_then(|key| workbench.notifications.model.item_mut(key)) {
                             item.update_message(&crate::nls::localize_args("vs/workbench/services/userDataProfile/browser/extensionsResource#installingExtension", "Installing extension {0}...", &[extension.display_name_or_id()]));
                             item.progress = Some(Progress { total: Some(found.len() as f64), worked: Some(index as f64), ..Progress::default() });
@@ -850,6 +887,24 @@ pub(super) enum VersionKind {
     Release,
     Prerelease,
     Any,
+}
+
+/// `checkForTrustedPublishers` for one install or a whole profile. The authority in a publisher key omits the
+/// URL path and verification policy, so the lookup's sources must still match when accepting the dialog.
+async fn confirm_install_publishers(workbench: &gpui::WeakEntity<Workbench>, extensions: &[GalleryExtension], others: Vec<super::trusted_publishers::Publisher>, stores: &Stores, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
+    let trust = workbench.update(cx, |workbench, cx| {
+        workbench.check_install_sources(extensions, stores)?;
+        workbench.check_trusted_publishers(extensions, others, cx)
+    })??;
+    if let Some(trust) = trust {
+        let approved = trust.await.ok().flatten().context(super::trusted_publishers::CANCELED)?;
+        workbench.update(cx, |workbench, _| {
+            workbench.check_install_sources(extensions, stores)?;
+            workbench.trust_publishers(&approved);
+            anyhow::Ok(())
+        })??;
+    }
+    Ok(())
 }
 
 /// The version pick of `InstallAnotherVersionAction` and `pickVersionToDownload`: each version with how long ago it

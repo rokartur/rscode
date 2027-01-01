@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
-use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions, StoreKind, StorePage, Stores};
+use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions, Store, StoreKind, StorePage, Stores};
 use exthost::scan::ScannedExtension;
 use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
@@ -297,6 +297,8 @@ const STORES_GRACE: Duration = Duration::from_secs(2);
 struct StoresLoad {
     /// The viewlet's number of the load.
     id: usize,
+    /// Dropping the load retires even a dispatched request that has not started I/O yet.
+    live: Arc<()>,
     /// Cleared when the view begins listing partial results, even if a reply beats the grace timer to the UI.
     waiting_since: Option<Instant>,
     /// The view's first load, its `show`.
@@ -311,6 +313,8 @@ struct StoresLoad {
 enum PageState {
     /// No more pages to ask for or the last request failed.
     Idle,
+    /// Waiting for one of this window's dedicated I/O workers. The queue belongs to the current load.
+    Queued(Arc<Stores>, usize),
     /// The viewlet's number of the query that is out.
     Asked(usize),
     Found(Vec<GalleryExtension>),
@@ -318,7 +322,7 @@ enum PageState {
 
 impl StoresLoad {
     fn is_done(&self) -> bool {
-        !self.pages.iter().any(|page| matches!(page, PageState::Asked(_)))
+        !self.pages.iter().any(|page| matches!(page, PageState::Queued(..) | PageState::Asked(_)))
     }
 }
 
@@ -384,10 +388,12 @@ pub struct ExtensionsViewlet {
     pub(super) profile_change: Option<Task<()>>,
     /// The gallery queries sent for any view, counted across rebuilds of the views.
     pub(super) requests: usize,
+    /// Includes blocking requests of a retired search until they return.
+    active_store_requests: usize,
     /// The handle of the container's progress while a view's `show` is out.
     progress: Option<u64>,
-    /// The extension a manage menu was opened on, whose Install asks the store of that row: id and store.
-    pub(super) menu_store: Option<(String, String)>,
+    /// The extension and source of an open manage menu, captured by the selected action before the menu closes.
+    pub(super) menu_store: Option<Box<(String, Option<Store>)>>,
 }
 
 impl ExtensionsViewlet {
@@ -417,6 +423,7 @@ impl ExtensionsViewlet {
             profile_watcher: None,
             profile_change: None,
             requests: 0,
+            active_store_requests: 0,
             progress: None,
             menu_store: None,
         }
@@ -647,13 +654,8 @@ impl Workbench {
 
     /// Only a row button or the manage menu invoking this command chooses a store. A result in a pane or an
     /// editor can come from a later store while the first is still out, or from a filtered search.
-    fn requested_store(&mut self, id: &str, args: &[Value]) -> Option<String> {
-        let explicit = args.get(2).and_then(Value::as_str).map(str::to_owned);
-        if self.context_menu.is_some() {
-            return explicit;
-        }
-        let menu = self.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(id));
-        explicit.or_else(|| menu.map(|(_, store)| store))
+    fn requested_store(args: &[Value]) -> Option<String> {
+        args.get(2).and_then(Value::as_str).map(str::to_owned)
     }
 
     pub(super) fn register_extensions_view_commands(&mut self) {
@@ -764,7 +766,7 @@ impl Workbench {
                     return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required."));
                 }
                 let pre_release = pre_release.unwrap_or(args.get(1) == Some(&Value::Bool(true)));
-                let store = workbench.requested_store(&id, &args);
+                let store = Self::requested_store(&args);
                 workbench.install_from_gallery(id, None, pre_release, store, cx)
             });
         }
@@ -802,14 +804,14 @@ impl Workbench {
         });
         self.commands.register("workbench.extensions.action.install.anotherVersion", |workbench, args, window, cx| {
             if let Some(id) = args.first().and_then(Value::as_str) {
-                let store = workbench.requested_store(id, &args);
+                let store = Self::requested_store(&args);
                 workbench.install_another_version(id.to_owned(), store, window, cx);
             }
             Outcome::done()
         });
         self.commands.register("workbench.extensions.action.installUnsigned", |workbench, args, window, cx| {
             if let Some(id) = args.first().and_then(Value::as_str) {
-                let store = workbench.requested_store(id, &args);
+                let store = Self::requested_store(&args);
                 workbench.install_unsigned(id.to_owned(), store, window, cx);
             }
             Outcome::done()
@@ -822,7 +824,7 @@ impl Workbench {
         for (command, version_kind) in downloads {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
-                let store = workbench.requested_store(id, &args).or_else(|| {
+                let store = Self::requested_store(&args).or_else(|| {
                     workbench.installed_for_gallery(id)?.description[exthost::stores::STORE_KEY].as_str().map(str::to_owned)
                 });
                 workbench.download_vsix(id.to_owned(), store, version_kind, window, cx);
@@ -834,7 +836,7 @@ impl Workbench {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
                 let id = extension.identifier().id;
-                let store = workbench.requested_store(&id, &args);
+                let store = Self::requested_store(&args);
                 workbench.open_extension_editor(extension, true, window, cx);
                 workbench.install_from_gallery(id, None, pre_release, store, cx)
             });
@@ -1202,8 +1204,8 @@ impl Workbench {
         }
         let extension_ids: Vec<String> = gallery_options(&query).text.split_whitespace().filter_map(|word| word.strip_prefix("@id:")).map(str::to_owned).collect();
         if extension_ids.is_empty() {
-            pane.stores = ids.iter().cloned().map(StorePaging::new).collect();
-            return self.query_stores(index, stores, ids.into_iter().map(|id| (id, 1)).collect(), cx);
+            pane.stores = ids.into_iter().map(StorePaging::new).collect();
+            return self.query_stores(index, stores, None, cx);
         }
         pane.loading = true;
         let pane_query = pane.query.clone();
@@ -1241,22 +1243,26 @@ impl Workbench {
         .detach();
     }
 
-    /// The next page of each named store at once, merged after what the view lists (`model::merge_store_pages`); a
-    /// store that fails keeps its error for its row, the others' results still show. A store that takes longer than
-    /// `STORES_GRACE` does not hold back the others' rows.
-    fn query_stores(&mut self, index: usize, stores: Stores, pages: Vec<(String, usize)>, cx: &mut Context<Self>) {
+    /// Ask each store with more results for its next page, or retry a single failed store. Merge the answers
+    /// after the rows already listed (`model::merge_store_pages`). A store that fails keeps its error for its row.
+    /// A store that takes longer than `STORES_GRACE` does not hold back the others' rows.
+    fn query_stores(&mut self, index: usize, stores: Stores, retry: Option<usize>, cx: &mut Context<Self>) {
         let id = self.extensions_viewlet.next_request();
         let pane = &mut self.extensions_viewlet.panes[index];
-        let first = pages.iter().all(|(_, page)| *page == 1) && pane.gallery.is_none();
+        let first = pane.gallery.is_none();
         let options = gallery_options(&Query::parse(&pane.query));
         let base = pane.gallery.as_ref().map_or(0, Vec::len);
         pane.loading = true;
-        let slots = pane.stores.iter().map(|_| PageState::Idle).collect();
-        pane.load = Some(StoresLoad { id, waiting_since: Some(cx.background_executor().now()), first, options, base, pages: slots });
         let stores = Arc::new(stores);
-        for (store, page) in pages {
-            self.query_store(index, stores.clone(), store, page, cx);
-        }
+        let pages = pane.stores.iter().enumerate().map(|(slot, paging)| {
+            if retry.map_or_else(|| first || paging.has_more(), |retry| retry == slot) {
+                PageState::Queued(stores.clone(), paging.pages_loaded + 1)
+            } else {
+                PageState::Idle
+            }
+        }).collect();
+        pane.load = Some(StoresLoad { id, live: Arc::new(()), waiting_since: Some(cx.background_executor().now()), first, options, base, pages });
+        self.start_store_requests(cx);
         let grace = cx.background_executor().timer(STORES_GRACE);
         cx.spawn(async move |workbench, cx| {
             grace.await;
@@ -1270,21 +1276,37 @@ impl Workbench {
         .detach();
     }
 
-    /// Asks `store` for `page` in the view's load.
-    fn query_store(&mut self, index: usize, stores: Arc<Stores>, store: String, page: usize, cx: &mut Context<Self>) {
-        let request = self.extensions_viewlet.next_request();
-        let pane = &mut self.extensions_viewlet.panes[index];
-        let Some(load) = pane.load.as_mut() else { return };
-        let options = QueryOptions { page_number: page, ..load.options.clone() };
-        let Some(slot) = pane.stores.iter().position(|paging| paging.store == store) else { return };
-        let snapshot = pane.stores[slot].snapshot.clone();
-        load.pages[slot] = PageState::Asked(request);
-        let fetch = cx.background_executor().spawn(async move { stores.search_page(&store, &options, snapshot) });
-        cx.spawn(async move |workbench, cx| {
-            let answer = fetch.await;
-            let _ = workbench.update(cx, |workbench, cx| workbench.store_answered(request, page, answer, cx));
-        })
-        .detach();
+    /// A blocking gallery request must not occupy a worker of the shared GPUI executor. Only the live views
+    /// supply work as a slot frees up. An HTTP request already in progress keeps its slot until it returns.
+    fn start_store_requests(&mut self, cx: &mut Context<Self>) {
+        while self.extensions_viewlet.active_store_requests < exthost::stores::OVERLAP {
+            let Some((index, slot)) = self.extensions_viewlet.panes.iter().enumerate().find_map(|(index, pane)| {
+                let slot = pane.load.as_ref()?.pages.iter().position(|state| matches!(state, PageState::Queued(..)))?;
+                Some((index, slot))
+            }) else { return };
+            let request = self.extensions_viewlet.next_request();
+            let pane = &mut self.extensions_viewlet.panes[index];
+            let load = pane.load.as_mut().expect("queued page");
+            let PageState::Queued(stores, page) = std::mem::replace(&mut load.pages[slot], PageState::Asked(request)) else { unreachable!() };
+            let options = QueryOptions { page_number: page, ..load.options.clone() };
+            let store = pane.stores[slot].store.clone();
+            let snapshot = pane.stores[slot].snapshot.clone();
+            let live = Arc::downgrade(&load.live);
+            self.extensions_viewlet.active_store_requests += 1;
+            let fetch = cx.background_executor().dedicated().name("extension-search").spawn(move |_| async move {
+                live.upgrade()?;
+                stores.search_page(&store, &options, snapshot)
+            });
+            cx.spawn(async move |workbench, cx| {
+                let answer = fetch.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.extensions_viewlet.active_store_requests -= 1;
+                    workbench.store_answered(request, page, answer, cx);
+                    workbench.start_store_requests(cx);
+                });
+            })
+            .detach();
+        }
     }
 
     /// The answer to the query `request`, none from a store disabled since; dropped once a newer query replaced it.
@@ -1382,25 +1404,25 @@ impl Workbench {
         if pane.loading || pane.gallery.is_none() || !pane.has_more() {
             return;
         }
-        let pages = pane.stores.iter().filter(|paging| paging.has_more()).map(|paging| (paging.store.clone(), paging.pages_loaded + 1)).collect();
         self.extensions_viewlet.panes[index].showing = false;
-        self.query_stores(index, self.stores.clone(), pages, cx);
+        self.query_stores(index, self.stores.clone(), None, cx);
     }
 
     /// The Retry of a store's error row: that store alone is asked again for the page it failed.
     pub(super) fn retry_store(&mut self, index: usize, store: &str, cx: &mut Context<Self>) {
         let Some(pane) = self.extensions_viewlet.panes.get_mut(index) else { return };
-        let Some(paging) = pane.stores.iter_mut().find(|paging| paging.store == store && paging.error.is_some()) else { return };
+        let Some((slot, paging)) = pane.stores.iter_mut().enumerate().find(|(_, paging)| paging.store == store && paging.error.is_some()) else { return };
         if pane.loading && pane.load.is_none() {
             return;
         }
         paging.error = None;
         let page = paging.pages_loaded + 1;
         pane.showing = true;
-        if pane.load.is_some() {
-            self.query_store(index, Arc::new(self.stores.clone()), store.to_owned(), page, cx);
+        if let Some(load) = &mut pane.load {
+            load.pages[slot] = PageState::Queued(Arc::new(self.stores.clone()), page);
+            self.start_store_requests(cx);
         } else {
-            self.query_stores(index, self.stores.clone(), vec![(store.to_owned(), page)], cx);
+            self.query_stores(index, self.stores.clone(), Some(slot), cx);
         }
         self.update_extensions_progress(cx);
         cx.notify();

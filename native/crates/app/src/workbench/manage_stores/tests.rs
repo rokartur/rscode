@@ -127,6 +127,10 @@ pub(in crate::workbench) fn gallery() -> String {
     serve_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))])
 }
 
+pub(in crate::workbench) fn unsigned_gallery() -> String {
+    serve_gallery(vec![("redhat.toml".into(), unsigned(gallery_entry("redhat.toml", &[], &[])))])
+}
+
 /// The product's Open VSX moved to `open_vsx`, and the user's Mirror at `mirror`.
 pub(in crate::workbench) fn both(open_vsx: String, mirror: String) -> serde_json::Value {
     json!([{ "id": "open-vsx", "url": open_vsx }, { "id": "mirror", "name": "Mirror", "type": "vscode", "url": mirror }, { "id": "zed-community", "enabled": false }])
@@ -445,23 +449,59 @@ fn a_row_installs_from_its_store_after_trusting_the_publisher(cx: &mut gpui::Tes
     });
     assert_eq!(message, "Do you trust the publisher \"Red Hat\"?");
     cx.run_until_parked();
+    let (key, _) = red_hat_in(&workbench, cx, "mirror");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.user_trusted_publishers().contains(&key)));
     assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
 }
 
 #[gpui::test]
 fn publisher_consent_does_not_authorize_a_replacement_store(cx: &mut gpui::TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_stores("publisher-changed", both(gallery(), gallery()), cx);
+    let existing = red_hat_in(&workbench, cx, "open-vsx");
+    let target = red_hat_in(&workbench, cx, "mirror");
+    workbench.update(cx, |workbench, _| workbench.trust_publishers(std::slice::from_ref(&existing)));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("extensions.install", vec![json!("redhat.toml"), json!(false), json!("mirror")], window, cx)));
     cx.run_until_parked();
     workbench.update(cx, |workbench, cx| {
         assert!(workbench.dialogs.first().expect("publisher consent").dialog.message.contains("Red Hat"));
         let mut stores = workbench.stores.all().to_vec();
-        stores.iter_mut().find(|store| store.id == "mirror").unwrap().url = gallery();
+        stores.iter_mut().find(|store| store.id == "mirror").unwrap().url.push_str("/replacement");
         workbench.stores = Stores::new(stores, &crate::VERSION);
         workbench.close_custom_dialog(0, cx);
     });
     cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled."));
+    assert_eq!(red_hat_in(&workbench, cx, "mirror"), target, "the trust key alone cannot distinguish paths");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled.");
+        assert_eq!(workbench.user_trusted_publishers(), [existing.0]);
+    });
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+/// One changed source invalidates the combined profile prompt before it writes either publisher's trust key.
+#[gpui::test]
+fn a_profile_publisher_prompt_rechecks_the_verification_policy(cx: &mut gpui::TestAppContext) {
+    use futures::FutureExt;
+    let mirror = serve_gallery(vec![("second.yaml".into(), gallery_entry("second.yaml", &[], &[]))]);
+    let (fixture, workbench, cx) = workbench_on_stores("profile-consent", both(gallery(), mirror), cx);
+    let result = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.install_gallery_extensions(vec!["redhat.toml".into(), "second.yaml".into()], window, cx)
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        assert!(workbench.dialogs.first().is_some(), "the combined publisher prompt");
+        let mut stores = workbench.stores.all().to_vec();
+        let mirror = stores.iter_mut().find(|store| store.id == "mirror").unwrap();
+        assert_eq!(mirror.verify, exthost::stores::Verify::Gallery);
+        mirror.verify = exthost::stores::Verify::None;
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+        workbench.close_custom_dialog(0, cx);
+    });
+    cx.run_until_parked();
+    let failures = result.now_or_never().expect("the profile install finished");
+    assert_eq!(failures.len(), 2);
+    assert!(failures.iter().all(|(_, error)| error == "The source of 'second.yaml' changed or was disabled."));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.user_trusted_publishers().is_empty()));
     assert!(installs(&fixture.messages).is_empty());
 }
 
@@ -486,8 +526,7 @@ fn a_justified_install_reports_a_source_change_to_its_caller(cx: &mut gpui::Test
 
 #[gpui::test]
 fn install_anyway_consent_is_only_for_the_selected_store(cx: &mut gpui::TestAppContext) {
-    let mirror = serve_gallery(vec![("redhat.toml".into(), unsigned(gallery_entry("redhat.toml", &[], &[])))]);
-    let (fixture, workbench, cx) = workbench_on_stores("unsigned-changed", both(gallery(), mirror), cx);
+    let (fixture, workbench, cx) = workbench_on_stores("unsigned-changed", both(gallery(), unsigned_gallery()), cx);
     let trusted = [red_hat_in(&workbench, cx, "open-vsx"), red_hat_in(&workbench, cx, "mirror")];
     workbench.update(cx, |workbench, _| workbench.trust_publishers(&trusted));
     search(&workbench, cx, "toml");
@@ -507,6 +546,51 @@ fn install_anyway_consent_is_only_for_the_selected_store(cx: &mut gpui::TestAppC
     });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled."));
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+/// An editor can still be open after the search has gone away. Reusing the id of its gallery for a signed
+/// replacement must not open Install Anyway on the old unsigned row.
+#[gpui::test]
+fn install_anyway_does_not_use_a_replaced_stores_open_editor(cx: &mut gpui::TestAppContext) {
+    let first = gallery();
+    let (fixture, workbench, cx) = workbench_on_stores("unsigned-editor", both(first.clone(), unsigned_gallery()), cx);
+    search(&workbench, cx, "@store:mirror toml");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.extensions_viewlet.list_focus.clone().focus(window, cx);
+        drop(workbench.execute_command("list.focusLast", Vec::new(), window, cx));
+    });
+    search(&workbench, cx, "@installed");
+    let (replacement, queries) = serve_logged_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let gallery = workbench.extension_editors[0].gallery.as_ref().expect("the unsigned editor");
+        assert_eq!((gallery.store.as_str(), gallery.is_signed), ("mirror", false));
+        let stores = both(first, replacement);
+        workbench.settings.lock().unwrap().update_value(SETTING, Some(&stores), config::service::Target::User, None, &[]).unwrap();
+        workbench.stores_changed(cx);
+        assert!(workbench.extension_editors[0].gallery.is_none());
+        drop(workbench.execute_command("workbench.extensions.action.installUnsigned", vec![json!("redhat.toml"), json!(false), json!("mirror")], window, cx));
+    });
+    cx.run_until_parked();
+    assert!(!queries.lock().unwrap().is_empty(), "the replacement supplies its own metadata");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.dialogs.is_empty() && workbench.user_trusted_publishers().is_empty()));
+    assert!(installs(&fixture.messages).is_empty());
+}
+
+#[gpui::test]
+fn install_anyway_rechecks_the_store_before_showing_the_prompt(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("unsigned-lookup", both(gallery(), unsigned_gallery()), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.action.installUnsigned", vec![json!("redhat.toml"), json!(false), json!("mirror")], window, cx));
+        let mut stores = workbench.stores.all().to_vec();
+        stores.iter_mut().find(|store| store.id == "mirror").unwrap().url.push_str("/replacement");
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.dialogs.is_empty());
+        assert_eq!(workbench.notifications.model.items[0].message.raw, "The source of 'redhat.toml' changed or was disabled.");
+    });
     assert!(installs(&fixture.messages).is_empty());
 }
 
@@ -802,10 +886,83 @@ fn install_specific_version_on_mirror(workbench: &gpui::Entity<Workbench>, cx: &
         let row = workbench.extensions_viewlet.panes[0].extensions.iter().find(|row| row.store() == Some("mirror")).unwrap().clone();
         workbench.show_manage_extension_menu(row, false, gpui::point(gpui::px(0.), gpui::px(0.)), window, cx);
         let actions = &workbench.context_menu.as_ref().unwrap().levels[0].actions;
-        let item = actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, enabled: true, .. } if id == "workbench.extensions.action.install.anotherVersion"));
+        let item = actions.iter().position(|action| matches!(action, crate::menus::MenuAction::Command { id, enabled: true, .. } if id == INSTALL_SPECIFIC_VERSION));
         workbench.run_context_menu_item(0, item.expect("Install Specific Version"), false, window, cx);
     });
     cx.run_until_parked();
+}
+
+const INSTALL_SPECIFIC_VERSION: &str = "workbench.extensions.action.install.anotherVersion";
+
+/// Hold the real command's activation reply until after the manage menu has closed, as in commandService.test.ts
+/// "issue #71471: wait for onCommand activation even if a command is registered".
+fn pending_version_command(fixture: &Fixture, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> futures::channel::oneshot::Sender<Result<serde_json::Value, serde_json::Value>> {
+    let activation = format!("onCommand:{INSTALL_SPECIFIC_VERSION}");
+    workbench.update(cx, |workbench, _| {
+        workbench.host.installed_extensions_registered = true;
+        workbench.host.activation_events.insert(activation.clone());
+    });
+    install_specific_version_on_mirror(workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.context_menu.is_none() && workbench.extensions_viewlet.menu_store.is_none());
+        assert!(workbench.quick_inputs.current().is_none(), "activation is still pending");
+    });
+    fixture.messages.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == activation).expect("onCommand activation").reply.unwrap()
+}
+
+#[gpui::test]
+fn a_manage_menu_keeps_its_store_while_waiting_for_activation(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("version-activation", both(gallery(), gallery()), cx);
+    let trusted = red_hat_in(&workbench, cx, "mirror");
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.trust_publishers(&[trusted]);
+    });
+    search(&workbench, cx, "toml");
+    let activate = pending_version_command(&fixture, &workbench, cx);
+    activate.send(Ok(serde_json::Value::Null)).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(workbench.quick_inputs.current().is_some()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [("redhat.toml".into(), "mirror".into())]);
+}
+
+#[gpui::test]
+fn a_replaced_store_gets_no_query_from_a_pending_menu_command(cx: &mut gpui::TestAppContext) {
+    let (mirror, requests) = serve_logged_gallery(vec![("redhat.toml".into(), gallery_entry("redhat.toml", &[], &[]))]);
+    let (fixture, workbench, cx) = workbench_on_stores("replaced-activation", both(gallery(), mirror), cx);
+    search(&workbench, cx, "toml");
+    let activate = pending_version_command(&fixture, &workbench, cx);
+    requests.lock().unwrap().clear();
+    workbench.update(cx, |workbench, _| {
+        let mut stores = workbench.stores.all().to_vec();
+        stores.iter_mut().find(|store| store.id == "mirror").unwrap().url.push_str("/replacement");
+        workbench.stores = Stores::new(stores, &crate::VERSION);
+    });
+    activate.send(Ok(serde_json::Value::Null)).unwrap();
+    cx.run_until_parked();
+    assert!(requests.lock().unwrap().is_empty());
+    workbench.read_with(cx, |workbench, _| assert!(workbench.quick_inputs.current().is_none()));
+}
+
+#[gpui::test]
+fn an_extension_overriding_the_menu_command_receives_only_the_id(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("override-activation", both(gallery(), gallery()), cx);
+    search(&workbench, cx, "toml");
+    let activate = pending_version_command(&fixture, &workbench, cx);
+    let args = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = args.clone();
+    workbench.update(cx, |workbench, _| {
+        workbench.commands.register(INSTALL_SPECIFIC_VERSION, move |_, args, _, _| {
+            *captured.borrow_mut() = args;
+            crate::commands::Outcome::done()
+        });
+    });
+    activate.send(Ok(serde_json::Value::Null)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(*args.borrow(), [json!("redhat.toml")]);
+    assert!(installs(&fixture.messages).is_empty());
 }
 
 fn set_installed_toml(workbench: &mut Workbench, fixture: &Fixture, store: &str, version: &str) {
