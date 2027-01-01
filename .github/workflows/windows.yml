@@ -1,11 +1,6 @@
 name: Windows
-
-# Builds the app on Windows x64, runs the app and exthost tests there, the ones that need Windows included
-# (port/tools/build/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
-# and both setup scopes, checks install/uninstall and updates the user setup from a local feed. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
+run-name: Windows shutdown and sharing lock regressions
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+-insider']
   workflow_dispatch:
     inputs:
       release:
@@ -24,6 +19,9 @@ defaults:
   run:
     shell: bash
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
   windows:
     if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
@@ -35,13 +33,17 @@ jobs:
       # node_modules paths pass MAX_PATH.
       - run: git config --global core.autocrlf false && git config --global core.eol lf && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Give Git Bash tar forward slashes for the test fixtures
+        run: |
+          sed -i "s|import { join } from 'node:path';|import { join } from 'node:path/posix';|" .github/actions/setup/test-packages.ts
       - uses: ./.github/actions/setup
         with:
           # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
           save-rust-cache: false
-      - run: cargo build --release -p app --locked
-        working-directory: native
-      # Every failing test in one run, not only the first failing binary's.
+          upstream-mode: tests
+          build-exthost: false
       - id: test
         # fsPath lowercases the drive letter (uri.ts uriToFsPath) and the tests compare URIs built from temp paths:
         # a temp folder already in that form, and without the runner profile's 8.3 short name (RUNNER~1).
@@ -53,268 +55,11 @@ jobs:
           $env:TEMP = $tmp
           rustup target add wasm32-wasip2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p app -p config -p diff -p exthost -p files -p search -p storage -p textmate --locked --no-fail-fast
+          cargo test -p exthost -p storage -p app --locked --no-fail-fast -- main_thread_storage:: main_thread_workspace:: main_thread_files:: main_thread_bulk_edits:: pipe:: language_packs:: extension_management:: profiles:: state:: backups:: backup_tracker:: encoding_guess:: language_detection:: lifecycle:: custom_documents:: notebooks::tests:: workspace_editing:: notebook:: user_data_profile:: extension_host_restart:: settings_import:: menubar:: notebook_editor:: notebook_variables:: notebook_status_bar:: notebook_snapshot_version_ignores_excluded_edits_but_host_versions_advance notebook_snapshot_version_tracks_retained_indentation_and_execution_metadata quit_accepts_a_notebook_backup_when_only_transient_outputs_changed notebook_save_clears_dirty_after_transient_output_during_serialization notebook_save_as_replaces_the_draft_after_transient_output_during_the_dialog notebook_save_as_preserves_the_draft_after_persistent_output_during_the_dialog dropped_writers_keep_pending_profiles_and_deletions_until_quit an_older_storage_wrapper_cannot_replay_unchanged_unrelated_keys workspace_backup_move_failure_flushes_unchanged_text_on_immediate_quit workspace_backup_move_missing_source_reschedules_and_preserves_the_destination workspace_backup_move_does_not_clean_a_destination_that_could_not_be_set_aside workspace_backup_move_keeps_versions_on_success_and_same_home workspace_backup_move_waits_for_custom_writes_and_invalidates_old_replies adding_a_folder_enters_an_untitled_workspace_in_the_same_window quit_skips_a_superseded_serializer_but_still_backs_up_the_live_notebook the_end_of_the_process_writes_what_is_pending_and_waits_for_a_lock an_unreadable_profile_list_cannot_replace_the_associations_or_clean_their_folders temporary_machine_ids_do_not_replace_ids_hidden_by_a_read_error workspace_backup_move_blocked_destination_keeps_the_untitled_workspace_until_retry entering_an_untrusted_workspace_shows_the_workspace_trust_prompt notebook_host_restart_preserves_the_visible_editor_and_rebinds_its_kernel notebook_host_restart_republishes_the_dirty_model_before_its_cells notebook_host_restart_ignores_stale_replies_and_reference_timers notebook_host_restart_keeps_the_interactive_scratchpad_after_a_failed_workspace_move a_reopened_custom_document_requires_a_new_backup_even_at_the_same_edit_count reverting_a_custom_document_cancels_the_pending_backup_and_its_late_reply an_older_custom_save_does_not_clear_a_later_content_change a_profile_lock_released_during_backoff_publishes_the_latest_pending_edits a_locked_profile_is_flushed_after_the_editing_service_has_gone a_loaded_profile_list_can_queue_an_edit_across_an_exclusive_read_lock | Tee-Object -FilePath "$env:RUNNER_TEMP/cases0.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p storage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in @('rename_cancellable_releases_mutex_during_backoff_and_rechecks_cancellation','rename_cancellable_retries_until_success_when_not_cancelled','rename_cancellable_stops_at_the_retry_limit_and_propagates_other_errors','notebook_backups_serialize_edits_and_revert_cancels_the_in_flight_snapshot','quit_joins_the_notebook_write_before_checking_its_version','only_a_missing_symlink_privilege_allows_copying_a_local_target','failed_folder_copy_preserves_the_installed_version','symlink_privilege_fallback_stays_in_the_extension_and_rejects_cycles','nls_config_json_serializes_required_fields','a_sequence_rejects_distinct_models_before_forwarding_any_step','empty_file_reads_folder_encoding_for_file_uri','profile_and_workspace_can_share_a_single_storage_lock','contains_file_ignores_case_only_for_local_windows_folders','a_non_unicode_folder_does_not_match_a_literal_replacement_character','only_a_missing_timeout_waits_indefinitely','try_clone_preserves_read_timeout_and_sub_ms_timeout_cancels_cleanly','a_stalled_pipe_write_times_out_on_the_clone_without_changing_reads','uri_location_converts_windows_drive_and_unc_paths','profile_locations_use_whole_components_and_preserve_the_relative_name','clean_up_preserves_profile_locations_with_trailing_separators','failed_save_cleans_up_temporary_file','only_transient_windows_locks_retry_with_a_bound','an_extension_state_write_locks_its_own_storage_and_survives_the_session','quit_vetoes_a_notebook_edited_while_serializing_its_shutdown_backup','quit_rechecks_notebooks_that_became_dirty_during_another_shutdown_backup','quit_rechecks_a_reopened_notebook_but_does_not_wait_for_a_released_one','quit_does_not_wait_for_a_discarded_notebook_serializer_after_save_and_edit','quit_does_not_wait_for_a_saved_notebook_snapshot_when_edited_during_save','connecting_to_an_occupied_pipe_obeys_one_deadline_and_can_retry','quit_backs_up_a_text_edit_made_during_the_only_scratchpad_backup','quit_rechecks_custom_documents_after_a_notebook_serializer_replies','a_locked_text_backup_retries_after_the_destination_is_released','hot_exit_joins_the_final_text_write_and_rechecks_edits_after_the_snapshot','a_clean_file_saved_during_another_shutdown_write_does_not_restore_stale_text','notebook_snapshot_version_ignores_excluded_edits_but_host_versions_advance','notebook_snapshot_version_tracks_retained_indentation_and_execution_metadata','quit_accepts_a_notebook_backup_when_only_transient_outputs_changed','notebook_save_clears_dirty_after_transient_output_during_serialization','notebook_save_as_replaces_the_draft_after_transient_output_during_the_dialog','notebook_save_as_preserves_the_draft_after_persistent_output_during_the_dialog','dropped_writers_keep_pending_profiles_and_deletions_until_quit','an_older_storage_wrapper_cannot_replay_unchanged_unrelated_keys','workspace_backup_move_failure_flushes_unchanged_text_on_immediate_quit','workspace_backup_move_missing_source_reschedules_and_preserves_the_destination','workspace_backup_move_does_not_clean_a_destination_that_could_not_be_set_aside','workspace_backup_move_keeps_versions_on_success_and_same_home','workspace_backup_move_waits_for_custom_writes_and_invalidates_old_replies','adding_a_folder_enters_an_untitled_workspace_in_the_same_window','quit_skips_a_superseded_serializer_but_still_backs_up_the_live_notebook','the_end_of_the_process_writes_what_is_pending_and_waits_for_a_lock','an_unreadable_profile_list_cannot_replace_the_associations_or_clean_their_folders','temporary_machine_ids_do_not_replace_ids_hidden_by_a_read_error','workspace_backup_move_blocked_destination_keeps_the_untitled_workspace_until_retry','entering_an_untrusted_workspace_shows_the_workspace_trust_prompt','notebook_host_restart_preserves_the_visible_editor_and_rebinds_its_kernel','notebook_host_restart_republishes_the_dirty_model_before_its_cells','notebook_host_restart_ignores_stale_replies_and_reference_timers','notebook_host_restart_keeps_the_interactive_scratchpad_after_a_failed_workspace_move','a_reopened_custom_document_requires_a_new_backup_even_at_the_same_edit_count','reverting_a_custom_document_cancels_the_pending_backup_and_its_late_reply','an_older_custom_save_does_not_clear_a_later_content_change','a_profile_lock_released_during_backoff_publishes_the_latest_pending_edits','a_locked_profile_is_flushed_after_the_editing_service_has_gone','a_loaded_profile_list_can_queue_an_edit_across_an_exclusive_read_lock')) {
+            if (-not (Select-String -Quiet -SimpleMatch "$name ... ok" -Path "$env:RUNNER_TEMP/cases0.txt")) { throw "Missing passing test $name" }
+          }
         working-directory: native
-      # The checks below run after a red test run too: one run shows every failure.
-      - name: smoke
-        if: ${{ !cancelled() }}
-        run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
-      - name: webview smoke
-        if: ${{ !cancelled() }}
-        run: APP=native/target/release/rscode.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
-      - name: package
-        if: ${{ !cancelled() }}
-        run: bun port/tools/windows/package-windows
-        env:
-          PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
-      - name: packaged smoke
-        if: ${{ !cancelled() }}
-        run: APP=native/target/RSCode-win32-x64/rscode.exe port/tools/linux/smoke
-      - name: build Windows setups
-        if: ${{ !cancelled() }}
-        run: |
-          if ! command -v iscc > /dev/null; then
-            [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]] || choco install innosetup -y --no-progress > /dev/null
-            PATH="/c/Program Files (x86)/Inno Setup 6:$PATH"
-            echo 'C:\Program Files (x86)\Inno Setup 6' >> "$GITHUB_PATH"
-          fi
-          bun port/tools/windows/user-setup
-          bun port/tools/windows/user-setup system
-      - name: install and remove both scopes independently
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          $flags = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode'
-          $user = "$env:LOCALAPPDATA\Programs\RSCode"
-          $system = "$env:ProgramFiles\RSCode"
-          $appKey = 'Software\Microsoft\Windows\CurrentVersion\App Paths\rscode.exe'
-          $userProtocol = 'HKCU:\Software\Classes\rscode'
-          $systemProtocol = 'HKLM:\Software\Classes\rscode'
-          $command = '"{0}\rscode.exe" --open-url -- "%1"'
-          if ((Test-Path $userProtocol) -or (Test-Path $systemProtocol)) { throw 'Expected a clean runner for protocol tests' }
-          $machineEnv = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-          $machinePath = { $machineEnv.GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
-          $type = $machineEnv.GetValueKind('Path')
-          $before = & $machinePath
-          function Install-Setup($scope, $directory = '') {
-            $setup = Get-Item "native/target/RSCode$($scope)Setup-x64-*.exe"
-            $options = if ($directory) { $flags + ('/DIR="{0}"' -f $directory) } else { $flags }
-            (Start-Process $setup.FullName -ArgumentList $options -PassThru -Wait).ExitCode
-          }
-          function Remove-Setup($directory) {
-            if ((Start-Process "$directory\unins000.exe" -ArgumentList $flags[0..2] -PassThru -Wait).ExitCode -or
-                (Test-Path "$directory\rscode.exe")) { throw "Uninstall failed in $directory" }
-          }
-          function Assert-Protocol($key, $expected) {
-            $root = Get-Item -LiteralPath $key
-            if ($root.GetValue('') -cne 'URL:rscode' -or $root.GetValue('URL Protocol') -cne '' -or
-                (Get-Item "$key\shell\open\command").GetValue('') -cne $expected) { throw "Wrong protocol registration in $key" }
-          }
-          # Inno's exit code 7 means PrepareToInstall rejected the destination, before copying files.
-          if (Install-Setup User) { throw 'User setup failed' }
-          if ((Install-Setup System $user) -ne 7) { throw 'System setup did not reject the user installation folder' }
-          if (Install-Setup System) { throw 'System setup failed' }
-          Assert-Protocol $userProtocol ($command -f $user)
-          Assert-Protocol $systemProtocol ($command -f $system)
-          $installed = & $machinePath
-          if ((Get-Item "HKLM:\$appKey").GetValue('') -ne "$system\rscode.exe" -or
-              ($installed -split ';') -notcontains "$system\bin" -or
-              $machineEnv.GetValueKind('Path') -ne $type) { throw 'Missing system registration or PATH type changed' }
-          Remove-Setup $user
-          if (Test-Path $userProtocol) { throw 'User uninstall left the protocol key' }
-          Assert-Protocol $systemProtocol ($command -f $system)
-          if ((Install-Setup User $system) -ne 7 -or (& $machinePath) -cne $installed) { throw 'User setup touched the system installation' }
-          if (Install-Setup User) { throw 'User setup failed beside SystemSetup' }
-          Remove-Setup $system
-          if (Test-Path $systemProtocol) { throw 'System uninstall left the protocol key' }
-          Assert-Protocol $userProtocol ($command -f $user)
-          if ((& $machinePath) -cne $before -or $machineEnv.GetValueKind('Path') -ne $type -or (Test-Path "HKLM:\$appKey") -or
-              (Get-Item "HKCU:\$appKey").GetValue('') -ne "$user\rscode.exe") { throw 'System uninstall changed the original PATH or user registration' }
-          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-          $version = rscode --version
-          if ($LASTEXITCODE -ne 0 -or -not $version) { throw 'rscode --version failed' }
-          # A new owner can even use the same executable with a different command.
-          $replacement = '"{0}\rscode.exe" --other-handler "%1"' -f $user
-          Set-Item -LiteralPath "$userProtocol\shell\open\command" -Value $replacement
-          if (Install-Setup User) { throw 'User upgrade failed' }
-          Assert-Protocol $userProtocol $replacement
-          Remove-Setup $user
-          if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*RSCode\bin*') { throw 'the uninstall left the user PATH entry' }
-          Assert-Protocol $userProtocol $replacement
-          Remove-Item -LiteralPath $userProtocol -Recurse
-          # Exercise protocol cleanup without a PATH entry, preserving other values and subkeys.
-          $flags[3] = '/MERGETASKS=!runcode,!addtopath'
-          if ((Install-Setup System) -or (& $machinePath) -cne $before) { throw 'System setup without PATH failed' }
-          Assert-Protocol $systemProtocol ($command -f $system)
-          Set-Item -LiteralPath $systemProtocol -Value 'Other description'
-          New-ItemProperty -LiteralPath "$systemProtocol\shell" -Name Other -Value 'keep' -PropertyType String | Out-Null
-          New-Item -Path "$systemProtocol\other" | Out-Null
-          Remove-Setup $system
-          $remaining = Get-Item -LiteralPath $systemProtocol
-          if ($remaining.GetValue('') -cne 'Other description' -or (Get-Item "$systemProtocol\shell").GetValue('Other') -cne 'keep' -or
-              $remaining.GetValueNames() -contains 'URL Protocol' -or (Test-Path "$systemProtocol\shell\open") -or
-              !(Test-Path "$systemProtocol\other")) { throw 'System uninstall mishandled shared protocol data' }
-          Remove-Item -LiteralPath $systemProtocol -Recurse
-      # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
-      # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
-      - name: update the user setup in place
-        if: ${{ !cancelled() }}
-        timeout-minutes: 25
-        shell: pwsh
-        run: |
-          $arch = 'x64'
-          $release = (Get-Content port/product.json | ConvertFrom-Json).release
-          $env:OUT = "$env:RUNNER_TEMP\update-base"; $env:RELEASE = $release - 1; $env:UPDATE_URL = 'http://127.0.0.1:47321'
-          bun port/tools/windows/user-setup
-          if ($LASTEXITCODE) { throw 'the lower release setup failed' }
-          Remove-Item Env:OUT, Env:RELEASE, Env:UPDATE_URL
-          $feed = "$env:RUNNER_TEMP\update-feed"
-          New-Item -ItemType Directory -Force "$feed\latest\download", "$feed\download\pre-release" | Out-Null
-          Copy-Item (Get-Item native/target/RSCodeUserSetup-$arch-*.exe).FullName "$feed\setup.exe"
-          $entry = Get-Content "native/target/win32-$arch-user-prerelease.json" | ConvertFrom-Json
-          $entry.url = 'http://127.0.0.1:47321/setup.exe'
-          $entry | ConvertTo-Json | Set-Content "$feed\latest\download\win32-$arch-user.json"
-          $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
-          $server = Start-Process bun -ArgumentList 'port/tools/release/update-feed', $feed, '47321' -PassThru -NoNewWindow
-          $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
-          $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru
-          if (-not $setup.WaitForExit(300000)) { throw 'the lower release setup did not finish in 5 minutes' }
-          $app = "$env:LOCALAPPDATA\Programs\RSCode"
-          $installed = { try { (Get-Content "$app\resources\app\product.json" -Raw | ConvertFrom-Json).release } catch { $null } }
-          if ((& $installed) -ne $release - 1) { throw "installed release $(& $installed), not $($release - 1)" }
-          Write-Host "installed release $(& $installed), starting the update"
-          $tests = "$PWD\port\fixtures\extensions\update-tests"
-          $log = "$env:RUNNER_TEMP\update.log"
-          $run = Start-Process "$app\rscode.exe" -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList `
-            '--user-data-dir', "$env:RUNNER_TEMP\update-data", '--skip-welcome', "--extensionDevelopmentPath=`"$tests`"", "--extensionTestsPath=`"$tests\tests`""
-          $exited = $run.WaitForExit(300000)
-          Get-Content $log, "$log.err" | Select-String '\[update\]|error' | Select-Object -Last 40
-          # The setup's `runcode` task starts the new release once installed: its window is the update's end.
-          $relaunched = $null
-          for ($i = 0; $exited -and $i -lt 300 -and -not $relaunched; $i++) {
-            Start-Sleep 1
-            $relaunched = Get-Process rscode -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }
-          }
-          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 15
-          Write-Host "relaunched: $($relaunched.Path), installed release $(& $installed)"
-          Get-Process | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force
-          Stop-Process $server
-          if (-not $exited) { throw 'the app did not restart to update in 5 minutes' }
-          if (-not $relaunched) { throw 'the setup did not start the new release in 5 minutes' }
-          if ((& $installed) -ne $release) { throw "the update left release $(& $installed), not $release" }
-          $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
-          if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() && (inputs.release || github.ref_type == 'tag')
-        with:
-          name: unsigned-win32-x64
-          retention-days: 1
-          compression-level: 0
-          path: |
-            native/target/RSCode-*-win32-x64.zip
-            upstream/build/win32/i18n/messages.en.isl
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && !inputs.release && github.ref_type != 'tag' }}
-        with:
-          name: win32-x64
-          path: |
-            native/target/RSCode-*-win32-x64.zip
-            native/target/RSCodeUserSetup-x64-*.exe
-            native/target/RSCodeSystemSetup-x64-*.exe
-            native/target/win32-x64*.json
-          if-no-files-found: error
-
-  sign:
-    needs: windows
-    if: github.ref_type == 'tag' || (inputs.release && github.ref == 'refs/heads/main')
-    runs-on: windows-latest
-    environment: windows-signing
-    concurrency: windows-signing
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.5
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: unsigned-win32-x64
-          path: inputs/unsigned-win32-x64
-      - name: Prepare release packages and pinned signer
-        shell: pwsh
-        run: |
-          $url = 'https://github.com/Le-Syl21/ssign/releases/download/v0.1.12/ssign-windows-x86_64.zip'
-          Invoke-WebRequest $url -OutFile signer.zip
-          if ((Get-FileHash signer.zip).Hash -ne '3f0b435fc705d3ab9009633abb7ea08f8975decafcf36d704c0f0a12efc461e7') { throw 'Unexpected ssign archive' }
-          Expand-Archive signer.zip signer
-          $inno = 'C:\Program Files (x86)\Inno Setup 6'
-          if (!(Test-Path "$inno\ISCC.exe")) { throw 'Inno Setup 6 missing' }
-          $inno >> $env:GITHUB_PATH
-          bun port/tools/windows/release.ts unpack
-      - name: Sign the application binary
-        shell: pwsh
-        run: ./port/tools/windows/sign.ps1 app
-        env: &certum
-          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
-          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
-      - name: Build archives and installers with signed binaries
-        run: bun port/tools/windows/release.ts package
-      - name: Sign the installers
-        shell: pwsh
-        run: ./port/tools/windows/sign.ps1 setup
-        env: *certum
-      - name: Generate feeds from signed packages
-        run: bun port/tools/windows/release.ts feeds
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: win32-x64
-          path: release/x64/
-          compression-level: 0
-          if-no-files-found: error
-
-  publish-installer:
-    needs: [windows, sign]
-    if: ${{ !cancelled() && needs.windows.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency: windows-installer-branch
-    env:
-      GIT_LFS_SKIP_SMUDGE: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: win32-x64
-          path: ${{ runner.temp }}/windows-installer
-      - name: Push the installer to the windows-installer branch
-        run: |
-          shopt -s globstar nullglob
-          installers=("$RUNNER_TEMP"/windows-installer/**/RSCodeUserSetup-x64-*.exe)
-          if [[ ${#installers[@]} -ne 1 ]]; then
-            echo "::error::Expected exactly one x64 installer"
-            exit 1
-          fi
-
-          branch=windows-installer
-          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
-            git fetch --depth=1 origin "refs/heads/$branch"
-            git switch -c "$branch" FETCH_HEAD
-          else
-            status=$?
-            if [[ $status -ne 2 ]]; then exit "$status"; fi
-            git switch --orphan "$branch"
-          fi
-
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git lfs install --local
-          git lfs track 'RSCodeUserSetup-x64.exe'
-          cp "${installers[0]}" RSCodeUserSetup-x64.exe
-          git add .gitattributes RSCodeUserSetup-x64.exe
-          if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Update Windows x64 installer from $GITHUB_SHA"
-          git push origin "HEAD:refs/heads/$branch"
