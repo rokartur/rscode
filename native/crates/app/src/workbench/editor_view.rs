@@ -1004,7 +1004,6 @@ impl Workbench {
         let tab = div()
             .id(("tab", index))
             .debug_selector(move || format!("editor-tab-{index}"))
-            .cursor_pointer()
             .when(window.is_a11y_active(), |tab| tab.role(gpui::Role::Tab).aria_label(self.editor_name(editor)).aria_selected(active))
             .relative()
             .h_full()
@@ -1097,9 +1096,13 @@ impl Workbench {
                 tab.child(action.child(close))
             });
         let drop_line = self.tab_drop_end_line(self.editors.id, bar, index, cx);
-        let slot = || match (sticky_sizing, sizing) {
-            (None, tab_scroll::TabWidth::Shrink) => div().h_full().flex_initial().min_w(px(80.)),
-            _ => div().h_full().flex_none(),
+        // GPUI copies the drag source's cursor for the whole drag. Keep the hover hand on its parent.
+        let slot = || {
+            let slot = div().h_full().cursor_pointer();
+            match (sticky_sizing, sizing) {
+                (None, tab_scroll::TabWidth::Shrink) => slot.flex_initial().min_w(px(80.)),
+                _ => slot.flex_none(),
+            }
         };
         if !active || !tabs.connected() {
             return slot().relative().child(tab).children(drop_line);
@@ -5095,12 +5098,14 @@ mod tests {
     /// tabs.css resets the cursor on the modern strip, while multieditortabscontrol.css keeps tabs clickable.
     #[gpui::test]
     fn empty_tab_strip_uses_the_arrow_only_in_modern_ui(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+
         let (dir, workbench, cx) = workbench_in("tab-cursor", "{}", cx);
         let file = dir.join("a.txt");
         std::fs::write(&file, "one\n").unwrap();
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
         let cursor = |cx: &mut VisualTestContext, position| {
-            cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+            cx.simulate_mouse_move(position, None, Modifiers::none());
             cx.read(|app| app.debug_state()["windows"][0]["cursor_style"].clone())
         };
         for (modern, style, expected) in [(true, "connected", "Arrow"), (true, "pill", "Arrow"), (false, "pill", "PointingHand")] {
@@ -5115,8 +5120,15 @@ mod tests {
             let toolbar = cx.debug_bounds("editor-tab-toolbar").unwrap();
             assert_eq!(cursor(cx, tab.center()), "PointingHand");
             assert_eq!(cursor(cx, close.center()), "PointingHand");
-            let empty = gpui::point((tab.right() + toolbar.left()) / 2., tab.center().y);
+            let empty = point((tab.right() + toolbar.left()) / 2., tab.center().y);
             assert_eq!(cursor(cx, empty), expected, "modern={modern}, style={style}");
+
+            cx.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(tab.center() + point(px(10.), px(0.)), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(empty, MouseButton::Left, Modifiers::none());
+            assert!(cx.read(|app| app.has_active_drag()));
+            assert_eq!(cx.read(|app| app.active_drag_cursor_style()), None, "the tab hand must not override the drag cursor");
+            cx.simulate_mouse_up(empty, MouseButton::Left, Modifiers::none());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
