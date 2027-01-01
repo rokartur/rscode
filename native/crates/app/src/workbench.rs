@@ -882,15 +882,7 @@ impl Render for Workbench {
                 if workbench.debug.state() != crate::debug::session::State::Inactive {
                     cx.notify();
                 }
-                if let Some(input) = workbench.quick_inputs.current_mut() {
-                    if event.is_snapshot {
-                        // QuickPick.registerQuickNavigation accepts on keyup. A release elsewhere only updates the baseline.
-                        input.held_modifiers = event.modifiers;
-                    } else {
-                        input.modifiers_changed(event.modifiers);
-                        workbench.flush_quick_input_events(window, cx);
-                    }
-                }
+                workbench.quick_input_modifiers_changed(event, window, cx);
             }))
             .child(self.aria_live_region())
             .capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {

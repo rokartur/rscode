@@ -278,6 +278,20 @@ impl Workbench {
         }
     }
 
+    /// QuickPick.registerQuickNavigation listens for keyup on the picker itself. A focus snapshot
+    /// or a transition in a different control only updates the baseline for the next keyup.
+    pub(super) fn quick_input_modifiers_changed(&mut self, event: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.is_window_active() && self.quick_inputs.focus.contains_focused(window, cx);
+        if let Some(input) = self.quick_inputs.current_mut() {
+            if event.is_snapshot || !focused {
+                input.held_modifiers = event.modifiers;
+            } else {
+                input.modifiers_changed(event.modifiers);
+                self.flush_quick_input_events(window, cx);
+            }
+        }
+    }
+
     /// Runs `change` on the shown input, then delivers what it fired.
     pub(super) fn with_current_quick_input(&mut self, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut QuickInput)) -> Outcome {
         let Some(input) = self.quick_inputs.current_mut() else { return Outcome::done() };

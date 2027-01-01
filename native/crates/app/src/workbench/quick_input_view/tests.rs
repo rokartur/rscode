@@ -161,6 +161,21 @@ fn quick_navigate_waits_for_a_real_release_after_a_focus_snapshot(cx: &mut TestA
         assert!(input.selected_handles().is_empty());
     });
 
+    // A real release in the editor cannot accept a picker retained on blur either.
+    cx.simulate_modifiers_change(Modifiers::control());
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.quick_inputs.current_mut().unwrap().ignore_focus_out = true;
+        window.focus(&workbench.editor_focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 0);
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.quick_inputs.current().unwrap().held_modifiers, Modifiers::none());
+        window.focus(&workbench.quick_inputs.focus, cx);
+    });
+    cx.run_until_parked();
+
     // Return holding Ctrl. The first keyup in the picker accepts its active item once.
     cx.deactivate_window();
     cx.update(|window, _| window.activate_window());
