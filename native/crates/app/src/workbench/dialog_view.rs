@@ -117,6 +117,8 @@ pub(super) struct ShownDialog {
     pub(super) inputs: Vec<ShownInput>,
     /// The window whose focus the inputs take, and the element that has it back when the dialog closes.
     window: Option<(AnyWindowHandle, Option<FocusHandle>)>,
+    /// Resource trust request that owns this dialog, so stopping the extension host can dismiss it.
+    pub(super) resource_trust_request_id: Option<u64>,
 }
 
 pub(super) struct ShownInput {
@@ -145,7 +147,7 @@ impl Workbench {
         let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
         let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
         let mnemonics = dialog.buttons.iter().map(|button| parse_button_mnemonic(&button.label, mac)).collect();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None });
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None, resource_trust_request_id: None });
         cx.notify();
         receiver
     }

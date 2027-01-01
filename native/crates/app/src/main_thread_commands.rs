@@ -147,6 +147,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadWorkspace", "$updateWorkspaceFolders") => (Forwarded, |workbench, request, window, cx| workbench.api_update_workspace_folders(&request.args, window, cx)),
         ("MainThreadWorkspace", "$requestWorkspaceTrust") => (Forwarded, |workbench, request, window, cx| workbench.request_workspace_trust(&arg(&request, 0), window, cx)),
         ("MainThreadWorkspace", "$isResourceTrusted") => (Forwarded, |workbench, request, _, _| workbench.is_resource_trusted(&arg(&request, 0))),
+        ("MainThreadWorkspace", "$requestResourceTrust") => (Forwarded, |workbench, request, window, cx| workbench.request_resource_trust(&arg(&request, 0), window, cx)),
         ("MainThreadWorkspace", "$resolveDecoding" | "$validateDetectedEncoding" | "$resolveEncoding") => {
             (Forwarded, |workbench, request, _, _| Outcome::Ready(Ok(workbench.resolve_text_file_encoding(&request.method, &arg(&request, 0), &arg(&request, 1), &arg(&request, 2)))))
         }
@@ -167,7 +168,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             | "$unregisterEditSessionIdentityProvider",
         ) => (Forwarded, not_ported),
         // The session's MainThreadWorkspace serves these when the window has a workspace; without one they answer null.
-        ("MainThreadWorkspace", "$startFileSearch" | "$startTextSearch" | "$checkExists" | "$requestResourceTrust") => (Forwarded, |_, _, _, _| Outcome::done()),
+        ("MainThreadWorkspace", "$startFileSearch" | "$startTextSearch" | "$checkExists") => (Forwarded, |_, _, _, _| Outcome::done()),
         ("MainThreadWorkspace", _) => (Forwarded, unknown_method),
         ("MainThreadEditorTabs", "$moveTab") => (Forwarded, |workbench, request, _, cx| {
             workbench.move_tab(arg(&request, 0).as_str().unwrap_or_default(), arg(&request, 1).as_i64().unwrap_or(-1), arg(&request, 2).as_i64().unwrap_or(-1), cx)

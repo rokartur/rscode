@@ -25,6 +25,17 @@ pub const UNRESOLVED_SOURCE: &str = "The source of this workspace could not be d
 pub const STARTUP_PROMPT_SHOWN_KEY: &str = "workspace.trust.startupPrompt.shown";
 pub const BANNER_DISMISSED_KEY: &str = "workbench.banner.restrictedMode.dismissed";
 
+/// One active resource trust dialog (`WorkspaceTrustRequestService`'s `_resourcesTrustRequest*` maps).
+pub struct ResourceTrustRequest {
+    pub id: u64,
+    /// Unique `uri.to_string(false)` keys of the untrusted resources this dialog asks for.
+    pub keys: std::collections::HashSet<String>,
+    /// The resources `set_uris_trust` updates when the dialog completes.
+    pub uris: Vec<TrustUri>,
+    /// Callers waiting on this dialog's answer (`Some(true)` trusted, `Some(false)` declined, `None` failed).
+    pub waiters: Vec<oneshot::Sender<Option<bool>>>,
+}
+
 pub struct WorkspaceTrust {
     /// `isWorkspaceTrustEnabled`: the setting and `--disable-workspace-trust`.
     pub enabled: bool,
@@ -43,6 +54,9 @@ pub struct WorkspaceTrust {
     trusted: bool,
     /// WorkspaceTrustRequestService's pending `requestWorkspaceTrust` promise, shared by every caller.
     pub requests: Vec<oneshot::Sender<Result<Value, Value>>>,
+    /// WorkspaceTrustRequestService's pending `requestResourcesTrust` dialogs.
+    pub resource_requests: Vec<ResourceTrustRequest>,
+    next_resource_request_id: u64,
     /// The startup prompt is open: the banner waits for its answer, as `updateWorkbenchIndicators` does.
     pub startup_prompt_open: bool,
 }
@@ -62,7 +76,20 @@ pub struct Startup<'a> {
 /// A window whose trust is never asked for, until main hands the workbench the real one.
 impl Default for WorkspaceTrust {
     fn default() -> WorkspaceTrust {
-        WorkspaceTrust { enabled: false, shared: Arc::new(Mutex::new(Storage::in_memory())), entries: Vec::new(), workspace_uris: Vec::new(), single_folder: false, empty_window: true, user_data: PathBuf::new(), trusted: true, requests: Vec::new(), startup_prompt_open: false }
+        WorkspaceTrust {
+            enabled: false,
+            shared: Arc::new(Mutex::new(Storage::in_memory())),
+            entries: Vec::new(),
+            workspace_uris: Vec::new(),
+            single_folder: false,
+            empty_window: true,
+            user_data: PathBuf::new(),
+            trusted: true,
+            requests: Vec::new(),
+            resource_requests: Vec::new(),
+            next_resource_request_id: 0,
+            startup_prompt_open: false,
+        }
     }
 }
 
@@ -72,7 +99,20 @@ impl WorkspaceTrust {
         let user_data = startup.user_data.to_path_buf();
         let (workspace_uris, single_folder) = workspace_uris(startup.workspace, &user_data);
         let empty_window = startup.workspace.is_none();
-        let mut trust = WorkspaceTrust { enabled: startup.enabled, shared, entries, workspace_uris, single_folder, empty_window, user_data, trusted: false, requests: Vec::new(), startup_prompt_open: false };
+        let mut trust = WorkspaceTrust {
+            enabled: startup.enabled,
+            shared,
+            entries,
+            workspace_uris,
+            single_folder,
+            empty_window,
+            user_data,
+            trusted: false,
+            requests: Vec::new(),
+            resource_requests: Vec::new(),
+            next_resource_request_id: 0,
+            startup_prompt_open: false,
+        };
         trust.trusted = trust.calculate(startup.workspace_storage, startup.empty_window_trusted);
         // workspaceTrust.ts `initializeWorkspaceTrust`: written only when `=== undefined`, so a stored `null` stays.
         if trust.enabled && trust.is_empty() && memento(startup.workspace_storage).get("isEmptyWorkspaceTrusted").is_none() {
@@ -84,6 +124,11 @@ impl WorkspaceTrust {
 
     pub fn is_trusted(&self) -> bool {
         self.trusted
+    }
+
+    pub fn next_resource_request_id(&mut self) -> u64 {
+        self.next_resource_request_id += 1;
+        self.next_resource_request_id
     }
 
     /// `isEmptyWorkspace`: the empty window. A workspace whose configuration has the `tmp` scheme
@@ -169,11 +214,15 @@ impl WorkspaceTrust {
         // `setUrisTrust`: a `vscode-vfs` URI already stored is taken as stored; another is canonical, and trusting
         // one whose source is unresolved throws before anything changes.
         let canonical = uris.iter().map(|uri| match uri {
-            TrustUri::Other(uri) if uri.scheme == "vscode-vfs" => match self.stored_trust_uri(uri) {
-                Some(stored) => Ok(TrustUri::Other(stored)),
-                None if trusted && is_unresolved_virtual(uri) => Err(UNRESOLVED_SOURCE),
-                None => Ok(TrustUri::Other(uri.clone())),
-            },
+            TrustUri::Other(uri) if uri.scheme == "vscode-vfs" => {
+                if trusted && is_unresolved_virtual(uri) {
+                    return Err(UNRESOLVED_SOURCE);
+                }
+                match self.stored_trust_uri(uri) {
+                    Some(stored) => Ok(TrustUri::Other(stored)),
+                    None => Ok(TrustUri::Other(uri.clone())),
+                }
+            }
             uri => Ok(uri.clone()),
         });
         let canonical: Vec<TrustUri> = canonical.collect::<Result<_, _>>()?;

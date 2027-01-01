@@ -144,6 +144,7 @@ impl Workbench {
         self.host.folder_locations_requested = false;
         // `_doStopExtensionHosts` disposes the host's manager, so its exit is no longer heard (`extension_host_exited`).
         self.extension_host_stopped = Some(self.extension_host_starts);
+        self.cancel_all_resource_trust_requests(cx);
         // MainThreadCommands: the commands the host registered.
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
             self.commands.dispose(&id, registration);
