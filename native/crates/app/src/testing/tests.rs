@@ -35,6 +35,13 @@ fn a_file_has_its_tests_whatever_the_case_of_its_drive_letter() {
     assert_eq!(collection.tests_in_file(opened), None);
 }
 
+#[test]
+fn the_key_of_a_file_folds_what_its_disk_does_not_tell_apart() {
+    assert_eq!(file_key_on(r"C:\W\src/A.test.js", true, true), r"c:\w\src\a.test.js");
+    assert_eq!(file_key_on("/W/A.test.js", false, true), "/w/a.test.js");
+    assert_eq!(file_key_on("/W/A.test.js", false, false), "/W/A.test.js");
+}
+
 /// `tests_in_file` against the scan of every test it replaced, over random diffs: tests added twice, moved to another
 /// file or line, left without a range or a `file` uri, and removed with the tests under them.
 #[test]

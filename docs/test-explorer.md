@@ -6,7 +6,7 @@ The Testing view, test runs and test coverage: the tests extensions publish, the
 
 Data without a window:
 
-- `app/src/testing.rs::TestCollection`: every test item the controllers published, by id, with each item's children (mainThreadTestCollection.ts). `apply` takes a `TestsDiffOp` list. `tests_in_file` answers a file's tests by start line from a map (upstream's `testsByUrl`), as every drawn gutter line and every `key_context` asks for them.
+- `app/src/testing.rs::TestCollection`: every test item the controllers published, by id, with each item's children (mainThreadTestCollection.ts). `apply` takes a `TestsDiffOp` list. `tests_in_file` answers a file's tests by start line from a map (upstream's `testsByUrl`), as every drawn gutter line and every `key_context` asks for them. The map's key is `app/src/testing.rs::file_key`: an editor holds `C:\w\a.js` where an item's uri gives `c:\w\a.js`, so a path's separators and, where the disk ignores it, its case do not count.
 - `app/src/testing.rs::Profile`: a run profile, with `default_profile` as testProfileService.ts picks one for a test.
 - `app/src/testing.rs::TestResult`: one run, live or complete (testResult.ts `LiveTestResult`): its tasks, the tests in it with a state per task, messages and output. `computed_state` is getComputedState.ts.
 - `app/src/testing_coverage.rs::TestCoverage`: one task's coverage as a prefix tree by URI path, whose folder nodes sum their files (testCoverage.ts). The same file has the details model of codeCoverageDecorations.ts (`detail_ranges`, `inline_coverage`, `describe`) and the display rules of codeCoverageDisplayUtils.ts.
