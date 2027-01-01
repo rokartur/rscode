@@ -2439,7 +2439,7 @@ impl Workbench {
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _: &MouseUpEvent, _, cx| workbench.finish_terminal_selection(id, cx)))
-            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, detached, event, cx)))
     }
 
     /// Lays out and paints one pane: the instance takes the columns and rows its pane fits (`_evaluateColsAndRows`).
@@ -2822,7 +2822,7 @@ impl Workbench {
     /// xterm.js `Viewport` wheel handling: a program that asked for the mouse gets wheel reports; in the alternate
     /// buffer the wheel sends arrow keys; otherwise the scrollback scrolls by `mouseWheelScrollSensitivity` lines,
     /// `fastScrollSensitivity` with Alt.
-    fn terminal_wheel(&mut self, id: u32, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn terminal_wheel(&mut self, id: u32, detached: bool, event: &ScrollEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let modifiers = event.modifiers;
         if (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt && self.setting("terminal.integrated.mouseWheelZoom") == true {
@@ -2916,7 +2916,10 @@ impl Workbench {
             return;
         } else {
             instance.scroll(Scroll::Delta(whole as i32));
-            return self.notify_terminal_parts(id, cx);
+            // Test Results can host its detached terminal in a different part from the Terminal view.
+            if !detached {
+                return self.notify_terminal_parts(id, cx);
+            }
         }
         if smooth {
             self.terminal_view.cancel_smooth_scroll(id);
