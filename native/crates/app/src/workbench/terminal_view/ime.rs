@@ -24,14 +24,16 @@ pub(super) struct Owner {
 #[cfg(any(target_os = "macos", windows))]
 impl super::TerminalView {
     pub(super) fn ime_in_window(&self, id: u32, generation: u64, window: &Window) -> bool {
-        self.ime_blur.as_ref().is_none_or(|(owner, _)| {
-            owner.id != id || owner.generation != generation || owner.window == window.window_handle().window_id()
-        })
+        self.ime_blur.as_ref().is_none_or(|(owner, _)| owner.allows_window(id, generation, window))
     }
 }
 
 #[cfg(any(target_os = "macos", windows))]
 impl Owner {
+    fn allows_window(self, id: u32, generation: u64, window: &Window) -> bool {
+        self.id != id || self.generation != generation || self.window == window.window_handle().window_id()
+    }
+
     fn blur(self, workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>) {
         let view = &mut workbench.terminal_view;
         // GPUI can retain the focus id after the focused pane leaves the rendered focus path.
@@ -87,11 +89,15 @@ impl TerminalIme {
     // Both panel splits and editor terminals share a FocusHandle. Re-check the
     // exact recipient at commit time, even between a focus change and repaint.
     fn focused(&self, workbench: &Workbench, window: &Window) -> bool {
+        Self::focus_allows_input(self.id, workbench, window)
+    }
+
+    fn focus_allows_input(id: u32, workbench: &Workbench, window: &Window) -> bool {
         let view = &workbench.terminal_view;
         window.is_window_active()
             && view.focus.is_focused(window)
-            && view.active_instance_id() == Some(self.id)
-            && (if view.active_editor.is_some() { workbench.active_terminal_editor() == Some(self.id) } else { workbench.terminal_view_visible() })
+            && view.active_instance_id() == Some(id)
+            && (if view.active_editor.is_some() { workbench.active_terminal_editor() == Some(id) } else { workbench.terminal_view_visible() })
             && workbench.dialogs.is_empty()
             && workbench.context_menu.is_none()
             && workbench.menubar_focus.state < MenubarState::Focused
@@ -103,6 +109,16 @@ impl TerminalIme {
             && workbench.chord_status().is_none()
             && window.pending_input().is_none()
     }
+}
+
+fn did_type(workbench: &mut Workbench, id: u32, text: &str, cx: &mut gpui::Context<Workbench>) {
+    workbench.terminal_view.cursor_blink_off = false;
+    workbench.terminal_did_type(id, text);
+    workbench.sync_terminals_to_host();
+    #[cfg(any(target_os = "macos", windows))]
+    workbench.notify_terminal_parts(id, cx);
+    #[cfg(target_os = "linux")]
+    cx.notify();
 }
 
 // Reject the whole commit rather than joining fragments across a line break.
@@ -129,6 +145,35 @@ pub(super) fn leaves_to_ime(keystroke: &gpui::Keystroke, mac_option_is_meta: boo
 }
 
 impl InputHandler for TerminalIme {
+    #[cfg(windows)]
+    fn insert_character_text(&mut self, text: &str, window: &mut Window, cx: &mut App) {
+        if !printable_insert(None, text, None) {
+            return;
+        }
+        let _ = self.workbench.update(cx, |workbench, cx| {
+            let view = &workbench.terminal_view;
+            let Some(id) = view.active_instance_id() else { return };
+            if !Self::focus_allows_input(id, workbench, window) {
+                return;
+            }
+            let view = &mut workbench.terminal_view;
+            // Detached panes cannot receive platform input, even from a previous pane's handler.
+            let Some(instance) = view.instances.iter_mut().find(|instance| instance.id == id) else { return };
+            if instance.waiting_on_exit || instance.exit_code.is_some()
+                || view.ime_blur.as_ref().is_some_and(|(owner, _)| !owner.allows_window(id, instance.ime_generation, window))
+            {
+                return;
+            }
+            instance.input(text);
+            did_type(workbench, id, text, cx);
+        });
+    }
+
+    #[cfg(windows)]
+    fn windows_ime_session(&self) -> Option<(u32, u64)> {
+        Some((self.id, self.generation))
+    }
+
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         let _ = self.workbench.update(cx, |workbench, cx| {
             #[cfg(any(target_os = "macos", windows))]
@@ -152,13 +197,7 @@ impl InputHandler for TerminalIme {
                 return;
             }
             instance.input(text);
-            workbench.terminal_view.cursor_blink_off = false;
-            workbench.terminal_did_type(self.id, text);
-            workbench.sync_terminals_to_host();
-            #[cfg(any(target_os = "macos", windows))]
-            workbench.notify_terminal_parts(self.id, cx);
-            #[cfg(target_os = "linux")]
-            cx.notify();
+            did_type(workbench, self.id, text, cx);
         });
     }
 
@@ -409,6 +448,36 @@ mod tests {
 
     #[cfg(windows)]
     #[gpui::test]
+    fn windows_character_input_follows_split_switch_before_repaint(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, first, first_received) = terminal_with_ime(cx);
+        let second_received = Rc::new(RefCell::new(Vec::new()));
+        let second_sink = second_received.clone();
+        let second = workbench.update_in(cx, |workbench, window, cx| {
+            let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let second = workbench.add_terminal(launch, Some(first.id), window, cx);
+            workbench.terminal_view.instance_mut(second).unwrap().process_input =
+                Some(Box::new(move |text| second_sink.borrow_mut().push(text.to_owned())));
+            workbench.terminal_view.set_active(first.id);
+            second
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let mut previous = handler(&workbench, first.id, cx);
+            previous.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+            assert_eq!(previous.marked_text_range(window, cx), Some(0..2));
+            workbench.update(cx, |workbench, _| workbench.terminal_view.set_active(second));
+            previous.insert_character_text("🙂", window, cx);
+            previous.replace_text_in_range(None, "かな", window, cx);
+            assert!(first_received.borrow().is_empty());
+            assert_eq!(*second_received.borrow(), ["🙂"]);
+            let next = handler(&workbench, second, cx);
+            assert_ne!(previous.windows_ime_session(), next.windows_ime_session());
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
     fn windows_ime_preedit_paints_and_only_committed_text_reaches_the_shell(cx: &mut gpui::TestAppContext) {
         fn backgrounds_at(scene: &gpui::Scene, probe: &Point<gpui::ScaledPixels>) -> usize {
             let count = scene.quads.iter().filter(|quad| {
@@ -626,7 +695,7 @@ mod tests {
         assert_eq!(*panel_input.borrow(), ["y"]);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn handler(workbench: &gpui::Entity<Workbench>, id: u32, cx: &App) -> TerminalIme {
         TerminalIme::new(workbench.downgrade(), workbench.read(cx).terminal_view.instance(id).unwrap(), Bounds::default())
     }

@@ -2208,6 +2208,15 @@ pub struct PlatformInputHandler {
     focus_id: Option<crate::FocusId>,
 }
 
+/// The recipient of a Windows IME composition, independent of the current paint's handler.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WindowsImeTarget {
+    focus_id: crate::FocusId,
+    focus_generation: u64,
+    session: Option<(u32, u64)>,
+}
+
 #[expect(missing_docs)]
 #[cfg_attr(
     all(
@@ -2281,6 +2290,60 @@ impl PlatformInputHandler {
                     .replace_text_in_range(replacement_range, text, window, cx);
             })
             .ok();
+    }
+
+    #[cfg(windows)]
+    pub fn insert_character_text(&mut self, text: &str) {
+        let focus_id = self.focus_id;
+        self.cx
+            .update(|window, cx| {
+                if focus_id.is_some() && window.focus == focus_id {
+                    self.handler.insert_character_text(text, window, cx);
+                }
+            })
+            .ok();
+    }
+
+    #[cfg(windows)]
+    pub fn windows_ime_target(&mut self) -> Option<WindowsImeTarget> {
+        let focus_id = self.focus_id?;
+        let session = self.handler.windows_ime_session();
+        self.cx
+            .update(|window, _| Self::current_windows_ime_target(window, focus_id, session))
+            .ok()
+            .flatten()
+    }
+
+    #[cfg(windows)]
+    pub fn update_windows_ime(
+        &mut self,
+        target: WindowsImeTarget,
+        update: impl FnOnce(&mut dyn InputHandler, &mut Window, &mut App),
+    ) {
+        let Some(focus_id) = self.focus_id else {
+            return;
+        };
+        let session = self.handler.windows_ime_session();
+        self.cx
+            .update(|window, cx| {
+                if Self::current_windows_ime_target(window, focus_id, session) == Some(target) {
+                    update(self.handler.as_mut(), window, cx);
+                }
+            })
+            .ok();
+    }
+
+    #[cfg(windows)]
+    fn current_windows_ime_target(
+        window: &Window,
+        focus_id: crate::FocusId,
+        session: Option<(u32, u64)>,
+    ) -> Option<WindowsImeTarget> {
+        (window.is_window_active() && window.focus == Some(focus_id)).then_some(WindowsImeTarget {
+            focus_id,
+            focus_generation: window.focus_generation,
+            session,
+        })
     }
 
     pub fn replace_and_mark_text_in_range(
@@ -2559,6 +2622,18 @@ pub trait InputHandler: 'static {
         window: &mut Window,
         cx: &mut App,
     );
+
+    /// Insert decoded `WM_CHAR` text independently of the native IME composition.
+    #[cfg(windows)]
+    fn insert_character_text(&mut self, text: &str, window: &mut Window, cx: &mut App) {
+        self.replace_text_in_range(None, text, window, cx);
+    }
+
+    /// Distinguish recipients that share a focus handle. The pair is the recipient ID and its session generation.
+    #[cfg(windows)]
+    fn windows_ime_session(&self) -> Option<(u32, u64)> {
+        None
+    }
 
     /// Replace the text in the given document range with the given text,
     /// and mark the given text as part of an IME 'composing' state
