@@ -486,17 +486,19 @@ impl Workbench {
     /// (`_revealRangeOnceDiffIsComputed`). A scroll or another active editor or file meanwhile ends it.
     pub(super) fn reveal_opened_multi_diff(&mut self, id: u32, timed_out: bool, cx: &mut Context<Self>) {
         let active = self.editors.active_tab().is_some_and(|tab| tab.model_id == id);
+        if timed_out && active {
+            self.update_multi_diff_editor(cx);
+        }
         let Some(input) = self.editors.multi_diffs.get_mut(&id) else { return };
         let Some(opening) = &mut input.opening else { return };
-        let computing = |file: &FileDiff| file.diff.is_none() && file.pending_diff.is_some();
-        opening.waiting &= !timed_out && input.files.iter().any(computing);
+        opening.waiting &= !timed_out && input.files.iter().any(FileDiff::awaiting_first_diff);
         let position = |side: &Side| input.files.iter().position(|file| file.modified.as_ref() == Some(side));
         let revealed = opening.reveal.as_ref().and_then(|(side, range)| Some((position(side)?, *range)));
         // Without a reveal the first change is shown, and a file without a range needs no diff.
         let needed = revealed.map_or(Some(0), |(file, range)| range.map(|_| file));
         let above = revealed.map_or(0, |(file, _)| file);
         cx.notify();
-        if opening.waiting || input.files[..above].iter().any(computing) || needed.and_then(|file| input.files.get(file)).is_some_and(|file| file.pending_diff.is_some()) {
+        if opening.waiting || input.files[..above].iter().any(FileDiff::awaiting_first_diff) || needed.and_then(|file| input.files.get(file)).is_some_and(|file| file.pending_diff.is_some()) {
             return;
         }
         let moved = (input.cursor, input.scroll_top) != (opening.cursor, opening.scroll_top);

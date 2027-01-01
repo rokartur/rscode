@@ -522,6 +522,10 @@ impl FileDiff {
         }
     }
 
+    pub fn awaiting_first_diff(&self) -> bool {
+        self.diff.is_none() && self.pending_diff.is_some()
+    }
+
     /// Moves the diff with the edits of the models (`None` for a missing side) since, and gives a new one its unchanged
     /// regions of `counts` (minimum and context lines).
     pub fn update(&mut self, original: Option<&TextModel>, modified: Option<&TextModel>, counts: (usize, usize)) {

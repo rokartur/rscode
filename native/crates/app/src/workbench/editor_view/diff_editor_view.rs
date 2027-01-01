@@ -332,6 +332,13 @@ impl Workbench {
             *pending = Some(Self::start_diff(owner, last.versions, last.options, last.tab_size, delay, cx));
         }
         *diff = Some(computed);
+        // While the list is hidden, let the last initial diff or the opening timeout lay it out once.
+        if let Some(input) = self.editors.multi_diffs.get(&id)
+            && input.opening.as_ref().is_some_and(|opening| opening.waiting)
+            && input.files.iter().any(|file| file.awaiting_first_diff())
+        {
+            return;
+        }
         self.with_group(group, |workbench| {
             if !workbench.editors.diffs.contains_key(&id) {
                 workbench.update_multi_diff_editor(cx);
