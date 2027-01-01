@@ -224,10 +224,12 @@ impl Host {
         self.clear_menu_after_dismissal();
         self.superseded_by.take();
         self.frame.set(None);
+        if self.closed.get() || (outer != self.hwnd && self.parent_window() != Some(outer)) {
+            return false;
+        }
         // SAFETY: only the live host or its current clip is moved, on their creating thread.
-        if self.closed.get() || (outer != self.hwnd && self.parent_window() != Some(outer))
-            || unsafe { SetParent(outer, Some(parent)) }.is_err() || self.closed.get()
-        {
+        let moved = unsafe { SetParent(outer, Some(parent)) }.is_ok();
+        if !moved || self.closed.get() {
             return false;
         }
         self.parent.set(parent);
