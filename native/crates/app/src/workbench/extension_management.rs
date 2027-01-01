@@ -601,6 +601,7 @@ impl Workbench {
     /// Runs the jobs one after another on the host thread, then reads the contributions of the running extensions once.
     /// The first failure is shown and rejects the command, as `onUnexpectedError` and the rethrow upstream do.
     pub(super) fn run_extension_jobs(&mut self, jobs: Vec<Job>, done: Option<std::borrow::Cow<'static, str>>, cx: &mut Context<Self>, error_text: impl Fn(String) -> String + 'static) -> Outcome {
+        let start = self.extension_host_starts;
         let replies: Vec<_> = jobs.into_iter().map(|job| self.host.run_extensions(job)).collect();
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
@@ -620,7 +621,12 @@ impl Workbench {
                 }
             }
             if let Some(running) = running
-                && workbench.update(cx, |workbench, cx| { workbench.set_running_extensions(running, cx); cx.notify(); }).is_err()
+                && workbench.update(cx, |workbench, cx| {
+                    if workbench.is_current_host(start) {
+                        workbench.set_running_extensions(running, cx);
+                        cx.notify();
+                    }
+                }).is_err()
             {
                 return;
             }

@@ -269,6 +269,8 @@ pub struct Session {
     /// `_allRequestedActivateEvents`.
     requested_activation_events: HashSet<String>,
     extension_tests_req: Option<u32>,
+    // A nested host call can consume the only Closed message while the outer pump waits.
+    host_closed: bool,
     /// The window's settings; without it the host gets the registered defaults and writes are ignored.
     pub configuration: Option<MainThreadConfiguration>,
     /// Extension state on disk; without it `globalState` and `workspaceState` start empty and are not kept.
@@ -321,6 +323,7 @@ impl Session {
             extensions_version: 1,
             requested_activation_events: HashSet::new(),
             extension_tests_req: None,
+            host_closed: false,
             configuration: None,
             storage: None,
             secrets: None,
@@ -616,6 +619,9 @@ impl Session {
 
     /// Handles one incoming message, waiting up to `timeout`. Returns false once the host is gone or the extension tests are done.
     pub fn pump(&mut self, mut timeout: Duration) -> anyhow::Result<bool> {
+        if self.host_stopped() {
+            return Ok(false);
+        }
         for event in self.files.as_mut().map(MainThreadFiles::take_events).unwrap_or_default() {
             self.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
         }
@@ -667,11 +673,22 @@ impl Session {
                 timeout = timeout.min(Duration::from_millis(20));
             }
         }
+        if self.host_stopped() {
+            return Ok(false);
+        }
         let Some(incoming) = self.host.recv_timeout(timeout) else { return Ok(true) };
         let bytes = match incoming {
             Incoming::Message(bytes) => bytes,
-            Incoming::Closed => return Ok(false),
-            Incoming::Wake => return Ok(true),
+            Incoming::Closed => {
+                self.host_closed = true;
+                return Ok(false);
+            }
+            Incoming::Wake => {
+                // During `$startExtensionHost`, `request` pumps without the outer loop that collects installer
+                // results. A busy handler or flush collects them itself when its host call returns.
+                self.flush_main_thread();
+                return Ok(self.session_running());
+            }
         };
         match rpc::decode(&bytes)? {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadConfiguration" && self.configuration.is_some() => {
@@ -729,9 +746,17 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 let proxy = proxy_name(rpc_id);
+                // canRemoveExtension must see the start before a queued delta is applied. The
+                // request itself can wait behind a flush currently calling the host.
+                if (proxy, method.as_str()) == ("MainThreadExtensionService", "$onWillActivateExtension")
+                    && let Some(Arg::Json(extension)) = args.first()
+                    && let Some(id) = extension["value"].as_str()
+                {
+                    self.log.activation_started.insert(id.to_lowercase());
+                }
                 let Some(forward) = self.forward.as_mut() else {
                     self.serve(req, rpc_id, method, args);
-                    return Ok(self.extension_tests_running());
+                    return Ok(self.session_running());
                 };
                 match (forward.path_of)(proxy, &method) {
                     Some(main_thread::Path::Forwarded) => {
@@ -772,11 +797,16 @@ impl Session {
             }
             Message::Acknowledged { .. } => {}
         }
-        Ok(self.extension_tests_running())
+        Ok(self.session_running())
     }
 
-    fn extension_tests_running(&self) -> bool {
-        self.extension_tests_req.is_none_or(|req| !self.results.contains_key(&req))
+    /// Once the peer exits or the window starts shutdown, no more host calls can finish.
+    pub fn host_stopped(&self) -> bool {
+        self.host_closed || self.host.terminated()
+    }
+
+    fn session_running(&self) -> bool {
+        !self.host_stopped() && self.extension_tests_req.is_none_or(|req| !self.results.contains_key(&req))
     }
 
     /// Lets the workbench handler answer first; requests arriving while it calls the host wait for it.
@@ -888,9 +918,6 @@ impl Session {
             }
             // The port has no browser: a URI is already what the host can load.
             ("MainThreadExtensionService", "$asBrowserUri") => return Reply::Json(arg(0)),
-            ("MainThreadExtensionService", "$onWillActivateExtension") => {
-                self.log.activation_started.insert(arg(0)["value"].as_str().unwrap_or_default().to_lowercase());
-            }
             ("MainThreadExtensionService", "$onDidActivateExtension") => {
                 self.log.activated.push(arg(0)["value"].as_str().unwrap_or_default().to_owned());
             }

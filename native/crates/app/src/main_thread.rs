@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use exthost::extension_management::WindowExtensions;
+use exthost::extension_management::{Installer, WindowExtensions};
 use exthost::main_thread::{MainThread, Outbox, Path, SharedOutbox, serialized_error};
 use exthost::main_thread_files::{Providers, resource};
 use exthost::rpc::{Arg, Reply};
@@ -18,7 +18,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
 use serde_json::{Value, json};
 
-use crate::host_sync::HostMessage;
+use crate::host_sync::{ExtensionsReply, HostMessage};
 use crate::uri::Uri;
 use crate::workbench::text_model_resolver::ContentProviders;
 
@@ -53,6 +53,9 @@ pub struct WorkbenchMainThread {
     pub outbox: Arc<Mutex<WorkbenchOutbox>>,
     pub content_providers: ContentProviders,
     pub extensions: WindowExtensions,
+    pub waker: exthost::Waker,
+    /// Start a disk worker only when this window has an extension job.
+    pub installer: Option<Installer<ExtensionsReply>>,
 }
 
 impl MainThread for WorkbenchMainThread {
@@ -150,12 +153,15 @@ impl MainThread for WorkbenchMainThread {
     }
 
     fn flush(&mut self, session: &mut Session) {
+        self.apply_finished_jobs(session);
         // Unlocked while a message's work waits for the host, so that `send_answers` runs meanwhile.
         while let Some(message) = { let mut outbox = self.outbox.lock().unwrap(); outbox.send_up_to_work(session) } {
             if let Some(work) = message.files {
                 work.run(&mut Providers { session: &mut *session });
             } else if let Some((job, reply)) = message.extensions {
-                let _ = reply.send(self.extensions.run(session, job).map_err(|error| format!("{error:#}")));
+                let installer = self.installer.get_or_insert_with(|| Installer::new(self.extensions.user.clone_for_profile(), self.extensions.builtins.clone(), self.waker.clone()));
+                installer.queue(job, reply);
+                continue;
             } else if message.method == "stopExtensionHost" {
                 session.host.terminate();
             } else {
@@ -163,6 +169,8 @@ impl MainThread for WorkbenchMainThread {
                 let content = self.resolve_text_content(session, &message.args[0]);
                 drop(message.reply.expect("resolveTextContent waits for its answer").send(content));
             }
+            // A provider can pump the session and consume the wake of a job that finished while it waited.
+            self.apply_finished_jobs(session);
         }
         self.outbox.lock().unwrap().take_results(session);
     }
@@ -309,6 +317,18 @@ impl WorkbenchOutbox {
 }
 
 impl WorkbenchMainThread {
+    /// Applying a delta can itself consume a later job's wake. Take the next result after each host reply.
+    fn apply_finished_jobs(&mut self, session: &mut Session) {
+        let Some(installer) = &self.installer else { return };
+        for (result, reply) in installer.finished() {
+            if session.host_stopped() {
+                break;
+            }
+            let result = result.and_then(|(to_add, to_remove)| self.extensions.apply(session, to_add, to_remove));
+            let _ = reply.send(result.map_err(|error| format!("{error:#}")));
+        }
+    }
+
     /// Runs one request on the GPUI thread and waits for its answer.
     fn ask(&self, proxy: &'static str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
         let (reply, receiver) = channel();

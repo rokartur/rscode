@@ -307,7 +307,7 @@ impl HostSync {
         }
     }
 
-    /// A TAB_CLOSE per tab that closed with its group, before the model without the group: upstream's last tab closes
+    /// A TAB_CLOSE per closed tab before the group layout changes, even for surviving groups: upstream's last tab closes
     /// (`_onDidTabClose`) before its group goes (`onDidRemoveGroup`). Without it an extension that waits for the close
     /// in `onDidChangeTabs` keeps a file whose tab is gone.
     /// A tab that moved to another group is left to the model: its close without the TAB_OPEN upstream sends first
@@ -321,12 +321,13 @@ impl HostSync {
             groups.iter().flat_map(|(id, tabs)| tabs.iter().map(|tab| (*id, input(tab)))).collect()
         }
         let (before, after) = (inputs(&self.tabs), inputs(groups));
-        for (id, tabs) in self.tabs.iter().filter(|(id, _)| groups.iter().all(|(open, _)| open != id)) {
-            // Moved tabs remain in the old host group until the model arrives.
+        for (id, tabs) in &self.tabs {
+            // A single editor-limit pass may evict tabs from both surviving and removed groups.
+            // Retained and moved tabs remain in the old host group until the model arrives.
             let mut index = 0;
             for tab in tabs {
-                let moved = groups.iter().map(|(open, _)| (*open, input(tab))).any(|tab| after.contains(&tab) && !before.contains(&tab));
-                if moved {
+                let kept = after.contains(&(*id, input(tab))) || groups.iter().map(|(open, _)| (*open, input(tab))).any(|tab| after.contains(&tab) && !before.contains(&tab));
+                if kept {
                     index += 1;
                 } else {
                     self.send_tab_operation(*id, TAB_CLOSE, index, tab.clone(), None);
@@ -1486,6 +1487,33 @@ mod tests {
         assert_eq!(group_updates, [(json!(second), json!(true))]);
         let closed = sent.iter().find(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == TAB_CLOSE).expect("TAB_CLOSE for evicted tab");
         assert_eq!((closed.args[0]["groupId"].clone(), closed.args[0]["index"].clone(), closed.args[0]["tabDto"]["label"].clone()), (json!(0), json!(0), json!("a.txt")));
+    }
+
+    #[test]
+    fn one_eviction_can_close_tabs_in_both_surviving_and_removed_groups() {
+        let (mut sync, mut group, second, receiver) = a_custom_editor_in_a_second_group();
+        group.activate_group(0);
+        group.open(document("/w/kept.txt", "plaintext"), false);
+        sync.send_tabs(&group);
+        drain(&receiver);
+        group.close(0);
+        group.activate_group(second);
+        group.close(0);
+        group.activate_group(0);
+        group.remove_group(second);
+        group.columns = vec![0];
+        sync.send_tabs(&group);
+        let sent = drain(&receiver);
+        let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
+        assert_eq!(methods, ["$acceptTabOperation", "$acceptTabOperation", "$acceptEditorTabModel"]);
+        for (event, (id, label)) in sent.iter().zip([(0, "a.txt"), (second, "b.pdf")]) {
+            let op = &event.args[0];
+            assert_eq!(op["kind"], TAB_CLOSE);
+            assert_eq!(op["groupId"], id);
+            assert_eq!(op["index"], 0);
+            assert_eq!(op["tabDto"]["label"], label);
+        }
+        assert_eq!(sent[2].args[0][0]["tabs"][0]["label"], "kept.txt");
     }
 
     #[test]

@@ -7,13 +7,13 @@ How an extension gets on disk and into a window: the folders, the scan, the stor
 | File | Job |
 |---|---|
 | `exthost/src/scan.rs` | One folder to one `ScannedExtension`: `package.json` with its `%key%` strings replaced. The built-in scan. |
-| `exthost/src/extension_management.rs` | The user folder (`UserExtensions`), the disk jobs (`Job`), and the step that applies a job to the running host (`WindowExtensions`). |
+| `exthost/src/extension_management.rs` | The user folder (`UserExtensions`), the worker that runs disk jobs (`Installer`) and the running extensions of a window (`WindowExtensions`). |
 | `exthost/src/extension_validator.rs` | `extensionValidator.ts`: `engines.vscode` and the manifest checks. |
 | `exthost/src/zip.rs` | The VSIX reader, a port of `base/node/zip.ts`. |
 | `exthost/src/stores/mod.rs` | The stores of `extensions.stores` (`Stores`) and the model every store answers in (`GalleryExtension`). |
 | `exthost/src/stores/vscode.rs` | `extensionGalleryService.ts` for a vscode store (Open VSX), and the download of `extensionDownloader.ts`. |
 | `exthost/src/sign.rs` | The signature check of a downloaded VSIX. |
-| `app/src/workbench/extension_management.rs` | The workbench commands: gallery lookup and download off the main thread, then jobs to the host thread; the watcher of `extensions.json`. |
+| `app/src/workbench/extension_management.rs` | The workbench commands, gallery lookup and download off the main thread, the queue of extension jobs and the watcher of `extensions.json`. |
 | `app/src/workbench/trusted_publishers.rs` | The publisher trust prompt before a gallery install. |
 | `app/src/workbench/manage_stores.rs` | Extensions: Manage Stores..., Add Store... and Filter > Store. |
 | `app/src/cli_process.rs` | `--install-extension` and its siblings in the CLI process, without a window or a host. |
@@ -51,12 +51,13 @@ The set of a window is built in `app/src/main.rs::open_window`: the built-ins sc
 2. `app/src/workbench/extension_management.rs::install_from_gallery` asks about an untrusted publisher (`check_trusted_publishers`), before any download.
 3. Still off the main thread, `Stores::dependencies_and_packs` lists what must come along, and `Stores::download` fetches and verifies each VSIX with the checks of its store. The result is a list of `Job::InstallGallery`, dependencies first.
 4. `app/src/workbench/extension_management.rs::run_extension_jobs` sends each job with `app/src/host_sync.rs::run_extensions`. It travels in the same queue as every other message to the host ([extension-host.md](extension-host.md), "Calls the port makes").
-5. On the `exthost-session` thread, `exthost/src/extension_management.rs::WindowExtensions::run` does the disk work, then upstream's `_deltaExtensions`: configuration defaults change first, then `exthost/src/session.rs::delta_extensions` tells the host, which activates the extension if one of its events already fired.
-6. The reply is the list of running extensions. `set_running_extensions` reads languages, menus, keybindings and themes from it again.
+5. `app/src/main_thread.rs::WorkbenchMainThread::flush` queues the job on the session's `exthost/src/extension_management.rs::Installer`. Its worker does the disk work and wakes the session with the result. The session keeps serving host requests while a package unpacks.
+6. On the session thread, `exthost/src/extension_management.rs::WindowExtensions::apply` follows upstream's `_deltaExtensions`. Configuration defaults change first, then `exthost/src/session.rs::delta_extensions` tells the host, which activates the extension if one of its events already fired.
+7. The reply is the list of running extensions. `set_running_extensions` reads languages, menus, keybindings and themes from it again.
 
 An install from a VSIX file enters at step 3 with `Job::InstallVsix`; uninstall, and the settings import's `Job::InstallFolder`, at step 4. An enablement change is `Job::Delta`: nothing on disk.
 
-**Invariant:** the disk job and the host delta run on the session thread, one job at a time, because that thread knows which extensions started to activate. The network part runs on the background executor. Besides `clean_up` at startup and `initialize_profile` in a scan, the main thread's one write to the extensions folder is Apply Extension to all Profiles (upstream's capitalization) (`toggle_application_scope`, called from `app/src/workbench/extensions_view.rs`), which changes `extensions.json` and starts nothing.
+**Invariant:** the installer runs jobs in queue order and the session applies the results in that order. Only the session knows which extensions have started to activate. An installer finishes its queued jobs even after its session ends, so `exthost/src/extension_management.rs::run_on_disk` serializes profile updates across installers in the process. The network part runs on the background executor. Besides `clean_up` at startup and `initialize_profile` in a scan, the main thread's one write to the extensions folder is Apply Extension to all Profiles (upstream's capitalization) (`toggle_application_scope`, called from `app/src/workbench/extensions_view.rs`), which changes `extensions.json` and starts nothing.
 
 **Invariant:** an extension whose activation started is neither removed nor replaced until the host restarts (`exthost/src/session.rs::applicable_delta`). The files change on disk; `running` keeps the old one. The Extensions view shows Restart Extensions for this case.
 
@@ -170,13 +171,14 @@ For tests install the fixture target with `cd native && rustup target add wasm32
 
 The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/build/fetch-builtin-extensions` puts in place.
 
-- A built-in cannot be uninstalled, and the workbench refuses a gallery install of its id (`install_from_gallery_verifying`). A VSIX or a CLI install of the same id becomes a user extension that shadows it, and uninstalling that copy puts the built-in back (`WindowExtensions::run`, `Job::Uninstall`).
+- A built-in cannot be uninstalled, and the workbench refuses a gallery install of its id (`install_from_gallery_verifying`). A VSIX or a CLI install of the same id becomes a user extension that shadows it, and uninstalling that copy puts the built-in back (`exthost/src/extension_management.rs::run_on_disk`, `Job::Uninstall`).
 - To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/package/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.
 - Which extensions of the scanned set run is a separate question: enablement, workspace trust and proposed API ([extension-host.md](extension-host.md), "Extensions as data").
 
 ## Check a change
 
 - `port/tools/checks/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
+- `port/tools/checks/cargo-test -p app main_thread::tests::` checks that jobs finish during host startup and that deltas and their replies stay in order.
 - `port/tools/checks/cargo-test -p exthost stores`: the stores of the settings, merge by id, store URLs, trust keys, routing, updates, the per-store download folders; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
 - `port/tools/checks/cargo-test -p exthost sign` and `port/tools/checks/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
 - `port/tools/checks/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.

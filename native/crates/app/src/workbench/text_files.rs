@@ -25,6 +25,7 @@ use super::actions::{CloseOrigin, when_saved};
 use super::auto_save::SaveReason;
 use super::host_requests::{saved_already, uri_parts};
 use super::modal_editor_group::PREFERENCES_EDITOR_SCHEME;
+use super::model_events::Cursor;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::text_input::SavePhase;
 use crate::commands::Outcome;
@@ -944,7 +945,7 @@ impl Workbench {
     /// the host hears the change (textFileEditorModel.ts `ignoreDirtyOnModelContentChange`). Answers whether the
     /// host heard a change.
     pub(super) fn update_model(&mut self, scheme: &str, path: &Path, text: &str, clean: bool, cx: &mut Context<Self>) -> bool {
-        let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
+        let mut model = self.editors.model_mut(scheme, path).expect("the caller found the model");
         let (lines, eol) = crate::editor::split_lines(text);
         let new_eol = eol.unwrap_or(model.document().eol);
         let edit = compute_edits(&model.document().lines, &lines, new_eol);
@@ -953,15 +954,27 @@ impl Workbench {
             model.push_undo_stop();
         }
         let eol_change = eol.and_then(|eol| model.push_eol(if eol == "\r\n" { 1 } else { 0 }));
-        let change = edit.and_then(|edit| model.execute_edits(vec![(edit.start, edit.end, edit.text, true)], None, EditReason::Unknown("updateModel")));
+        let change = if let Some(edit) = edit {
+            // `pushEOL` updates the decorations on the old lines before `pushEditOperations` moves them.
+            if let Some(change) = eol_change {
+                if clean {
+                    model.mark_saved();
+                }
+                self.model_content_changed(Some(change), Cursor::model_change(), cx);
+                model = self.editors.model_mut(scheme, path).expect("the updated model");
+            }
+            model.execute_edits(vec![(edit.start, edit.end, edit.text, true)], None, EditReason::Unknown("updateModel"))
+        } else {
+            eol_change
+        };
         if differs {
             model.push_undo_stop();
         }
         if clean {
             model.mark_saved();
         }
-        let Some(change) = change.or(eol_change) else { return false };
-        self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
+        let Some(change) = change else { return false };
+        self.model_content_changed(Some(change), Cursor::model_change(), cx);
         true
     }
 
