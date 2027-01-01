@@ -594,7 +594,7 @@ impl Workbench {
         });
         if let Some((order, id, title, args)) = keybindings {
             let icon = crate::menus::CommandIcon::Codicon("go-to-file".into());
-            let button = self.command_button_with_icon(id, Some(&icon), title.into_owned(), args, foreground, cx).debug_selector(move || id.into());
+            let button = self.command_button_with_icon(id, Some(&icon), title.to_string(), args, foreground, cx).debug_selector(move || id.into()).role(gpui::Role::Button).aria_label(title);
             actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
         }
         // preferences.contribution.ts Open Settings (UI) (order 1) on a user, workspace or folder settings file outside a
