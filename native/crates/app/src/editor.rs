@@ -591,6 +591,7 @@ pub fn pattern_word_bytes(pattern: &onig::Regex, line: &str) -> Vec<Range<usize>
 thread_local! {
     /// How many times `word_occurrences` scanned a document on this thread.
     pub(crate) static OCCURRENCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OCCURRENCE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whole-word, case-sensitive occurrences of `word` in char ranges, as `TextualDocumentHighlightProvider` finds them.
@@ -608,16 +609,17 @@ pub fn word_occurrences(lines: &[String], word: &str) -> Vec<(usize, Range<usize
         let (mut counted, mut column) = (0, 0);
         let mut from = 0;
         while let Some(offset) = line[from..].find(word) {
+            #[cfg(test)]
+            OCCURRENCE_VISITS.with(|visits| visits.set(visits.get() + 1));
             let start = from + offset;
-            let end = start + word.len();
-            let bounded = line[..start].chars().next_back().is_none_or(|c| !is_word_char(c)) && line[end..].chars().next().is_none_or(|c| !is_word_char(c));
+            // textModelSearch.ts `Searcher.next`: the next search starts where this match ends, also when the match
+            // is rejected, so a long run of the word's chars is read once.
+            from = start + word.len();
+            let bounded = line[..start].chars().next_back().is_none_or(|c| !is_word_char(c)) && line[from..].chars().next().is_none_or(|c| !is_word_char(c));
             if bounded {
                 column += line[counted..start].chars().count();
                 counted = start;
                 found.push((line_index, column..column + word_chars));
-                from = end;
-            } else {
-                from = start + line[start..].chars().next().map_or(1, char::len_utf8);
             }
         }
     }
@@ -2386,6 +2388,16 @@ mod tests {
         assert_eq!(word_occurrences(&text, "über"), [(0, 0..4), (0, 18..22), (1, 2..6), (2, 9..13)]);
         assert_eq!(word_occurrences(&text, "über_x"), [(0, 5..11)]);
         assert!(word_occurrences(&text, "x").is_empty(), "each x touches a word char");
+    }
+
+    /// `Searcher.next` resumes at the end of a rejected match. A binary file opened anyway can hold millions of
+    /// NULs on one line, and the word under the cursor is then a run of them.
+    #[test]
+    fn scans_a_long_run_of_one_word_char_once() {
+        let text = lines(&"\0".repeat(4_000_000));
+        let before = OCCURRENCE_VISITS.get();
+        assert!(word_occurrences(&text, &"\0".repeat(500)).is_empty());
+        assert_eq!(OCCURRENCE_VISITS.get() - before, 8_000);
     }
 
     #[test]

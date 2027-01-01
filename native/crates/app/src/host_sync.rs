@@ -284,7 +284,7 @@ impl HostSync {
     /// a change to the group list itself (added, removed, reordered) sends the whole model, after the tabs that
     /// closed with their group.
     pub fn send_tabs(&mut self, group: &EditorGroup) {
-        let groups: Vec<(u32, Vec<Value>)> = group.column_ids().into_iter().map(|id| (id, self.group_tab_dtos(group, id))).collect();
+        let mut groups: Vec<(u32, Vec<Value>)> = group.column_ids().into_iter().map(|id| (id, self.group_tab_dtos(group, id))).collect();
         let same_groups = groups.iter().map(|(id, _)| *id).eq(self.tabs.iter().map(|(id, _)| *id));
         if !same_groups {
             self.send_closed_tabs(&groups);
@@ -300,6 +300,15 @@ impl HostSync {
             self.active_group = group.id;
             if let Some((column, (id, tabs))) = self.tabs.iter().enumerate().find(|(_, (id, _))| *id == group.id) {
                 self.send("ExtHostEditorTabs", "$acceptTabGroupUpdate", vec![json!({ "groupId": id, "isActive": true, "viewColumn": column, "tabs": tabs })]);
+            }
+        }
+        // editorGroupView.ts doMoveEditorAcrossGroups opens the destination first. Otherwise
+        // TabResourceTracker briefly loses the only copy when moving to a later column.
+        if groups.len() > 1 {
+            let destination = groups.iter().zip(&self.tabs).position(|((_, next), (_, sent))| next.len() > sent.len())
+                .or_else(|| groups.iter().position(|(id, _)| *id == group.id));
+            if let Some(column) = destination {
+                groups[..=column].rotate_right(1);
             }
         }
         for (id, tabs) in groups {
@@ -1487,6 +1496,25 @@ mod tests {
         assert_eq!(group_updates, [(json!(second), json!(true))]);
         let closed = sent.iter().find(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == TAB_CLOSE).expect("TAB_CLOSE for evicted tab");
         assert_eq!((closed.args[0]["groupId"].clone(), closed.args[0]["index"].clone(), closed.args[0]["tabDto"]["label"].clone()), (json!(0), json!(0), json!("a.txt")));
+    }
+
+    #[test]
+    fn a_move_between_existing_groups_opens_the_destination_first() {
+        for focus_target in [true, false] {
+            let (mut sync, mut group, second, receiver) = a_custom_editor_in_a_second_group();
+            group.activate_group(0);
+            group.open(document("/w/moved.ts", "typescript"), false);
+            sync.send_tabs(&group);
+            drain(&receiver);
+            let moved = group.take_editor(1);
+            group.activate_group(second);
+            group.insert_moved(moved);
+            if !focus_target { group.activate_group(0); }
+            sync.send_tabs(&group);
+            let events: Vec<_> = drain(&receiver).iter().filter(|message| message.method == "$acceptTabOperation" && message.args[0]["tabDto"]["label"] == "moved.ts")
+                .map(|message| (message.args[0]["kind"].clone(), message.args[0]["groupId"].clone())).collect();
+            assert_eq!(events, [(json!(TAB_OPEN), json!(second)), (json!(TAB_CLOSE), json!(0))]);
+        }
     }
 
     #[test]

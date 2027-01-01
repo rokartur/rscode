@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 use font_info::{EditorFont, EditorFontStyled as _};
 
 use super::Workbench;
+use super::control_characters;
 use super::editor_groups::TabBar;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
@@ -2771,7 +2772,9 @@ impl Workbench {
                 }
                 content = content.children(self.injected_text_elements(editor, index, &layout, &metrics, cx));
                 if render_control_characters {
-                    content = content.children(self.control_character_boxes(text, &layout, tab_size, char_width, rendered_len));
+                    // The window is at least as wide as any editor's text area, and the margin covers its left.
+                    let shown = scroll_left + shift - metrics.content_left()..scroll_left + shift + f32::from(window.viewport_size().width);
+                    content = content.children(control_characters::control_character_boxes(text, &layout, tab_size, char_width, rendered_len, shown));
                 }
                 // folding.css .inline-folded:after: an ellipsis 0.2em after the line's last char.
                 if collapsed == Some(true) && segment.last {

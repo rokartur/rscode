@@ -321,6 +321,7 @@ fn main() -> anyhow::Result<()> {
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
     // storageMainService.ts: no storage during extension tests, so each test run starts empty.
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
+    let hidden_window_mode = launch::is_hidden_window_mode(parsed.flag("hidden-window"), extension_tests);
     let shared_storage = match extension_tests {
         true => Arc::new(Mutex::new(storage::Storage::in_memory())),
         // Port decision: in portable mode the shared data stays in `<portable>/shared-data` too.
@@ -376,8 +377,17 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
+        if hidden_window_mode {
+            cx.set_global(launch::HiddenWindowMode);
+        }
         // The Dock on macOS and the session end on Windows quit through the app's quit callback, not the workbench's Quit command.
         workbench::watch_app_quit(cx);
+        // app.focus({ steal: true }) before the first window: on macOS AppKit ignores an activation requested after the
+        // key window is already ordered front (workbench/host.rs activate_window has the mechanism).
+        let hidden_application = exact_restore.is_some_and(|exact| exact.hide_application);
+        if !hidden_application && !hidden_window_mode {
+            cx.activate(true);
+        }
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
@@ -386,7 +396,7 @@ fn main() -> anyhow::Result<()> {
             if opened == 0 && cx.windows().is_empty() {
                 std::process::exit(1);
             }
-            if let Some(handle) = files_window {
+            if let Some(handle) = files_window.filter(|_| !hidden_window_mode) {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
         }
@@ -401,10 +411,8 @@ fn main() -> anyhow::Result<()> {
             launch::handle_launches(launches, cx);
         }
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
-        if exact_restore.is_some_and(|exact| exact.hide_application) {
+        if hidden_application {
             cx.hide();
-        } else {
-            cx.activate(true);
         }
     });
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
@@ -599,11 +607,34 @@ fn a_dock_click_before_the_app_finished_launching_opens_no_window(cx: &mut gpui:
     });
 }
 
+/// windowImpl.ts: a hidden extension test window uses the saved bounds alone. Restoring
+/// fullscreen or maximizing can order the window front even if it starts hidden.
+fn hide_test_window(options: &mut WindowOptions) {
+    options.show = false;
+    options.focus = false;
+    options.window_bounds = options.window_bounds.map(|state| WindowBounds::Windowed(state.get_bounds()));
+}
+
+#[test]
+fn hidden_windows_keep_their_bounds_without_showing_or_taking_focus() {
+    let bounds = Bounds::new(point(px(10.), px(20.)), size(px(800.), px(600.)));
+    for state in [WindowBounds::Windowed(bounds), WindowBounds::Maximized(bounds), WindowBounds::Fullscreen(bounds)] {
+        let mut options = WindowOptions { window_bounds: Some(state), focus: true, show: true, ..Default::default() };
+        hide_test_window(&mut options);
+        assert!(!options.show && !options.focus);
+        assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(frame)) if frame == bounds));
+    }
+}
+
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     let (prepared, ui) = prepare_window(request, cx)?;
     let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
+    let hidden = cx.has_global::<launch::HiddenWindowMode>();
+    if hidden {
+        hide_test_window(&mut options);
+    }
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
     let enters_simple_full_screen = match options.window_bounds {
         Some(WindowBounds::Fullscreen(bounds)) if simple_full_screen => {
@@ -625,7 +656,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             workbench
         })
     })?;
-    if minimized {
+    if minimized && !hidden {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     if enters_simple_full_screen {
