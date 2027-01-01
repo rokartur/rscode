@@ -73,6 +73,8 @@ pub enum ItemActivation {
     #[default]
     First,
     Second,
+    /// `ItemActivation.LAST`: Quick Open Least Recently Used Editor's start at the far end of the list.
+    Last,
 }
 
 /// `Severity` of a validation message.
@@ -116,6 +118,7 @@ pub struct Item {
     /// `highlights`: matches a picker computed itself, kept while the list does not filter.
     pub label_highlights: Matches,
     pub description_highlights: Matches,
+    pub detail_highlights: Matches,
     /// iconlabel.css `.strikethrough`: the label and description struck through.
     pub strikethrough: bool,
     /// iconlabel.css `.italic`: the label and description in italics.
@@ -149,6 +152,7 @@ impl Default for Item {
             keybinding: Vec::new(),
             label_highlights: Vec::new(),
             description_highlights: Vec::new(),
+            detail_highlights: Vec::new(),
             strikethrough: false,
             italic: false,
             icon_color: None,
@@ -242,6 +246,8 @@ pub struct QuickInput {
     /// Counts the `items` and `activeItems` assignments; each resets the list's scroll unless it is kept.
     pub list_updates: u64,
     pub item_activation: ItemActivation,
+    /// `IPickOptions.contextKey`: a context key that holds while the picker shows (`inRecentFilesPicker`).
+    pub context_key: Option<&'static str>,
     /// `quickNavigate`: the one-chord keybindings whose modifier, released, accepts the active item.
     pub quick_navigate: Vec<Chord>,
     /// The modifiers held at the last change, to tell which one a change released.
@@ -271,6 +277,7 @@ impl QuickInput {
         QuickInput {
             id,
             kind,
+            context_key: None,
             visible: false,
             title: None,
             description: None,
@@ -641,6 +648,10 @@ impl QuickInput {
                     self.focus(Focus::Second, 0);
                     self.item_activation = ItemActivation::First;
                 }
+                ItemActivation::Last => {
+                    self.focus(Focus::Last, 0);
+                    self.item_activation = ItemActivation::First;
+                }
                 ItemActivation::First if !self.can_select_many => self.try_select_first(),
                 ItemActivation::First if had_focus => self.on_focus_change(),
                 ItemActivation::First => {}
@@ -725,7 +736,7 @@ impl QuickInput {
                     hidden: false,
                     label_highlights: item.label_highlights.clone(),
                     description_highlights: item.description_highlights.clone(),
-                    detail_highlights: vec![],
+                    detail_highlights: item.detail_highlights.clone(),
                     checked: false,
                 }),
             }

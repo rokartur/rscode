@@ -18,8 +18,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::{CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions};
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
+use webview2_com::{
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    FocusChangedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_host_page, is_subdomain, reason};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_host_page, is_subdomain, reason, webview_url_parts};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -60,8 +62,11 @@ fn runtime_installed() -> bool {
 }
 
 /// The child window a WebView2 controller fills, and the controller once WebView2 made it.
+#[derive(Default)]
 pub struct Host {
     hwnd: HWND,
+    /// WebView2 gained focus since the last panel update, before the page's focus poll.
+    got_focus: Rc<Cell<Option<u64>>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     webview: RefCell<Option<ICoreWebView2>>,
     /// The frame last set, in the parent's physical pixels.
@@ -115,6 +120,8 @@ fn fit(controller: &ICoreWebView2Controller, frame: RECT) {
 
 pub(super) struct Native {
     host: Rc<Host>,
+    #[cfg(test)]
+    test_keyboard: Option<Rc<Cell<bool>>>,
     /// GPUI's window, which gets the keyboard back.
     parent: HWND,
 }
@@ -122,9 +129,23 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
-        create(host.clone(), resources, url);
-        Native { host, parent }
+        let host = Rc::new(Host { hwnd: child_window(parent), ..Host::default() });
+        create(host.clone(), resources, url, window.focus_request_generation_reader());
+        Native {
+            host,
+            parent,
+            #[cfg(test)]
+            test_keyboard: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_focus_test(got_focus: Rc<Cell<Option<u64>>>, keyboard: Rc<Cell<bool>>) -> Self {
+        Self { host: Rc::new(Host { got_focus, ..Host::default() }), parent: HWND::default(), test_keyboard: Some(keyboard) }
+    }
+
+    pub(super) fn take_native_focus(&self, window: &Window) -> bool {
+        self.host.got_focus.take() == Some(window.focus_request_generation())
     }
 
     pub(super) fn view(&self) -> View {
@@ -149,6 +170,12 @@ impl Native {
 
     /// Gives the keyboard back to GPUI's window.
     pub(super) fn release_keyboard(&self) {
+        self.host.got_focus.set(None);
+        #[cfg(test)]
+        if let Some(keyboard) = &self.test_keyboard {
+            keyboard.set(false);
+            return;
+        }
         if self.has_keyboard() {
             // SAFETY: GPUI's window, alive while its webviews are.
             let _ = unsafe { SetFocus(Some(self.parent)) };
@@ -157,6 +184,10 @@ impl Native {
 
     /// Whether the host window or a window inside it, WebView2's, has the keyboard.
     pub(super) fn has_keyboard(&self) -> bool {
+        #[cfg(test)]
+        if let Some(keyboard) = &self.test_keyboard {
+            return keyboard.get();
+        }
         // SAFETY: plain window queries.
         unsafe {
             let focused = GetFocus();
@@ -186,6 +217,10 @@ impl Drop for Native {
     fn drop(&mut self) {
         self.release_keyboard();
         self.host.closed.set(true);
+        #[cfg(test)]
+        if self.test_keyboard.is_some() {
+            return;
+        }
         self.host.webview.take();
         if let Some(controller) = self.host.controller.take() {
             // SAFETY: the controller is this webview's; Close releases its handlers and browser process share.
@@ -197,7 +232,7 @@ impl Drop for Native {
 }
 
 /// Makes the environment, then the controller in `host`, then loads `url` once the bridge script is in place.
-fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
+fn create(host: Rc<Host>, resources: Rc<Resources>, url: String, focus_request_generation: impl Fn() -> u64 + 'static) {
     let folder = data_folder();
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
         result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
@@ -210,27 +245,30 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
             result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-            attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
+            attach(&host, &controller_environment, controller, resources, url, focus_request_generation).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         // SAFETY: the host window is alive: `closed` is not set.
         unsafe { environment.CreateCoreWebView2Controller(hwnd, &made) }.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
     }));
     let options: ICoreWebView2EnvironmentOptions = environment_options().into();
     // SAFETY: the completion handler runs on this thread from GPUI's message loop.
-    if let Err(error) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &created) } {
+    if let Err(error) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, Some(&options), &created) } {
         eprintln!("[webview] WebView2: {error}");
     }
 }
 
-/// All environments sharing a profile must register identical schemes. The authority separates
-/// webview origins, and the secure context gives index.html crypto.subtle for its parent-origin check.
+/// All views sharing the profile register the same scheme. Each request handler checks its own authority.
 fn environment_options() -> CoreWebView2EnvironmentOptions {
-    let options = CoreWebView2EnvironmentOptions::default();
-    let scheme = CoreWebView2CustomSchemeRegistration::new(HOST_SCHEME.to_owned());
-    // SAFETY: both objects are private to this thread and have no other references during mutation.
+    let scheme = CoreWebView2CustomSchemeRegistration::new(HOST_SCHEME.to_string());
+    // SAFETY: `scheme` is owned exclusively here before it is handed to `options`.
     unsafe {
-        scheme.set_has_authority_component(true);
         scheme.set_treat_as_secure(true);
+        scheme.set_has_authority_component(true);
+        scheme.set_allowed_origins(vec!["*".to_string()]);
+    }
+    let options = CoreWebView2EnvironmentOptions::default();
+    // SAFETY: `options` is owned exclusively here before it is handed to WebView2.
+    unsafe {
         options.set_scheme_registrations(vec![Some(scheme.into())]);
     }
     options
@@ -245,7 +283,7 @@ fn data_folder() -> HSTRING {
     }
 }
 
-fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String) -> windows::core::Result<()> {
+fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String, focus_request_generation: impl Fn() -> u64 + 'static) -> windows::core::Result<()> {
     // SAFETY: WebView2 calls on GPUI's main thread, the thread of every object here.
     unsafe {
         if host.closed.get() {
@@ -259,7 +297,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         // Chromium's own keys (Ctrl+F, Ctrl+P, F5) stay off, as in Electron's webview; editing keys still work.
         settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)?;
 
-        // A filter's `*` matches any text, `/` included: the handler checks the host itself.
+        // A filter's `*` matches any text, `/` included: the handler checks the scheme and host itself.
         for filter in [format!("{HOST_SCHEME}://*/*"), format!("https://*.{RESOURCE_AUTHORITY}/*")] {
             // The resources load in the host page's content iframe, which only source kinds (ICoreWebView2_22) reach.
             match webview.cast::<ICoreWebView2_22>() {
@@ -268,6 +306,15 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             }
         }
         let mut token = 0;
+        // Close releases this handler. Record the transition without re-entering GPUI from COM.
+        let got_focus = host.got_focus.clone();
+        controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                got_focus.set(Some(focus_request_generation()));
+                Ok(())
+            })),
+            &mut token,
+        )?;
         let requested_environment = environment.clone();
         let requested_resources = resources.clone();
         webview.add_WebResourceRequested(
@@ -282,7 +329,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 let Some(args) = args else { return Ok(()) };
                 let mut source = PWSTR::null();
                 args.Source(&mut source)?;
-                // Only the host page talks to the workbench, not a site the top frame navigated to.
+                // This is the top-level WebMessageReceived event. Check which page sent it.
                 if !is_host_page(&resources.host_url, &take_pwstr(source)) {
                     return Ok(());
                 }
@@ -351,13 +398,13 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
     Ok(())
 }
 
-/// BRIDGE_SCRIPT and FIND_SCRIPT post through WebKit's message handler; WebView2 runs document-created scripts in
-/// every frame, and only the top one, the host page, gets `chrome.webview`.
+/// BRIDGE_SCRIPT posts through WebKit's message handler. WebView2 runs document-created scripts in
+/// every frame, so install the shim and the bridge only in the top frame.
 fn bridge_script() -> String {
     format!("if (window === window.top) {{ window.webkit = {{ messageHandlers: {{ {MESSAGE_HANDLER}: {{ postMessage: message => window.chrome.webview.postMessage(message) }} }} }}; {BRIDGE_SCRIPT} }}")
 }
 
-/// `Resources::serve` for the filtered hosts; a deferral holds the request until its answer.
+/// Host files are answered immediately. A deferral holds a resource request until the file service answers.
 unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, args: ICoreWebView2WebResourceRequestedEventArgs) -> windows::core::Result<()> {
     // SAFETY: the event's objects on WebView2's thread.
     unsafe {
@@ -370,7 +417,7 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
             request.Method(&mut method)?;
             return respond(environment, &args, resources.serve_host(&take_pwstr(method), &uri));
         }
-        let Some((host, path, query)) = https_url_parts(&uri) else { return Ok(()) };
+        let Some((host, path, query)) = webview_url_parts(&uri) else { return Ok(()) };
         // Another host the filter's `*` matched gets no response and goes to the network.
         if !is_subdomain(&host, RESOURCE_AUTHORITY) {
             return Ok(());
@@ -379,7 +426,7 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let range = request.Headers()?.GetHeader(w!("Range"), &mut range).ok().map(|()| take_pwstr(range));
         let deferral = args.GetDeferral()?;
         let environment = environment.clone();
-        resources.serve(&host, &path, &query, range, move |response| {
+        resources.serve("https", &host, &path, &query, range, move |response| {
             let _ = respond(&environment, &args, response).inspect_err(|error| eprintln!("[webview] WebView2: {error}"));
             let _ = deferral.Complete();
         });
@@ -402,6 +449,10 @@ fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResour
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
 pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
+    #[cfg(test)]
+    if view.hwnd.is_invalid() {
+        return;
+    }
     view.move_to(physical(window, bounds));
     view.set_visible(true);
 }

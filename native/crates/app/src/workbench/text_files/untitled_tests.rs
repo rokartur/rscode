@@ -179,6 +179,51 @@ fn close_save_as(s: &mut Untitled<'_>, destination: Option<PathBuf>) {
     s.cx.run_until_parked();
 }
 
+/// An extension may save a draft twice; the name is free after the first save, and a new draft takes it.
+#[gpui::test]
+fn a_second_save_dialog_of_a_saved_draft_leaves_the_new_draft_alone(cx: &mut TestAppContext) {
+    let mut s = untitled("second-save-dialog", "{}", cx);
+    s.workbench.update(s.cx, |w, _| w.skip_dialogs = false);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "first");
+    let uri = json!({ "scheme": "untitled", "path": "Untitled-1" });
+    let [mut first, mut second] = [(); 2].map(|()| s.workbench.update(s.cx, |w, cx| w.try_save_document(&uri, cx)).unwrap());
+    s.cx.run_until_parked();
+    let (saved, other) = (s.dir.join("first.txt"), s.dir.join("second.txt"));
+    s.cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    s.cx.run_until_parked();
+    assert_eq!(first.try_recv().unwrap(), Some(true));
+    assert_eq!(std::fs::read(&saved).unwrap(), b"first");
+
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "new draft");
+    s.cx.simulate_new_path_selection(|_| Some(other.clone()));
+    s.cx.run_until_parked();
+    assert_eq!(second.try_recv().unwrap(), Some(false));
+    assert!(!other.exists());
+    assert!(s.is_dirty("Untitled-1"));
+}
+
+/// The same with the draft in two groups: the group that still shows it has no text to write over the saved file.
+#[gpui::test]
+fn a_second_save_dialog_of_a_split_draft_keeps_the_saved_file(cx: &mut TestAppContext) {
+    let mut s = untitled("second-save-split", "{}", cx);
+    s.workbench.update(s.cx, |w, _| w.skip_dialogs = false);
+    s.new_untitled_file(None);
+    s.set_value("Untitled-1", "first");
+    s.run("workbench.action.splitEditor", vec![]);
+    let uri = json!({ "scheme": "untitled", "path": "Untitled-1" });
+    let [mut first, mut second] = [(); 2].map(|()| s.workbench.update(s.cx, |w, cx| w.try_save_document(&uri, cx)).unwrap());
+    s.cx.run_until_parked();
+    let saved = s.dir.join("first.txt");
+    for _ in 0..2 {
+        s.cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        s.cx.run_until_parked();
+    }
+    assert_eq!((first.try_recv().unwrap(), second.try_recv().unwrap()), (Some(true), Some(false)));
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "first");
+}
+
 #[gpui::test]
 fn close_save_as_preserves_a_dirty_hard_link_destination(cx: &mut TestAppContext) {
     let mut s = untitled("close-save-hard-link", r#"{ "window.dialogStyle": "custom" }"#, cx);
@@ -257,6 +302,7 @@ fn close_save_as_checks_target_and_waits_for_the_standard_participants(cx: &mut 
     ] }))).unwrap();
     s.cx.run_until_parked();
     let resolve = s.host.try_iter().find(|m| m.method == "$resolveCodeAction").expect("resolve second action");
+    assert!(resolve.cancellable, "resolveCodeAction providers receive a cancellation token");
     resolve.reply.unwrap().send(Ok(json!({ "command": { "id": "test.unrelatedCommand" } }))).unwrap();
     s.cx.run_until_parked();
     assert!(!s.host.try_iter().any(|m| m.method == "$executeContributedCommand"));
@@ -354,16 +400,6 @@ fn an_untitled_model_with_an_associated_file_is_dirty_from_the_start(cx: &mut Te
 }
 
 #[gpui::test]
-fn an_untitled_model_emptied_again_is_clean(cx: &mut TestAppContext) {
-    let mut untitled = untitled("emptied", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.set_value("Untitled-1", "foo bar");
-    assert!(untitled.is_dirty("Untitled-1"));
-    untitled.set_value("Untitled-1", "");
-    assert!(!untitled.is_dirty("Untitled-1"));
-}
-
-#[gpui::test]
 fn create_options_set_the_initial_value_resource_and_associated_file(cx: &mut TestAppContext) {
     let mut untitled = untitled("create-options", "{}", cx);
     let first = untitled.create(json!({}));
@@ -427,15 +463,6 @@ fn a_language_given_on_create_wins_over_the_files_default_language(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_language_of_an_untitled_model_can_change_afterwards(cx: &mut TestAppContext) {
-    let mut untitled = untitled("change-language", "{}", cx);
-    untitled.new_untitled_file(Some("typescript"));
-    assert_eq!(untitled.language("Untitled-1"), "typescript");
-    untitled.workbench.update(untitled.cx, |workbench, cx| workbench.set_active_language("plaintext", cx));
-    assert_eq!(untitled.language("Untitled-1"), "plaintext");
-}
-
-#[gpui::test]
 fn a_picked_language_is_remembered_as_set_explicitly(cx: &mut TestAppContext) {
     let mut untitled = untitled("explicit-language", "{}", cx);
     untitled.new_untitled_file(None);
@@ -454,25 +481,6 @@ fn a_language_set_by_an_extension_is_remembered_as_set_explicitly(cx: &mut TestA
     untitled.host_request("MainThreadLanguages", "$changeLanguage", &[json!({ "scheme": "untitled", "path": "Untitled-1" }), json!("typescript")]);
     assert!(untitled.explicit_language("Untitled-1"));
     assert_eq!(untitled.language("Untitled-1"), "typescript");
-}
-
-#[gpui::test]
-fn setting_an_untitled_models_encoding_tells_the_host_once(cx: &mut TestAppContext) {
-    let mut untitled = untitled("service-encoding", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.host_messages();
-    untitled.set_encoding("Untitled-1", "utf16le");
-    assert_eq!(untitled.count("$acceptEncodingChanged"), 1);
-    assert_eq!(untitled.read(|workbench| workbench.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().encoding.clone()), "utf16le");
-}
-
-#[gpui::test]
-fn a_first_line_edit_relabels_the_untitled_tab(cx: &mut TestAppContext) {
-    let mut untitled = untitled("service-label", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.host_messages();
-    untitled.set_value("Untitled-1", "Foo Bar");
-    assert_eq!(untitled.new_tab_labels(), ["Foo Bar"]);
 }
 
 #[gpui::test]

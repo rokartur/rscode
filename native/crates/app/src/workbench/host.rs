@@ -8,7 +8,7 @@ use config::workspace::Workspace;
 use exthost::HostShutdown;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
-use gpui::{App, Context, Window, WindowHandle};
+use gpui::{AnyWindowHandle, App, Context, IntoElement, Render, Styled, Window, WindowHandle, div};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
 #[cfg(target_os = "macos")]
@@ -23,15 +23,85 @@ use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 #[cfg(not(test))]
-use crate::open_window_or_log;
+pub(super) use crate::open_window_or_log;
+// main.rs `open_window` needs the app's extensions and an extension host. Tests open a bare workbench.
+#[cfg(test)]
+pub(super) use tests::open_request_window as open_window_or_log;
 use crate::{CliProfile, WindowRequest};
 
-/// Counts `Workbench::relaunch` calls between closing the old window and opening its replacement, so GPUI's
-/// `QuitMode::Default` (`LastWindowClosed` on Linux and Windows) does not quit the app mid-relaunch.
-#[derive(Default)]
-struct RelaunchesInFlight(usize);
+/// native.ts `FocusMode`: whether bringing a window to the front may take the focus from another application.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FocusMode {
+    /// A launch from outside the app, which the user just asked for.
+    Force,
+    /// An open from inside the app, by a command or an extension: the user may be in another app.
+    Transfer,
+}
 
-impl gpui::Global for RelaunchesInFlight {}
+/// windowImpl.ts `focus`: brings `window` to the front, and with `Force` the application too. Does nothing in
+/// hidden-window mode: such an instance must never activate the app (launchMainService.ts `start`).
+pub(super) fn activate_window(window: &mut Window, focus: FocusMode, cx: &App) {
+    if cx.has_global::<crate::launch::HiddenWindowMode>() {
+        return;
+    }
+    if focus == FocusMode::Force {
+        steal_app_focus(window);
+    }
+    window.activate_window();
+}
+
+/// `app.focus({ steal: true })`. On macOS AppKit accepts a background app's activation only when a key window is ordered
+/// front in the same turn, as Electron's `activateIgnoringOtherApps:YES` followed by `makeKeyAndOrderFront` does; GPUI's
+/// `activate_window` alone is deferred and leaves the app behind the terminal.
+fn steal_app_focus(window: &Window) {
+    #[cfg(test)]
+    tests::FOCUS_STEALS.set(tests::FOCUS_STEALS.get() + 1);
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            let application = objc2_app_kit::NSApplication::sharedApplication(mtm);
+            #[allow(deprecated, reason = "the replacement, `activate`, is cooperative: macOS may refuse it while another app is active")]
+            application.activateIgnoringOtherApps(true);
+        }
+        if let Some(ns_window) = crate::dialog::app_kit_window(window) {
+            ns_window.makeKeyAndOrderFront(None);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+/// partsSplash.ts: what a window shows between unloading its workbench and loading the next one (`relaunch`), the
+/// theme's editor background over the whole window. The window's root while its old extension host session ends.
+struct RelaunchSplash {
+    background: gpui::Rgba,
+}
+
+impl Render for RelaunchSplash {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(self.background)
+    }
+}
+
+/// windowImpl.ts `load`: the window `handle` takes the workbench `build` makes as its root, with no focus left from
+/// the old one and, on macOS, no edited dot or represented file, which the new workbench sets again. Upstream clears
+/// them on a load only and keeps them on a reload (the dot only with hot exit); clearing both always keeps them equal
+/// to the new workbench's cache, which `sync_window_title` compares against. `activate` orders it front without
+/// activating the app: the old session may end long after the request, with the user in another app by then.
+pub(crate) fn replace_workbench(handle: AnyWindowHandle, activate: bool, cx: &mut App, build: impl FnOnce(&mut Window, &mut Context<Workbench>) -> Workbench) -> anyhow::Result<()> {
+    handle.update(cx, |_, window, cx| {
+        window.blur(cx);
+        #[cfg(target_os = "macos")]
+        if let Some(ns_window) = crate::dialog::app_kit_window(window) {
+            ns_window.setDocumentEdited(false);
+            ns_window.setRepresentedFilename(&NSString::from_str(""));
+        }
+        window.replace_root(cx, build);
+        if activate {
+            activate_window(window, FocusMode::Transfer, cx);
+        }
+    })
+}
 
 impl Workbench {
     pub(super) fn register_host_commands(&mut self) {
@@ -45,8 +115,8 @@ impl Workbench {
             Outcome::done()
         });
         // windowActions.ts `ToggleFullScreenAction` (Ctrl+Cmd+F, View > Appearance > Full Screen).
-        self.commands.register("workbench.action.toggleFullScreen", |_, _, window, _| {
-            window.toggle_fullscreen();
+        self.commands.register("workbench.action.toggleFullScreen", |workbench, _, window, _| {
+            crate::full_screen::toggle_full_screen(window, workbench.uses_simple_full_screen());
             Outcome::done()
         });
         // electron-browser windowActions.ts `ToggleWindowAlwaysOnTopAction`: Electron's floating window level.
@@ -71,9 +141,15 @@ impl Workbench {
         });
     }
 
+    /// windowImpl.ts `setFullScreen`: simple full screen with `window.nativeFullScreen` off on macOS, read at each toggle
+    /// as upstream reads it.
+    pub(super) fn uses_simple_full_screen(&self) -> bool {
+        crate::full_screen::uses_simple_full_screen(&self.setting("window.nativeFullScreen"), &self.setting("window.nativeTabs"))
+    }
+
     /// contextkeys.ts `IsMainWindowFullscreenContext`.
     pub(super) fn host_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
-        context.insert("isFullscreen".into(), Value::Bool(window.is_fullscreen()));
+        context.insert("isFullscreen".into(), Value::Bool(crate::full_screen::is_full_screen(window)));
         context.insert("isWindowAlwaysOnTop".into(), Value::Bool(is_always_on_top(window)));
     }
 
@@ -115,10 +191,11 @@ impl Workbench {
         self.lifecycle.session_ended = Some(ended);
     }
 
-    /// `reload` and opening a workspace in this window: after the shutdown vetoes this window closes, and once its
-    /// session let go of the workspace storage a window opens on `workspace` in the same place, as the reference
-    /// renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded empty window keeps its
-    /// backups.
+    /// `reload` and opening a workspace in this window (windowImpl.ts `reload` and `load`): after the shutdown vetoes
+    /// the window shows the splash in place of this workbench, and once its session let go of the workspace storage a
+    /// workbench on `workspace` loads in the same window, as the reference renderer loads again in its BrowserWindow,
+    /// with the command line's `files`. The window keeps its size, place and title bar style; an opened workspace
+    /// brings it to the front. A reloaded empty window keeps its backups.
     pub(super) fn relaunch(&mut self, reason: ShutdownReason, workspace: Option<config::workspace::Workspace>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.relaunch_with(reason, workspace, files, &OpenConfig::default(), window, cx)
     }
@@ -144,32 +221,49 @@ impl Workbench {
                 true => (workbench.development.clone(), workbench.extension_host_debug.clone()),
                 false => Default::default(),
             };
+            // The session can disappear while the old host shuts down.
+            let root = host_debug.debug_id.as_deref().and_then(|id| extension_host_debugger(id, cx)?.1);
             // windowImpl.ts `reload` resolves `config.workspace` after the vetoes: a workspace file saved by one counts.
             let workspace = workspace.as_ref().map(|workspace| workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::from_file));
-            let request = WindowRequest { workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
+            // The window keeps its size, place and frame: the new workbench takes this one's title bar style.
+            let mut request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
+            let activate = reason == ShutdownReason::Load;
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
-            cx.default_global::<RelaunchesInFlight>().0 += 1;
-            cx.set_quit_mode(gpui::QuitMode::Explicit);
-            window.remove_window();
+            // partsSplash.ts `background`: `editorBackground`, which every theme kind has a default for.
+            let background = workbench.theme.on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
+            let handle = window.window_handle();
+            window.replace_root(cx, |_, _| RelaunchSplash { background });
             cx.spawn(async move |_, cx| {
+                // This workbench's last frame holds it (its render closures, the platform input handler), and its
+                // session ends only once it is released (`watch_session_end`): a frame of the splash lets it go, drawn
+                // here since a minimized or covered window may get no frame callback, then shown by the next one.
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.refresh();
+                });
                 if let Some(ended) = ended {
                     let _ = ended.await;
                 }
                 let _ = cx.update(|cx| {
+                    // Closed meanwhile: nothing loads.
+                    if !cx.windows().contains(&handle) {
+                        return;
+                    }
+                    // A stopped compound cannot attach to release --inspect-brk. Keep the extension environment.
+                    if request.host_debug.break_on_start && root.is_some_and(|root| root.get()) {
+                        request.host_debug = ExtensionHostDebug { env: request.host_debug.env, ..Default::default() };
+                    }
                     #[cfg(not(test))]
-                    open_window_or_log(request, cx);
+                    let loaded = crate::load_in_window(handle, request, activate, cx);
+                    // main.rs `load_in_window` needs the app's extensions and an extension host; tests load a bare workbench.
                     #[cfg(test)]
-                    tests::open_request_window(request, cx);
-                    let in_flight = cx.default_global::<RelaunchesInFlight>();
-                    in_flight.0 -= 1;
-                    if in_flight.0 == 0 {
-                        // GPUI has no quit mode getter; `app` never sets one, so Default is the mode to restore.
-                        cx.set_quit_mode(gpui::QuitMode::Default);
-                        if cfg!(not(target_os = "macos")) && cx.windows().is_empty() {
-                            cx.quit();
-                        }
+                    let loaded = tests::load_request_in_window(handle, request, activate, cx);
+                    if let Err(error) = loaded {
+                        // As `open_window_or_log`; the window closes, so the last one quits the app on Linux and Windows.
+                        eprintln!("[windows] loading a window: {error:#}");
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
                 });
             })
@@ -189,7 +283,16 @@ impl Workbench {
             self.lifecycle.title = title;
         }
         let edited = self.editors.all_editors().any(|editor| editor.is_dirty());
-        let represented = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
+        let represented = self.editors.active().and_then(|editor| {
+            let document = editor.document();
+            match document.scheme.as_str() {
+                "file" => Some(document.path.clone()),
+                crate::notebook::NOTEBOOK_EDITOR_SCHEME | crate::notebook::CELL_SCHEME => {
+                    self.active_notebook_resource().filter(|(scheme, _)| scheme == "file").map(|(_, path)| path)
+                }
+                _ => None,
+            }
+        });
         if self.lifecycle.document_edited == edited && self.lifecycle.represented_filename == represented {
             return;
         }
@@ -285,35 +388,72 @@ impl Workbench {
     }
 }
 
+/// The stack is front to back, but can be empty before a window is ordered in. Some platforms only
+/// report the active window. Skip auxiliary windows in each case.
+pub(super) fn last_active_workbench(cx: &App) -> Option<WindowHandle<Workbench>> {
+    cx.window_stack().into_iter().flatten().find_map(|window| window.downcast::<Workbench>())
+        .or_else(|| cx.active_window()?.downcast::<Workbench>())
+        .or_else(|| cx.windows().into_iter().find_map(|window| window.downcast::<Workbench>()))
+}
+
 /// launchMainService.ts `startOpenWindow` for a second instance's command line: without paths the last active window
 /// comes to the front (the macOS default of `window.openWithoutArgumentsInNewWindow`), or an empty window opens with
-/// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window,
+/// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window, `--remove` folders leave it,
 /// files open in the window whose folder holds them (`findWindowOnFile`), else there, folders and workspaces in new windows unless `--reuse-window`,
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
 /// `DOCK` context of Finder and the Dock, where files open in a new window too.
 pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) {
-    let parsed = match crate::argv::parse_and_validate(&args[1..]) {
+    let args = crate::argv::protocol_url_args(args);
+    let Some(options) = args.get(1..) else { return };
+    let parsed = match crate::argv::parse_and_validate(options) {
         Ok((parsed, _)) => parsed,
         Err(error) => return eprintln!("[windows] {error}"),
     };
+    // launchMainService.ts `start`: the url service takes a second instance's `--open-url`. The port's flag takes one
+    // url, so paths and `--wait` can come with it: they open below, as on a first start.
+    let Ok(open_url) = parsed.protocol_url() else { return };
+    let has_url = open_url.is_some();
+    if let Some(url) = open_url {
+        super::url_handler::open_system_url(url, cx);
+        if parsed.positional.is_empty() && !parsed.flag("folder-uri") && !parsed.flag("wait") {
+            return;
+        }
+    }
     let profile = CliProfile::from_args(&args, launched_from_cli);
-    let CommandLine { workspaces, folder_uris, folders_to_add, mut files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
-    let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
+    let mut command_line = CommandLine::from_args(&parsed, &cwd);
+    let last_active = last_active_workbench(cx);
+    // Without a window to add to or remove from, `--add` and `--remove` folders open (windowsMainService.ts `open`).
+    if last_active.is_none() {
+        command_line.without_window();
+    }
+    let CommandLine { workspaces, folder_uris, folders_to_add, folders_to_remove, folder_uris_to_remove, mut files, new_window, reuse_window } = command_line;
     let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));
+    // The last active window took the url or, before any folder opens, lost the `--remove` folders: no empty one opens.
+    let mut handled_in_window = has_url;
+    if let Some(handle) = last_active.filter(|_| !folders_to_remove.is_empty() || !folder_uris_to_remove.is_empty()) {
+        handled_in_window = true;
+        drop(handle.update(cx, |workbench, window, cx| {
+            let existing = workbench.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
+            let to_remove = super::workspace_editing::workspace_folders_to_remove(&existing, folders_to_remove, folder_uris_to_remove);
+            workbench.remove_workspace_folders(&to_remove, false, window, cx);
+            activate_window(window, FocusMode::Force, cx);
+        }));
+    }
     // shortcut: a `--folder-uri` opens in a new window, without `window.openFoldersInNewWindow`; reuse a window when a provider-backed folder is common.
     for uri in folder_uris.iter().cloned() {
         let files = std::mem::take(&mut files);
-        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
+        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, FocusMode::Force, cx);
     }
-    if parsed.positional.is_empty() && !folder_uris.is_empty() {
+    if parsed.positional.is_empty() && (!folder_uris.is_empty() || (handled_in_window && files.wait_marker.is_none())) {
         return;
     }
     if parsed.positional.is_empty() {
         let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
-        match last_active.filter(|_| !in_new_window) {
+        // `--open-url .. --wait` and `--remove --folder-uri .. --wait`: the marker goes to that window, not to a new empty one.
+        match last_active.filter(|_| handled_in_window || !in_new_window) {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(files, None, window, cx);
-                window.activate_window();
+                activate_window(window, FocusMode::Force, cx);
             })),
             None => open_command_line_window(None, files, profile, cx),
         }
@@ -326,11 +466,13 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| super::workspace_editing::file_folder_to_add(folder, None)).collect(), None, window, cx) {
                 workbench.notify_error(error);
             }
-            window.activate_window();
+            activate_window(window, FocusMode::Force, cx);
         }));
     }
     // `shouldOpenNewWindow`: forced by the flags, else `window.openFoldersInNewWindow`, else new unless `--wait`.
+    // The window with the url stays: a reload for the folder would drop its prompt.
     let folder_in_new_window = match (new_window, reuse_window, setting("window.openFoldersInNewWindow", cx)) {
+        _ if has_url => true,
         (_, true, _) => false,
         (true, _, _) => true,
         (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
@@ -342,6 +484,8 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
         _ => from_dock,
     };
+    // `--wait` waits on the window that took the url or lost the folders, not on a new empty one: a marker alone goes there.
+    let files_in_new_window = files_in_new_window && !(handled_in_window && files.is_empty());
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;
@@ -349,7 +493,11 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
                 let config = OpenConfig { profile: profile.clone(), ..OpenConfig::default() };
-                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files, &config, window, cx)));
+                drop(handle.update(cx, |workbench, window, cx| {
+                    // windowsMainService.ts `openInBrowserWindow` focuses the window it reuses before the load.
+                    activate_window(window, FocusMode::Force, cx);
+                    workbench.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files, &config, window, cx)
+                }));
             }
             None => open_command_line_window(Some(path), files.take().unwrap_or_default(), profile.clone(), cx),
         }
@@ -360,7 +508,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     match window_on_file.or(last_active).filter(|_| !files_in_new_window) {
         Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
             workbench.open_command_line_files(files, None, window, cx);
-            window.activate_window();
+            activate_window(window, FocusMode::Force, cx);
         })),
         None => open_command_line_window(None, files, profile, cx),
     }
@@ -393,16 +541,17 @@ fn find_window_on_file(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>>
 /// workspace unless a window has it open already (that one comes to the front), any other path as an empty window's
 /// file, nothing as an empty window. Opened after the caller's update.
 pub(super) fn open_new_window(path: Option<PathBuf>, cx: &mut App) {
-    open_command_line_window(path, FilesToOpen::default(), CliProfile::default(), cx);
+    open_window_request(path.map(Openable::of), WindowRequest::default(), FocusMode::Transfer, cx);
 }
 
 /// `open_new_window` for a command line, with its `--profile` or `--profile-temp` and the files to open in it.
 pub(super) fn open_command_line_window(path: Option<PathBuf>, files: FilesToOpen, profile: CliProfile, cx: &mut App) {
-    open_window_request(path.map(Openable::of), WindowRequest { files, profile, ..WindowRequest::default() }, cx);
+    open_window_request(path.map(Openable::of), WindowRequest { files, profile, ..WindowRequest::default() }, FocusMode::Force, cx);
 }
 
-/// `open_new_window` of an already classified `openable`, with `request`'s files, profile and recent entry.
-pub(super) fn open_window_request(openable: Option<Openable>, mut request: WindowRequest, cx: &mut App) {
+/// `open_new_window` of an already classified `openable`, with `request`'s files, profile and recent entry. `focus`
+/// is for a window already on it.
+pub(super) fn open_window_request(openable: Option<Openable>, mut request: WindowRequest, focus: FocusMode, cx: &mut App) {
     match openable {
         Some(Openable::Workspace(path)) => request.workspace = Some(config::workspace::Workspace::open(path)),
         Some(Openable::File(path)) => request.files.open.insert(0, FileToOpen { path, line: None, column: None }),
@@ -414,13 +563,13 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(request.files, None, window, cx);
-                window.activate_window();
+                // A window left from a suspended session can have a surface the
+                // compositor no longer maps: activating it alone shows nothing,
+                // so force a redraw first.
+                window.refresh();
+                activate_window(window, focus, cx);
             })),
-            #[cfg(not(test))]
             None => open_window_or_log(request, cx),
-            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
-            #[cfg(test)]
-            None => tests::open_request_window(request, cx),
         }
     });
 }
@@ -458,12 +607,15 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
             return;
         }
         let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
-        #[cfg(not(test))]
         open_window_or_log(request, cx);
-        #[cfg(test)]
-        tests::open_request_window(request, cx);
     });
     Ok(())
+}
+
+fn development_host(debug_id: &str, cx: &App) -> Option<WindowHandle<Workbench>> {
+    cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).find(|handle| {
+        handle.read(cx).is_ok_and(|host| host.extension_development && host.extension_host_debug.debug_id.as_deref() == Some(debug_id))
+    })
 }
 
 /// extensionHostDebugService.ts `close` and `reload` as localProcessExtensionHost.ts hears them: the extension
@@ -471,21 +623,40 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
 pub(super) fn run_in_extension_development_host(debug_id: &str, command: &'static str, cx: &mut App) {
     let debug_id = debug_id.to_owned();
     cx.defer(move |cx| {
-        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
-        let found = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.extension_development && workbench.extension_host_debug.debug_id.as_deref() == Some(debug_id.as_str())));
-        let Some(handle) = found else { return };
+        let Some(handle) = development_host(&debug_id, cx) else { return };
         drop(handle.update(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
     });
+}
+
+/// The window owning this inspector session and its compound, even if the adapter already exited.
+fn extension_host_debugger(debug_id: &str, cx: &App) -> Option<(WindowHandle<Workbench>, Option<crate::debug::session::CompoundRoot>)> {
+    cx.windows().into_iter().find_map(|window| {
+        let handle = window.downcast::<Workbench>()?;
+        let owner = handle.read(cx).ok()?;
+        let session = owner.debug.sessions.iter().chain(&owner.debug.inactive_sessions).find(|session| session.id == debug_id)?;
+        Some((handle, session.compound_root.clone()))
+    })
 }
 
 /// localProcessExtensionHost.ts `attachSession`: a host started with an inspector port in a window a debug session
 /// launched has that session, in whichever window runs it, attach to the port.
 pub(super) fn attach_extension_host_session(host_debug: &ExtensionHostDebug, cx: &mut App) {
     let (Some(debug_id), Some(port)) = (host_debug.debug_id.clone(), host_debug.port) else { return };
+    let break_on_start = host_debug.break_on_start;
     cx.defer(move |cx| {
-        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
-        let found = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.debug.sessions_including_inactive().iter().any(|session| session.id == debug_id)));
-        let Some(handle) = found else { return };
+        let Some((handle, root)) = extension_host_debugger(&debug_id, cx) else { return };
+        // Stop can arrive after startup. Reload this development host without the stale inspector flags.
+        if break_on_start && root.is_some_and(|root| root.get()) {
+            let Some(host) = development_host(&debug_id, cx) else { return };
+            let _ = host.update(cx, |host, window, cx| {
+                let debug = &mut host.extension_host_debug;
+                if debug.break_on_start && debug.port == Some(port) {
+                    *debug = ExtensionHostDebug { env: std::mem::take(&mut debug.env), ..Default::default() };
+                    drop(host.execute_command("workbench.action.reloadWindow", vec![], window, cx));
+                }
+            });
+            return;
+        }
         drop(handle.update(cx, |workbench, window, cx| workbench.attach_session(&debug_id, port, window, cx)));
     });
 }

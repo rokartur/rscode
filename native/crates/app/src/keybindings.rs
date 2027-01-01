@@ -29,6 +29,33 @@ pub enum Os {
     Linux,
 }
 
+/// The modifier `ctrlCmd` names on `os`: Cmd on macOS, Ctrl elsewhere. GPUI's `platform` is the Super or Windows key there.
+pub fn ctrl_cmd(os: Os, modifiers: gpui::Modifiers) -> bool {
+    match os {
+        Os::Macintosh => modifiers.platform,
+        Os::Windows | Os::Linux => modifiers.control,
+    }
+}
+
+/// The platform modifier `ctrl_cmd` does not name on `os`: Ctrl on macOS, Win/Super elsewhere (`KeyMod.WinCtrl`).
+pub fn win_ctrl(os: Os, modifiers: gpui::Modifiers) -> bool {
+    match os {
+        Os::Macintosh => modifiers.control,
+        Os::Windows | Os::Linux => modifiers.platform,
+    }
+}
+
+/// `KeyMod.CtrlCmd` held alone (no Shift, Alt, or Win/Ctrl secondary modifier).
+pub fn only_ctrl_cmd(os: Os, modifiers: gpui::Modifiers) -> bool {
+    ctrl_cmd(os, modifiers) && !modifiers.shift && !modifiers.alt && !win_ctrl(os, modifiers)
+}
+
+/// The key `ctrl_cmd` answers to on this build's OS, held alone.
+#[cfg(test)]
+pub fn ctrl_cmd_key() -> gpui::Modifiers {
+    if OS == Os::Macintosh { gpui::Modifiers::command() } else { gpui::Modifiers::control() }
+}
+
 /// platform.ts `OS`: this build's, Linux for every OS that is neither macOS nor Windows.
 pub const OS: Os = if cfg!(target_os = "macos") {
     Os::Macintosh
@@ -165,6 +192,9 @@ impl Chord {
         if let Some((mapper, chord)) = self.mapped(os).filter(|(mapper, chord)| mapper.label(&[*chord]).is_some()) {
             return mapper.key_caps(&chord);
         }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.key_caps(&chord);
+        }
         let mut caps = Vec::new();
         let (labels, _) = ui_modifier_labels(os);
         for (symbol, pressed) in labels.into_iter().zip([self.ctrl, self.shift, self.alt, self.meta]) {
@@ -292,26 +322,34 @@ impl Chord {
         }
     }
 
-    fn with_modifiers(&self, labels: [&str; 4], separator: &str, key: &str) -> String {
+    fn with_modifiers(&self, labels: [impl AsRef<str>; 4], separator: &str, key: &str) -> String {
         with_modifiers([self.ctrl, self.shift, self.alt, self.meta], labels, separator, key)
     }
 }
 
 /// `UILabelProvider`'s modifier labels (Ctrl, Shift, Alt, Meta) and separator on `os`.
-pub fn ui_modifier_labels(os: Os) -> ([&'static str; 4], &'static str) {
-    match os {
-        Os::Macintosh => (["\u{2303}", "⇧", "⌥", "⌘"], ""),
-        Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
-        Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
-    }
+pub fn ui_modifier_labels(os: Os) -> ([std::borrow::Cow<'static, str>; 4], &'static str) {
+    let meta = match os {
+        Os::Macintosh => return (["\u{2303}", "⇧", "⌥", "⌘"].map(Into::into), ""),
+        Os::Windows => ("vs/base/common/keybindingLabels#windowsKey", "Windows"),
+        Os::Linux => ("vs/base/common/keybindingLabels#superKey", "Super"),
+    };
+    let ctrl = ("vs/base/common/keybindingLabels#ctrlKey", "Ctrl");
+    let shift = ("vs/base/common/keybindingLabels#shiftKey", "Shift");
+    let alt = ("vs/base/common/keybindingLabels#altKey", "Alt");
+    ([ctrl, shift, alt, meta].map(|(key, english)| crate::nls::localize_key(Some(key), english)), "+")
 }
 
-pub fn aria_modifier_labels(os: Os) -> [&'static str; 4] {
-    match os {
-        Os::Macintosh => ["Control", "Shift", "Option", "Command"],
-        Os::Windows => ["Control", "Shift", "Alt", "Windows"],
-        Os::Linux => ["Control", "Shift", "Alt", "Super"],
-    }
+/// keybindingLabels.ts `AriaLabelProvider`: the long names of Ctrl, Shift, Alt and Meta on `os`.
+pub fn aria_modifier_labels(os: Os) -> [std::borrow::Cow<'static, str>; 4] {
+    let (alt, meta) = match os {
+        Os::Macintosh => (("vs/base/common/keybindingLabels#optKey.long", "Option"), ("vs/base/common/keybindingLabels#cmdKey.long", "Command")),
+        Os::Windows => (("vs/base/common/keybindingLabels#altKey.long", "Alt"), ("vs/base/common/keybindingLabels#windowsKey.long", "Windows")),
+        Os::Linux => (("vs/base/common/keybindingLabels#altKey.long", "Alt"), ("vs/base/common/keybindingLabels#superKey.long", "Super")),
+    };
+    let control = ("vs/base/common/keybindingLabels#ctrlKey.long", "Control");
+    let shift = ("vs/base/common/keybindingLabels#shiftKey.long", "Shift");
+    [control, shift, alt, meta].map(|(key, english)| crate::nls::localize_key(Some(key), english))
 }
 
 /// `UserSettingsLabelProvider`: the Meta key is `cmd`, `win` or `meta`.
@@ -324,8 +362,8 @@ pub fn user_settings_modifier_labels(os: Os) -> [&'static str; 4] {
 }
 
 /// `_simpleAsString`: the pressed modifiers' labels in Ctrl, Shift, Alt, Meta order, then the key.
-pub fn with_modifiers(pressed: [bool; 4], labels: [&str; 4], separator: &str, key: &str) -> String {
-    let mut parts: Vec<&str> = labels.iter().zip(pressed).filter(|(_, pressed)| *pressed).map(|(label, _)| *label).collect();
+pub fn with_modifiers(pressed: [bool; 4], labels: [impl AsRef<str>; 4], separator: &str, key: &str) -> String {
+    let mut parts: Vec<&str> = labels.iter().zip(pressed).filter(|(_, pressed)| *pressed).map(|(label, _)| label.as_ref()).collect();
     if !key.is_empty() {
         parts.push(key);
     }
@@ -715,7 +753,7 @@ impl Resolver {
     /// abstractKeybindingService.ts `appendKeybinding`: `label (⌘K)` when the command has a keybinding.
     pub fn append_keybinding(&self, label: &str, command: &str, context: &dyn Context) -> String {
         match self.lookup_primary_keybinding(command, context) {
-            Some(item) if !command.is_empty() => format!("{label} ({})", self::label(&item.keybinding)),
+            Some(item) if !command.is_empty() => crate::nls::localize_args("vs/platform/keybinding/common/abstractKeybindingService#keybindingLabel", "{0} ({1})", &[label, &self::label(&item.keybinding)]),
             _ => label.to_string(),
         }
     }
@@ -961,6 +999,10 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
             Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
         }
     }
+    // Port feature (Artur): the tables are upstream's export, so its key is not in them.
+    let key = if os == Os::Macintosh { "shift+alt+cmd+c" } else { "ctrl+shift+alt+c" };
+    let rule = serde_json::json!({ "command": crate::editor::BLOCK_COMMENT_LINES, "when": "editorTextFocus && !editorReadonly" });
+    items.push(rule_item(&rule, key, true).expect("a rule with a command"));
     (items, weighted)
 }
 
@@ -1081,4 +1123,22 @@ pub fn user_keybindings(path: &Path) -> Vec<Item> {
         return Vec::new();
     };
     rules.iter().filter_map(|rule| rule_item(rule, rule.get("key").and_then(Value::as_str).unwrap_or(""), false)).collect()
+}
+
+#[cfg(test)]
+mod windows_parity_tests {
+    use super::*;
+
+    #[test]
+    fn only_ctrl_cmd_matches_primary_modifier_per_os() {
+        let ctrl = gpui::Modifiers::control();
+        let cmd = gpui::Modifiers::command();
+        let ctrl_shift = gpui::Modifiers { control: true, shift: true, ..Default::default() };
+        assert!(only_ctrl_cmd(Os::Windows, ctrl));
+        assert!(!only_ctrl_cmd(Os::Windows, cmd));
+        assert!(!only_ctrl_cmd(Os::Windows, ctrl_shift));
+        assert!(only_ctrl_cmd(Os::Linux, ctrl));
+        assert!(only_ctrl_cmd(Os::Macintosh, cmd));
+        assert!(!only_ctrl_cmd(Os::Macintosh, ctrl));
+    }
 }

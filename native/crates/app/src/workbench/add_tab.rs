@@ -64,7 +64,7 @@ impl Workbench {
 
     /// The `+` after the last tab, while `MenuId.EditorTabsBarAddTab` has entries (`workbench.editor.newTabButton`).
     /// `context`: the drawn group's key context, built once for its title (`text_editor_part`).
-    pub(super) fn add_tab_button(&self, group: u32, place: AddTabPlace, context: &OnceCell<KeyContext>, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn add_tab_button(&self, group: u32, place: AddTabPlace, bar: super::editor_groups::TabBar, context: &OnceCell<KeyContext>, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if menu_actions(&self.menus, MenuId::EditorTabsBarAddTab, context.get_or_init(|| self.key_context(window))).is_empty() {
             return None;
         }
@@ -125,7 +125,7 @@ impl Workbench {
                 .child(button)
                 .child(measure)
                 .child(indicator)
-                .on_drop(cx.listener(move |workbench, dragged: &super::editor_groups::DraggedTab, window, cx| workbench.drop_tab_at_end(dragged, group, window, cx))),
+                .on_drop(cx.listener(move |workbench, dragged: &super::editor_groups::DraggedTab, window, cx| workbench.drop_tab_at_end(dragged, group, bar, window, cx))),
         )
     }
 
@@ -141,7 +141,7 @@ impl Workbench {
             let action = actions.remove(index);
             actions.insert(0, action);
         }
-        let description = recent_index.map(|_| "recently used");
+        let description = recent_index.map(|_| crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorAddTabControl#addTabRecentlyUsed"), "recently used"));
         let anchor = Bounds { origin: gpui::point(button.left() - px(margin_left), button.top()), size: button.size };
         self.show_add_tab_context_menu(actions, description, button, anchor, vec![json!({ "groupId": group })], window, cx);
     }

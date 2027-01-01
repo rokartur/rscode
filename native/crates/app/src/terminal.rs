@@ -8,6 +8,7 @@ pub mod completion_item;
 pub mod completion_model;
 pub mod completion_service;
 pub mod keys;
+pub mod kitty_keyboard;
 pub mod label;
 pub mod link_parsing;
 pub mod mouse;
@@ -50,6 +51,7 @@ pub struct ShellLaunchConfig {
     pub name: Option<String>,
     pub executable: PathBuf,
     pub args: Vec<String>,
+    pub injected_args: Option<Vec<String>>,
     pub cwd: PathBuf,
     pub env: HashMap<String, String>,
     pub icon: Option<String>,
@@ -111,7 +113,9 @@ pub struct TerminalInstance {
     /// `terminal.integrated.autoReplies` as last read, and its responders.
     auto_reply_setting: serde_json::Value,
     auto_responders: Vec<auto_replies::AutoResponder>,
-    launched: Instant,
+    pub(crate) launched: Instant,
+    #[cfg(any(target_os = "linux", test))]
+    pending_pastes: std::collections::VecDeque<PendingPaste>,
     /// `ProcessState.KilledByUser`: the kill command ended the process.
     pub killed_by_user: bool,
     pub shell_integration: ShellIntegration,
@@ -131,6 +135,9 @@ pub struct TerminalInstance {
     pub prompt_input: prompt_input::PromptInputModel,
     /// commandDetectionCapability.ts `commands`: the finished commands of this session, oldest first.
     pub commands: Vec<FinishedCommand>,
+    /// The bytes of output that `commands` keep, and how many of the oldest keep none: a trim starts past them.
+    finished_output: usize,
+    trimmed_commands: usize,
     /// cwdDetectionCapability.ts `cwds`: each cwd once, the last one entered last.
     pub cwds: Vec<String>,
     /// The marks and output of the command being entered or run.
@@ -148,6 +155,46 @@ pub struct TerminalInstance {
     /// A handler from an earlier visit must not commit into this pane after a switch back.
     #[cfg(target_os = "macos")]
     pub ime_generation: u64,
+}
+
+/// Four pending commands retain at most four bounded selections and 1 MiB of
+/// subsequent input per terminal, including while a confirmation is open.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const MAX_PENDING_PASTES: usize = 4;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const PASTE_INPUT_BUDGET: usize = 256 * 1024;
+
+/// At most one confirmation per earlier command in the bounded paste queue.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) type PasteConfirmations = Vec<std::ops::Range<Instant>>;
+
+/// One clipboard read, followed by the user input issued before the next read.
+/// The next paste may finish reading early, but waits for this one and its prompt.
+#[cfg(any(target_os = "linux", test))]
+struct PendingPaste {
+    read: futures::future::AbortHandle,
+    next: Option<futures::channel::oneshot::Sender<PasteConfirmations>>,
+    confirmations: PasteConfirmations,
+    /// None once pressure canceled this paste and released all the waiting input.
+    input: Option<Vec<PendingInput>>,
+    bytes: usize,
+}
+
+#[cfg(any(target_os = "linux", test))]
+enum PendingInput {
+    Input(String),
+    SendText(String),
+    MouseMove(String),
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl PendingInput {
+    fn cost(&self) -> usize {
+        // Charge even empty messages, limiting replay to 512 events per paste.
+        match self {
+            Self::Input(data) | Self::SendText(data) | Self::MouseMove(data) => data.capacity().max(512),
+        }
+    }
 }
 
 /// The pump owns the receiving end for exactly one launch. Dropping its future also
@@ -180,6 +227,7 @@ pub struct FinishedCommand {
     pub exit_code: Option<i32>,
     /// Milliseconds since the Unix epoch when it finished.
     pub timestamp: u64,
+    /// The text between C and D as the process wrote it, less the alternate screen's and what `trim_output` dropped.
     pub output: String,
     /// The A (prompt start), B (command start), C (executed) and D (finished) lines.
     pub prompt_line: Option<i64>,
@@ -208,6 +256,9 @@ pub struct Processed {
 
 /// terminalProcessManager.ts `ErrorLaunchThresholdDuration`: an exit this soon after launch is a failed launch.
 const ERROR_LAUNCH_THRESHOLD: Duration = Duration::from_millis(500);
+
+/// The raw output kept per cell of the scrollback: a character and its color sequences, the size of Ghostty's cell.
+const OUTPUT_BYTES_PER_CELL: usize = 8;
 
 impl TerminalInstance {
     pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<PtyReceiver>) {
@@ -244,6 +295,8 @@ impl TerminalInstance {
             auto_reply_setting: serde_json::Value::Null,
             auto_responders: Vec::new(),
             launched: Instant::now(),
+            #[cfg(any(target_os = "linux", test))]
+            pending_pastes: Default::default(),
             killed_by_user: false,
             shell_integration: ShellIntegration::new(nonce),
             utf8_tail: Vec::new(),
@@ -254,6 +307,8 @@ impl TerminalInstance {
             shell_type: None,
             prompt_input: prompt_input::PromptInputModel::default(),
             commands: Vec::new(),
+            finished_output: 0,
+            trimmed_commands: 0,
             cwds: Vec::new(),
             current: FinishedCommand::default(),
             current_mark: marks::CurrentMark::Bottom,
@@ -278,7 +333,8 @@ impl TerminalInstance {
         let (sender, receiver) = unbounded();
         let flow_control = FlowControl::new();
         let launch = &self.launch;
-        match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, conpty_inherit_cursor, sender, flow_control.clone()) {
+        let args = launch.injected_args.as_ref().unwrap_or(&launch.args);
+        match Pty::spawn(&launch.executable, args, &launch.cwd, &launch.env, cols, rows, conpty_inherit_cursor, sender, flow_control.clone()) {
             Ok(pty) => {
                 self.pid = Some(pty.pid);
                 self.pty = Some(pty);
@@ -310,13 +366,23 @@ impl TerminalInstance {
         }
     }
 
+    /// Several panes share a focus handle. Leaving one cancels its pending selection reads
+    /// even if focus is back on that pane by the time the clipboard owner answers.
+    pub(crate) fn reset_input(&mut self) {
+        self.reset_ime();
+        #[cfg(any(target_os = "linux", test))]
+        for paste in &self.pending_pastes {
+            paste.read.abort();
+        }
+    }
+
     /// terminalInstance.ts `reuseTerminal`: the next process starts on a new line after `initial_text`, with input on
     /// again; the tab keeps its title and icon (`_staticTitle`, `_icon`) and shell integration its nonce.
     pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<PtyReceiver> {
         self.term.release_render_hold();
         self.process(b"\n\x1b[G", colors);
         self.process(initial_text.as_bytes(), colors);
-        self.reset_ime();
+        self.reset_input();
         self.osc99_sequences.clear();
         self.osc99 = Default::default();
         self.waiting_on_exit = false;
@@ -325,6 +391,8 @@ impl TerminalInstance {
         self.pid = None;
         self.killed_by_user = false;
         self.launched = Instant::now();
+        #[cfg(any(target_os = "linux", test))]
+        self.pending_pastes.clear();
         let previous = std::mem::take(&mut self.launch);
         self.launch = ShellLaunchConfig { name: previous.name, icon: previous.icon, color: previous.color, nonce: previous.nonce, ..launch };
         // terminalInstance.ts sets `initialText` on a reused terminal so terminalProcess.ts passes `conptyInheritCursor`.
@@ -378,10 +446,7 @@ impl TerminalInstance {
         let mut input_changed = false;
         let mut render_hold_released = false;
         for sequence in self.shell_integration.scan(&text) {
-            if self.shell_integration.executing() && sequence.start > fed {
-                self.push_shell_event(&mut shell_events, ShellEvent::ExecutionData(text[fed..sequence.start].to_owned()));
-            }
-            render_hold_released |= self.feed(&text[fed..sequence.end], colors);
+            render_hold_released |= self.feed_output(&text[fed..sequence.end], sequence.start.saturating_sub(fed), &mut shell_events, colors);
             fed = sequence.end;
             if let Some(data) = sequence.payload.strip_prefix("99;") {
                 self.osc99_sequences.push(data.to_owned());
@@ -407,10 +472,7 @@ impl TerminalInstance {
                 self.push_shell_event(&mut shell_events, event);
             }
         }
-        if self.shell_integration.executing() && fed < text.len() {
-            self.push_shell_event(&mut shell_events, ShellEvent::ExecutionData(text[fed..].to_owned()));
-        }
-        render_hold_released |= self.feed(&text[fed..], colors);
+        render_hold_released |= self.feed_output(&text[fed..], text.len() - fed, &mut shell_events, colors);
         input_changed |= self.prompt_input.sync(&self.term);
         if input_changed && self.recording.is_some() {
             self.record(json!({ "type": "promptInputChange", "data": self.prompt_input.get_combined_string(false) }));
@@ -418,10 +480,26 @@ impl TerminalInstance {
         Processed { text, shell_events, input_changed, render_hold_released }
     }
 
+    /// Feeds `text` to the screen. While a command runs, the first `output` bytes are its output: the rest is the
+    /// sequence that ends the text. Returns what `feed` does.
+    fn feed_output(&mut self, text: &str, output: usize, events: &mut Vec<ShellEvent>, colors: &colors::TerminalColors) -> bool {
+        if !self.shell_integration.executing() || output == 0 {
+            return self.feed(text, colors);
+        }
+        let data = &text[..output];
+        let alternate = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let render_hold_released = self.feed(text, colors);
+        // terminalCommand.ts `getOutput` finds no line of vim's or less's screen in the buffer.
+        if !alternate || !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.keep_output(data);
+        }
+        events.push(ShellEvent::ExecutionData(data.to_owned()));
+        render_hold_released
+    }
+
     /// Keeps `commands` and `cwds` as the command and cwd detection capabilities do, then queues the event.
     fn push_shell_event(&mut self, events: &mut Vec<ShellEvent>, event: ShellEvent) {
         match &event {
-            ShellEvent::ExecutionData(data) => self.current.output.push_str(data),
             ShellEvent::CommandFinished(command) => {
                 let mut finished = std::mem::take(&mut self.current);
                 finished.command = command.command_line.clone();
@@ -430,16 +508,52 @@ impl TerminalInstance {
                 finished.exit_code = command.exit_code;
                 finished.timestamp = now_ms();
                 finished.duration = finished.executed_timestamp.map_or(0, |executed| finished.timestamp.saturating_sub(executed));
+                finished.output.shrink_to_fit();
+                self.finished_output += finished.output.len();
                 self.commands.push(finished);
+                self.trim_output();
             }
             ShellEvent::Cwd(cwd) => {
                 self.cwds.retain(|seen| seen != cwd);
                 self.cwds.push(cwd.clone());
             }
             ShellEvent::CommandExecuted(command) => self.current.command = command.command_line.clone(),
-            ShellEvent::CommandDetectionAdded => {}
+            ShellEvent::CommandDetectionAdded | ShellEvent::ExecutionData(_) => {}
         }
         events.push(event);
+    }
+
+    fn keep_output(&mut self, data: &str) {
+        self.current.output.push_str(data);
+        // At twice the limit, so a trim moves no more bytes than came since the last one.
+        if self.current.output.len() / 2 > self.output_limit() {
+            self.trim_output();
+        }
+    }
+
+    /// The most raw output the commands keep together: what the full scrollback and the screen could hold.
+    fn output_limit(&self) -> usize {
+        let lines = self.term.max_history_size().saturating_add(self.term.screen_lines());
+        lines.saturating_mul(self.term.columns() * OUTPUT_BYTES_PER_CELL)
+    }
+
+    /// Drops the oldest output over the limit, as the scrollback drops its oldest lines.
+    fn trim_output(&mut self) {
+        let mut excess = (self.finished_output + self.current.output.len()).saturating_sub(self.output_limit());
+        while excess > 0 {
+            let finished = self.commands.get_mut(self.trimmed_commands);
+            let is_finished = finished.is_some();
+            let output = &mut finished.unwrap_or(&mut self.current).output;
+            let cut = output.ceil_char_boundary(excess.min(output.len()));
+            output.drain(..cut);
+            excess = excess.saturating_sub(cut);
+            // The running command fills its buffer again, and macOS caches each large block that a shrink frees.
+            if is_finished {
+                output.shrink_to_fit();
+                self.trimmed_commands += usize::from(output.is_empty());
+                self.finished_output -= cut;
+            }
+        }
     }
 
     /// The prompt input model's side of shellIntegrationAddon.ts: B starts the input, C and D end it, `P;Prompt=`
@@ -583,7 +697,9 @@ impl TerminalInstance {
     }
 
     pub fn exited(&mut self, code: Option<i32>) {
-        self.reset_ime();
+        self.reset_input();
+        #[cfg(any(target_os = "linux", test))]
+        self.pending_pastes.clear();
         self.exit_code = Some(code);
         self.pty = None;
     }
@@ -602,16 +718,123 @@ impl TerminalInstance {
         }
     }
 
-    /// `sendText` and typed input: the terminal follows the input (xterm.js `scrollOnUserInput`).
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn has_pending_paste(&self) -> bool {
+        !self.pending_pastes.is_empty()
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn paste_overflowed(&self) -> bool {
+        self.pending_pastes.front().is_some_and(|paste| paste.input.is_none())
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn can_queue_paste(&self) -> bool {
+        self.pending_pastes.len() < MAX_PENDING_PASTES && !self.paste_overflowed()
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn queue_paste(&mut self, read: futures::future::AbortHandle) -> Option<futures::channel::oneshot::Receiver<PasteConfirmations>> {
+        let turn = self.pending_pastes.back_mut().map(|previous| {
+            let (next, turn) = futures::channel::oneshot::channel();
+            previous.next = Some(next);
+            turn
+        });
+        self.pending_pastes.push_back(PendingPaste { read, next: None, confirmations: Vec::new(), input: Some(Vec::new()), bytes: 0 });
+        turn
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn replay_input(&mut self, input: PendingInput) {
+        match input {
+            PendingInput::Input(data) => self.input_now(&data),
+            PendingInput::SendText(text) => self.send_text_now(&text),
+            PendingInput::MouseMove(report) => self.write_input_now(&report),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn queue_input(&mut self, input: PendingInput) {
+        let paste = self.pending_pastes.back_mut().expect("a clipboard read is pending");
+        let Some(buffer) = &mut paste.input else { return self.replay_input(input) };
+        let motion = matches!(input, PendingInput::MouseMove(_));
+        if motion && matches!(buffer.last(), Some(PendingInput::MouseMove(_))) {
+            paste.bytes -= buffer.pop().unwrap().cost();
+        }
+        if input.cost() <= PASTE_INPUT_BUDGET - paste.bytes {
+            paste.bytes += input.cost();
+            buffer.push(input);
+            return;
+        }
+        if motion {
+            return;
+        }
+        // A producer can keep calling sendText even behind a modal prompt. Cancel
+        // the clipboard operations before releasing keys, preserving their order.
+        // Keep the command slots until their futures retire so a late answer cannot
+        // consume a new queue or deliver the canceled paste.
+        for index in 0..self.pending_pastes.len() {
+            let paste = &mut self.pending_pastes[index];
+            paste.read.abort();
+            for entry in paste.input.take().unwrap_or_default() {
+                self.replay_input(entry);
+            }
+        }
+        self.replay_input(input);
+    }
+
+    /// Only user input waits for clipboard data. Terminal protocol replies keep their
+    /// own flow-control budget and can still answer the process while a paste is pending.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn finish_paste(&mut self, confirmation: Option<std::ops::Range<Instant>>) -> bool {
+        let Some(paste) = self.pending_pastes.pop_front() else { return false };
+        let input = paste.input.unwrap_or_default();
+        let had_input = !input.is_empty();
+        for entry in input {
+            self.replay_input(entry);
+        }
+        if let Some(confirmation) = confirmation {
+            for waiting in &mut self.pending_pastes {
+                waiting.confirmations.push(confirmation.clone());
+            }
+        }
+        if let Some(next) = paste.next && let Some(waiting) = self.pending_pastes.front_mut() {
+            let _ = next.send(std::mem::take(&mut waiting.confirmations));
+        }
+        had_input
+    }
+
+    /// Typed input: the terminal follows the input (xterm.js `scrollOnUserInput`).
     pub fn input(&mut self, data: &str) {
+        #[cfg(any(target_os = "linux", test))]
+        if self.has_pending_paste() {
+            return self.queue_input(PendingInput::Input(data.to_owned()));
+        }
+        self.input_now(data);
+    }
+
+    fn input_now(&mut self, data: &str) {
         self.cursor_initialized = true;
         self.current_mark = marks::CurrentMark::Bottom;
+        self.write_input_now(data);
+        self.follow_input(data);
+    }
+
+    /// Hover reports still reach the process and recorder without acting as typed text.
+    pub(crate) fn write_input(&mut self, data: &str) {
+        #[cfg(any(target_os = "linux", test))]
+        if self.has_pending_paste() {
+            return self.queue_input(PendingInput::MouseMove(data.to_owned()));
+        }
+        self.write_input_now(data);
+    }
+
+    fn write_input_now(&mut self, data: &str) {
         if self.recording.is_some() {
             self.record(json!({ "type": "input", "data": data }));
         }
         self.last_input_event = Some(data.to_owned());
         self.write_to_pty(data.as_bytes().to_vec(), Input::User);
-        self.follow_input(data);
     }
 
     /// `record` of Record Terminal Session: the event goes to the recording, if one runs.
@@ -637,8 +860,16 @@ impl TerminalInstance {
         if should_execute && !text.ends_with('\r') {
             text.push('\r');
         }
+        #[cfg(any(target_os = "linux", test))]
+        if self.has_pending_paste() {
+            return self.queue_input(PendingInput::SendText(text));
+        }
+        self.send_text_now(&text);
+    }
+
+    fn send_text_now(&mut self, text: &str) {
         self.write_to_pty(text.as_bytes().to_vec(), Input::User);
-        self.sent_text(&text);
+        self.sent_text(text);
     }
 
     /// terminal.notification.contribution.ts writeToProcess uses sendText(data, false).
@@ -660,8 +891,18 @@ impl TerminalInstance {
     /// process asked for them, unless `ignoreBracketedPasteMode` (Clipboard.ts `paste`: `bracketedPasteMode &&
     /// ignoreBracketedPasteMode !== true`).
     pub fn paste(&mut self, text: &str, ignore_bracketed_paste_mode: bool) {
-        let data = paste_data(text, self.term.mode().contains(TermMode::BRACKETED_PASTE) && !ignore_bracketed_paste_mode);
+        let data = self.encode_paste(text, ignore_bracketed_paste_mode);
         self.input(&data);
+    }
+
+    /// Only the clipboard paste at the front of the queue precedes the buffered input.
+    pub(crate) fn paste_at_front(&mut self, text: &str, ignore_bracketed_paste_mode: bool) {
+        let data = self.encode_paste(text, ignore_bracketed_paste_mode);
+        self.input_now(&data);
+    }
+
+    fn encode_paste(&self, text: &str, ignore_bracketed_paste_mode: bool) -> String {
+        paste_data(text, self.term.mode().contains(TermMode::BRACKETED_PASTE) && !ignore_bracketed_paste_mode)
     }
 
     /// Answers the OSC 52 queries with the clipboard's text.
@@ -759,7 +1000,7 @@ impl TerminalInstance {
         self.term.clear_selection();
     }
 
-    /// The settings xterm.js reads live (`scrollback`, `wordSeparators`, `cursorStyle`) changed.
+    /// The settings xterm.js reads live (`scrollback`, `wordSeparators`, `cursorStyle`, `vtExtensions`) changed.
     pub fn configure(&mut self, config: Config) {
         self.term.set_options(config);
     }
@@ -937,12 +1178,16 @@ pub enum PasteCheck {
 /// not run; the rest asks. A boolean is the legacy form (`true` is `auto`), anything else is `auto`.
 pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> PasteCheck {
     // `text.split(/\r?\n/)`: a CR goes only with the LF after it.
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let last = lines.len() - 1;
-    for line in &mut lines[..last] {
+    // Keep only the preview. A clipboard full of newlines otherwise allocates
+    // a slice descriptor per byte before we can ask for confirmation.
+    let mut lines = text.split('\n');
+    let mut preview: Vec<_> = lines.by_ref().take(PASTE_PREVIEW_LINES).collect();
+    let count = preview.len() + lines.count();
+    let terminated = (count - 1).min(preview.len());
+    for line in &mut preview[..terminated] {
         *line = line.strip_suffix('\r').unwrap_or(line);
     }
-    if lines.len() == 1 {
+    if count == 1 {
         return PasteCheck::Paste(text.to_owned());
     }
     let warning = match warning {
@@ -957,11 +1202,11 @@ pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> 
         if bracketed {
             return PasteCheck::Paste(text.to_owned());
         }
-        if lines.len() == 2 && lines[1].chars().all(crate::fuzzy_scorer::is_js_whitespace) {
-            return PasteCheck::Paste(lines[0].to_owned());
+        if count == 2 && preview[1].chars().all(crate::fuzzy_scorer::is_js_whitespace) {
+            return PasteCheck::Paste(preview[0].to_owned());
         }
     }
-    PasteCheck::Ask { count: lines.len(), preview: lines.into_iter().take(PASTE_PREVIEW_LINES).map(str::to_owned).collect() }
+    PasteCheck::Ask { count, preview: preview.into_iter().map(str::to_owned).collect() }
 }
 
 /// terminalClipboard.ts `text.replace(/\r?\n/g, '')`: the text of a "Paste as one line".
@@ -990,7 +1235,7 @@ pub fn paste_prompt(count: usize, preview: &[String]) -> (String, String) {
     let mut detail = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/clipboard/browser/terminalClipboard#preview"), "Preview:").into_owned();
     for line in preview.iter().take(PASTE_PREVIEW_LINES) {
         detail.push('\n');
-        if line.encode_utf16().count() <= PASTE_PREVIEW_LINE_LENGTH {
+        if line.encode_utf16().take(PASTE_PREVIEW_LINE_LENGTH + 1).count() <= PASTE_PREVIEW_LINE_LENGTH {
             detail.push_str(line);
             continue;
         }

@@ -18,6 +18,11 @@ use crate::uri::Uri;
 use crate::windows_state::WindowState;
 use crate::workbench::Workbench;
 
+thread_local! {
+    /// The times `steal_app_focus` ran in this test: the test platform does not tell it from ordering a window front.
+    pub(super) static FOCUS_STEALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyWindowHandle) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -182,12 +187,15 @@ fn the_exit_of_the_current_host_disposes_its_commands(cx: &mut TestAppContext) {
 /// start has the session that launched it attach to its inspector port on a new adapter.
 #[gpui::test]
 fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext) {
+    let root = crate::debug::session::CompoundRoot::default();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (sender, host) = std::sync::mpsc::channel();
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     workbench.update(vcx, |workbench, cx| {
-        workbench.debug.sessions.push(Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({})));
+        let mut session = Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({}));
+        session.compound_root = Some(root.clone());
+        workbench.debug.sessions.push(session);
         let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: Default::default() };
         workbench.extension_host_debug = host_debug;
         workbench.extension_host_started(cx);
@@ -201,25 +209,64 @@ fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext)
     assert_eq!(messages, [("$stopDASession", json!(7)), ("$startDASession", json!(handle))]);
     assert_ne!(handle, 7);
     assert_eq!((configuration["request"].clone(), configuration["port"].clone()), (json!("attach"), json!(9229)));
+    root.set(true);
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.attach_session("s", 9230, window, cx);
+        assert_eq!(workbench.debug.session("s").unwrap().handle, handle, "a stopped compound cannot reattach");
+    });
+}
+
+/// windowImpl.ts `reload`: a stopped compound cannot attach to release a host started with --inspect-brk.
+#[gpui::test]
+fn reloading_an_extension_host_after_stop_all_does_not_wait_for_a_debugger(cx: &mut TestAppContext) {
+    let (owner, _) = empty_window(cx);
+    let mut session = Session::new("s".into(), 1, json!({ "type": "extensionHost" }), json!({}), None, json!({}));
+    let root = crate::debug::session::CompoundRoot::default();
+    session.compound_root = Some(root.clone());
+    owner.update(cx, |owner, _| owner.debug.inactive_sessions.push(session));
+    let development = ExtensionDevelopment { extension_path: "/tmp/ext".into(), tests_path: None };
+    let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: vec![("A".into(), "1".into())] };
+    cx.update(|cx| {
+        open_request_window(crate::WindowRequest { development: Some(development), host_debug: host_debug.clone(), ..Default::default() }, cx);
+        super::attach_extension_host_session(&host_debug, cx);
+        root.set(true); // Stop after startup but before the deferred inspector handoff.
+        cx.defer(move |cx| owner.update(cx, |owner, _| owner.debug.inactive_sessions.clear()));
+    });
+    cx.run_until_parked();
+    let hosts: Vec<_> = workbenches(cx).into_iter().filter_map(|handle| handle.read_with(cx, |workbench, _| workbench.extension_development.then(|| workbench.extension_host_debug.clone())).unwrap()).collect();
+    assert_eq!(hosts, [ExtensionHostDebug { env: host_debug.env, ..Default::default() }]);
 }
 
 /// `open_window_or_log` for a test: an empty workbench window with the request's files.
 pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::App) {
+    let opened = cx.open_window_sync(gpui::WindowOptions::default(), |window, cx| cx.new(|cx| build_request_workbench(request, window, cx)));
+    opened.unwrap();
+}
+
+/// main.rs `load_in_window` for a test: the request's bare workbench in the window `handle`.
+pub(crate) fn load_request_in_window(handle: gpui::AnyWindowHandle, request: crate::WindowRequest, activate: bool, cx: &mut gpui::App) -> anyhow::Result<()> {
+    super::replace_workbench(handle, activate, cx, |window, cx| build_request_workbench(request, window, cx))
+}
+
+/// main.rs `build_workbench` for a test: an empty workbench with the request's folder, files, development flags,
+/// profile and title bar style.
+fn build_request_workbench(request: crate::WindowRequest, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>) -> Workbench {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let opened = cx.open_window_sync(gpui::WindowOptions::default(), |window, cx| {
-        cx.new(|cx| {
-            let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.open_command_line_files(request.files, None, window, cx);
-            workbench.extension_development = request.development.is_some();
-            workbench.development = request.development;
-            workbench.extension_host_debug = request.host_debug;
-            // main.rs `open_window` resolves the window's profile from it.
-            workbench.cli_profile = request.profile;
-            workbench
-        })
-    });
-    opened.unwrap();
+    let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+    if let Some(native_title_bar) = request.native_title_bar {
+        workbench.native_title_bar = native_title_bar;
+    }
+    workbench.open_command_line_files(request.files, None, window, cx);
+    if let Some(url) = request.open_url {
+        workbench.open_protocol_url(url, window, cx);
+    }
+    workbench.extension_development = request.development.is_some();
+    workbench.development = request.development;
+    workbench.extension_host_debug = request.host_debug;
+    // main.rs `open_window` resolves the window's profile from it.
+    workbench.cli_profile = request.profile;
+    workbench
 }
 
 /// windowActions.ts `BaseSwitchWindow`: each window with its close button, the next window active, and a row's
@@ -287,8 +334,57 @@ fn always_on_top_toggles_the_context_key_on_linux(cx: &mut TestAppContext) {
     assert!(!on_top(cx));
 }
 
-/// Opening a folder in the only window replaces that window via `Workbench::relaunch`, which must not quit the app
-/// when GPUI's `QuitMode::Default` resolves to `LastWindowClosed` on Linux and Windows.
+/// The window's GPUI full screen state, the port's (windowImpl.ts `isFullScreen`) and its `isFullscreen` key.
+fn full_screen_states(workbench: &gpui::Entity<Workbench>, window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> (bool, bool, bool) {
+    window
+        .update(cx, |_, window, cx| {
+            let mut context = crate::contextkey::KeyContext::default();
+            workbench.read(cx).host_context(window, &mut context);
+            (window.is_fullscreen(), crate::full_screen::is_full_screen(window), context["isFullscreen"] == json!(true))
+        })
+        .unwrap()
+}
+
+fn toggle_full_screen(workbench: &gpui::Entity<Workbench>, window: gpui::AnyWindowHandle, cx: &mut TestAppContext) {
+    window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| _ = workbench.execute_command("workbench.action.toggleFullScreen", vec![], window, cx))).unwrap();
+    cx.run_until_parked();
+}
+
+/// windowImpl.ts `setFullScreen` with the default `window.nativeFullScreen`: the toggle is native full screen.
+#[gpui::test]
+fn toggle_full_screen_is_native_full_screen_by_default(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    toggle_full_screen(&workbench, window, cx);
+    assert_eq!(full_screen_states(&workbench, window, cx), (true, true, true));
+    toggle_full_screen(&workbench, window, cx);
+    assert_eq!(full_screen_states(&workbench, window, cx), (false, false, false));
+}
+
+/// windowImpl.ts `setFullScreen` with `window.nativeFullScreen` off on macOS: the toggle is simple full screen
+/// (`setSimpleFullScreen`), never the native one, and `isFullscreen` follows it (rscode#393).
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn toggle_full_screen_with_native_full_screen_off_is_simple_full_screen(cx: &mut TestAppContext) {
+    let user = std::env::temp_dir().join(format!("rscode-simple-full-screen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&user);
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("settings.json"), r#"{ "window.nativeFullScreen": false }"#).unwrap();
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user.clone(), None)));
+    let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    vcx.run_until_parked();
+    let window = vcx.update(|window, _| window.window_handle());
+    toggle_full_screen(&workbench, window, cx);
+    assert_eq!(full_screen_states(&workbench, window, cx), (false, true, true));
+    toggle_full_screen(&workbench, window, cx);
+    assert_eq!(full_screen_states(&workbench, window, cx), (false, false, false));
+    std::fs::remove_dir_all(&user).unwrap();
+}
+
+/// windowImpl.ts `load`: opening a folder in the only window loads it in that same window (`Workbench::relaunch`), so
+/// the window count never drops to zero and the app does not quit, even with `QuitMode::LastWindowClosed`.
 #[gpui::test]
 fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("rscode-relaunch-folder-{}", std::process::id()));
@@ -296,6 +392,7 @@ fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
     std::fs::create_dir_all(&dir).unwrap();
     let (workbench, window) = empty_window(cx);
     cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
+    let ids = |cx: &mut TestAppContext| workbenches(cx).iter().map(|handle| handle.window_id()).collect::<Vec<_>>();
     window
         .update(cx, |_, window, cx| {
             workbench.update(cx, |workbench, cx| {
@@ -313,6 +410,7 @@ fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
             .collect()
     });
     assert_eq!(locations, [Some(dir.clone())]);
+    assert_eq!(ids(cx), [window.window_id()], "the folder loads in the same window");
     #[cfg(not(target_os = "macos"))]
     {
         let handle = cx.windows().into_iter().find_map(|handle| handle.downcast::<Workbench>()).unwrap();
@@ -327,9 +425,84 @@ fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// windowImpl.ts `load` navigates the same BrowserWindow: a folder opened in this window keeps the window, and the
+/// old workbench is released, which its extension host session waits for (`watch_session_end`) before the folder
+/// loads. The old workbench's last frame holds it (render closures, the platform input handler) until a frame of the
+/// placeholder replaces it.
+#[gpui::test]
+fn a_folder_opened_in_this_window_keeps_the_window_and_releases_the_old_workbench(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-load-in-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let (workbench, window) = empty_window(cx);
+    // The session thread answers `ended` once the workbench is released, as extension_host_start.rs wires it.
+    let (ended, session_ended) = futures::channel::oneshot::channel();
+    workbench.update(cx, |workbench, cx| {
+        workbench.lifecycle.session_ended = Some(session_ended);
+        cx.on_release(move |_, _| _ = ended.send(())).detach();
+    });
+    let old = workbench.downgrade();
+    // A drawn frame with a focused editor, whose input handler the platform window keeps, holds the workbench.
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        window.focus(&workbench.editor_focus, cx);
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let project = dir.join("project");
+    workbench.update_in(vcx, |workbench, window, cx| workbench.open_window(vec![crate::workbench::workspace_actions::Openable::Workspace(project.clone())], None, false, window, cx));
+    drop(workbench);
+    cx.run_until_parked();
+    let handles = workbenches(cx);
+    assert_eq!(handles.iter().map(|handle| handle.window_id()).collect::<Vec<_>>(), [window.window_id()], "the folder loads in the same window");
+    assert_eq!(cx.update(|cx| handles[0].read(cx).map(|workbench| workbench.workspace_location()).ok()), Some(Some(project)), "the folder loaded once the old session ended");
+    assert!(old.upgrade().is_none(), "the old workbench is released");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowImpl.ts `reload` loads the same BrowserWindow again: reload after reload, one window with the same id and a
+/// new workbench.
+#[gpui::test]
+fn reloading_twice_keeps_the_one_window(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let mut previous = workbench.entity_id();
+    drop(workbench);
+    for _ in 0..2 {
+        let handle = workbenches(cx)[0];
+        handle.update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.reloadWindow", vec![], window, cx))).unwrap();
+        cx.run_until_parked();
+        let handles = workbenches(cx);
+        assert_eq!(handles.iter().map(|handle| handle.window_id()).collect::<Vec<_>>(), [window.window_id()]);
+        let current = cx.update(|cx| handles[0].entity(cx).unwrap().entity_id());
+        assert_ne!(current, previous, "the window has a new workbench");
+        previous = current;
+    }
+}
+
+/// The window keeps the frame it was created with (window.ts `getTitleBarStyle` is read when the BrowserWindow is
+/// created): a reload keeps the window's `window.titleBarStyle` though the setting changed meanwhile.
+#[gpui::test]
+fn a_reloaded_window_keeps_its_title_bar_style(cx: &mut TestAppContext) {
+    let (workbench, _) = empty_window(cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.native_title_bar), "the settings of the reloaded window say custom");
+    workbench.update(cx, |workbench, _| workbench.native_title_bar = true);
+    drop(workbench);
+    let handle = workbenches(cx)[0];
+    handle.update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.reloadWindow", vec![], window, cx))).unwrap();
+    cx.run_until_parked();
+    let handle = workbenches(cx)[0];
+    assert!(cx.update(|cx| handle.read(cx).unwrap().native_title_bar), "the window's native title bar is kept");
+}
+
 /// A scratch dir holding `p/sub/deep.txt`, a local folder on `p`, and a `vscode-vfs` folder at the same path.
 fn local_and_vfs(name: &str) -> (PathBuf, config::workspace::Workspace, config::workspace::Workspace) {
     let dir = std::env::temp_dir().join(format!("rscode-{name}-{}", std::process::id()));
+    // The `fsPath` of the stored URI: Windows reads the drive letter back in lower case (windows_state.rs `scratch`).
+    // Elsewhere the path stays as it is: `fsPath` would also drop the leading `/` of a `TMPDIR` such as `/C:/tmp`.
+    #[cfg(windows)]
+    let dir = PathBuf::from(Uri::file(&dir.to_string_lossy()).fs_path());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("p/sub")).unwrap();
     std::fs::write(dir.join("p/sub/deep.txt"), "").unwrap();
@@ -438,6 +611,117 @@ fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut Tes
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// launchMainService.ts `start`: a hidden instance running extension tests never activates the app, also when a launch
+/// comes to a window already open.
+#[gpui::test]
+fn a_launch_into_an_open_window_activates_it_unless_the_instance_is_hidden(cx: &mut TestAppContext) {
+    FOCUS_STEALS.set(0);
+    let (dir, local, _) = local_and_vfs("cli-hidden-window");
+    let launch = |cx: &mut TestAppContext| {
+        cx.update(|cx| super::start_open_window(vec![String::new(), "p".into()], dir.clone(), false, false, cx));
+        cx.run_until_parked();
+    };
+    launch(cx);
+    let window = workbenches(cx)[0].into();
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    vcx.update(|window, _| window.activate_window());
+    vcx.deactivate_window();
+    vcx.run_until_parked();
+    vcx.update(|_, cx| cx.set_global(crate::launch::HiddenWindowMode));
+    launch(vcx);
+    assert!(!vcx.update(|window, _| window.is_window_active()), "a hidden instance stays in the background");
+    assert_eq!(FOCUS_STEALS.get(), 0);
+    vcx.update(|_, cx| drop(cx.remove_global::<crate::launch::HiddenWindowMode>()));
+    launch(vcx);
+    assert!(vcx.update(|window, _| window.is_window_active()));
+    assert_eq!(FOCUS_STEALS.get(), 1);
+    assert_eq!(open_workspaces(vcx), [Some(local)], "each launch came to the same window");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// windowImpl.ts `focus`: an open from inside the app (a command, an extension's `vscode.openFolder`) brings the window
+/// already on the folder forward without taking the focus from another app, which only a launch does.
+#[gpui::test]
+fn only_a_launch_takes_the_focus_from_another_app(cx: &mut TestAppContext) {
+    // Another seed of `ITERATIONS` runs on the same thread.
+    FOCUS_STEALS.set(0);
+    let (dir, local, _) = local_and_vfs("focus-steals");
+    open_workspace(&local, cx);
+    cx.run_until_parked();
+    let window = workbenches(cx)[0].into();
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    vcx.deactivate_window();
+    vcx.update(|_, cx| super::open_new_window(Some(dir.join("p")), cx));
+    vcx.run_until_parked();
+    assert!(vcx.update(|window, _| window.is_window_active()), "the window comes forward");
+    assert_eq!(FOCUS_STEALS.get(), 0);
+    vcx.update(|_, cx| cx.defer({
+        let dir = dir.clone();
+        move |cx| super::start_open_window(vec![String::new(), "p".into()], dir, false, false, cx)
+    }));
+    vcx.run_until_parked();
+    assert_eq!(FOCUS_STEALS.get(), 1);
+    assert_eq!(open_workspaces(vcx), [Some(local)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn a_forwarded_protocol_url_respects_hidden_window_mode(cx: &mut TestAppContext) {
+    let (_workbench, window) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    for hidden in [false, true] {
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        if hidden {
+            vcx.update(|_, cx| cx.set_global(crate::launch::HiddenWindowMode));
+        }
+        vcx.update(|_, cx| cx.defer(|cx| {
+            super::start_open_window(["rscode", "--open-url=rscode://callback"].map(String::from).to_vec(), std::path::PathBuf::new(), false, false, cx);
+        }));
+        vcx.run_until_parked();
+        assert_eq!(vcx.update(|window, _| window.is_window_active()), !hidden);
+    }
+}
+
+/// windowsMainService.ts `openInBrowserWindow` focuses a reused window before its load: a launch activates it while the
+/// old session still ends, and a hidden instance activates it neither then nor once the folder loaded.
+#[gpui::test]
+fn a_launch_reusing_a_window_activates_it_before_the_old_session_ends(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-reuse-activation");
+    for hidden in [false, true] {
+        FOCUS_STEALS.set(0);
+        let (workbench, window) = empty_window(cx);
+        let vcx = &mut VisualTestContext::from_window(window, cx);
+        let (session, ended) = futures::channel::oneshot::channel();
+        workbench.update_in(vcx, |workbench, window, _| {
+            workbench.lifecycle.session_ended = Some(ended);
+            window.activate_window();
+        });
+        drop(workbench);
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        if hidden {
+            vcx.update(|_, cx| cx.set_global(crate::launch::HiddenWindowMode));
+        }
+        vcx.update(|_, cx| cx.defer({
+            let dir = dir.clone();
+            move |cx| super::start_open_window(["", "--reuse-window", "p"].map(String::from).to_vec(), dir, false, false, cx)
+        }));
+        vcx.run_until_parked();
+        assert!(!session.is_canceled(), "the load waits for the old session");
+        assert_eq!(vcx.update(|window, _| window.is_window_active()), !hidden);
+        assert_eq!(FOCUS_STEALS.get(), usize::from(!hidden));
+        drop(session);
+        vcx.run_until_parked();
+        assert_eq!(open_workspaces(vcx), [Some(local.clone())]);
+        assert_eq!(vcx.update(|window, _| window.is_window_active()), !hidden);
+        assert_eq!(FOCUS_STEALS.get(), usize::from(!hidden), "the finished load takes no focus");
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `doGetPathsFromLastSession` resolves each window through `doResolveFilePath` before `doOpen` drops duplicates: a
 /// stored folder URI or workspace file spelled with `.` comes back once beside its plain spelling, and one with a
 /// trailing separator comes back on its sanitized path.
@@ -482,4 +766,102 @@ fn a_window_stored_with_a_dot_keeps_its_hot_exit_backups() {
     let state = |id: &str| std::fs::read_to_string(dir.join("User/workspaceStorage").join(id).join("state.vscdb")).unwrap();
     assert_eq!((state(&old), state(&new)), ("old".into(), "new".into()), "nothing is overwritten");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#161: `--remove --folder-uri <uri> --wait` waits on the window the folder left, as upstream counts the
+/// `--folder-uri` as a path to open: no empty window opens for the marker, even with `--new-window`.
+#[gpui::test]
+fn removing_a_folder_uri_with_wait_waits_on_the_window_it_left(cx: &mut TestAppContext) {
+    let (dir, _, vfs) = local_and_vfs("cli-remove-uri-wait");
+    let uri = vfs.folders[0].uri().to_string(false);
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, json!({ "folders": [{ "path": "p" }, { "uri": uri }] }).to_string()).unwrap();
+    open_workspace(&config::workspace::Workspace::from_file(file), cx);
+    cx.run_until_parked();
+    let marker = dir.join("marker").to_string_lossy().into_owned();
+    let args = ["", "--remove", "--folder-uri", &uri, "--new-window", "--wait", "--waitMarkerFilePath", &marker].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    cx.run_until_parked();
+    let handles = workbenches(cx);
+    assert_eq!(handles.len(), 1, "no empty window opens for the marker");
+    let markers = cx.update(|cx| handles[0].read(cx).unwrap().wait_markers.clone());
+    assert_eq!(markers, [PathBuf::from(&marker)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsMainService.ts `open` turns `addMode` off without a last active window: `code --add <folder>` with no window
+/// open (the last one closed) opens the folder, as a plain `code <folder>` does, instead of dropping it.
+#[gpui::test]
+fn adding_a_folder_with_no_window_opens_it(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-add-no-window");
+    cx.update(|cx| super::start_open_window(["", "--add", "p"].map(String::from).to_vec(), dir.clone(), false, true, cx));
+    cx.run_until_parked();
+    assert_eq!(open_workspaces(cx), [Some(local)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A second instance's `--open-url` keeps the extension prompt, the files and the wait marker.
+/// A folder opens separately so that it cannot reload the window with the prompt.
+#[gpui::test]
+fn url_handler_confirms_the_callback_and_keeps_paths_and_wait_markers(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-open-url-wait");
+    std::fs::write(dir.join("notes.txt"), "one\n").unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
+    open_workspace(&config::workspace::Workspace::folder(dir.clone()), cx);
+    cx.run_until_parked();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let handles = workbenches(cx);
+    handles[0].update(cx, |workbench, _, _| {
+        workbench.host = HostSync::new(sender);
+        workbench.settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.register_uri_handler(7, "publisher.name", "Example");
+    }).unwrap();
+    let url = format!("{}://publisher.name/callback?x=a=b", super::super::url_handler::URL_PROTOCOL);
+    let launch = |args: &[&str], cx: &mut TestAppContext| {
+        let args = ["", "--open-url", &url].iter().chain(args).map(|arg| arg.to_string()).collect();
+        cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+        cx.run_until_parked();
+    };
+    launch(&[], cx);
+    assert_eq!(workbenches(cx).len(), 1, "the URL alone");
+    assert!(receiver.try_iter().all(|message| message.method != "$handleExternalUri"));
+    handles[0].update(cx, |workbench, _, cx| {
+        assert_eq!(workbench.dialogs.len(), 1);
+        assert!(workbench.dialogs[0].dialog.message.contains("Example"));
+        // Simulate the new extension host reusing the numeric handle before confirmation.
+        workbench.unregister_uri_handler(7);
+        workbench.register_uri_handler(7, "publisher.other", "Other");
+        workbench.register_uri_handler(8, "publisher.name", "Example");
+        workbench.close_custom_dialog(0, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    let callbacks = || receiver.try_iter().filter(|message| message.method == "$handleExternalUri").map(|message| message.args).collect::<Vec<_>>();
+    assert_eq!(callbacks(), [vec![json!(8), Uri::parse(&url).unwrap().to_json()]]);
+    launch(&[], cx);
+    handles[0].update(cx, |workbench, _, cx| {
+        // A handler that registers after confirmation gets the buffered URI exactly once.
+        workbench.unregister_uri_handler(8);
+        workbench.dialogs[0].checked = true;
+        workbench.close_custom_dialog(0, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    assert!(callbacks().is_empty());
+    handles[0].update(cx, |workbench, _, _| workbench.register_uri_handler(9, "publisher.name", "Example")).unwrap();
+    assert_eq!(callbacks(), [vec![json!(9), Uri::parse(&url).unwrap().to_json()]]);
+    drop(receiver);
+    let marker = dir.join("marker").to_string_lossy().into_owned();
+    launch(&["--wait", "--waitMarkerFilePath", &marker], cx);
+    assert_eq!(workbenches(cx).len(), 1, "no empty window opens for the marker");
+    assert_eq!(cx.update(|cx| handles[0].read(cx).unwrap().wait_markers.clone()), [PathBuf::from(&marker)]);
+    let file_marker = dir.join("file-marker");
+    std::fs::write(&file_marker, "").unwrap();
+    launch(&["--wait", "--waitMarkerFilePath", &file_marker.to_string_lossy(), "notes.txt"], cx);
+    let opened = cx.update(|cx| handles[0].read(cx).unwrap().editors.active().map(|editor| editor.document().path.clone()));
+    assert_eq!(opened, Some(dir.join("notes.txt")));
+    assert_eq!(cx.update(|cx| handles[0].read(cx).unwrap().wait_files.len()), 1);
+    assert!(file_marker.exists());
+    launch(&["p", "--reuse-window"], cx);
+    assert_eq!(open_workspaces(cx), [Some(config::workspace::Workspace::folder(dir.clone())), Some(local)], "the window with the URL keeps its folder");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

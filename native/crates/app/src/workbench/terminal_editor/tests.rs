@@ -189,6 +189,11 @@ fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    // The measures below are the 12px terminal font of macOS; elsewhere the default is 14px.
+    workbench.update(cx, |workbench, _| {
+        workbench.pin_editor_font();
+        workbench.update_setting("terminal.integrated.fontSize", serde_json::json!(12));
+    });
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
@@ -360,6 +365,423 @@ fn focus_elsewhere(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTes
 
 fn terminal_focused(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> bool {
     workbench.update_in(cx, |workbench, window, _| workbench.terminal_view.focus.is_focused(window))
+}
+
+/// terminal_editor_body forwards editor_focus to its terminal on the next paint.
+/// The status bar keeps its own focus across frames while the read is pending.
+fn focus_status_bar(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.status_bar_focus, cx));
+    cx.run_until_parked();
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.status_bar_focus.is_focused(window)));
+}
+
+fn delayed_paste_workbench<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
+    let (workbench, cx, dir) = paste_workbench(cx, name, "");
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    cx.run_until_parked();
+    (workbench, cx, dir)
+}
+
+/// Complete the X11 selection read independently of the order in which the commands ran.
+fn delayed_paste(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, middle_selection: bool) -> futures::channel::oneshot::Sender<Option<gpui::ClipboardSelection>> {
+    let (sender, receiver) = futures::channel::oneshot::channel::<Option<gpui::ClipboardSelection>>();
+    let read = cx.spawn(move |_| async move { receiver.await.unwrap().map(gpui::ClipboardOffer::from) });
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        drop(workbench.await_terminal_paste(id, read, middle_selection, window, cx));
+    });
+    sender
+}
+
+/// Model a completed read whose X11 owner query never returns. A pending
+/// task lets the GPUI test clock advance without blocking its executor.
+fn stalled_paste_owner_check(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, key: &str) -> std::rc::Rc<std::cell::Cell<bool>> {
+    let started = std::rc::Rc::new(std::cell::Cell::new(false));
+    let checking = started.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        let read = gpui::Task::ready(Some(gpui::ClipboardSelection::Text("stale".into()).into()));
+        drop(workbench.await_terminal_paste_with(id, read, false, move |_, executor| {
+            checking.set(true);
+            executor.spawn(std::future::pending())
+        }, window, cx));
+        workbench.terminal_view.instance_mut(id).unwrap().input(key);
+    });
+    started
+}
+
+/// terminalClipboard.test.ts "Empty clipboard": _paste("") still focuses and calls xterm's paste.
+#[gpui::test]
+fn delayed_empty_command_paste_focuses_but_a_failed_read_or_empty_middle_click_does_not(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "delayed-empty-paste");
+    workbench.update(cx, |workbench, _| {
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        workbench.terminal_view.active_instance_mut().unwrap().process(b"\x1b[?2004h", &colors);
+    });
+    focus_status_bar(&workbench, cx);
+    for (middle, selection, delivered) in [
+        (false, None, false),
+        (true, Some(gpui::ClipboardSelection::Text(String::new())), false),
+        (false, Some(gpui::ClipboardSelection::Text(String::new())), true),
+    ] {
+        let read = delayed_paste(&workbench, cx, middle);
+        cx.run_until_parked();
+        assert!(!terminal_focused(&workbench, cx));
+        read.send(selection).unwrap();
+        cx.run_until_parked();
+        assert_eq!(terminal_focused(&workbench, cx), delivered);
+        assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.status_bar_focus.is_focused(window)), !delivered);
+        assert_eq!(pasted(), if delivered { "\x1b[200~\x1b[201~" } else { "" });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// terminalClipboard.test.ts "Clipboard resource fallback when text is empty". The first
+/// command's focus transfer must not invalidate the next read from the same focus.
+#[gpui::test]
+fn an_empty_paste_can_focus_the_terminal_before_a_queued_file_paste(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-file-queue");
+    focus_status_bar(&workbench, cx);
+    let first = delayed_paste(&workbench, cx, false);
+    let second = delayed_paste(&workbench, cx, false);
+    let third = delayed_paste(&workbench, cx, false);
+    first.send(Some(gpui::ClipboardSelection::Text(String::new()))).unwrap();
+    cx.run_until_parked();
+    assert!(terminal_focused(&workbench, cx));
+    let file = crate::editor_history::file_uri_string(&dir.join("a b.png"));
+    let expected = crate::editor_history::file_path(&file).unwrap();
+    second.send(Some(gpui::ClipboardSelection::Fallback(format!("{file}\nuntitled:other").into_bytes()))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(pasted(), expected.to_string_lossy());
+    focus_status_bar(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.terminal_view.focus, cx));
+    cx.run_until_parked();
+    let _ = third.send(Some(gpui::ClipboardSelection::Text("stale".into())));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "", "a visit outside the terminal cancels the last read");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn delayed_terminal_pastes_keep_input_order_and_stop_on_deactivation(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "ordered-paste");
+    let first = delayed_paste(&workbench, cx, false);
+    cx.simulate_keystrokes("x");
+    workbench.update(cx, |workbench, _| {
+        let instance = workbench.terminal_view.active_instance_mut().unwrap();
+        instance.send_text("send\ntext", true);
+        instance.paste("direct\n", false);
+    });
+    let second = delayed_paste(&workbench, cx, true);
+    cx.simulate_keystrokes("enter");
+    second.send(Some(gpui::ClipboardSelection::Text("second\n".into()))).unwrap();
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("ready\n".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(pasted(), "");
+    first.send(Some(gpui::ClipboardSelection::Text("first".into()))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(pasted(), "firstxsend\rtext\rdirect\rsecond\r\rready");
+    let last = delayed_paste(&workbench, cx, false);
+    cx.simulate_keystrokes("enter");
+    cx.deactivate_window();
+    assert_eq!(pasted(), "\r", "canceling the read releases the input behind it");
+    cx.update(|window, _| window.activate_window());
+    let _ = last.send(Some(gpui::ClipboardSelection::Text("stale".into())));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn overlapping_terminal_pastes_do_not_multiply_the_wait_for_a_stalled_owner(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-deadline");
+    let first = delayed_paste(&workbench, cx, false);
+    cx.simulate_keystrokes("enter");
+    let second = delayed_paste(&workbench, cx, false);
+    cx.simulate_keystrokes("enter");
+    let check = stalled_paste_owner_check(&workbench, cx, "x");
+    cx.run_until_parked();
+    assert_eq!(pasted(), "");
+    cx.executor().advance_clock(gpui::CLIPBOARD_SELECTION_TIMEOUT);
+    cx.run_until_parked();
+    assert_eq!(pasted(), "\r\rx");
+    assert!(!check.get(), "the deadline elapsed before revalidation could start");
+    for read in [first, second] {
+        let _ = read.send(Some(gpui::ClipboardSelection::Text("late".into())));
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(pasted(), "\r");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn terminal_paste_revalidation_charges_queue_time_but_excludes_confirmation(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-owner-deadline");
+    let timeout = gpui::CLIPBOARD_SELECTION_TIMEOUT;
+    let remaining = timeout / 4;
+    for (text, expected) in [("A", "A"), ("a\nb", "a\rb")] {
+        let primary = delayed_paste(&workbench, cx, text == "A");
+        let checks = ["1", "2", "3"].map(|key| stalled_paste_owner_check(&workbench, cx, key));
+        cx.run_until_parked();
+        cx.executor().advance_clock(timeout - remaining);
+        primary.send(Some(gpui::ClipboardSelection::Text(text.into()))).unwrap();
+        cx.run_until_parked();
+        if text.contains('\n') {
+            assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+            cx.executor().advance_clock(timeout * 2);
+            assert!(!checks[0].get());
+            workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(pasted(), expected);
+        assert!(checks[0].get());
+        cx.executor().advance_clock(remaining / 2);
+        cx.run_until_parked();
+        assert_eq!(pasted(), "");
+        cx.executor().advance_clock(remaining / 2);
+        cx.run_until_parked();
+        assert_eq!(pasted(), "123", "all keys are released at the submission deadline plus the prompt");
+        assert!(!checks[1].get() && !checks[2].get());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn leaving_the_terminal_interrupts_an_active_paste_owner_check_without_reordering_keys(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-owner-cancel");
+    let primary = delayed_paste(&workbench, cx, true);
+    let checking = stalled_paste_owner_check(&workbench, cx, "b");
+    let waiting = stalled_paste_owner_check(&workbench, cx, "c");
+    primary.send(Some(gpui::ClipboardSelection::Text("A".into()))).unwrap();
+    cx.run_until_parked();
+    assert!(checking.get());
+    assert_eq!(pasted(), "A");
+    let before = cx.executor().now();
+    focus_status_bar(&workbench, cx);
+    assert_eq!(cx.executor().now(), before);
+    assert_eq!(pasted(), "bc");
+    assert!(!waiting.get(), "the canceled successor still waited its turn");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_completed_clipboard_paste_is_revalidated_after_a_slow_primary_selection(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-owner-replaced");
+    let primary = delayed_paste(&workbench, cx, true);
+    let owner = Arc::new(AtomicUsize::new(1));
+    let checked = Arc::new(AtomicUsize::new(0));
+    let clipboard = gpui::ClipboardOffer {
+        selection: gpui::ClipboardSelection::Text("B".into()),
+        still_owned: Some(Box::new({
+            let (owner, checked) = (owner.clone(), checked.clone());
+            move || {
+                checked.fetch_add(1, Ordering::SeqCst);
+                owner.load(Ordering::SeqCst) == 1
+            }
+        })),
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        drop(workbench.await_terminal_paste(id, gpui::Task::ready(Some(clipboard)), false, window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(checked.load(Ordering::SeqCst), 0);
+    assert_eq!(pasted(), "");
+    owner.store(2, Ordering::SeqCst); // Copy C after B has completed.
+    primary.send(Some(gpui::ClipboardSelection::Text("A".into()))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(checked.load(Ordering::SeqCst), 1);
+    assert_eq!(pasted(), "A\r", "drop B and keep the following key");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn terminal_paste_bounds_pending_reads_and_coalesces_only_adjacent_motion(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-bounds");
+    let reads: Vec<_> = (0..crate::terminal::MAX_PENDING_PASTES).map(|_| delayed_paste(&workbench, cx, false)).collect();
+    let excess = workbench.update_in(cx, |workbench, window, cx| {
+        let terminal = workbench.terminal_view.active_instance_mut().unwrap();
+        assert!(!terminal.can_queue_paste());
+        for _ in 0..1024 {
+            terminal.write_input("motion");
+        }
+        terminal.write_input("last");
+        terminal.input("k");
+        terminal.write_input("after");
+        let id = terminal.id;
+        workbench.await_terminal_paste(id, gpui::Task::ready(None), false, window, cx)
+    });
+    assert!(matches!(excess, crate::commands::Outcome::Ready(Err(_))));
+    assert_eq!(pasted(), "");
+    for read in reads {
+        read.send(Some(gpui::ClipboardSelection::Text("p".into()))).unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(pasted(), format!("{}lastkafter", "p".repeat(crate::terminal::MAX_PENDING_PASTES)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn terminal_paste_pressure_preserves_keys_and_cancels_even_the_open_confirmation(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-input-pressure");
+    let first = delayed_paste(&workbench, cx, false);
+    cx.simulate_keystrokes("x");
+    let second = delayed_paste(&workbench, cx, false);
+    cx.simulate_keystrokes("enter");
+    second.send(Some(gpui::ClipboardSelection::Text("later".into()))).unwrap();
+    first.send(Some(gpui::ClipboardSelection::Text("a\nb".into()))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+    assert_eq!(pasted(), "");
+    let text = "s".repeat(crate::terminal::PASTE_INPUT_BUDGET + 1);
+    workbench.update(cx, |workbench, _| {
+        let terminal = workbench.terminal_view.active_instance_mut().unwrap();
+        terminal.send_text(&text, true);
+        terminal.input("z");
+        assert!(terminal.paste_overflowed());
+    });
+    assert_eq!(pasted(), format!("x\r{text}\rz"));
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "", "the late answer cannot insert either canceled paste");
+    let next = delayed_paste(&workbench, cx, false);
+    next.send(Some(gpui::ClipboardSelection::Text("new".into()))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(pasted(), "new");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_ready_terminal_paste_waits_for_the_previous_prompt_even_past_the_read_deadline(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-prompt-queue");
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("window.dialogStyle", serde_json::json!("native"));
+        assert!(!workbench.uses_custom_dialogs());
+    });
+    for (button, expected) in [(0, "a\rbxnext"), (2, "xnext")] {
+        let first = delayed_paste(&workbench, cx, false);
+        cx.simulate_keystrokes("x");
+        let second = delayed_paste(&workbench, cx, false);
+        second.send(Some(gpui::ClipboardSelection::Text("next".into()))).unwrap();
+        first.send(Some(gpui::ClipboardSelection::Text("a\nb".into()))).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        cx.executor().advance_clock(gpui::CLIPBOARD_SELECTION_TIMEOUT);
+        cx.run_until_parked();
+        assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+        assert_eq!(pasted(), "");
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+        cx.run_until_parked();
+        assert_eq!(pasted(), expected);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Reusing a terminal changes the process but keeps the id, even while a prompt is open.
+#[gpui::test]
+fn a_delayed_paste_cannot_write_to_a_reused_terminal_or_resume_its_queue(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-reuse");
+    for prompted in [false, true] {
+        let old = delayed_paste(&workbench, cx, false);
+        cx.simulate_keystrokes("enter");
+        let pending = if prompted {
+            old.send(Some(gpui::ClipboardSelection::Text("a\nb".into()))).unwrap();
+            cx.run_until_parked();
+            assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+            None
+        } else {
+            Some(old)
+        };
+        workbench.update(cx, |workbench, _| {
+            let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+            let instance = workbench.terminal_view.active_instance_mut().unwrap();
+            assert!(instance.reuse(instance.launch.clone(), "", &colors).is_none());
+        });
+        let new = delayed_paste(&workbench, cx, false);
+        workbench.update(cx, |workbench, _| workbench.terminal_view.active_instance_mut().unwrap().send_text("new", false));
+        if let Some(read) = pending {
+            let _ = read.send(Some(gpui::ClipboardSelection::Text("stale".into())));
+        } else {
+            workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+        }
+        cx.run_until_parked();
+        assert!(dialog_messages(&workbench, cx).is_empty());
+        assert_eq!(pasted(), "");
+        new.send(Some(gpui::ClipboardSelection::Text("current".into()))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(pasted(), "currentnew");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_delayed_paste_stays_canceled_after_switching_away_and_back_with_the_same_focus_handle(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-switch");
+    let read = delayed_paste(&workbench, cx, false);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let original = workbench.terminal_view.active_instance_id().unwrap();
+        let other = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, Default::default(), window, cx);
+        workbench.terminal_view.set_active(other);
+        workbench.terminal_view.set_active(original);
+        assert!(workbench.terminal_view.focus.is_focused(window));
+    });
+    let _ = read.send(Some(gpui::ClipboardSelection::Text("stale".into())));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(pasted(), "\r");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn closing_the_terminal_resolves_a_pending_paste_without_waiting_for_the_clipboard(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "paste-closed-read");
+    let read = cx.spawn(|_| futures::future::pending());
+    let outcome = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        workbench.await_terminal_paste(id, read, false, window, cx)
+    });
+    let crate::commands::Outcome::Pending(mut answer) = outcome else { panic!("the command waits for the read") };
+    cx.simulate_keystrokes("enter");
+    assert!(answer.try_recv().unwrap().is_none());
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        workbench.kill_terminal(id, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), Some(Ok(serde_json::Value::Null)));
+    assert!(dialog_messages(&workbench, cx).is_empty());
+    assert_eq!(pasted(), "");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// X11 can deliver the selection after the command returns or after the user moves focus.
+#[gpui::test]
+fn delayed_terminal_paste_checks_the_text_and_focus(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = delayed_paste_workbench(cx, "delayed-paste");
+    for move_focus in [false, true] {
+        let sender = delayed_paste(&workbench, cx, false);
+        cx.run_until_parked();
+        assert_eq!(pasted(), "");
+        if move_focus {
+            focus_elsewhere(&workbench, cx);
+        }
+        let _ = sender.send(Some(gpui::ClipboardSelection::Text("a\nb".into())));
+        cx.run_until_parked();
+        assert_eq!(dialog_messages(&workbench, cx).len(), usize::from(!move_focus));
+        if !move_focus {
+            workbench.update(cx, |w, cx| w.close_custom_dialog(0, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(pasted(), if move_focus { "" } else { "a\rb" });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// terminal.clipboard.contribution.ts `paste` and `handleMouseEvent` (`rightClickBehavior: paste`) go through
@@ -642,6 +1064,28 @@ fn a_paste_tells_the_host_the_selection_is_cleared(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// terminal.clipboard.contribution.ts `copyAndClearSelection`: the selection is copied and gone, so the next Ctrl+C
+/// interrupts. A selection of blank cells has no text and is cleared too.
+#[gpui::test]
+fn copy_and_clear_selection_copies_the_text_and_clears(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "copy-and-clear", "");
+    let id = workbench.read_with(cx, |workbench, _| workbench.active_terminal_editor().unwrap());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    for (output, copied) in [("", "before"), ("some output", "some output")] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.terminal_data(id, output.as_bytes(), window, cx);
+            let instance = workbench.terminal_view.instance_mut(id).unwrap();
+            instance.start_selection(ghostty_vt::SelectionType::Simple, 0, 0, ghostty_vt::Side::Left);
+            instance.extend_selection(0, 20, ghostty_vt::Side::Right);
+            assert!(instance.term.has_selection(), "{output:?} is not selected");
+            workbench.execute_command("workbench.action.terminal.copyAndClearSelection", Vec::new(), window, cx);
+            assert!(!workbench.terminal_view.instance(id).unwrap().term.has_selection(), "{output:?} is still selected");
+        });
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref().map(str::trim_end), Some(copied));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminal.clipboard.contribution.ts `handleMouseEvent`: `middleClickBehavior: paste` pastes the clipboard through
 /// the paste checks; `default` does not.
 #[gpui::test]
@@ -885,6 +1329,88 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
     });
 }
 
+/// ptyService.ts `serializeTerminalState` stores the launch without the arguments terminalProcess.ts injects, so a
+/// revived shell gets shell integration again (rscode#1652). Older builds stored bash with the injected ones.
+#[cfg(unix)]
+#[gpui::test]
+fn revived_shells_get_shell_integration_again(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-integration-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+    let launches = |workbench: &Workbench| {
+        let ids = workbench.terminal_view.group_instances().concat();
+        ids.into_iter()
+            .map(|id| {
+                let launch = &workbench.terminal_view.instance(id).unwrap().launch;
+                (launch.executable.clone(), launch.args.clone(), launch.env.get("VSCODE_INJECTION").cloned())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        for (shell, args) in [("/bin/bash", vec![]), ("/bin/zsh", vec!["-l".to_owned()])] {
+            let launch = crate::terminal::ShellLaunchConfig { executable: shell.into(), args, cwd: std::env::temp_dir(), ..Default::default() };
+            workbench.add_terminal(launch, None, window, cx);
+        }
+        workbench.persist_terminal_state();
+        let mut stored = workbench.stored_buffer_state().unwrap();
+        assert_eq!(stored["state"][0]["shellLaunchConfig"]["args"], serde_json::json!([]));
+        assert_eq!(stored["state"][1]["shellLaunchConfig"]["args"], serde_json::json!(["-l"]));
+        let script = app_root.join(crate::terminal::injection::SCRIPTS_DIR).join("shellIntegration-bash.sh");
+        stored["state"][0]["shellLaunchConfig"]["args"] = serde_json::json!(["--init-file", script]);
+        workbench.workspace_storage.lock().unwrap().set("terminal.integrated.bufferState", stored.to_string());
+        workbench.workspace_storage.clone()
+    });
+
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.revive_terminals(window, cx);
+        let injected = Some("1".to_owned());
+        assert_eq!(launches(workbench), [("/bin/bash".into(), vec![], injected.clone()), ("/bin/zsh".into(), vec!["-l".to_owned()], injected)]);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A zsh whose startup files cannot be copied starts as the user configured it.
+#[cfg(unix)]
+#[gpui::test]
+fn zsh_starts_without_shell_integration_when_its_files_cannot_be_copied(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-no-integration-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| {
+        let launch = crate::terminal::ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into()], cwd: std::env::temp_dir(), nonce: "nonce".into(), ..Default::default() };
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared.injected_args, Some(vec!["-il".to_owned()]));
+        let zdotdir = dir.join("CachedData/shell-integration-zsh");
+        assert_eq!(prepared.env.get("ZDOTDIR").map(Path::new), Some(zdotdir.as_path()));
+        assert!(zdotdir.join(".zshrc").is_file());
+
+        // No scripts to copy there.
+        workbench.app_root = dir.clone();
+        let mut prepared = launch.clone();
+        workbench.prepare_terminal_launch(&mut prepared);
+        assert_eq!(prepared, launch);
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminalService.ts `_shouldReviveProcesses`, case by case.
 #[test]
 fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {
@@ -1023,6 +1549,56 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
     });
 }
 
+/// terminalService.ts `createContributedTerminalProfile` ends with terminalGroupService.ts `setActiveInstanceByIndex`,
+/// which selects the last panel pane only: a terminal the provider opened in the editor area keeps the keyboard.
+#[gpui::test]
+fn a_contributed_editor_keeps_the_keys(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-contributed-terminal-editor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let user_settings = serde_json::json!({ "terminal.integrated.defaultLocation": "editor", (crate::terminal::profiles::setting("defaultProfile")): "Ext Shell" });
+    std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    let create_terminal = |workbench: &mut Workbench, ext_host_id: &str, location: u32, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+        let config = serde_json::json!({ "name": "Ext Shell", "isExtensionCustomPtyTerminal": true, "location": location });
+        let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(ext_host_id), config] };
+        drop(workbench.handle_terminal_request(request, window, cx));
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let description = serde_json::json!({ "contributes": { "terminal": { "profiles": [{ "id": "ext.shell", "title": "Ext Shell" }] } } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description: description.into() });
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$registerProfileProvider".into(), args: vec![serde_json::json!("ext.shell"), serde_json::json!("Pub.ext")] };
+        drop(workbench.handle_terminal_request(register, window, cx));
+        create_terminal(workbench, "ext-panel", 1, window, cx);
+        assert_eq!(workbench.terminal_view.group_instances().concat().len(), 1, "a terminal in the panel");
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    let activation = messages.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == "onTerminalProfile:ext.shell").expect("the extension activates");
+    let _ = activation.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    let create = messages.try_iter().find(|message| message.method == "$createContributedProfileTerminal").expect("the provider is asked");
+    assert_eq!(create.args[1]["location"], 2);
+
+    // The provider's terminal opens before its call answers.
+    let editor = workbench.update_in(cx, |workbench, window, cx| {
+        create_terminal(workbench, "ext-editor", 2, window, cx);
+        workbench.active_terminal_editor().expect("the terminal opens in the editor area")
+    });
+    let _ = create.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(editor), "keys go to the new terminal");
+        assert!(workbench.terminal_view.focus.is_focused(window), "the new terminal holds the focus");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A workbench with no terminal, for the requests an extension's `Terminal.show` and commands send.
 fn extension_host_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1041,6 +1617,29 @@ fn create_extension_terminal_editor(workbench: &mut Workbench, ext_host_id: &str
     let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(ext_host_id), config] };
     drop(workbench.handle_terminal_request(request, window, cx));
     workbench.active_terminal_editor().expect("a view column opens a terminal editor")
+}
+
+/// terminalEnvironment.ts `getCwd`: a `Uri` cwd gives its `fsPath`, because Windows cannot start a shell in
+/// the URI's own `/c:/...` path.
+#[gpui::test]
+fn an_extension_terminal_starts_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
+    let (workbench, cx) = extension_host_workbench(cx);
+    let (folder, share) = if cfg!(windows) { (r"c:\my project", r"\\server\share\project") } else { ("/my project", "//server/share/project") };
+    let folder_path = if cfg!(windows) { "/c:/my project" } else { "/my project" };
+    let cases = [
+        (serde_json::json!({ "$mid": 1, "scheme": "file", "authority": "", "path": folder_path }), folder),
+        (serde_json::json!({ "$mid": 1, "scheme": "file", "authority": "server", "path": "/share/project" }), share),
+        (serde_json::json!(folder), folder),
+    ];
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (index, (cwd, expected)) in cases.into_iter().enumerate() {
+            let config = serde_json::json!({ "name": "Ext", "isExtensionCustomPtyTerminal": true, "location": 2, "cwd": cwd });
+            let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(format!("ext-{index}")), config] };
+            drop(workbench.handle_terminal_request(request, window, cx));
+            let id = workbench.active_terminal_editor().expect("the terminal opens in the editor area");
+            assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.cwd, Path::new(expected));
+        }
+    });
 }
 
 /// `Terminal.show(preserveFocus)` of the extension host.
@@ -1386,4 +1985,121 @@ fn the_new_terminal_chevron_opens_the_profiles_dropdown(cx: &mut TestAppContext)
         });
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// terminalConfiguration.ts `defaultTerminalFontSize`: Reset Font Zoom goes back to the platform's default size.
+#[gpui::test]
+fn the_terminal_font_zoom_reset_goes_to_the_platform_default_size(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| {
+        // `pin_editor_font` gives the test settings a folder of its own to write to.
+        workbench.pin_editor_font();
+        workbench.update_setting("terminal.integrated.fontSize", serde_json::json!(20));
+    });
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.fontZoomReset", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let expected = if cfg!(target_os = "macos") { 12. } else { 14. };
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("terminal.integrated.fontSize").as_f64()), Some(expected));
+}
+
+/// A workbench in an empty window and `$setEnvironmentVariableCollection` of `A=value` from one extension.
+fn collections_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx))
+}
+
+fn set_collection(workbench: &gpui::Entity<Workbench>, value: &str, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| {
+        let collection = serde_json::json!([["A", { "value": value, "type": 1, "variable": "A" }]]);
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$setEnvironmentVariableCollection".into(), args: vec![serde_json::json!("pub.ext"), serde_json::json!(true), collection, serde_json::Value::Null] };
+        drop(workbench.handle_terminal_request(request, window, cx));
+    });
+    cx.run_until_parked();
+}
+
+/// environmentVariableService.ts `@throttle(1000) _persistCollectionsEventually`: the first change is written at once,
+/// the changes within the next second once at its end, and a change still waiting at quit is written then.
+#[gpui::test]
+fn environment_collections_are_written_at_most_once_a_second(app_cx: &mut TestAppContext) {
+    let (workbench, cx) = collections_window(app_cx);
+    let storage = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.clone());
+    // The collections written since the last call, `None` when none was: each call clears the key, so a second write
+    // of the same value is seen too (`Storage::set` skips a value already stored).
+    let written = || {
+        let mut storage = storage.lock().unwrap();
+        let value = storage.get(crate::terminal::environment_collection::STORAGE_KEY).map(str::to_owned);
+        storage.delete(crate::terminal::environment_collection::STORAGE_KEY);
+        value
+    };
+    let has = |written: Option<String>, change: &str| written.is_some_and(|written| written.contains(change));
+    set_collection(&workbench, "first", cx);
+    assert!(has(written(), "first"), "the first change is written at once");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    set_collection(&workbench, "second", cx);
+    set_collection(&workbench, "third", cx);
+    assert_eq!(written(), None, "the next changes wait for the second to end");
+    cx.executor().advance_clock(std::time::Duration::from_millis(499));
+    cx.run_until_parked();
+    assert_eq!(written(), None);
+    cx.executor().advance_clock(std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    assert!(has(written(), "third"), "one write at the end of the second, of the last change");
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(written(), None, "the end of the second writes once");
+    workbench.update(cx, |workbench, _| workbench.flush_environment_collections());
+    assert_eq!(written(), None, "with no change waiting, a flush writes nothing");
+    set_collection(&workbench, "fourth", cx);
+    assert!(has(written(), "fourth"), "a second after the last write, a change is written at once");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    set_collection(&workbench, "fifth", cx);
+    assert_eq!(written(), None, "within a second of the last write");
+    // Quit through the owning context. Its cleanup drops the visual context returned by collections_window.
+    app_cx.quit();
+    assert!(has(written(), "fifth"), "the waiting change is written at quit");
+}
+
+/// A window closed with a change still waiting for its write: the change is written as the workbench is released.
+#[gpui::test]
+fn a_waiting_environment_collection_is_written_when_the_window_closes(cx: &mut TestAppContext) {
+    let (workbench, cx) = collections_window(cx);
+    let storage = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.clone());
+    let stored = || storage.lock().unwrap().get(crate::terminal::environment_collection::STORAGE_KEY).map(str::to_owned).unwrap_or_default();
+    set_collection(&workbench, "first", cx);
+    set_collection(&workbench, "second", cx);
+    assert!(stored().contains("first"), "the second change waits");
+    let released = workbench.downgrade();
+    drop(workbench);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(released.upgrade().is_none(), "the workbench is released");
+    assert!(stored().contains("second"), "the waiting change is written as the workbench is released");
+}
+
+/// A slow write holds the storage, not the handover: the main thread hands over the next value at once, and the write
+/// stores the newest value handed over when it gets the storage.
+#[test]
+fn a_slow_environment_collection_write_does_not_hold_the_handover() {
+    use std::sync::{Arc, Mutex};
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let to_write = Arc::new(Mutex::new(Some("first".to_owned())));
+    // The storage busy, as with a slow commit, while a background write starts.
+    let busy = storage.lock().unwrap();
+    let write = std::thread::spawn({
+        let (storage, to_write) = (storage.clone(), to_write.clone());
+        move || crate::workbench::terminal_host::store_handed_collections(&storage, &to_write)
+    });
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let handed = to_write.try_lock().expect("the handover is free while a write waits for the storage");
+        assert_eq!(handed.as_deref(), Some("first"), "the write takes its value once it has the storage");
+    }
+    *to_write.lock().unwrap() = Some("second".to_owned());
+    drop(busy);
+    write.join().unwrap();
+    assert_eq!(storage.lock().unwrap().get(crate::terminal::environment_collection::STORAGE_KEY), Some("second"), "the newest value handed over is stored");
+    assert_eq!(*to_write.lock().unwrap(), None);
 }

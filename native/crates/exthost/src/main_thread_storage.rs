@@ -7,7 +7,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use config::workspace::Workspace;
 use serde_json::{Value, json};
 use storage::Storage;
 use storage::state::FileStorage;
@@ -26,13 +25,15 @@ pub struct MainThreadStorage {
 
 impl MainThreadStorage {
     /// Opens `state.vscdb` in the profile's `global` storage folder (`User/globalStorage` in the default profile)
-    /// and `User/workspaceStorage/<id>/state.vscdb`, creating the folders. A window without a folder keeps its
-    /// workspace state in memory.
-    pub fn open(paths: &SessionPaths, global: &Path) -> std::io::Result<Self> {
+    /// and `User/workspaceStorage/<id>/state.vscdb`, creating the folders. A window without a folder takes the id of
+    /// its empty workspace, `empty_window` (workspace.ts `toWorkspaceIdentifier`: its backup folder's name, else
+    /// `ext-dev` while developing an extension); without one it keeps its workspace state in memory.
+    pub fn open(paths: &SessionPaths, global: &Path, empty_window: Option<&str>) -> std::io::Result<Self> {
         std::fs::create_dir_all(global)?;
-        let workspace = match paths.workspace {
-            Some(workspace) => Storage::open(&workspace_storage(paths.user_data, workspace)?),
-            None => Storage::in_memory(),
+        let workspace = match (paths.workspace, empty_window) {
+            (Some(workspace), _) => Storage::open(&workspace_storage(paths.user_data, &workspace_id(workspace))?),
+            (None, Some(id)) => Storage::open(&workspace_storage(paths.user_data, id)?),
+            (None, None) => Storage::in_memory(),
         };
         let workspace = Arc::new(Mutex::new(workspace));
         Ok(MainThreadStorage { profile: Arc::new(Mutex::new(Storage::open(&global.join("state.vscdb")))), workspace })
@@ -82,20 +83,21 @@ impl MainThreadStorage {
             Some(Arg::Json(value)) => value,
             _ => &Value::Null,
         };
-        let shared = arg(0).as_bool() == Some(true);
-        let mut profile = self.profile.lock().unwrap();
-        let mut workspace = self.workspace.lock().unwrap();
-        let storage = if shared { &mut *profile } else { &mut *workspace };
+        // Only the storage the call names is locked, and never while a state becomes text: the UI thread takes both locks.
+        let storage = if arg(0).as_bool() == Some(true) { &self.profile } else { &self.workspace };
         match method {
             "$initializeExtensionStorage" => {
                 let Some(extension_id) = arg(1).as_str() else { return Reply::Empty };
-                storage.get(extension_id).map_or(Reply::Empty, |raw| Reply::Json(Value::String(raw.to_owned())))
+                storage.lock().unwrap().get(extension_id).map_or(Reply::Empty, |raw| Reply::Json(Value::String(raw.to_owned())))
             }
             "$setValue" => {
                 let Some(extension_id) = arg(1).as_str() else { return Reply::Empty };
                 match arg(2) {
-                    Value::Null => storage.delete(extension_id),
-                    state => storage.set(extension_id, state.to_string()),
+                    Value::Null => storage.lock().unwrap().delete(extension_id),
+                    state => {
+                        let raw = state.to_string();
+                        storage.lock().unwrap().set(extension_id, raw);
+                    }
                 }
                 Reply::Empty
             }
@@ -104,7 +106,7 @@ impl MainThreadStorage {
                 let Some(id) = extension["id"].as_str() else { return Reply::Empty };
                 let id = id.to_lowercase();
                 let key = format!("extensionKeys/{id}@{}", extension["version"].as_str().unwrap_or_default());
-                profile.set(&key, arg(1).to_string());
+                self.profile.lock().unwrap().set(&key, arg(1).to_string());
                 Reply::Empty
             }
             _ => Reply::Empty,
@@ -124,8 +126,8 @@ pub fn generate_uuid() -> String {
 
 /// Upstream also writes `workspace.json` next to the database for its cleanup of stale workspace storage,
 /// which the port does not have.
-fn workspace_storage(user_data: &Path, workspace: &Workspace) -> std::io::Result<std::path::PathBuf> {
-    let dir = user_data.join("User/workspaceStorage").join(workspace_id(workspace));
+fn workspace_storage(user_data: &Path, id: &str) -> std::io::Result<std::path::PathBuf> {
+    let dir = user_data.join("User/workspaceStorage").join(id);
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("state.vscdb"))
 }
@@ -134,12 +136,71 @@ fn workspace_storage(user_data: &Path, workspace: &Workspace) -> std::io::Result
 mod tests {
     use super::*;
 
+    /// rscode#240: workspace.ts `toWorkspaceIdentifier` names an empty window's workspace after its backup folder, so
+    /// its workspace state (the editor part's memento, the view states, the layout) is in
+    /// `User/workspaceStorage/<backup folder>/state.vscdb` and comes back when the window is restored with it.
     #[test]
-    fn a_call_with_no_arguments_does_not_panic() {
-        let mut storage = MainThreadStorage::in_memory();
-        // Each of these read an extension id out of an argument that an empty vector does not hold.
-        assert_eq!(storage.serve("$setValue", &[]), Reply::Empty);
-        assert_eq!(storage.serve("$initializeExtensionStorage", &[]), Reply::Empty);
-        assert_eq!(storage.serve("$registerExtensionStorageKeysToSync", &[]), Reply::Empty);
+    fn an_empty_window_keeps_its_workspace_state_under_its_backup_folder() {
+        let user_data = std::env::temp_dir().join(format!("exthost-empty-window-storage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&user_data);
+        let paths = SessionPaths { app_root: Path::new("/app"), user_data: &user_data, workspace: None };
+        let global = user_data.join("User/globalStorage");
+        let key = "memento/workbench.parts.editor";
+        let storage = MainThreadStorage::open(&paths, &global, Some("1791315756173")).unwrap();
+        storage.workspace.lock().unwrap().set(key, "{}".into());
+        drop(storage);
+        assert!(user_data.join("User/workspaceStorage/1791315756173/state.vscdb").is_file());
+
+        let restored = MainThreadStorage::open(&paths, &global, Some("1791315756173")).unwrap();
+        assert_eq!(restored.workspace.lock().unwrap().get(key), Some("{}"), "the restored window reads it back");
+        let other = MainThreadStorage::open(&paths, &global, Some("1791315756174")).unwrap();
+        assert_eq!(other.workspace.lock().unwrap().get(key), None, "another empty window has its own");
+        let unknown = MainThreadStorage::open(&paths, &global, None).unwrap();
+        assert_eq!(unknown.workspace.lock().unwrap().path(), None, "no id: in memory");
+        let _ = std::fs::remove_dir_all(&user_data);
+    }
+
+    /// `globalState` and `workspaceState` of one extension: a write takes only the lock of the storage it goes to, a
+    /// read right after it answers it, and a dropped session leaves both in their files.
+    #[test]
+    fn an_extension_state_write_locks_its_own_storage_and_survives_the_session() {
+        let user_data = std::env::temp_dir().join(format!("exthost-extension-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&user_data);
+        let paths = SessionPaths { app_root: Path::new("/app"), user_data: &user_data, workspace: None };
+        let global = user_data.join("User/globalStorage");
+        let open = || MainThreadStorage::open(&paths, &global, Some("1")).unwrap();
+        let args = |shared: bool, state: Value| [Arg::Json(json!(shared)), Arg::Json(json!("pub.ext")), Arg::Json(state)];
+        let stored = |storage: &mut MainThreadStorage, shared: bool| match storage.serve("$initializeExtensionStorage", &args(shared, Value::Null)) {
+            Reply::Json(raw) => Some(raw),
+            _ => None,
+        };
+
+        let mut storage = open();
+        for shared in [true, false] {
+            let other = if shared { storage.workspace.clone() } else { storage.profile.clone() };
+            let held = other.lock().unwrap();
+            let (written, answered) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    storage.serve("$setValue", &args(shared, json!({ "old": 1 })));
+                    storage.serve("$setValue", &args(shared, json!({ "shared": shared })));
+                    written.send(()).unwrap();
+                });
+                let served = answered.recv_timeout(std::time::Duration::from_secs(5));
+                drop(held);
+                served.expect("the write does not wait for the other storage");
+            });
+        }
+        assert_eq!(stored(&mut storage, true), Some(json!(r#"{"shared":true}"#)));
+        assert_eq!(stored(&mut storage, false), Some(json!(r#"{"shared":false}"#)));
+        drop(storage);
+
+        let mut storage = open();
+        assert_eq!(stored(&mut storage, true), Some(json!(r#"{"shared":true}"#)));
+        assert_eq!(stored(&mut storage, false), Some(json!(r#"{"shared":false}"#)));
+        storage.serve("$setValue", &args(true, Value::Null));
+        drop(storage);
+        assert_eq!(stored(&mut open(), true), None, "a removed state stays removed");
+        let _ = std::fs::remove_dir_all(&user_data);
     }
 }

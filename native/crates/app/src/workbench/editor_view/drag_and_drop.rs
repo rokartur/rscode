@@ -7,11 +7,12 @@ use super::Workbench;
 use crate::workbench::editor_options::{COLUMN_SELECTION, DRAG_AND_DROP};
 use crate::workbench::model_events::Cursor;
 use crate::editor::Reveal;
-use crate::editor::{Position, Selection, column_at_visible, drag_and_drop, column_x};
+use crate::editor::{Position, Selection, drag_and_drop};
 use crate::theme::ThemeKind;
 
-#[derive(Default)]
 pub struct TextDrag {
+    /// The editor that received the press. A group switch can keep the shared focus handle.
+    model_id: u32,
     /// `_dragSelection`: taken at the first move over a selection.
     dragged: Option<Selection>,
     /// The `dnd-target` decoration, at a position outside the dragged selection.
@@ -25,16 +26,15 @@ impl Workbench {
     /// starts a drag instead of a click.
     pub(in crate::workbench) fn start_text_drag(&mut self, line: usize, visible: f32, modifiers: Modifiers, click_count: usize) -> bool {
         let editor = self.editors.active().expect("text is clickable only with an editor open");
-        let text = &editor.document().lines[line];
-        let tab_size = editor.document().indentation.tab_size;
-        let on_text = visible < column_x(text, text.chars().count(), tab_size);
-        let position = Position::new(line, column_at_visible(text, visible, tab_size));
+        let count = editor.document().lines[line].chars().count();
+        let on_text = visible < editor.column_x_of(line, count);
+        let position = Position::new(line, editor.column_at_x(line, visible));
         let primary = editor.selection();
         let enabled = self.editor_option(editor, &DRAG_AND_DROP) && !self.editor_option(editor, &COLUMN_SELECTION) && self.active_editor_readonly().is_none();
         if !(enabled && !modifiers.alt && click_count < 2 && on_text && !primary.is_empty() && drag_and_drop::contains(primary, position)) {
             return false;
         }
-        self.text_drag = Some(TextDrag::default());
+        self.text_drag = Some(TextDrag { model_id: editor.model_id, dragged: None, target: None, copy: false });
         true
     }
 
@@ -43,6 +43,9 @@ impl Workbench {
         let editor = self.editors.active().expect("text is draggable only with an editor open");
         let position = self.position_at(line, visible);
         let drag = self.text_drag.as_mut().expect("a drag is under way");
+        if drag.model_id != editor.model_id {
+            return self.cancel_text_drag(cx);
+        }
         let Some(dragged) = drag.dragged.or_else(|| editor.dragged_selection_at(position)) else { return };
         drag.dragged = Some(dragged);
         drag.copy = alt;
@@ -53,8 +56,11 @@ impl Workbench {
     /// dnd.ts `_onEditorMouseDrop`: a release without a drag places the cursor; a drag moves or copies the text,
     /// with the trigger modifier also right beside the selection.
     pub(in crate::workbench) fn drop_text(&mut self, line: usize, visible: f32, modifiers: Modifiers, cx: &mut Context<Self>) {
-        let position = self.position_at(line, visible);
         let drag = self.text_drag.take().expect("a drag is under way");
+        if !self.row_editor_active(drag.model_id) {
+            return cx.notify();
+        }
+        let position = self.position_at(line, visible);
         let editor = self.editors.active_mut().expect("text is draggable only with an editor open");
         let before = editor.selections.clone();
         let change = match drag.dragged {
@@ -113,6 +119,6 @@ impl Workbench {
 
     pub(in crate::workbench) fn position_at(&self, line: usize, visible: f32) -> Position {
         let editor = self.editors.active().expect("text is draggable only with an editor open");
-        Position::new(line, column_at_visible(&editor.document().lines[line], visible, editor.document().indentation.tab_size))
+        Position::new(line, editor.column_at_x(line, visible))
     }
 }

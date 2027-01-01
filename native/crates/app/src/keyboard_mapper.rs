@@ -186,12 +186,14 @@ pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
 
 /// The event's key code as Electron reads it on Windows, the virtual key: GPUI names the character the key types, which
 /// `VkKeyScanEx` turns back into the key and its Shift state (GPUI drops Shift for the characters it shifts).
+/// Uses the raw modifier and `VkKeyScanEx`'s Shift rather than `fallback.shift` so US shifted symbols on non-US
+/// layouts (for example unshifted `+` on DE/FR/ABNT2) do not inject a false Shift.
 #[cfg(target_os = "windows")]
 fn windows_event_chord(keystroke: &gpui::Keystroke, fallback: Chord) -> Chord {
     let Some((vkey, shift)) = crate::keyboard_layout::virtual_key(&keystroke.key) else { return fallback };
     match self::windows::native_key_code(vkey) {
         0 => fallback,
-        key => Chord { key, shift: fallback.shift || shift, ..fallback },
+        key => Chord { key, shift: keystroke.modifiers.shift || shift, ..fallback },
     }
 }
 
@@ -684,10 +686,10 @@ impl KeyboardMapper {
 }
 
 /// `ModifierLabelProvider.toLabel`: chords joined by a space, none when a key cannot be expressed.
-fn to_label(chords: &[ScanCodeChord], labels: [&str; 4], separator: &str, key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
+fn to_label(chords: &[ScanCodeChord], labels: [impl AsRef<str>; 4], separator: &str, key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
     let mut parts = Vec::new();
     for chord in chords {
-        parts.push(with_modifiers(chord.modifiers(), labels, separator, &key_label(chord)?));
+        parts.push(with_modifiers(chord.modifiers(), labels.each_ref(), separator, &key_label(chord)?));
     }
     Some(parts.join(" "))
 }

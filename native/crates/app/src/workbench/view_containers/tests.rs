@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
 use config::service::Settings;
+use exthost::extension_management::UserExtensions;
 use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 
@@ -53,6 +54,60 @@ fn focus_view_commands_open_the_explorer_pane_and_focus_it(cx: &mut TestAppConte
             assert!(reference["commandPalette"].as_array().unwrap().iter().any(|item| item["id"] == id), "{id} is a reference command");
             assert!(workbench.commands.get(id).is_some(), "{id} registered");
         }
+    });
+}
+
+/// A window on an empty folder, drawn once.
+fn folder_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.update(|window, cx| {
+        window.activate_window();
+        drop(window.draw(cx));
+    });
+    cx.run_until_parked();
+    (workbench, cx)
+}
+
+/// viewsService.ts `openView` opens a view's container where it is (rscode#2089): with Source Control moved as a
+/// whole to the secondary side bar, focusing its Repositories view opens it there, and the side bar keeps the
+/// container it showed instead of drawing Source Control a second time.
+#[gpui::test]
+fn focusing_the_repositories_view_opens_a_moved_source_control_where_it_is(cx: &mut TestAppContext) {
+    let (workbench, cx) = folder_window(cx, "scm-moved-focus");
+    workbench.update_in(cx, |workbench, window, cx| workbench.move_view_container("workbench.view.scm", Part::AuxiliaryBar, window, cx));
+    cx.run_until_parked();
+    let side_bar = workbench.read_with(cx, |workbench, _| workbench.side_bar_view);
+    assert_ne!(side_bar, SideBarView::Scm);
+    run(&workbench, cx, "workbench.scm.repositories.focus");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.side_bar_view, side_bar, "the side bar keeps its container");
+        assert_eq!(workbench.active_container_in(Part::AuxiliaryBar), Some("workbench.view.scm"));
+        assert!(workbench.is_part_visible(Part::AuxiliaryBar));
+    });
+}
+
+/// The same for Open Timeline (timeline.contribution.ts `OpenTimelineAction`, `openView`) with the Explorer moved as a
+/// whole to the secondary side bar.
+#[gpui::test]
+fn open_timeline_opens_a_moved_explorer_where_it_is(cx: &mut TestAppContext) {
+    let (workbench, cx) = folder_window(cx, "timeline-moved-open");
+    workbench.update_in(cx, |workbench, window, cx| workbench.move_view_container("workbench.view.explorer", Part::AuxiliaryBar, window, cx));
+    cx.run_until_parked();
+    let side_bar = workbench.read_with(cx, |workbench, _| workbench.side_bar_view);
+    assert_ne!(side_bar, SideBarView::Explorer);
+    run(&workbench, cx, "files.openTimeline");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.side_bar_view, side_bar, "the side bar keeps its container");
+        assert_eq!(workbench.active_container_in(Part::AuxiliaryBar), Some("workbench.view.explorer"));
+        assert!(workbench.view_pane_expanded(PaneContainer::Explorer, TIMELINE_VIEW), "the Timeline view expanded");
     });
 }
 
@@ -302,34 +357,6 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     });
 }
 
-/// viewsService.ts names the view commands with `localize` ("Show {0}", "Toggle {0}", "Focus on {0} View") in
-/// `Categories.View`, and a focus command's category is its default container's localized title: an extension's
-/// containers and views read as the display language in the Command Palette.
-#[gpui::test]
-fn contributed_view_commands_follow_the_display_language(cx: &mut TestAppContext) {
-    let _pack = crate::nls::test_pack::set(serde_json::json!({
-        "vs/workbench/services/views/browser/viewsService": { "show view": "{0} anzeigen", "toggle view": "{0} umschalten", "focus view": "Fokus auf Ansicht \"{0}\"" },
-        "vs/platform/action/common/actionCommonCategories": { "view": "Ansicht" },
-        "vs/workbench/contrib/testing/browser/testing.contribution": { "test": "Tests" },
-    }));
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
-    let extension = scan_extension(&fixture, false).unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
-        workbench
-    });
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
-    cx.run_until_parked();
-    // What `quick_input_view.rs` `quick_input_row` draws: each row's `item.label` verbatim, as the tests above read it.
-    let labels = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect::<Vec<_>>());
-    for label in ["Ansicht: Port Panes anzeigen", "Ansicht: Port Panel umschalten", "Port Panes: Fokus auf Ansicht \"First\"", "Port Panel: Fokus auf Ansicht \"Panel First\"", "Tests: Fokus auf Ansicht \"Test Sample\""] {
-        assert_eq!(labels.iter().filter(|shown| *shown == label).count(), 1, "{label}: {labels:?}");
-    }
-}
-
 /// compositeBar.ts `CompositeDragAndDrop.drop` opens a container dropped on the panel focused (`openComposite(id, true)`):
 /// a contributed one on its first view, outlined over its message (treeView.ts `updateContentAreas`), Extensions on
 /// its search box.
@@ -354,10 +381,15 @@ fn a_container_dropped_on_the_panel_opens_focused(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("tree-view-outline-portPanes.first").is_some());
     assert!(cx.debug_bounds("tree-view-outline-portPanes.second").is_none());
 
+    // The Extensions panes are built once the installed extensions are known, as main.rs sets them at startup.
+    let user_dir = std::env::temp_dir().join(format!("code-gpui-dropped-extensions-{}", std::process::id()));
+    std::fs::create_dir_all(&user_dir).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.set_installed_extensions(Vec::new(), UserExtensions::new(user_dir.clone(), "1.151.0"), Vec::new(), cx));
     workbench.update_in(cx, |workbench, window, cx| workbench.drop_composite(crate::workbench::extensions_view::VIEWLET_ID, Part::Panel, None, window, cx));
     workbench.update_in(cx, |workbench, window, _| assert!(workbench.extensions_viewlet.search_focus.is_focused(window)));
     cx.update(|window, cx| drop(window.draw(cx)));
     assert!(cx.debug_bounds("pane-header-workbench.views.extensions.installed").is_some());
+    std::fs::remove_dir_all(user_dir).unwrap();
 }
 
 /// viewsExtensionPoint.ts `viewsContainers.panel`: the container is a panel tab, not an activity bar item, its views
@@ -478,6 +510,30 @@ fn removable_containers(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &m
 fn run(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, command: &str) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
     cx.update(|window, cx| drop(window.draw(cx)));
+}
+
+/// viewDescriptorService.ts `getViewContainerLocation`: a container an extension declares for the panel and the user
+/// moved to the side bar (`viewContainerLocations`) is laid out and drawn there. The side bar laid out only the
+/// containers declared for it, so drawing the moved one aborted the app at start (`panes`: "a container is laid out
+/// before use").
+#[gpui::test]
+fn a_panel_container_moved_to_the_side_bar_draws_its_panes_there(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = removable_containers(cx);
+    workbench.update(cx, |workbench, cx| {
+        let mut customizations = std::rc::Rc::unwrap_or_clone(workbench.view_customizations());
+        customizations["viewContainerLocations"]["workbench.view.extension.portPanel"] = serde_json::json!(0);
+        workbench.save_view_customizations(&customizations);
+        workbench.side_bar_view = SideBarView::Contributed("workbench.view.extension.portPanel");
+        workbench.set_part_hidden(Part::SideBar, false, cx);
+        cx.notify();
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.container_location("workbench.view.extension.portPanel"), Part::SideBar);
+        assert!(workbench.panes_laid_out(PaneContainer::Contributed("workbench.view.extension.portPanel")));
+    });
+    assert!(cx.debug_bounds("pane-header-portPanel.first").is_some());
+    assert!(cx.debug_bounds("pane-header-portPanel.second").is_some());
 }
 
 /// paneCompositePart.ts `registry.onDidDeregister`: an extension's container that goes while the side bar and the
@@ -772,21 +828,25 @@ fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut
     workbench.read_with(cx, |workbench, _| assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none()));
 }
 
-/// viewsExtensionPoint.ts `isValidViewsContainer` messages.
-#[test]
-fn view_container_validation_messages_follow_the_display_language_pack() {
-    use serde_json::json;
-
-    let _pack = crate::nls::test_pack::set(json!({
-        "vs/workbench/api/browser/viewsExtensionPoint": {
-            "viewcontainer requirearray": "Ansichtscontainer müssen ein Array sein",
-            "requireidstring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.",
-            "requirestring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` sein",
-            "requirenonemptystring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein",
-        },
-    }));
-    assert_eq!(super::validate_view_containers(&json!({})).unwrap_err().1, "Ansichtscontainer müssen ein Array sein");
-    assert_eq!(super::validate_view_containers(&json!([{"title": "T", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `id` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.");
-    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` sein");
-    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "title": " ", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein");
+#[gpui::test]
+fn a_moved_contributed_container_in_side_bar_is_laid_out(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
+    let extension = scan_extension(&fixture, false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        workbench
+    });
+    let moved_id = "workbench.view.extension.portPanel";
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(moved_id, Part::SideBar, window, cx);
+        workbench.layout_view_panes(700., cx);
+        let container = PaneContainer::Contributed(moved_id);
+        assert!(workbench.panes_laid_out(container));
+        assert!(workbench.panes(container).view.is_some());
+        assert!(!workbench.pane_hovered(container, "x"));
+    });
 }

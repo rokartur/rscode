@@ -1,22 +1,25 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { join } from 'node:path';
 
-const version = '7.1.0-rc.5';
+const version = '7.1.0';
+// The microsoft/TypeScript commit that tsrs version is ported from (tag v<typescriptVersion of tsrs.js>).
+const typescriptCommit = '715a8bf8d11b6ffac48be74167ea8caefa09e7a7';
+const cache = join(import.meta.dir, '../../../native/target/tsrs');
 // npm dist.integrity for each native @tsrs package. No install scripts or runtime downloads.
 const hashes: Record<string, string> = {
-	'darwin-arm64': 'aQ3DaVQvjWqUvCOdnGQyn5bQyu5PqWWHp5jQUEpyy6u1CtZE5omlc9a9V+1HKTdA6B/mAyAKsMMFAT3LOvdWOA==',
-	'darwin-x64': 'ovs5JXIgkdLVsFMcUfENjwNWMGvSpDwhRtgxflfNh/0S7AhSzpz/TrAP0n5iHBWE8Vxku4bUG7dTISdC46bbrA==',
-	'linux-x64-gnu': '3CCnVIg9t/1cZen3dHOrFQ1XI643Rs2e63I54o1Eiw3lfiuSKlovCr5UhdZTBJoXNnCABIX7iJePr2LOqYx2nA==',
-	'linux-arm64-gnu': 'NUwJuK+tzQJMTZdjn+70F0YN54Fzf1n06w3hZUOvVBQFVNeMX9qStZ/m9tRuhXzPvlyfks4nH/d5LbFcNaNlPw==',
-	'win32-x64': 'IM86k72cyhEzFz4SrNS2CvAeh+Psn2DulOOUW9OCKgzjv4hXfXDGTRZO6XoWnrgOPyp192Bhouc+LAR7HCzD3w==',
-	'win32-arm64': 'AarprvHG3wldRBsYp4X4Y6CYDmj16lMoumZyDcA1WxSdk2y3GbbDntyAuGazmiJdo1hBw8sgwOOqG+4BsZobJg==',
+	'darwin-arm64': 'n+Wyajwi6dKXjlyUS7Qh3LVUbJTgUEi1y6C+/s0hMt+zzq/E5F0gtqC8WhUHbxhJeYFR7XFD3TzZVO/hC6n3Qg==',
+	'darwin-x64': 'wN2Rc18yxrbfIg6GEultdmr7pGNlQYFUElk/5vpqJ0lhfjgb0oUhKHlucjLkDlhP85KoNuU6ZhSBTAyi5qQB4g==',
+	'linux-x64-gnu': 'V7kG7ZCcySzxBL5pGMbUhJjCkKvWqWLsnLijMHaaXMxTRl233RS2uezDWQEQPfn+fBtPSXDMCDmifLVh9G0Tvg==',
+	'linux-arm64-gnu': '/Ej76GLto1RIHJsQIKnkCqis0aIVi6BK0Y5WE+ZOAXCTlHiOOZFoQJP4BelIF5hM3wcO430xw/SkemjiuILPJw==',
+	'win32-x64': 't8CVwCVu05ytGwcYdUv488VlPK/bOIiyO/6M/HCXVrW6vB/g8Yu2V82tpiqDzrOwb3C3BcCkEHTcIUFJfvgnKQ==',
+	'win32-arm64': 'FNWE/8OiAMT/319tn12G2hPGETL9oVcJcK7E6KZg2JcQIntRaqrlhWgcSB3TRlYNN2WVqcTZPzKT3LCF/qfYPg==',
 };
 
 export async function copyTsrs(extension: string, platform: string, arch: string) {
 	const target = platform + '-' + arch + (platform === 'linux' ? '-gnu' : '');
 	if (!hashes[target]) throw new Error('Unsupported tsrs target ' + target);
 	const name = target + '-' + version + '.tgz';
-	const cache = join(import.meta.dir, '../../../native/target/tsrs');
 	mkdirSync(cache, { recursive: true });
 	const archive = join(cache, name);
 	const valid = (bytes: Buffer) => new Bun.CryptoHasher('sha512').update(bytes).digest('base64') === hashes[target];
@@ -35,4 +38,51 @@ export async function copyTsrs(extension: string, platform: string, arch: string
 	if (platform !== 'win32') chmodSync(join(sdk, 'tsrs'), 0o755);
 	cpSync(join(import.meta.dir, 'tsrs.js'), join(extension, 'out', 'tsrs.js'));
 	return sdk;
+}
+
+// Bundles client.ts with Microsoft's TypeScript 7 VS Code client into the extension; returns that client's license.
+export async function bundleClient(extension: string) {
+	const typescript = join(cache, 'typescript');
+	await fetchTypescript(typescript);
+	const { outputs } = await Bun.build({
+		entrypoints: [join(import.meta.dir, 'client.ts')],
+		target: 'node',
+		format: 'cjs',
+		external: ['vscode', 'vscode-languageclient', 'vscode-languageclient/*'],
+		plugins: [withoutTypescriptApi],
+	});
+	const code = await outputs[0].text();
+	const foreign = foreignImports(code);
+	if (foreign.length) throw new Error('out/tsrs-client.js needs packages that are not shipped: ' + foreign.join(', '));
+	writeFileSync(join(extension, 'out', 'tsrs-client.js'), code);
+	return ['LICENSE.txt', 'NOTICE.txt'].map(file => readFileSync(join(typescript, file), 'utf8').trim()).join('\n\n');
+}
+
+// tsdkPackage.ts loads the TypeScript API with this package, which tsrs does not ship and client.ts never calls.
+const withoutTypescriptApi: Bun.BunPlugin = {
+	name: 'without-typescript-api',
+	setup(build) {
+		build.onResolve({ filter: /^@typescript\/typescript\/vscode$/ }, ({ path }) => ({ path, namespace: 'typescript-api' }));
+		build.onLoad({ filter: /./, namespace: 'typescript-api' }, () => ({ contents: 'export const createTypeScriptModuleLoader = undefined;', loader: 'js' }));
+	},
+};
+
+export function foreignImports(code: string) {
+	return new Bun.Transpiler({ loader: 'js' }).scanImports(code).map(({ path }) => path)
+		.filter(path => path !== 'vscode' && !/^vscode-languageclient(\/|$)/.test(path) && !isBuiltin(path));
+}
+
+async function fetchTypescript(dir: string) {
+	if (existsSync(join(dir, '.git'))) {
+		const head = await Bun.$`git rev-parse HEAD`.cwd(dir).nothrow().quiet().text();
+		const changes = await Bun.$`git status --porcelain --ignored`.cwd(dir).nothrow().quiet().text();
+		if (head.trim() === typescriptCommit && !changes) return;
+	}
+	rmSync(dir, { recursive: true, force: true });
+	mkdirSync(dir, { recursive: true });
+	await Bun.$`git init -q`.cwd(dir);
+	await Bun.$`git remote add origin https://github.com/microsoft/TypeScript`.cwd(dir);
+	await Bun.$`git sparse-checkout set --no-cone /packages/vscode-typescript/src/ /LICENSE.txt /NOTICE.txt`.cwd(dir);
+	await Bun.$`git fetch -q --depth 1 --filter=blob:none origin ${typescriptCommit}`.cwd(dir);
+	await Bun.$`git -c advice.detachedHead=false checkout -q FETCH_HEAD`.cwd(dir);
 }

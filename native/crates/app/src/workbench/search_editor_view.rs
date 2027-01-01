@@ -19,7 +19,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::host_sync::SearchTab;
-use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column, column_x};
+use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column};
 use crate::search_editor::{
     SearchConfiguration, TextRange, adjacent_match, parse_serialized_search_editor, result_block_lines, search_editor_name, serialize_search_configuration,
     serialize_search_result_for_editor, suggest_file_name,
@@ -144,6 +144,7 @@ impl Workbench {
             None if editor.document().scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME => self.extension_editor_name(&editor.document().path),
             None if editor.document().scheme == super::welcome_page::WALKTHROUGH_SCHEME => self.walkthrough_editor_name(&editor.document().path),
             None if editor.document().scheme == super::disassembly_view::DISASSEMBLY_SCHEME => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/disassemblyViewInput#disassemblyInputName"), "Disassembly").into_owned(),
+            None if editor.document().scheme == super::perf_view::PERF_SCHEME => crate::nls::localize_key(Some("vs/workbench/contrib/performance/browser/perfviewEditor#name"), "Startup Performance").into_owned(),
             None if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME => self.terminal_editor_name(&editor.document().path),
             None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => match editor.document().path.to_str() {
                 Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/services/preferences/common/preferencesEditorInput#settingsEditor2InputName"), "Settings").into_owned(),
@@ -415,7 +416,7 @@ impl Workbench {
         let Ok(query) = self.text_query(&config) else { return };
         let mut result = SearchResult::default();
         let local = self.add_open_editor_matches(&query, config.only_open_editors, &mut result);
-        let (cancellation, mut receiver, search) = self.spawn_text_search(query, local, cx);
+        let (cancellation, mut receiver, search) = self.spawn_text_search(query, None, local, cx);
         let editor = self.search_editors.get_mut(&path).expect("searched while open");
         if let Some(previous) = editor.cancellation.replace(cancellation) {
             previous.cancel();
@@ -483,9 +484,9 @@ impl Workbench {
     /// dotted in high contrast.
     pub(super) fn search_editor_line_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
         let Some(search_editor) = self.search_editors.get(&editor.document().path).filter(|_| editor.document().scheme == SEARCH_EDITOR_SCHEME) else { return Vec::new() };
+        let layout = editor.model_text_layout(index);
         let text = &editor.document().lines[index];
-        let tab_size = editor.document().indentation.tab_size;
-        let x = |utf16: usize| column_x(text, char_column(text, utf16 - 1), tab_size) * char_width;
+        let x = |utf16: usize| layout.text_x_at(char_column(text, utf16 - 1)) * char_width;
         let background = self.theme.color("searchEditor.findMatchBackground");
         let border = self.theme.color("searchEditor.findMatchBorder");
         let mut boxes = Vec::new();
@@ -645,7 +646,7 @@ impl Workbench {
     pub(super) fn search_editor_mouse_up(&mut self, index: usize, visible: f32, click_count: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active().filter(|editor| editor.document().scheme == SEARCH_EDITOR_SCHEME) else { return };
         let line = editor.document().lines[index].clone();
-        let column = crate::editor::column_at_visible(&line, visible, editor.document().indentation.tab_size);
+        let column = editor.column_at_x(index, visible);
         let (file_line, result_line) = (is_file_line(&line), is_result_line(&line));
         let command = match click_count {
             1 if self.setting("search.searchEditor.singleClickBehaviour") == "peekDefinition" && (file_line || result_line) => "editor.action.peekDefinition",

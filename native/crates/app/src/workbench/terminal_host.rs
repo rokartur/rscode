@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use exthost::session::ForwardedRequest;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
+use storage::Storage;
 
 use super::Workbench;
 use super::terminal_editor::EditorTarget;
@@ -22,14 +24,23 @@ use crate::terminal::{Processed, ShellLaunchConfig, TerminalInstance, injection}
 /// What the host last heard of a terminal, so a change is sent once.
 #[derive(Default, PartialEq)]
 pub(super) struct Reported {
-    title: String,
+    pub(super) title: String,
     dimensions: (usize, usize),
     shell_type: Option<&'static str>,
     selection: Option<String>,
     /// The command whose start was sent, so a double event is sent once (`currentCommand`).
     executing: Option<Command>,
-    /// The executing command's output, for `ITerminalCommandDto.output`.
-    output: String,
+}
+
+/// Stores the newest collections handed over, if any. The storage is locked before the value is taken, so the writes
+/// land in the order their values were handed over, and the handover is locked only for the `take`: a slow write
+/// holds the storage, never the main thread handing over the next value.
+pub(super) fn store_handed_collections(storage: &Mutex<Storage>, to_write: &Mutex<Option<String>>) {
+    let mut storage = storage.lock().unwrap();
+    let serialized = to_write.lock().unwrap().take();
+    if let Some(serialized) = serialized {
+        storage.set(STORAGE_KEY, serialized);
+    }
 }
 
 impl Workbench {
@@ -57,6 +68,47 @@ impl Workbench {
         let automation = self.setting(&crate::terminal::profiles::setting("automationProfile"));
         let automation = if automation.is_object() { json!({ "profileName": "automationProfile", "path": automation["path"], "args": automation["args"], "isDefault": true }) } else { dto.clone() };
         self.host.send("ExtHostTerminalService", "$acceptDefaultProfile", vec![dto, automation]);
+    }
+
+    /// environmentVariableService.ts `@throttle(1000) _persistCollectionsEventually`: the first change is written at
+    /// once, the changes within the next second once at its end. A storage write commits to SQLite and flushes the
+    /// file, so it runs on the background executor: on the main thread the extensions' changes at startup held the window.
+    fn persist_environment_collections_eventually(&mut self, cx: &mut Context<Self>) {
+        if self.terminal_view.host.persist_collections.is_some() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        match self.terminal_view.host.collections_persisted.map(|at| at + Duration::from_secs(1)).filter(|next| *next > now) {
+            None => self.write_environment_collections(now, cx),
+            Some(next) => {
+                self.terminal_view.host.persist_collections = Some(cx.spawn(async move |workbench, cx| {
+                    cx.background_executor().timer(next - now).await;
+                    _ = workbench.update(cx, |workbench, cx| {
+                        workbench.terminal_view.host.persist_collections = None;
+                        workbench.write_environment_collections(cx.background_executor().now(), cx);
+                    });
+                }));
+            }
+        }
+    }
+
+    /// Hands the collections to a background write, which stores the newest value handed over when it runs.
+    fn write_environment_collections(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let host = &mut self.terminal_view.host;
+        host.collections_persisted = Some(now);
+        *host.collections_to_write.lock().unwrap() = Some(host.environment_collections.serialize_persistent());
+        let (storage, to_write) = (self.workspace_storage.clone(), host.collections_to_write.clone());
+        cx.background_executor().spawn(async move { store_handed_collections(&storage, &to_write) }).detach();
+    }
+
+    /// At quit and when the window closes: a change still waiting for its write is written now, as the storage
+    /// service flushes at shutdown.
+    pub(super) fn flush_environment_collections(&mut self) {
+        let host = &mut self.terminal_view.host;
+        if host.persist_collections.take().is_some() {
+            *host.collections_to_write.lock().unwrap() = Some(host.environment_collections.serialize_persistent());
+        }
+        store_handed_collections(&self.workspace_storage, &host.collections_to_write);
     }
 
     pub fn handle_terminal_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
@@ -113,9 +165,7 @@ impl Workbench {
                 let collection = Some(arg(2)).filter(|collection| !collection.is_null());
                 let collections = &mut self.terminal_view.host.environment_collections;
                 collections.set(arg(0).as_str().unwrap_or_default(), arg(1) == true, collection.as_ref(), &arg(3));
-                // `_persistCollectionsEventually` debounces; the port's storage writes are cheap, so it writes now.
-                let serialized = collections.serialize_persistent();
-                self.workspace_storage.lock().unwrap().set(STORAGE_KEY, serialized);
+                self.persist_environment_collections_eventually(cx);
             }
             ("MainThreadTerminalService", "$sendProcessData") => {
                 let data = arg(1).as_str().unwrap_or_default().to_owned();
@@ -130,6 +180,7 @@ impl Workbench {
                 if let Some(pid) = pid {
                     self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
                 }
+                self.task_process_ready(id);
             }
             ("MainThreadTerminalService", "$sendProcessProperty") => {
                 let (id, property) = (arg(0).as_u64().unwrap_or_default() as u32, arg(1));
@@ -187,7 +238,7 @@ impl Workbench {
         };
         let cwd = match &config["cwd"] {
             Value::String(cwd) => Some(PathBuf::from(cwd)),
-            Value::Object(uri) => uri.get("path").and_then(Value::as_str).map(PathBuf::from),
+            uri if uri["path"].is_string() => Some(PathBuf::from(crate::uri::json_fs_path(uri))),
             _ => None,
         };
         let cwd = cwd.unwrap_or_else(|| self.terminal_cwd_without_setting());
@@ -203,6 +254,7 @@ impl Workbench {
             name: config["name"].as_str().map(str::to_owned),
             executable: if extension_pty { PathBuf::new() } else { executable },
             args: if extension_pty { Vec::new() } else { args },
+            injected_args: None,
             cwd,
             env,
             icon: config["icon"]["id"].as_str().map(str::to_owned),
@@ -291,18 +343,19 @@ impl Workbench {
         let scripts = self.app_root.join(injection::SCRIPTS_DIR);
         let home = std::env::var("HOME").unwrap_or_default();
         let user_zdotdir = launch.env.get("ZDOTDIR").cloned().unwrap_or(home);
-        let user = std::env::var("USER").unwrap_or_default();
-        // terminalProcess.ts: `${tmpdir}/${username}-${applicationName}-zsh`.
-        let zdotdir = std::env::temp_dir().join(format!("{user}-rscode-zsh"));
+        // terminalEnvironment.ts uses the temp folder all users share. Absolute, as zsh starts in the terminal's folder.
+        let zdotdir = self.user_data().join("CachedData/shell-integration-zsh");
+        let zdotdir = std::path::absolute(&zdotdir).unwrap_or(zdotdir);
         let path_prefix = launch.env.get("VSCODE_PATH_PREFIX").cloned().unwrap_or_default();
         let Some(injection) = injection::injection(&launch.executable, &launch.args, &launch.nonce, &scripts, &path_prefix, &zdotdir, &user_zdotdir) else { return };
         for (source, dest) in &injection.files_to_copy {
-            let copied = dest.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(source, dest));
+            let copied = std::fs::read(source).and_then(|script| config::service::write_user_data_file(dest, &script));
             if let Err(error) = copied {
                 eprintln!("[terminal] shell integration: copying {} failed: {error}", source.display());
+                return;
             }
         }
-        launch.args = injection.args;
+        launch.injected_args = Some(injection.args);
         launch.env.extend(injection.env);
     }
 
@@ -330,7 +383,7 @@ impl Workbench {
             "cwd": launch.cwd,
             "hideFromUser": launch.hide_from_user,
         });
-        let (title, pid) = (instance.title(), instance.pid);
+        let (title, pid) = (self.terminal_title(instance), instance.pid);
         self.host.send("ExtHostTerminalService", "$acceptTerminalOpened", vec![json!(id), json!(launch.ext_host_terminal_id), json!(title), dto]);
         if let Some(pid) = pid {
             self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
@@ -385,6 +438,9 @@ impl Workbench {
         let supports_execute_command = !instance.launch.is_feature_terminal;
         let shell_type = instance.shell_type;
         let cwd = instance.shell_integration.cwd().map(str::to_owned);
+        // `process` has already added the chunk's finished commands, in the order of their events.
+        let finishes = processed.shell_events.iter().filter(|event| matches!(event, ShellEvent::CommandFinished(_))).count();
+        let mut finished = instance.commands.len() - finishes;
         for event in processed.shell_events {
             match event {
                 ShellEvent::CommandDetectionAdded => {
@@ -405,24 +461,20 @@ impl Workbench {
                         continue;
                     }
                     reported.executing = Some(command.clone());
-                    reported.output.clear();
                     let args = vec![json!(id), json!(supports_execute_command), json!(command.command_line), json!(command.confidence), json!(command.is_trusted), json!(command.cwd)];
                     self.host.send("ExtHostTerminalShellIntegration", "$shellExecutionStart", args);
                 }
-                ShellEvent::ExecutionData(data) => {
-                    self.terminal_view.host.reported.entry(id).or_default().output.push_str(&data);
-                    self.host.send("ExtHostTerminalShellIntegration", "$shellExecutionData", vec![json!(id), json!(data)]);
-                }
+                ShellEvent::ExecutionData(data) => self.host.send("ExtHostTerminalShellIntegration", "$shellExecutionData", vec![json!(id), json!(data)]),
                 ShellEvent::CommandFinished(command) => {
-                    let reported = self.terminal_view.host.reported.entry(id).or_default();
-                    reported.executing = None;
-                    let output = std::mem::take(&mut reported.output);
+                    self.terminal_view.host.reported.entry(id).or_default().executing = None;
                     let args = vec![json!(id), json!(command.command_line), json!(command.confidence), json!(command.is_trusted), json!(command.exit_code)];
                     self.host.send("ExtHostTerminalShellIntegration", "$shellExecutionEnd", args);
                     if self.terminal_view.host.command_events {
+                        let output = self.terminal_view.instance(id).map(|instance| &instance.commands[finished].output);
                         let dto = json!({ "commandLine": command.command_line, "cwd": command.cwd, "exitCode": command.exit_code, "output": output });
                         self.host.send("ExtHostTerminalService", "$acceptDidExecuteCommand", vec![json!(id), dto]);
                     }
+                    finished += 1;
                 }
             }
         }
@@ -436,11 +488,12 @@ impl Workbench {
             self.terminal_view.host.active = active;
             self.host.send("ExtHostTerminalService", "$acceptActiveTerminalChanged", vec![json!(active)]);
         }
+        // The resolved `tabs.title`, so a `cd` renames the terminal for extensions as it does in the tabs list.
+        let titles: Vec<String> = self.terminal_view.instances.iter().map(|instance| self.terminal_title(instance)).collect();
         let mut messages = Vec::new();
-        for instance in &self.terminal_view.instances {
+        for (instance, title) in self.terminal_view.instances.iter().zip(titles) {
             let id = instance.id;
             let reported = self.terminal_view.host.reported.entry(id).or_default();
-            let title = instance.title();
             if reported.title != title {
                 messages.push(("$acceptTerminalTitleChange", vec![json!(id), json!(title)]));
                 reported.title = title;

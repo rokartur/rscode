@@ -3,7 +3,8 @@
 //! tasks of a VSIX (`InstallExtensionInProfileTask`, `UninstallExtensionInProfileTask`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -13,12 +14,15 @@ use serde_json::{Map, Value, json};
 use config::registry::Registry;
 
 use crate::extension_validator::{is_engine_valid, semver_version, validate_extension_manifest};
-use crate::stores::{GalleryExtension, STORE_KEY, extension_key, is_folder_name};
+use crate::stores::{GalleryExtension, STORE_KEY, StoreKind, extension_key, is_folder_name};
 use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
 use crate::settings_file_system::{schema_changes, schema_contents};
+use crate::targz::Package;
+use crate::zed_manifest;
 use crate::zip::Archive;
+use crate::{Waker, WakingSender};
 
 /// `DELETED_FOLDER_POSTFIX`.
 const DELETED_FOLDER_POSTFIX: &str = ".vsctmp";
@@ -30,16 +34,24 @@ pub struct UserExtensions {
     /// `User/profiles`, whose profiles' `extensions.json` keep an uninstalled extension's folder in use.
     pub profiles_home: Option<PathBuf>,
     pub product_version: String,
+    /// `User/globalStorage`, whose `zed.<id>` folder is a Zed extension's work directory.
+    pub global_storage: Option<PathBuf>,
 }
 
 impl UserExtensions {
     /// The default profile's extensions in `folder`, with no other profiles.
     pub fn new(folder: PathBuf, product_version: &str) -> UserExtensions {
-        UserExtensions { extensions_file: folder.join("extensions.json"), folder, profiles_home: None, product_version: product_version.into() }
+        UserExtensions { extensions_file: folder.join("extensions.json"), folder, global_storage: None, profiles_home: None, product_version: product_version.into() }
     }
 
     pub fn clone_for_profile(&self) -> UserExtensions {
-        UserExtensions { folder: self.folder.clone(), extensions_file: self.extensions_file.clone(), profiles_home: self.profiles_home.clone(), product_version: self.product_version.clone() }
+        UserExtensions {
+            extensions_file: self.extensions_file.clone(),
+            folder: self.folder.clone(),
+            global_storage: self.global_storage.clone(),
+            profiles_home: self.profiles_home.clone(),
+            product_version: self.product_version.clone(),
+        }
     }
 
     /// `scanUserExtensions` without invalid extensions: the profile's entries, with the default profile's application
@@ -90,15 +102,47 @@ impl UserExtensions {
         })
     }
 
-    /// `InstallGalleryExtensionTask`: the downloaded VSIX of `gallery`, which must be the extension and version it names.
-    /// The same version already installed only gets the gallery metadata.
-    pub fn install_gallery(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
-        let (archive, manifest) = read_vsix(vsix)?;
-        self.install(&manifest, Some(gallery), |temp| archive.extract("extension", temp))
+    /// `InstallGalleryExtensionTask`: the downloaded package of `gallery` (a VSIX, or a Zed package), which must be the
+    /// extension and version it names. The same version already installed only gets the store's metadata.
+    pub fn install_gallery(&self, package: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
+        match gallery.store_kind {
+            StoreKind::Static => {
+                let (archive, manifest) = crate::stores::static_registry::checked_archive(
+                    std::fs::read(package)?,
+                    gallery,
+                )?;
+                self.install(&manifest, Some(gallery), |temp| {
+                    archive.extract("extension", temp)?;
+                    let extracted: Value =
+                        serde_json::from_slice(&std::fs::read(temp.join("package.json"))?)?;
+                    anyhow::ensure!(extracted == manifest, "Conflicting package manifests");
+                    Ok(())
+                })
+            }
+            StoreKind::VsCode => {
+                let (archive, manifest) = read_vsix(package)?;
+                self.install(&manifest, Some(gallery), |temp| archive.extract("extension", temp))
+            }
+            StoreKind::Zed => {
+                let package = Package::open(&std::fs::read(package).with_context(|| format!("reading {}", package.display()))?)?;
+                package.check_extension()?;
+                let text = package.file(zed_manifest::FILE_NAME).context("extension.toml not found in the package")?;
+                let manifest = zed_manifest::description(&zed_manifest::parse(&String::from_utf8_lossy(text))?)?;
+                self.install(&manifest, Some(gallery), |temp| {
+                    package.extract(temp)?;
+                    if !zed_manifest::is_package(temp) || std::fs::read(temp.join(zed_manifest::FILE_NAME))? != text {
+                        bail!("The Zed package has conflicting manifests.");
+                    }
+                    Ok(())
+                })
+            }
+        }
     }
 
     /// `fill` writes the extension's files into the temporary folder that becomes its location.
     fn install(&self, manifest: &Value, gallery: Option<&GalleryExtension>, fill: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<ScannedExtension> {
+        crate::scan::validate_wasm_entry(manifest)?;
+        crate::stores::static_registry::check_engine(manifest, &self.product_version)?;
         let id = gallery_extension_id(manifest);
         let version = manifest["version"].as_str().unwrap_or_default();
         if let Some(gallery) = gallery
@@ -106,12 +150,20 @@ impl UserExtensions {
         {
             bail!("Cannot install '{}' extension because of manifest mismatch with Marketplace", gallery.id);
         }
+        if manifest["engines"].get("rscode").is_some() {
+            validate_extension_manifest(&self.product_version, None, manifest, false).map_err(anyhow::Error::msg)?;
+        }
         if let Some(engine) = manifest["engines"]["vscode"].as_str().filter(|engine| !engine.is_empty())
             && !is_engine_valid(engine, &self.product_version, None)
         {
             bail!("Unable to install extension '{id}' as it is not compatible with {} '{}'.", crate::product_name(), self.product_version);
         }
-        let key = gallery.map_or_else(|| format!("{id}-{version}"), extension_key);
+        let mut key = gallery.map_or_else(|| format!("{id}-{version}"), extension_key);
+        // Activate a fresh verified directory only after extraction succeeds. Other profiles may
+        // still reference the same id/version from a different source or a local VSIX.
+        if gallery.is_some_and(|g| g.store_kind == StoreKind::Static) {
+            key.push_str(&format!("-registry-{}", unique_suffix()));
+        }
         // The folder name comes from the VSIX: a `/` or `..` in `name` or `version` would reach outside the folder.
         if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
@@ -149,11 +201,17 @@ impl UserExtensions {
             Some(gallery) => {
                 let has_pre_release = existing.is_some_and(|existing| existing["metadata"]["hasPreReleaseVersion"] == true);
                 let pre_release = existing.is_some_and(|existing| existing["metadata"]["preRelease"] == true);
-                metadata.insert("id".into(), json!(gallery.uuid));
-                metadata.insert("publisherId".into(), json!(gallery.publisher_id));
+                for (key, value) in [("id", &gallery.uuid), ("publisherId", &gallery.publisher_id)] {
+                    if !value.is_empty() {
+                        metadata.insert(key.into(), json!(value));
+                    }
+                }
                 metadata.insert("publisherDisplayName".into(), json!(gallery.publisher_display_name));
                 if !gallery.store.is_empty() {
                     metadata.insert(STORE_KEY.into(), json!(gallery.store));
+                }
+                if gallery.store_kind == StoreKind::Static {
+                    metadata.insert("registrySource".into(), json!(gallery.publisher_authority.as_ref().context("Missing registry identity")?));
                 }
                 metadata.insert("targetPlatform".into(), json!(gallery.target_platform));
                 metadata.insert("updated".into(), json!(existing.is_some()));
@@ -163,9 +221,20 @@ impl UserExtensions {
                 metadata.insert("preRelease".into(), json!(gallery.is_pre_release_version || pre_release));
                 // A version marked as removed comes back as it is (`unsetIfRemoved`); else it is extracted.
                 let was_removed = self.removed()?.contains_key(&key);
-                self.unset_for_removal(&key)?;
                 let installed = existing.is_some_and(|existing| existing["version"] == version);
-                if !(was_removed || installed) || !location.join("package.json").is_file() {
+                // An obsolete folder no longer has a profile recording its source. Re-extract unsigned packages.
+                let zed = gallery.store_kind == StoreKind::Zed || zed_manifest::is_package(&location);
+                let registry = gallery.store_kind == StoreKind::Static;
+                if location.exists() && self.entries_in_profiles().iter().any(|entry| {
+                    self.entry_location(entry) == location && ((zed && entry["metadata"][STORE_KEY] != gallery.store)
+                        || entry["metadata"].get("registrySource") != metadata.get("registrySource"))
+                }) {
+                    bail!("Cannot replace '{id}' while another store supplies this version in a profile.");
+                }
+                self.unset_for_removal(&key)?;
+                if !(was_removed && !zed && !registry || installed)
+                    || !is_extension_folder(&location)
+                {
                     if location.exists() {
                         delete_folder(&location)?;
                     }
@@ -192,7 +261,15 @@ impl UserExtensions {
             bail!("Extension '{id}' is not installed.");
         }
         self.write_profile(file, &profile)?;
-        self.set_for_removal(&removed)
+        self.set_for_removal(&removed)?;
+        let zed_package = removed.iter().any(|entry| zed_manifest::is_package(&self.entry_location(entry)));
+        if zed_package && is_folder_name(id) && let Some(global_storage) = &self.global_storage {
+            let listed = self.entries_in_profiles().iter().any(|entry| entry_id(entry).eq_ignore_ascii_case(id));
+            if !listed {
+                let _ = std::fs::remove_dir_all(global_storage.join(id.to_lowercase()));
+            }
+        }
+        Ok(())
     }
 
     /// `toggleApplicationScope` from this profile: an application scoped extension stays in the default profile and
@@ -290,7 +367,7 @@ impl UserExtensions {
         let mut entries = Vec::new();
         for child in std::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let name = child.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || removed.contains_key(&name) || !child.path().join("package.json").is_file() {
+            if name.starts_with('.') || removed.contains_key(&name) || !is_extension_folder(&child.path()) {
                 continue;
             }
             let Ok(extension) = scan_extension(&child.path(), false) else { continue };
@@ -337,7 +414,9 @@ impl UserExtensions {
     /// A user extension as `toExtensionDescription` makes it, after `validateExtensionManifest`.
     fn scan_valid(&self, location: &Path, profile_metadata: &Value) -> anyhow::Result<ScannedExtension> {
         let mut extension = scan_extension(location, false)?;
+        crate::stores::static_registry::check_engine(&extension.description, &self.product_version)?;
         let description = Arc::make_mut(&mut extension.description).as_object_mut().expect("package.json is an object");
+        description.remove("registrySource");
         let mut metadata = description.remove("__metadata").unwrap_or(json!({}));
         if let (Some(metadata), Some(profile)) = (metadata.as_object_mut(), profile_metadata.as_object()) {
             metadata.extend(profile.clone());
@@ -356,6 +435,9 @@ impl UserExtensions {
         if let Some(platform) = metadata["targetPlatform"].as_str() {
             description["targetPlatform"] = json!(platform);
         }
+        if let Some(source) = profile_metadata["registrySource"].as_str() {
+            description["registrySource"] = json!(source);
+        }
         if let Some(store) = metadata[STORE_KEY].as_str() {
             description[STORE_KEY] = json!(store);
         }
@@ -366,17 +448,31 @@ impl UserExtensions {
         Ok(extension)
     }
 
-    /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then renamed into place.
+    /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then renamed into place. A Zed
+    /// package keeps `__metadata` in `__metadata.json`, as it has no package.json.
     fn extract(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, location: &Path) -> anyhow::Result<()> {
         let temp = self.folder.join(format!(".{}", unique_suffix()));
         std::fs::create_dir_all(&temp)?;
         let extracted = fill(&temp).and_then(|()| {
+            let size = folder_size(&temp);
+            let installed = |metadata: &mut Value| {
+                metadata["installedTimestamp"] = json!(now_millis());
+                metadata["size"] = json!(size);
+            };
+            if zed_manifest::is_package(&temp) {
+                let mut metadata = json!({});
+                installed(&mut metadata);
+                std::fs::write(temp.join(zed_manifest::METADATA_FILE), serde_json::to_vec_pretty(&metadata)?)?;
+                zed_manifest::scan(&temp)?;
+                return Ok(std::fs::rename(&temp, location)?);
+            }
             let manifest_file = temp.join("package.json");
             let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file)?)?;
-            let size = folder_size(&temp);
             let metadata = manifest.as_object_mut().context("package.json is not an object")?.entry("__metadata").or_insert(json!({}));
-            metadata["installedTimestamp"] = json!(now_millis());
-            metadata["size"] = json!(size);
+            if !metadata.is_object() && !metadata.is_null() {
+                bail!("The __metadata of package.json is not an object.");
+            }
+            installed(metadata);
             let mut text = Vec::new();
             manifest.serialize(&mut serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t")))?;
             std::fs::write(&manifest_file, text)?;
@@ -424,15 +520,19 @@ impl UserExtensions {
     }
 
     fn locations_in_profiles(&self) -> Vec<PathBuf> {
+        self.entries_in_profiles().iter().map(|entry| self.entry_location(entry)).collect()
+    }
+
+    /// The entries of every profile's `extensions.json`.
+    fn entries_in_profiles(&self) -> Vec<Value> {
         let profiles = self.profiles_home.as_ref().and_then(|home| std::fs::read_dir(home).ok());
         let profile_files = profiles.into_iter().flatten().flatten().map(|profile| profile.path().join("extensions.json"));
-        let mut locations = Vec::new();
+        let mut entries = Vec::new();
         for file in std::iter::once(self.folder.join("extensions.json")).chain(profile_files) {
             let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let entries: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
-            locations.extend(entries.iter().map(|entry| self.entry_location(entry)));
+            entries.extend(serde_json::from_str::<Vec<Value>>(&text).unwrap_or_default());
         }
-        locations
+        entries
     }
 
     fn unset_for_removal(&self, key: &str) -> anyhow::Result<()> {
@@ -466,33 +566,21 @@ impl WindowExtensions {
     /// Runs `job` on disk, then `_deltaExtensions`: the configuration extension point, then the host.
     /// Answers the running extensions afterwards; an extension that already activated stays until a restart.
     pub fn run(&mut self, session: &mut Session, job: Job) -> anyhow::Result<Vec<ScannedExtension>> {
-        let (mut to_add, to_remove) = match job {
-            Job::InstallVsix(vsix) => {
-                let installed = self.user.install_vsix(&vsix)?;
-                let id = installed.id.clone();
-                (vec![installed], vec![id])
-            }
-            Job::InstallGallery(vsix, gallery) => {
-                let installed = self.user.install_gallery(&vsix, &gallery)?;
-                let id = installed.id.clone();
-                (vec![installed], vec![id])
-            }
-            Job::InstallFolder(folder) => {
-                let installed = self.user.install_folder(&folder)?;
-                let id = installed.id.clone();
-                (vec![installed], vec![id])
-            }
-            Job::Uninstall(id) => {
-                self.user.uninstall(&id)?;
-                let builtin = self.builtins.iter().find(|builtin| builtin.id.eq_ignore_ascii_case(&id)).cloned();
-                (builtin.into_iter().collect(), vec![id])
-            }
-            Job::Delta(to_add, to_remove) => (to_add, to_remove),
-        };
+        let (to_add, to_remove) = run_on_disk(&self.user, &self.builtins, job)?;
+        self.apply(session, to_add, to_remove)
+    }
+
+    /// The part of `run` after the disk: the extensions to start and the ids to stop reach the host.
+    pub fn apply(&mut self, session: &mut Session, mut to_add: Vec<ScannedExtension>, to_remove: Vec<String>) -> anyhow::Result<Vec<ScannedExtension>> {
         self.proposed_api.update_enabled_api_proposals(&mut to_add);
-        let (to_add, to_remove) = session.applicable_delta(&to_add, &to_remove);
+        let (to_add, mut to_remove) = session.applicable_delta(&to_add, &to_remove);
+        let to_add: Vec<ScannedExtension> = to_add.into_iter().cloned().collect();
         self.running.retain(|extension| !to_remove.contains(&extension.id.to_lowercase()));
-        self.running.extend(to_add.iter().map(|extension| (*extension).clone()));
+        let kept = self.running.len();
+        self.running.extend(to_add);
+        let remapped: Vec<usize> = zed_manifest::resolve_language_ids(&mut self.running, &[]).into_iter().filter(|index| *index < kept).collect();
+        to_remove.extend(remapped.iter().map(|index| self.running[*index].id.to_lowercase()));
+        let to_add: Vec<&ScannedExtension> = remapped.iter().map(|index| &self.running[*index]).chain(&self.running[kept..]).collect();
         let mut schema_event = None;
         if let Some(configuration) = &session.configuration {
             let described: Vec<(&str, &Value)> = self.running.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
@@ -511,6 +599,68 @@ impl WindowExtensions {
             session.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
         }
         Ok(self.running.clone())
+    }
+}
+
+type DiskResult = anyhow::Result<(Vec<ScannedExtension>, Vec<String>)>;
+
+/// Serialize read-modify-write of `extensions.json` across windows and installers finishing after a restart.
+fn run_on_disk(user: &UserExtensions, builtins: &[ScannedExtension], job: Job) -> DiskResult {
+    static DISK: Mutex<()> = Mutex::new(());
+    // Enablement keeps its place in this session's queue without waiting for another window to unpack a VSIX.
+    let _disk = (!matches!(job, Job::Delta(..))).then(|| DISK.lock().unwrap_or_else(PoisonError::into_inner));
+    Ok(match job {
+        Job::InstallVsix(vsix) => {
+            let installed = user.install_vsix(&vsix)?;
+            let id = installed.id.clone();
+            (vec![installed], vec![id])
+        }
+        Job::InstallGallery(vsix, gallery) => {
+            let installed = user.install_gallery(&vsix, &gallery)?;
+            let id = installed.id.clone();
+            (vec![installed], vec![id])
+        }
+        Job::InstallFolder(folder) => {
+            let installed = user.install_folder(&folder)?;
+            let id = installed.id.clone();
+            (vec![installed], vec![id])
+        }
+        Job::Uninstall(id) => {
+            user.uninstall(&id)?;
+            let builtin = builtins.iter().find(|builtin| builtin.id.eq_ignore_ascii_case(&id)).cloned();
+            (builtin.into_iter().collect(), vec![id])
+        }
+        Job::Delta(to_add, to_remove) => (to_add, to_remove),
+    })
+}
+
+/// Upstream's sharedProcessMain.ts runs ExtensionManagementService outside the workbench. One worker per session
+/// runs the jobs in order while the session serves the host. `R` travels with the job to answer it after the delta.
+pub struct Installer<R> {
+    jobs: Sender<(Job, R)>,
+    done: Receiver<(DiskResult, R)>,
+}
+
+impl<R: Send + 'static> Installer<R> {
+    pub fn new(user: UserExtensions, builtins: Vec<ScannedExtension>, waker: Waker) -> Installer<R> {
+        let (jobs, queue) = channel::<(Job, R)>();
+        let (finished, done) = channel();
+        let finished = WakingSender::new(finished, waker);
+        std::thread::spawn(move || {
+            for (job, reply) in queue {
+                // Finish queued installs even if the session has gone away and no longer takes the results.
+                let _ = finished.send((run_on_disk(&user, &builtins, job), reply));
+            }
+        });
+        Installer { jobs, done }
+    }
+
+    pub fn queue(&self, job: Job, reply: R) {
+        let _ = self.jobs.send((job, reply));
+    }
+
+    pub fn finished(&self) -> impl Iterator<Item = (DiskResult, R)> + '_ {
+        self.done.try_iter()
     }
 }
 
@@ -535,6 +685,11 @@ fn read_vsix(vsix: &Path) -> anyhow::Result<(Archive, Value)> {
     let manifest_entry = archive.entry("extension/package.json").context("extension/package.json not found in zip")?;
     let manifest = serde_json::from_slice(&archive.read(manifest_entry)?).map_err(|_| anyhow::anyhow!("VSIX invalid: package.json is not a JSON file."))?;
     Ok((archive, manifest))
+}
+
+/// A folder an extension was extracted into: a VS Code extension's package.json or a Zed package's extension.toml.
+fn is_extension_folder(folder: &Path) -> bool {
+    folder.join("package.json").is_file() || folder.join(zed_manifest::FILE_NAME).is_file()
 }
 
 /// `getGalleryExtensionId`: lowercase `<publisher>.<name>`.

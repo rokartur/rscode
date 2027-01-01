@@ -1,4 +1,4 @@
-# The AppImageHub baseline with software graphics and no system WebKitGTK.
+# The AppImageHub baseline with software graphics, no system WebKitGTK and no libgles2 (the AppImage's gles/fallback copy runs).
 FROM ubuntu:22.04 AS desktop
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     git icewm xdotool imagemagick xvfb xauth shared-mime-info fontconfig hicolor-icon-theme fonts-dejavu-core mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri libegl1-mesa libgl1 \

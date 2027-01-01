@@ -1,9 +1,12 @@
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::test_support::{closed_url, gallery_entry, serve_gallery, serve_logged_gallery, vscode_store};
+use super::test_support::{Answer, closed_url, gallery_entry, serve_answers, serve_gallery, serve_logged_gallery, serve_zed, vscode_store, zed_package, zed_row};
 use super::*;
+use crate::extension_management::UserExtensions;
 
 const VERSION: &str = "1.147.0";
 
@@ -89,7 +92,7 @@ fn duplicate_and_invalid_stores_are_ignored_and_reported() {
         [
             (1, "The store 'mirror' is listed more than once; only the first entry is used.".to_owned()),
             (2, "The store 'same' has the URL of the store 'open-vsx'; only the first entry is used.".to_owned()),
-            (4, "The store 'wrong' is ignored: its type must be \"vscode\".".to_owned()),
+            (4, "The store 'wrong' is ignored: its type must be \"vscode\", \"zed\" or \"static\".".to_owned()),
             (5, id.to_owned()),
             (6, id.to_owned()),
             (7, id.to_owned()),
@@ -105,7 +108,7 @@ fn duplicate_and_invalid_stores_are_ignored_and_reported() {
     );
 }
 
-/// Owner decision 1: Open VSX alone, enabled, in both copies of the default.
+/// Keep both copies of the default in priority order.
 #[test]
 fn the_product_stores_are_the_setting_default() {
     let product: Value = serde_json::from_str(include_str!("../../../../../port/product.json")).unwrap();
@@ -114,9 +117,28 @@ fn the_product_stores_are_the_setting_default() {
     assert_eq!(property.schema["default"], product["extensionStores"]);
     let (stores, problems) = Stores::from_settings(&StoreSettings { product: Some(&product["extensionStores"]), ..StoreSettings::default() }, VERSION);
     assert!(problems.is_empty());
-    assert_eq!(ids(stores.enabled()), ["open-vsx"]);
+    assert_eq!(ids(stores.enabled()), ["open-vsx", "zed-community"]);
+    let catalog = stores.get("zed-community").unwrap();
+    assert_eq!(catalog.url, zed::CATALOG_URL);
+    let found = stores.installable_extension("zed.catppuccin", None, false, Some(&catalog.id)).unwrap();
+    assert_eq!(found.publisher_trust_key(), "github.com/catppuccin");
+    let (changed, warning) = changed_store(catalog, &json!({"url":"https://other.example"}));
+    assert!(!changed.enabled && warning.is_some());
+    let (disabled, _) = changed_store(catalog, &json!({"enabled":false}));
+    assert!(Stores::new(vec![disabled], VERSION).installable_extension("zed.catppuccin", None, false, Some(&catalog.id)).is_err());
     assert_eq!(stores.get("open-vsx").unwrap().origin, Origin::Product);
     assert_eq!(stores.get("open-vsx").unwrap().verify, Verify::Gallery);
+}
+
+#[test]
+fn a_zed_catalog_does_not_hide_a_gallery_failure_for_an_unrelated_id() {
+    let gallery = vscode_store("offline", &closed_url());
+    let error = |stores: Vec<Store>| {
+        let error = Stores::new(stores, VERSION).installable_extension("redhat.yaml", None, false, None).unwrap_err().to_string();
+        // curl: "Failed to connect to 127.0.0.1 port 1 after 2006 ms: Could not connect to server".
+        error.split(" after ").next().unwrap().to_owned()
+    };
+    assert_eq!(error(vec![gallery.clone(), zed_store(zed::CATALOG_URL)]), error(vec![gallery]));
 }
 
 #[test]
@@ -165,7 +187,7 @@ fn an_unknown_field_is_ignored_and_an_unknown_check_turns_the_store_off() {
         [
             (1, "The store 'open-vsx' is turned off: its verify must be \"gallery\" or \"none\"."),
             (2, "The store 'keyed' is ignored: its verify must be \"gallery\" or \"none\"."),
-            (3, "The store 'future' is ignored: its type must be \"vscode\"."),
+            (3, "The store 'future' is ignored: its type must be \"vscode\", \"zed\" or \"static\"."),
         ]
     );
 }
@@ -284,11 +306,45 @@ fn updates_ask_only_the_store_an_extension_came_from() {
     off.enabled = false;
     let stores = Stores::new(vec![vscode_store("first", &first), vscode_store("second", &second), off], VERSION);
     let installed = [installed("a.html", Some("second")), installed("a.toml", None), installed("a.css", Some("off")), installed("a.js", Some("gone"))];
-    let updates = stores.updates(&installed.iter().map(update_query).collect::<Vec<_>>()).unwrap();
+    let updates = stores.updates(&installed.iter().map(update_query).collect::<Vec<_>>()).extensions;
     let found: Vec<(&str, &str)> = updates.iter().map(|extension| (extension.id.as_str(), extension.store.as_str())).collect();
     assert_eq!(found, [("a.html", "second"), ("a.toml", "first")]);
     assert!(!first_requests.lock().unwrap().iter().any(|body| body.contains("a.html")), "an extension of the second store is not asked of the first");
     assert!(!second_requests.lock().unwrap().iter().any(|body| body.contains("a.toml") || body.contains("a.css")));
+}
+
+/// An extension without a recorded store that its first store did not answer for is that store's error: the next store
+/// must not take it over.
+#[test]
+fn a_dropped_answer_does_not_move_an_extension_to_the_next_store() {
+    let first = serve_answers(|path, _| match path {
+        "/vscode/a/html/latest" => Answer::Body(gallery_entry("a.html", &[], &[]).to_string().into_bytes()),
+        _ => Answer::Cut,
+    });
+    let (second, second_requests) = serve_logged_gallery(entries(&["a.toml"]));
+    let stores = Stores::new(vec![vscode_store("first", &first), vscode_store("second", &second)], VERSION);
+    let check = stores.updates(&[update_query(&installed("a.html", None)), update_query(&installed("a.toml", None))]);
+    assert!(check.extensions.is_empty(), "no update comes from the second store");
+    assert_eq!(check.errors.len(), 1);
+    assert!(check.errors[0].to_string().starts_with("first: "), "{}", check.errors[0]);
+    // The only storeless extension is in the second store, which is still not asked after the first fails.
+    let check = stores.updates(&[update_query(&installed("a.toml", None))]);
+    assert!(check.extensions.is_empty());
+    assert_eq!(check.errors.len(), 1);
+    assert!(check.errors[0].to_string().starts_with("first: "), "{}", check.errors[0]);
+    assert!(second_requests.lock().unwrap().is_empty(), "a later store is not asked once an earlier one failed");
+    // A partial answer keeps its matches and still reports the store that failed for the ids left.
+    let first = serve_gallery(entries(&["a.html"]));
+    let stores = Stores::new(vec![vscode_store("first", &first), vscode_store("second", &closed_url())], VERSION);
+    let check = stores.updates(&[update_query(&installed("a.html", None)), update_query(&installed("a.toml", None))]);
+    assert_eq!(check.extensions.iter().map(|extension| (extension.id.as_str(), extension.store.as_str())).collect::<Vec<_>>(), [("a.html", "first")]);
+    assert_eq!(check.errors.len(), 1);
+    assert!(check.errors[0].to_string().starts_with("second: "), "{}", check.errors[0]);
+    // The same holds when the failed store is the recorded one and another store answered.
+    let check = stores.updates(&[update_query(&installed("a.html", Some("first"))), update_query(&installed("a.toml", Some("second")))]);
+    assert_eq!(check.extensions.iter().map(|extension| (extension.id.as_str(), extension.store.as_str())).collect::<Vec<_>>(), [("a.html", "first")]);
+    assert_eq!(check.errors.len(), 1);
+    assert!(check.errors[0].to_string().starts_with("second: "), "{}", check.errors[0]);
 }
 
 /// A store answers only for the ids it was asked: its row for another store's extension is no update.
@@ -297,7 +353,7 @@ fn a_store_cannot_update_an_extension_of_another_store() {
     let first = serve_gallery(entries(&["a.toml"]));
     let second = serve_gallery(vec![("a.html".into(), gallery_entry("a.html", &[], &[])), ("a.html".into(), gallery_entry("a.toml", &[], &[]))]);
     let stores = Stores::new(vec![vscode_store("first", &first), vscode_store("second", &second)], VERSION);
-    let updates = stores.updates(&[update_query(&installed("a.html", Some("second"))), update_query(&installed("a.toml", Some("first")))]).unwrap();
+    let updates = stores.updates(&[update_query(&installed("a.html", Some("second"))), update_query(&installed("a.toml", Some("first")))]).extensions;
     let found: Vec<(&str, &str)> = updates.iter().map(|extension| (extension.id.as_str(), extension.store.as_str())).collect();
     assert_eq!(found, [("a.html", "second"), ("a.toml", "first")]);
 }
@@ -311,7 +367,7 @@ fn a_renamed_store_keeps_its_extensions_updating() {
     for user in [before, after] {
         let (stores, _) = merged(&product(), &user);
         assert!(matches!(stores.installed_store(&installed[0]), InstalledStore::Enabled(store) if store.id == "mirror"));
-        assert_eq!(stores.updates(&[update_query(&installed[0])]).unwrap().iter().map(|extension| extension.store.as_str()).collect::<Vec<_>>(), ["mirror"]);
+        assert_eq!(stores.updates(&[update_query(&installed[0])]).extensions.iter().map(|extension| extension.store.as_str()).collect::<Vec<_>>(), ["mirror"]);
     }
 }
 
@@ -391,4 +447,270 @@ fn a_workspace_cannot_add_a_store_or_replace_the_gallery() {
     configuration.layers_changed();
     let (stores, _) = Stores::from_configuration(&configuration, VERSION);
     assert_eq!((ids(stores.all().iter()), stores.lock()), (vec!["gallery-company-example"], Some(Lock::ServiceUrl)));
+}
+
+fn zed_store(url: &str) -> Store {
+    Store { id: "zed-local".into(), name: "Zed Extensions".into(), kind: StoreKind::Zed, url: url.into(), enabled: true, verify: Verify::None, public_key: None, origin: Origin::User }
+}
+
+#[test]
+fn zed_stores_require_explicit_unsigned_consent() {
+    let mut entry = zed_store("https://example.org").to_value();
+    assert_eq!(entry["verify"], "none");
+    assert!(added_store(&entry, Origin::User).is_ok());
+    entry["verify"] = json!("gallery");
+    assert!(added_store(&entry, Origin::User).is_err());
+    entry.as_object_mut().unwrap().remove("verify");
+    assert!(added_store(&entry, Origin::User).is_err());
+}
+
+#[test]
+fn a_probe_finds_an_unsigned_zed_registry() {
+    let (url, _) = serve_zed(Vec::new(), Vec::new());
+    assert_eq!(Stores::probe(&url, VERSION), Some(Probe { kind: StoreKind::Zed, signs: false }));
+}
+
+#[test]
+fn zed_search_lists_what_the_host_can_run() {
+    let mut schema_2 = zed_row("future", "1.0.0", &["languages"], None);
+    schema_2["schema_version"] = json!(2);
+    let rows = vec![
+        zed_row("toml", "1.1.0", &["languages", "grammars"], Some("0.7.0")),
+        zed_row("old", "0.0.1", &[], Some("0.0.4")),
+        zed_row("one-dark", "1.0.0", &["themes"], None),
+        zed_row("ai", "1.0.0", &["context-servers", "slash-commands"], Some("0.6.0")),
+        zed_row("mixed", "1.0.0", &["context-servers", "languages"], Some("0.6.0")),
+        zed_row("newer", "1.0.0", &["languages"], Some("0.9.0")),
+        schema_2,
+    ];
+    let (url, requests) = serve_zed(rows, Vec::new());
+    let stores = Stores::new(vec![zed_store(&url)], VERSION);
+    let search = |text: &str, sort_by: Option<SortBy>, page_size: Option<usize>, page_number: usize| {
+        let mut pages = stores.search(&QueryOptions { text: text.into(), sort_by, page_size, page_number, ..QueryOptions::default() });
+        let page = pages.remove(0);
+        assert_eq!(page.store, "zed-local");
+        let (extensions, total) = page.result.unwrap();
+        (extensions.into_iter().map(|extension| extension.id).collect::<Vec<_>>(), total)
+    };
+    assert_eq!(search("", None, None, 0), (vec!["zed.toml".into(), "zed.old".into(), "zed.one-dark".into(), "zed.mixed".into()], 4));
+    assert_eq!(search("", Some(SortBy::Title), Some(2), 2), (vec!["zed.one-dark".into(), "zed.toml".into()], 4));
+    assert_eq!(search("category:themes", None, None, 1), (vec!["zed.one-dark".into()], 1));
+    assert_eq!(search("category:\"Programming Languages\" to", None, None, 1), (vec!["zed.toml".into()], 1));
+    assert_eq!(search("category:Linters", None, None, 1), (Vec::new(), 0));
+    assert_eq!(search("tag:toml", None, None, 1), (Vec::new(), 0));
+    assert_eq!(search("featured", None, None, 1), (Vec::new(), 0));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0], "/extensions?max_schema_version=1&filter=");
+    assert!(requests.contains(&"/extensions?max_schema_version=1&filter=to&provides=languages".to_owned()));
+    assert_eq!(requests.len(), 4, "a filter the registry cannot answer asks nothing");
+}
+
+#[test]
+fn a_zed_package_installs_and_uninstalls() {
+    let root = temp("zed-install");
+    let packages = vec![(("toml".into(), "1.1.0".into()), zed_package("toml", "1.1.0")), (("evil".into(), "1.0.0".into()), super::test_support::tar_gz(&[super::test_support::TarEntry::File("../evil", b"x", 0o644)]))];
+    let (url, requests) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], Some("0.7.0")), zed_row("evil", "1.0.0", &["themes"], None)], packages);
+    let stores = Stores::new(vec![zed_store(&url)], VERSION);
+    let cache = root.join("CachedExtensionVSIXs");
+    let evil = stores.installable_extension("zed.evil", None, false, None).unwrap();
+    assert_eq!(format!("{:#}", stores.download(&evil, Operation::Install, &cache, true).unwrap_err()), "The package entry ../evil leaves the package.");
+
+    let gallery = stores.installable_extension("zed.toml", None, false, None).unwrap();
+    assert_eq!(gallery.publisher_trust_key(), format!("{}/zed-extensions", url.strip_prefix("http://").unwrap()));
+    let package = stores.download(&gallery, Operation::Install, &cache, true).unwrap();
+    assert_eq!(package, cache.join("zed-local/zed.toml-1.1.0"));
+    let mut user = UserExtensions::new(root.join("extensions"), VERSION);
+    user.global_storage = Some(root.join("User/globalStorage"));
+    let extension = user.install_gallery(&package, &gallery).unwrap();
+    assert_eq!(extension.id, "zed.toml");
+    assert_eq!(extension.location, root.join("extensions/zed.toml-1.1.0"));
+    assert!(extension.location.join("grammars/grammar.wasm").is_file());
+    assert_eq!(extension.description["displayName"], "TOML");
+    assert_eq!(extension.description[STORE_KEY], "zed-local");
+    let written: Value = serde_json::from_slice(&std::fs::read(extension.location.join(crate::zed_manifest::METADATA_FILE)).unwrap()).unwrap();
+    assert!(written["installedTimestamp"].is_number());
+    let entries: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(root.join("extensions/extensions.json")).unwrap()).unwrap();
+    let metadata = &entries[0]["metadata"];
+    assert_eq!(entries[0]["relativeLocation"], "zed.toml-1.1.0");
+    assert_eq!((&metadata["source"], &metadata[STORE_KEY], &metadata["targetPlatform"]), (&json!("gallery"), &json!("zed-local"), &json!("undefined")));
+    assert!(metadata.get("id").is_none() && metadata.get("publisherId").is_none());
+    assert_eq!(stores.installed_store(&user.scan().unwrap()[0]), InstalledStore::Enabled(&stores.all()[0]));
+
+    std::fs::write(extension.location.join("marker"), "kept").unwrap();
+    let downloads = requests.lock().unwrap().iter().filter(|request| request.contains("/download")).count();
+    let again = user.install_gallery(&stores.download(&gallery, Operation::Install, &cache, true).unwrap(), &gallery).unwrap();
+    assert_eq!(again.location, extension.location);
+    assert!(again.location.join("marker").is_file(), "the same version is not extracted again");
+    assert_eq!(requests.lock().unwrap().iter().filter(|request| request.contains("/download")).count(), downloads, "the cached package is reused");
+
+    let other = GalleryExtension { store: "other".into(), ..gallery.clone() };
+    assert!(user.install_gallery(&package, &other).is_err());
+    let work = root.join("User/globalStorage/zed.toml");
+    std::fs::create_dir_all(&work).unwrap();
+    user.uninstall("zed.toml").unwrap();
+    assert!(user.scan().unwrap().is_empty());
+    assert!(!work.exists());
+    assert!(std::fs::read_to_string(root.join("extensions/.obsolete")).unwrap().contains("zed.toml-1.1.0"));
+    let reinstalled = user.install_gallery(&package, &other).unwrap();
+    assert_eq!(reinstalled.description[STORE_KEY], "other");
+    assert!(!reinstalled.location.join("marker").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn zed_registry_rejects_invalid_versions_and_updates_only_from_its_recorded_store() {
+    let (url, _) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], None), zed_row("bad", "1.0.0\\bad", &["grammars"], None)], Vec::new());
+    let stores = Stores::new(vec![zed_store(&url)], VERSION);
+    assert!(stores.installable_extension("zed.bad", None, false, None).is_err());
+    let updates = stores.updates(&[update_query(&installed("zed.toml", Some("zed-local")))]).extensions;
+    assert_eq!(updates[0].version, "1.1.0");
+    assert!(stores.updates(&[update_query(&installed("zed.toml", Some("removed")))]).extensions.is_empty());
+}
+
+#[test]
+fn static_store_requires_a_pin_and_cannot_disable_verification() {
+    let mut entry = json!({"id":"local","type":"static","url":"https://example.org/index.json"});
+    assert_eq!(merged(&json!([]), &json!([entry])).1.len(), 1);
+    entry["publicKey"] = json!("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let (stores, problems) = merged(&json!([]), &json!([entry]));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(stores.all()[0].to_value()["publicKey"], entry["publicKey"]);
+    entry["verify"] = json!("none");
+    assert_eq!(merged(&json!([]), &json!([entry])).1.len(), 1);
+}
+
+#[test]
+fn requests_overlap_six_at_a_time_and_answer_in_order() {
+    let items: Vec<usize> = (0..3 * OVERLAP).collect();
+    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    // Too few threads fail the test at the deadline: a barrier would hang it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let answers = overlapping(&items, |item| {
+        most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        loop {
+            std::thread::sleep(Duration::from_millis(5));
+            if most.load(Ordering::SeqCst) >= OVERLAP || Instant::now() > deadline {
+                break;
+            }
+        }
+        running.fetch_sub(1, Ordering::SeqCst);
+        Ok(*item)
+    });
+    assert_eq!(answers.into_iter().map(Result::unwrap).collect::<Vec<_>>(), items);
+    assert_eq!(most.into_inner(), OVERLAP);
+
+    let one_dropped = overlapping(&items, |item| if *item == 1 { bail!("dropped") } else { Ok(()) });
+    assert_eq!(one_dropped.iter().filter(|answer| answer.is_err()).count(), 1);
+
+    let asked = AtomicUsize::new(0);
+    let dead = overlapping(&items, |_| -> anyhow::Result<()> {
+        asked.fetch_add(1, Ordering::SeqCst);
+        bail!("timed out")
+    });
+    assert!(dead.iter().all(Result::is_err));
+    assert_eq!(asked.into_inner(), OVERLAP, "a store that never answers costs one round of timeouts");
+}
+
+/// The packages of a pack on a bad network: one connection drops, and the next try downloads that package alone. Each
+/// package still passes its own signature check, and one that fails is deleted.
+#[test]
+fn a_dropped_download_keeps_the_other_packages() {
+    let root = temp("dropped-download");
+    let vsix = crate::zip::write_stored(&[("extension/package.json", b"{}")]);
+    let (drops, requests) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
+    let (dropping, log) = (drops.clone(), requests.clone());
+    let url = serve_answers(move |path, _| {
+        log.lock().unwrap().push(path.to_owned());
+        if path.starts_with("/e3?") && dropping.load(Ordering::SeqCst) { Answer::Cut } else { Answer::Body(vsix.clone()) }
+    });
+    let stores = Stores::new(vec![vscode_store("local", &url)], VERSION);
+    let member = |index| {
+        let uri = format!("{url}/e{index}");
+        GalleryExtension { id: format!("a.e{index}"), version: "1.0.0".into(), target_platform: UNDEFINED, store: "local".into(), download: Asset { uri: uri.clone(), fallback_uri: uri }, ..GalleryExtension::default() }
+    };
+    let members: Vec<GalleryExtension> = (0..20).map(member).collect();
+    let downloaded = || std::fs::read_dir(root.join("local")).unwrap().count();
+
+    assert_eq!(stores.download_all(&members, Operation::Install, &root, false).unwrap_err().to_string(), "Download");
+    assert_eq!(downloaded(), 19);
+
+    drops.store(false, Ordering::SeqCst);
+    requests.lock().unwrap().clear();
+    let files = stores.download_all(&members, Operation::Install, &root, false).unwrap();
+    assert_eq!(files, members.iter().map(|member| download_location(member, &root).unwrap()).collect::<Vec<_>>());
+    assert_eq!(*requests.lock().unwrap(), ["/e3?install=true"]);
+
+    let error = stores.download_all(&members, Operation::Install, &root, true).unwrap_err();
+    assert_eq!(error.to_string(), "Signature verification failed with 'NotSigned' error.");
+    assert_eq!(downloaded(), 20 - OVERLAP);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_cached_download_that_is_not_a_package_is_downloaded_again() {
+    let root = temp("download-truncated");
+    let stores = Stores::new(vec![vscode_store("gallery", &closed_url())], VERSION);
+    let extension = GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNDEFINED, store: "gallery".into(), ..GalleryExtension::default() };
+    std::fs::write(download_location(&extension, &root).unwrap(), b"PK\x03\x04 cut short").unwrap();
+    assert!(stores.download(&extension, Operation::Install, &root, false).is_err(), "the broken file was installed");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// extensionDownloader.ts `cleanUp`.
+#[test]
+fn the_download_cache_keeps_the_newest_version_of_the_last_twenty_packages() {
+    let root = temp("download-clean-up");
+    let write = |path: &str, modified: std::time::SystemTime| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_modified(modified).unwrap();
+    };
+    let now = std::time::SystemTime::now();
+    for path in ["gallery/a.b-1.0.0", "gallery/a.b-1.10.0", "gallery/a.b-1.2.0", "gallery/a.b-1.10.0.1234.tmp", "gallery/c.d-2.0.0-linux-x64", "mirror/a.b-1.0.0"] {
+        write(path, now);
+    }
+    for index in 0..19 {
+        write(&format!("gallery/old.e{index}-1.0.0"), std::time::UNIX_EPOCH + std::time::Duration::from_secs(3600 * (index + 1)));
+    }
+    // A download of a newer version still in progress neither replaces c.d 2.0.0 nor takes a place of the twenty.
+    let in_progress = temporary_location(&root.join("gallery/c.d-3.0.0-linux-x64")).unwrap();
+    std::fs::File::create(&in_progress).unwrap();
+    clean_up_downloads(&root);
+    let left = |store: &str| {
+        let mut names: Vec<String> = std::fs::read_dir(root.join(store)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    let in_progress = in_progress.file_name().unwrap().to_str().unwrap().to_owned();
+    let mut gallery = vec!["a.b-1.10.0".to_owned(), "a.b-1.10.0.1234.tmp".to_owned(), "c.d-2.0.0-linux-x64".to_owned(), in_progress];
+    gallery.extend((2..19).map(|index| format!("old.e{index}-1.0.0")));
+    gallery.sort();
+    assert_eq!(left("gallery"), gallery);
+    assert_eq!(left("mirror"), ["a.b-1.0.0"]);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// extensionManagementUtil.ts `ExtensionKey.parse`.
+#[test]
+fn an_extension_key_parses_as_upstream_s() {
+    assert_eq!(parse_extension_key("ms-python.python-2024.1.0-linux-x64"), Some(("ms-python.python", (2024, 1, 0))));
+    assert_eq!(parse_extension_key("pub.name-1.2.3-beta-2.0.0"), Some(("pub.name-1.2.3-beta", (2, 0, 0))));
+    for key in ["pub.a-1.0", "nodot-1.0.0", "pub.a-1.0.0-", ".a-1.0.0", "pub.a-1.0.0.99.tmp", "pub.a-x.0.0"] {
+        assert_eq!(parse_extension_key(key), None, "{key}");
+    }
+}
+
+#[test]
+fn the_request_timeout_follows_the_setting_as_upstream_reads_it() {
+    let timeout = |setting: Option<Value>| request_timeout_of(setting.as_ref());
+    assert_eq!(timeout(None), Duration::from_secs(60));
+    assert_eq!(timeout(Some(json!(300_000))), Duration::from_secs(300));
+    assert_eq!(timeout(Some(json!(1500.7))), Duration::from_millis(1500));
+    assert_eq!(timeout(Some(json!(0.2))), Duration::from_millis(1));
+    for ignored in [json!(-1), json!("300000"), json!(null), json!(true)] {
+        assert_eq!(timeout(Some(ignored.clone())), Duration::from_secs(60), "{ignored}");
+    }
+    let longest = Duration::from_secs(24 * 24 * 60 * 60);
+    assert_eq!(timeout(Some(json!(0))), longest);
+    assert_eq!(timeout(Some(json!(1e300))), longest);
 }

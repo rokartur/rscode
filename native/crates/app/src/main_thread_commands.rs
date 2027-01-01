@@ -263,7 +263,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         }),
         ("MainThreadPower", _) => (Blocking, |_, request, _, _| Outcome::Ready(crate::power::request(&request.method, &request.args).map_err(|error| serialized_error(&error)))),
         ("MainThreadDocuments", "$tryOpenDocument") => {
-            (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.try_open_document(&arg(&request, 0), &arg(&request, 1), &arg(&request, 2), arg(&request, 3) == true, cx)))
+            (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.try_open_text_document(&arg(&request, 0), &arg(&request, 1), &arg(&request, 2), arg(&request, 3) == true, cx)))
         }
         ("MainThreadDocuments", "$tryCreateDocument") => (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.try_create_document(&arg(&request, 0), cx))),
         ("MainThreadDocuments", "$trySaveDocument") => (Blocking, |workbench, request, _, cx| match workbench.try_save_document(&arg(&request, 0), cx) {
@@ -276,12 +276,9 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadDocumentDiff", "$computeDocumentDiff") => (Blocking, |workbench, request, _, _| {
             Outcome::Ready(Ok(workbench.compute_document_diff(&arg(&request, 0), &arg(&request, 1), arg(&request, 2) == true, arg(&request, 3).as_u64().unwrap_or(0), arg(&request, 4) == true)))
         }),
-        ("MainThreadTextEditors", "$tryShowTextDocument") => (Blocking, |workbench, request, window, cx| Outcome::Ready(workbench.try_show_text_document(&arg(&request, 0), &arg(&request, 1), window, cx))),
+        ("MainThreadTextEditors", "$tryShowTextDocument") => (Blocking, |workbench, request, window, cx| Outcome::Ready(workbench.host_show_text_document(&arg(&request, 0), arg(&request, 1), window, cx))),
         ("MainThreadTextEditors", "$registerTextEditorDecorationType") => (Blocking, |workbench, request, _, cx| {
-            let order = workbench.editors.decoration_types.values().map(|decoration_type| decoration_type.order + 1).max().unwrap_or(0);
-            let decoration_type = crate::editor::decoration_types::DecorationType::new(&arg(&request, 2), order);
-            workbench.editors.decoration_types.insert(arg(&request, 1).as_str().unwrap_or_default().to_string(), decoration_type);
-            cx.notify();
+            workbench.register_decoration_type(arg(&request, 1).as_str().unwrap_or_default(), &arg(&request, 2), cx);
             Outcome::done()
         }),
         ("MainThreadTextEditors", "$removeTextEditorDecorationType") => (Blocking, |workbench, request, _, cx| {
@@ -410,6 +407,7 @@ impl Workbench {
                 document.read_language_configuration(&self.languages);
             }
         }
+        self.host.send_word_definitions(&self.languages, [language]);
         cx.notify();
     }
 }

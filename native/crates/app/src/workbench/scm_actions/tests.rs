@@ -99,6 +99,42 @@ fn up_and_down_cycle_the_input_history_and_it_persists(cx: &mut TestAppContext) 
     assert!(receiver.try_iter().any(|message| message.method == "$onInputBoxValueChange" && message.args == [json!(1), json!("draft")]));
 }
 
+/// scmService.ts `onWillSaveHistory`: a message cleared by typing does not come back after a restart (rscode#1946).
+#[gpui::test]
+fn a_cleared_input_stays_empty_after_a_restart(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-cleared-input", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$setInputBoxValue", vec![json!(0), json!("generated message")]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.focus_scm_input(window, cx);
+        workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx);
+        workbench.will_save_state();
+        // A restart reads the history from storage again.
+        workbench.scm.input_histories = Default::default();
+    });
+    request(&workbench, cx, "$unregisterSourceControl", vec![json!(0)]);
+    request(&workbench, cx, "$registerSourceControl", register(1, "/w/repo"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.scm.model.provider(1).unwrap().input.value, ""));
+}
+
+/// scmService.ts `onWillSaveHistory`: Quit saves the input too, not only closing the window (rscode#1956).
+#[gpui::test]
+fn quitting_saves_a_cleared_input(cx: &mut TestAppContext) {
+    let app_cx = cx.clone();
+    let (workbench, _receiver, cx) = workbench_in("scm-quit-input", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$setInputBoxValue", vec![json!(0), json!("generated message")]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.focus_scm_input(window, cx);
+        workbench.edit_scm_input(|input| input.set_value(String::new()), window, cx);
+    });
+    let storage = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.clone());
+    let stored = || storage.lock().unwrap().get("scm.history").map(str::to_string).unwrap_or_default();
+    assert!(stored().contains("generated message"), "the extension's message is saved at once");
+    app_cx.quit();
+    assert!(!stored().contains("generated message"), "the cleared input is saved at quit");
+}
+
 #[gpui::test]
 fn focus_next_input_and_resource_group_cycle(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-focus-next", cx);
@@ -246,11 +282,98 @@ fn a_merged_changes_view_shows_the_views_submenu_in_its_more_actions(cx: &mut Te
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     cx.run_until_parked();
     let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].actions.clone());
+    // toolbar.ts `setActions`: the actions hidden from the toolbar go before its secondary ones.
+    assert!(matches!(&menu[..2], [MenuAction::Command { id, .. }, MenuAction::Separator] if id == "workbench.scm.action.setTreeViewModeNavigation"), "{menu:?}");
+    let menu = &menu[2..];
     let MenuAction::Submenu { title, actions, .. } = &menu[0] else { panic!("the Views submenu comes first: {menu:?}") };
     assert_eq!(title, "Views");
     assert!(actions.iter().any(|action| matches!(action, MenuAction::Command { title, enabled: true, checked: false, .. } if title == "Graph")), "{actions:?}");
     assert!(matches!(menu[1], MenuAction::Separator));
     assert!(matches!(&menu[2], MenuAction::Submenu { title, .. } if title == "View & Sort"), "{menu:?}");
+}
+
+/// toolbar.ts `WorkbenchToolBar` with menuService.ts `PersistedMenuHideState` (#1330): the context menu of a title action
+/// hides it into the "..." and lists every action to show or hide; `menu.hiddenCommands` keeps VS Code's shape, and
+/// Reset Menu shows only while an action is not in its default state.
+#[gpui::test]
+fn a_title_action_is_hidden_into_more_actions_and_reset(cx: &mut TestAppContext) {
+    use crate::menus::{CommandIcon, Entry, MenuItem};
+    use crate::workbench::view_panes::SCM_CHANGES_VIEW;
+    use gpui::{MouseButton, MouseDownEvent, point, px, size};
+
+    let (workbench, _receiver, cx) = workbench_in("scm-hide-action", cx);
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.command_icons = crate::menus::command_icons(&[]);
+        for (order, id, title, icon) in [(1., "test.beaker", "Beaker", "beaker"), (2., "test.rocket", "Rocket", "rocket")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::ScmTitle, entry, title: title.into(), group: "navigation".into(), order, when: None });
+            workbench.command_icons.insert(id.into(), CommandIcon::Codicon(icon.into()));
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    let labels = |workbench: &Workbench| -> Vec<String> {
+        let label = |action: &MenuAction| match action {
+            MenuAction::Command { title, checked, .. } => format!("{}{title}", if *checked { "* " } else { "" }),
+            MenuAction::Submenu { title, .. } => format!("{title} >"),
+            MenuAction::Separator => "-".into(),
+        };
+        workbench.context_menu.as_ref().expect("the menu opens").levels[0].actions.iter().map(label).collect()
+    };
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        ["codicon-beaker", "codicon-rocket"].map(|icon| cx.debug_bounds(icon).is_some())
+    };
+    let context_menu = |cx: &mut VisualTestContext, icon: &'static str| {
+        let position = cx.debug_bounds(icon).unwrap().center();
+        cx.simulate_event(MouseDownEvent { button: MouseButton::Right, position, click_count: 1, ..Default::default() });
+        workbench.read_with(cx, |workbench, _| labels(workbench))
+    };
+    let run = |cx: &mut VisualTestContext, id: &str| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let run = workbench.context_menu.as_ref().unwrap().item_runs[id].clone();
+            workbench.hide_context_menu(window, cx);
+            run(workbench, window, cx);
+        });
+    };
+    let more = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut context = workbench.key_context(window);
+            workbench.scm_view_context(&mut context);
+            workbench.show_more_actions(SCM_CHANGES_VIEW, MenuId::ScmTitle, &context, point(px(10.), px(10.)), Vec::new(), window, cx);
+            let labels = labels(workbench);
+            workbench.hide_context_menu(window, cx);
+            labels
+        })
+    };
+    let stored = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("menu.hiddenCommands").map(str::to_owned));
+
+    // View as Tree's icon.
+    let tree_drawn = |cx: &mut VisualTestContext| cx.debug_bounds("codicon-list-flat").is_some();
+
+    assert_eq!(drawn(cx), [true, true]);
+    assert!(!tree_drawn(cx));
+    assert_eq!(more(cx), ["View as Tree", "-", "Views >", "-", "View & Sort >"], "View as Tree is hidden by default");
+    assert_eq!(context_menu(cx, "codicon-beaker"), ["Configure Keybinding", "Hide 'Beaker'", "-", "View as Tree", "* Beaker", "* Rocket"]);
+    run(cx, "hide/SCMTitle/test.beaker");
+    assert_eq!(drawn(cx), [false, true]);
+    assert_eq!(more(cx), ["View as Tree", "Beaker", "-", "Views >", "-", "View & Sort >"]);
+    assert_eq!(stored(cx).as_deref(), Some(r#"{"SCMTitle":["test.beaker"]}"#));
+
+    assert_eq!(context_menu(cx, "codicon-rocket"), ["Configure Keybinding", "Hide 'Rocket'", "-", "View as Tree", "Beaker", "* Rocket", "-", "Reset Menu"]);
+    run(cx, "toggle/SCMTitle/workbench.scm.action.setTreeViewModeNavigation");
+    assert_eq!(drawn(cx), [false, true]);
+    assert!(tree_drawn(cx), "an action hidden by default shows once toggled");
+    assert_eq!(more(cx), ["Beaker", "-", "Views >", "-", "View & Sort >"]);
+    context_menu(cx, "codicon-rocket");
+    run(cx, "resetThisMenu");
+    assert_eq!(drawn(cx), [true, true]);
+    assert!(!tree_drawn(cx));
+    assert_eq!(more(cx), ["View as Tree", "-", "Views >", "-", "View & Sort >"]);
+    assert_eq!(stored(cx).as_deref(), Some("{}"));
 }
 
 /// menuEntryActionViewItem.ts `SubmenuEntryActionViewItem`: a submenu in an inline group draws its icon, which opens
@@ -300,11 +423,103 @@ fn the_graph_loads_only_while_source_control_shows(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.scm_graph.loaded_for.is_some()), "Source Control shows the Graph");
 }
 
+/// GitHistoryProvider sends the current refs before the change event that tells the Graph a fetch was silent.
+#[gpui::test]
+fn auto_fetch_preserves_the_scrolled_graph_until_refresh(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-graph-auto-fetch", cx);
+    let current_refs = "$onDidChangeHistoryProviderCurrentHistoryItemRefs";
+    let remote = |revision: &str| json!({ "id": "refs/remotes/origin/main", "name": "origin/main", "revision": revision });
+    let refs = |revision: &str| vec![json!(0), json!({ "id": "refs/heads/main", "name": "main", "revision": "c0" }), remote(revision), Value::Null];
+    let graph_calls = || receiver.try_iter().filter(|message| matches!(message.method, "$provideHistoryItems" | "$resolveHistoryItemRefsCommonAncestor"));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    request(&workbench, cx, current_refs, refs("c0"));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    for call in graph_calls() {
+        let answer = match call.method {
+            "$provideHistoryItems" => Value::Array((0..50).map(|i| json!({ "id": format!("c{i}"), "parentIds": [format!("c{}", i + 1)] })).collect()),
+            _ => json!("c0"),
+        };
+        call.reply.unwrap().send(Ok(answer)).unwrap();
+    }
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_list_scroll(crate::workbench::list_scroll::ListId::Scrollable("scm-graph-list"), gpui::point(0., 260.), cx);
+    });
+    cx.run_until_parked();
+    let offset = workbench.read_with(cx, |workbench, _| workbench.scm_graph.scroll.offset().y);
+    assert!(offset < gpui::px(0.));
+
+    request(&workbench, cx, current_refs, refs("incoming"));
+    cx.run_until_parked();
+    request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", vec![json!(0), json!({ "added": [], "modified": [remote("incoming")], "removed": [], "silent": true })]);
+    cx.run_until_parked();
+    assert_eq!(graph_calls().count(), 0, "a render between the notifications must not reload history");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.scm_graph.outdated);
+        assert_eq!(workbench.scm_graph.scroll.offset().y, offset);
+        assert_eq!(workbench.scm_graph.view_models.len(), 50);
+    });
+
+    workbench.update(cx, |workbench, cx| workbench.refresh_scm_graph(cx));
+    let page = graph_calls().find(|call| call.method == "$provideHistoryItems").unwrap();
+    assert_eq!(page.args[1]["historyItemRefs"], json!(["c0", "incoming"]));
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.scm_graph.outdated);
+        assert_eq!(workbench.scm_graph.scroll.offset().y, gpui::px(0.));
+    });
+}
+
+#[gpui::test]
+fn the_graph_reloads_on_checkout_and_foreground_ref_changes(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-graph-checkout", cx);
+    let current_refs = "$onDidChangeHistoryProviderCurrentHistoryItemRefs";
+    let refs = |name: &str, revision: &str| vec![json!(0), json!({ "id": format!("refs/heads/{name}"), "name": name, "revision": revision }), Value::Null, Value::Null];
+    let pages = || receiver.try_iter().filter(|message| message.method == "$provideHistoryItems").map(|message| message.args[1]["historyItemRefs"].clone()).collect::<Vec<_>>();
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    request(&workbench, cx, current_refs, refs("main", "c0"));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c0"])]);
+
+    request(&workbench, cx, current_refs, refs("feature", "c0"));
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c0"])], "a checkout at the same commit still changes the branch");
+
+    let pulled = refs("feature", "c1");
+    request(&workbench, cx, current_refs, pulled.clone());
+    cx.run_until_parked();
+    request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", vec![json!(0), json!({ "added": [], "modified": [pulled[1]], "removed": [], "silent": false })]);
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c1"])], "a pull loads the new revision once");
+
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "count": 2 })]);
+    cx.run_until_parked();
+    assert!(pages().is_empty(), "a count update leaves the Graph alone");
+
+    // extHostSCM.ts sends hasHistoryProvider on every assignment, before the new provider reports its refs.
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    cx.run_until_parked();
+    assert!(pages().iter().all(|refs| refs == &json!([])), "the replacement must not receive the old provider's refs");
+    request(&workbench, cx, current_refs, refs("feature", "c2"));
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c2"])], "a replacement on the same branch can report only its current refs");
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasHistoryProvider": true })], window, cx));
+        drop(workbench.handle_scm_request(current_refs, &refs("feature", "c3"), window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(pages(), [json!(["c3"])], "both notifications can also arrive before the next render");
+}
+
 #[gpui::test]
 fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-graph-ref-changes", cx);
     request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
-    let stale = Some((0, [Some(json!("stale")), None, None]));
+    let stale = Some((0, Some("stale".to_string())));
     let graph = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.scm_graph.outdated, workbench.scm_graph.loaded_for.clone(), workbench.scm_graph_outdated_badge().is_some()));
     let refs_changed = |silent: bool| vec![json!(0), json!({ "added": [], "modified": [], "removed": [], "silent": silent })];
     request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
@@ -330,6 +545,47 @@ fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut Test
     request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", refs_changed(true));
     assert_eq!(graph(&workbench, cx).0, false, "at the top a background change refreshes too");
     assert_ne!(graph(&workbench, cx).1, stale);
+}
+
+#[gpui::test]
+fn replacing_the_graph_cancels_pending_history_requests(cx: &mut TestAppContext) {
+    use crate::workbench::scm_graph_view::RefsFilter;
+
+    let (workbench, receiver, cx) = workbench_in("scm-graph-cancel", cx);
+    let reply = |method: &str| {
+        let call = receiver.try_iter().find(|call| call.method == method).unwrap_or_else(|| panic!("missing {method}"));
+        assert!(call.cancellable);
+        call.reply.unwrap()
+    };
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    let current = json!({ "id": "refs/heads/main", "name": "main", "revision": "c0" });
+    let remote = json!({ "id": "refs/remotes/origin/main", "name": "origin/main", "revision": "c0" });
+    request(&workbench, cx, "$onDidChangeHistoryProviderCurrentHistoryItemRefs", vec![json!(0), current.clone(), remote, Value::Null]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let page = reply("$provideHistoryItems");
+    let merge_base = reply("$resolveHistoryItemRefsCommonAncestor");
+    assert!(!page.is_canceled() && !merge_base.is_canceled());
+
+    workbench.update(cx, |workbench, cx| workbench.set_scm_graph_filter(RefsFilter::All, cx));
+    cx.run_until_parked();
+    assert!(page.is_canceled() && merge_base.is_canceled(), "the filter replaced the page and merge-base requests");
+    let refs = reply("$provideHistoryItemRefs");
+    assert!(!refs.is_canceled());
+    workbench.update(cx, |workbench, cx| workbench.refresh_scm_graph(cx));
+    cx.run_until_parked();
+    assert!(refs.is_canceled(), "refresh replaced the filter lookup");
+
+    reply("$provideHistoryItemRefs").send(Ok(json!([current]))).unwrap();
+    cx.run_until_parked();
+    reply("$provideHistoryItems").send(Ok(json!([{ "id": "c0", "parentIds": [] }]))).unwrap();
+    reply("$resolveHistoryItemRefsCommonAncestor").send(Ok(json!("c0"))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.scm_graph.view_models.len(), 1);
+        assert_eq!(workbench.scm_graph.view_models[0].history_item.id, "c0");
+    });
 }
 
 /// scmViewPane.ts `ResourceRenderer` and `onListContextMenu`: a tree mode folder shows
@@ -384,6 +640,88 @@ fn the_changes_tree_draws_indent_guides(cx: &mut TestAppContext) {
     assert_eq!(f32::from(guide.origin.x - group.origin.x), 16.);
     let pane = cx.debug_bounds("scm-list").expect("the view draws its list");
     assert_eq!(f32::from(group.origin.x - pane.origin.x), 4.);
+}
+
+/// scmViewPane.ts `shouldAlignSCMTreeIconsAndTwisties` and views.css `align-icons-and-twisties`: in tree mode a
+/// theme with folder icons keeps the twistie space on a file row, so a file's icon lines up with a folder's icon at
+/// the same depth. scm.css `/` modernUI padding.css: a folder's bubble dot (11px) and a file's status letters (a
+/// 16px box) end at the same edge, and iconlabel.css `.label-separator` halves the `/` between compressed folder names.
+#[gpui::test]
+fn the_changes_tree_aligns_a_files_icon_with_a_folders_icon(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-tree-icon-indent", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let modern = exthost::scan::scan_extension(&app_root.join("extensions/theme-modern-icons"), true).unwrap();
+    let file_icons = crate::file_icons::FileIconTheme::load(&[modern], "vscode-modern-icons").unwrap();
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = |handle: u64, path: &str| json!([handle, { "scheme": "file", "path": path }, [null, null], "Modified", false, false, "", null, null, null]);
+    let groups = json!([[2, "workingTree", "Changes", {}, false]]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), groups, json!([[2, [[0, 0, [raw(1, "/w/repo/lib/sub/a.ts"), raw(2, "/w/repo/b.ts")]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.file_icons = Some(file_icons);
+        let mut decorations = workbench.decorations.borrow_mut();
+        decorations.register(9);
+        let modified = crate::decorations::DecorationData { weight: 0, bubble: true, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/lib/sub/a.ts"), Some(modified.clone()));
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/b.ts"), Some(modified));
+        drop(decorations);
+        // Git's folder and file menus carry different inline action counts; hidden actions take no width.
+        for (menu, count) in [(MenuId::ScmResourceFolderContext, 2usize), (MenuId::ScmResourceStateContext, 3usize)] {
+            for index in 0..count {
+                workbench.menus.push(crate::menus::MenuItem { menu, entry: crate::menus::Entry::Command { id: format!("git.case{index}").into(), precondition: None, toggled: None, alt: None }, title: "Stage".into(), group: "inline".into(), order: index as f64, when: None });
+            }
+        }
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    // The folder row's selectors carry the path's display form, platform separator included.
+    let folder_icon = if cfg!(windows) { "scm-folder-0-2-lib\\sub-icon" } else { "scm-folder-0-2-lib/sub-icon" };
+    let folder = cx.debug_bounds(folder_icon).expect("the tree shows the lib folder's icon");
+    let file = cx.debug_bounds("scm-resource-icon-0-2-2").expect("the tree shows the root file's icon");
+    assert_eq!(f32::from(file.origin.x - folder.origin.x), 0., "a file's icon lines up with a folder's icon at the same depth");
+    let folder_badge = cx.debug_bounds(if cfg!(windows) { "scm-folder-badge-0-2-lib\\sub" } else { "scm-folder-badge-0-2-lib/sub" }).expect("the folder shows its bubbling children");
+    let file_badge = cx.debug_bounds("scm-resource-badge-0-2-2").expect("the file shows its status letter");
+    assert_eq!(folder_badge.right(), file_badge.right(), "the folder bubble ends where the file status box does");
+    assert_eq!((f32::from(folder_badge.size.width), f32::from(folder_badge.size.height)), (11., 11.), "the folder bubble is as wide as its glyph");
+    assert_eq!((f32::from(file_badge.size.width), f32::from(file_badge.size.height)), (16., 16.), "the file status box is 16px square");
+    let file_row = cx.debug_bounds("scm-resource-0-2-2").expect("the tree shows the root file row");
+    assert_eq!(f32::from(file_row.right() - file_badge.right()), 8., "the status box keeps the row's 8px trailing gap");
+    assert!(cx.debug_bounds("scm-folder-separator").is_some(), "the compressed folder label draws its separator");
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("workbench.tree.indent", Some(&json!(12))).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let wider = cx.debug_bounds(folder_icon).expect("the folder icon redraws at the wider indent");
+    assert_eq!(f32::from(wider.origin.x - folder.origin.x), 4., "workbench.tree.indent sets the tree indent per level");
+}
+
+/// scmViewPane.ts `open` under workbench.list.openMode `doubleClick`: a single click only selects the resource;
+/// the double click runs `$executeResourceCommand` with the focus moved to the opened editor.
+#[gpui::test]
+fn a_changes_row_opens_on_double_click_in_double_click_open_mode(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-open-mode-double", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = json!([1, { "scheme": "file", "path": "/w/repo/a.ts" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("workbench.list.openMode", Some(&json!("doubleClick"))).unwrap();
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let center = cx.debug_bounds("scm-resource-0-2-1").expect("the view shows the resource row").center();
+    cx.simulate_click(center, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!receiver.try_iter().any(|message| message.method == "$executeResourceCommand"), "a single click only selects");
+    cx.simulate_event(gpui::MouseDownEvent { position: center, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { position: center, modifiers: gpui::Modifiers::none(), button: gpui::MouseButton::Left, click_count: 2 });
+    cx.run_until_parked();
+    let call = receiver.try_iter().find(|message| message.method == "$executeResourceCommand").expect("the double click opens the resource");
+    assert_eq!(call.args, [json!(0), json!(2), json!(1), json!(false)]);
 }
 
 /// scmViewPane.ts `onListContextMenu` and util.ts `collectContextMenuActions`: a repository, resource group or
@@ -540,6 +878,7 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-repo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
     let root = dir.to_string_lossy().to_string();
     request(&workbench, cx, "$registerSourceControl", register(3, &root));
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
@@ -554,7 +893,62 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     let raw = json!([1, { "scheme": "file", "path": format!("{root}/a.txt") }, [null, null], "Modified", false, false, "", null, null, null]);
     request(&workbench, cx, "$registerGroups", vec![json!(3), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
     assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.txt"), true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm3"))), "another file is open");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
+    request(&workbench, cx, "$spliceResourceStates", vec![json!(3), json!([[2, [[0, 1, []]]]])]);
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm3"))), "the group lists it no more");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The extension host sends the repository root and the resources as `URI.file` components: on Windows the path is
+/// `/c:/...` with forward slashes, not the model's `C:\...`, so the active editor's repository and resource are matched
+/// by their fsPath (`scmService.getRepository`, activity.ts `SCMActiveResourceContextKeyController`).
+#[gpui::test]
+fn the_active_resource_matches_file_uris_as_the_extension_host_sends_them(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource-uri", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-uri-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let uri = |path: &Path| crate::uri::Uri::file(&path.to_string_lossy()).to_json();
+    let mut args = register(4, "");
+    args[4] = uri(&dir);
+    request(&workbench, cx, "$registerSourceControl", args);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    let keys = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+        })
+    };
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm4"))));
+    let raw = json!([1, uri(&dir.join("a.txt")), [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(4), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm4"))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A non-file model keeps its URI's query in its path (`uri_parts`), so `a.txt?ref` is the resource `a.txt` with the
+/// query `ref`: the file name check before `uri_parts` must not leave it out.
+#[gpui::test]
+fn the_active_resource_matches_a_non_file_uri_with_a_query(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource-query", cx);
+    let mut args = register(5, "");
+    args[4] = json!({ "scheme": "scm-test", "path": "/repo" });
+    request(&workbench, cx, "$registerSourceControl", args);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_text_file("scm-test", std::path::PathBuf::from("/repo/a.txt?ref"), true, window, cx));
+    cx.run_until_parked();
+    let raw = json!([1, { "scheme": "scm-test", "path": "/repo/a.txt", "query": "ref" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(5), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    let keys = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+    });
+    assert_eq!(keys, (Some(json!(true)), Some(json!("scm5"))));
 }
 
 /// git 1.148.0 package.json: "Opening the Git repository..." while `git.openingLocation`, and Open Merge Editor in the

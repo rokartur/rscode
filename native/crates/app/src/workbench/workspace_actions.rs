@@ -3,9 +3,10 @@
 //! workspaceCommands.ts `vscode.openFolder` and `vscode.newWindow` for extensions.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use config::workspace::UNTITLED_WORKSPACE_NAME;
-use gpui::{Context, PromptLevel, Window};
+use gpui::{Context, PromptLevel, Task, Window};
 use serde_json::Value;
 
 use super::Workbench;
@@ -15,10 +16,24 @@ use super::lifecycle::ShutdownReason;
 use crate::CliProfile;
 use crate::commands::Outcome;
 use crate::dialog;
+use crate::editor_history::file_uri_string;
 use crate::file_dialog::FileDialog;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, path_label};
 use crate::recently_opened::{self, Kind as RecentKind};
+
+/// `ThrottledDelayer<void>(800)` of `macOSRecentDocumentsUpdater`.
+const DOCK_DOCUMENTS_DELAY: Duration = Duration::from_millis(800);
+
+/// The app's one pending update of the Dock's recent documents, and the documents it last gave AppKit (`None` until
+/// the first update, which always clears what an earlier run left).
+#[derive(Default)]
+struct DockDocuments {
+    update: Option<Task<()>>,
+    sent: Option<Vec<(PathBuf, bool)>>,
+}
+
+impl gpui::Global for DockDocuments {}
 
 /// `IWindowOpenable`: a folder or `.code-workspace` file opens as the window's workspace, anything else as a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,20 +137,20 @@ impl Workbench {
                     // fileCommands.ts `openWindowCommand`: an untitled workspace is its file in `untitledWorkspacesHome`.
                     "untitled" if index == 0 => match &user_data {
                         Some(user_data) => Openable::Workspace(user_data.join("Workspaces").join(uri.path.trim_start_matches('/')).join(UNTITLED_WORKSPACE_NAME)),
-                        None => return Outcome::error("Unable to open an untitled workspace without a user data folder"),
+                        None => return Outcome::error(crate::nls::localize_args("rscode/workbench/errors#untitledWorkspace", "Unable to open an untitled workspace without a user data folder", &[])),
                     },
                     // A folder of another scheme opens as a virtual workspace, in this window unless `forceNewWindow`.
                     _ if index == 0 => {
                         let mut request = config.window_request(FilesToOpen::default());
                         request.workspace = Some(config::workspace::Workspace::folder_uri(uri));
                         if config.force_new_window {
-                            super::host::open_window_request(None, request, cx);
+                            super::host::open_window_request(None, request, super::host::FocusMode::Transfer, cx);
                             return Outcome::done();
                         }
                         return workbench.relaunch_with(ShutdownReason::Load, request.workspace, FilesToOpen::default(), &config, window, cx);
                     }
                     // shortcut: a `filesToOpen` entry of another scheme is refused; open it through its provider when one is needed.
-                    _ => return Outcome::error(format!("Unable to open '{}': only files on the disk open with a folder", uri.to_string(false))),
+                    _ => return Outcome::error(crate::nls::localize_args("rscode/workbench/errors#onlyDiskFiles", "Unable to open '{0}': only files on the disk open with a folder", &[&uri.to_string(false)])),
                 });
             }
             workbench.open_window_with(openables, None, config, window, cx);
@@ -171,7 +186,7 @@ impl Workbench {
                 let Ok(Some(file)) = picked.await else { return };
                 let _ = workbench.update_in(cx, |workbench, window, cx| match std::fs::write(&file, "") {
                     Ok(()) => workbench.open_file(file, true, window, cx),
-                    Err(error) => workbench.notify_error(&format!("Unable to create '{}': {error}", file.display())),
+                    Err(error) => workbench.notify_error(crate::nls::localize_args("rscode/workbench/errors#write", "Unable to write '{0}': {1}", &[&file.to_string_lossy(), &error.to_string()])),
                 });
             })
             .detach();
@@ -235,6 +250,10 @@ impl Workbench {
         let mut workspaces = Vec::new();
         for openable in openables {
             if !openable.path().exists() {
+                // `doResolveFilePath`: a path that does not exist anymore leaves the recent list.
+                let uri = file_uri_string(openable.path());
+                recently_opened::remove(&mut self.shared_storage.lock().unwrap(), &[&uri]);
+                self.recently_opened_changed(window, cx);
                 let detail = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#pathNotExistDetail", "The path '{0}' does not exist on this computer.", &[&path_label(openable.path(), None)]);
                 let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, &crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#pathNotExistTitle"), "Path does not exist"), Some(&detail), &[&crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#ok"), "&&OK")], None, cx);
                 continue;
@@ -257,7 +276,7 @@ impl Workbench {
             && let Some(files) = files.take()
         {
             match files_in_new_window {
-                true => super::host::open_window_request(None, config.window_request(files), cx),
+                true => super::host::open_window_request(None, config.window_request(files), super::host::FocusMode::Transfer, cx),
                 false => self.open_command_line_files(files, None, window, cx),
             }
         }
@@ -271,7 +290,7 @@ impl Workbench {
             } else if folder_in_new_window || super::host::window_on(&path, Some(window.window_handle()), cx).is_some() {
                 // `doOpen`: a window already on the workspace takes the files and comes to the front, even when this
                 // one would be reused.
-                super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
+                super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), super::host::FocusMode::Transfer, cx);
             } else {
                 self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files.take().unwrap_or_default(), &config, window, cx);
             }
@@ -354,6 +373,8 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#openRecentPlaceholderMac"), "Select to open (hold Cmd-key to force new window or Option-key for same window)").into_owned());
         input.match_on_description = true;
+        // windowActions.ts `BaseOpenRecentAction`: `contextKey: inRecentFilesPicker`, whose Ctrl+R moves on.
+        input.context_key = Some("inRecentFilesPicker");
         input.set_items(entries);
         let first_is_current = workspace_picks > 0 && recently_opened::path(&picks[0]) == current;
         if picks.len() > usize::from(first_is_current) {
@@ -411,6 +432,32 @@ impl Workbench {
     pub(super) fn recently_opened_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recently_opened = recently_opened::load(&mut self.shared_storage.lock().unwrap());
         self.update_menubar(window, cx);
+        self.update_dock_documents(cx);
+    }
+
+    /// `macOSRecentDocumentsUpdater`: the Dock's recent documents follow the list 800 ms after its last change, from
+    /// whichever window changed it. The disk is read off the main thread, and AppKit hears only of a changed list.
+    fn update_dock_documents(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let storage = self.shared_storage.clone();
+        let update = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
+            let documents = cx.background_executor().spawn(async move {
+                let recent = recently_opened::load(&mut storage.lock().unwrap());
+                recently_opened::dock_documents(&recent, |path| std::fs::metadata(path).ok().map(|metadata| metadata.is_dir()))
+            }).await;
+            cx.update(|cx| {
+                let dock = cx.default_global::<DockDocuments>();
+                if dock.sent.as_ref() != Some(&documents) {
+                    recently_opened::set_dock_documents(&documents);
+                    dock.sent = Some(documents);
+                }
+            });
+        });
+        // A new change cancels the waiting update, as `ThrottledDelayer.trigger` does.
+        cx.default_global::<DockDocuments>().update = Some(update);
     }
 
     /// menubarControl.ts `onDidChangeWindowFocus`: other windows (processes) change the list, so it is read again
@@ -456,20 +503,131 @@ fn recent_pick(entry: &Value, handle: i64, current: Option<&Path>) -> Item {
         handle,
         label: name,
         description: Some(parent),
-        file_icon: (kind == Some(RecentKind::File)).then_some(path),
+        folder_icon: kind == Some(RecentKind::Folder),
+        root_folder_icon: kind == Some(RecentKind::Workspace),
+        file_icon: Some(path),
         buttons: vec![button],
         ..Item::default()
     }
 }
 
-/// labels.ts `splitRecentLabel` of a label without a remote suffix: posix `basename` and `dirname`.
+/// labels.ts `splitRecentLabel`: the name and the parent path of a recent label. A remote suffix
+/// (` [SSH: host]`) stays on the name.
 pub fn split_recent_label(label: &str) -> (String, String) {
-    let trimmed = label.trim_end_matches('/');
-    match trimmed.rsplit_once('/') {
-        Some(("", name)) => (name.to_string(), "/".to_string()),
-        Some((parent, name)) => (name.to_string(), parent.to_string()),
-        None if trimmed.is_empty() => (label.to_string(), String::new()),
-        None => (trimmed.to_string(), ".".to_string()),
+    if let Some(rest) = label.strip_suffix(']')
+        && let Some(index) = rest.rfind(" [")
+    {
+        let (name, parent) = split_name(&label[..index]);
+        return (format!("{name}{}", &label[index..]), parent);
+    }
+    split_name(label)
+}
+
+/// labels.ts `splitName`: posix `basename` and `dirname` when the path has a `/`, else the win32 ones,
+/// so `C:\a\b` is `b` in `C:\a`. A root alone is the name, with no parent.
+fn split_name(full_path: &str) -> (String, String) {
+    let (name, parent) = if full_path.contains('/') {
+        let trimmed = full_path.trim_end_matches('/');
+        match trimmed.rsplit_once('/') {
+            Some(("", name)) => (name, "/"),
+            Some((parent, name)) => (name, parent),
+            None if trimmed.is_empty() => ("", "/"),
+            None => (trimmed, "."),
+        }
+    } else {
+        (win32_basename(full_path), win32_dirname(full_path))
+    };
+    if name.is_empty() { (parent.to_string(), String::new()) } else { (name.to_string(), parent.to_string()) }
+}
+
+fn is_win32_separator(byte: u8) -> bool {
+    byte == b'\\' || byte == b'/'
+}
+
+fn has_drive_letter(path: &[u8]) -> bool {
+    path.len() >= 2 && path[0].is_ascii_alphabetic() && path[1] == b':'
+}
+
+/// Node's `path.win32.basename`.
+fn win32_basename(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    let mut start = if has_drive_letter(bytes) { 2 } else { 0 };
+    let mut end = None;
+    for index in (start..bytes.len()).rev() {
+        if is_win32_separator(bytes[index]) {
+            if end.is_some() {
+                start = index + 1;
+                break;
+            }
+        } else if end.is_none() {
+            end = Some(index + 1);
+        }
+    }
+    end.map_or("", |end| &path[start..end])
+}
+
+/// Node's `path.win32.dirname`.
+fn win32_dirname(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return ".";
+    }
+    if len == 1 {
+        return if is_win32_separator(bytes[0]) { path } else { "." };
+    }
+    let mut root_end = None;
+    let mut offset = 0;
+    if is_win32_separator(bytes[0]) {
+        root_end = Some(1);
+        offset = 1;
+        if is_win32_separator(bytes[1]) {
+            // A UNC root: `\\server\share`.
+            let mut j = 2;
+            let mut last = j;
+            while j < len && !is_win32_separator(bytes[j]) {
+                j += 1;
+            }
+            if j < len && j != last {
+                last = j;
+                while j < len && is_win32_separator(bytes[j]) {
+                    j += 1;
+                }
+                if j < len && j != last {
+                    last = j;
+                    while j < len && !is_win32_separator(bytes[j]) {
+                        j += 1;
+                    }
+                    if j == len {
+                        return path;
+                    }
+                    if j != last {
+                        root_end = Some(j + 1);
+                        offset = j + 1;
+                    }
+                }
+            }
+        }
+    } else if has_drive_letter(bytes) {
+        let end = if len > 2 && is_win32_separator(bytes[2]) { 3 } else { 2 };
+        root_end = Some(end);
+        offset = end;
+    }
+    let mut end = None;
+    let mut matched_separator = true;
+    for index in (offset..len).rev() {
+        if is_win32_separator(bytes[index]) {
+            if !matched_separator {
+                end = Some(index);
+                break;
+            }
+        } else {
+            matched_separator = false;
+        }
+    }
+    match end.or(root_end) {
+        Some(end) => &path[..end],
+        None => ".",
     }
 }
 

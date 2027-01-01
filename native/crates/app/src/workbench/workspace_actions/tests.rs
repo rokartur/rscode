@@ -364,6 +364,147 @@ fn an_opened_or_recent_folder_with_a_trailing_separator_is_sanitized(cx: &mut Te
     }
     assert_eq!(window_folders(cx).len(), 2, "one window on the folder");
     let recent = json!({ "folderUri": crate::uri::Uri::file(&dir.join("project").join("").to_string_lossy()).to_string(false) });
-    assert_eq!(super::recent_openable(&recent).path().as_os_str(), dir.join("project").as_os_str());
+    // The `fsPath` of the stored URI: Windows reads the drive letter back in lower case (windows_state.rs `scratch`).
+    let stored = PathBuf::from(crate::uri::Uri::file(&dir.join("project").to_string_lossy()).fs_path());
+    assert_eq!(super::recent_openable(&recent).path().as_os_str(), stored.as_os_str());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// windowActions.ts `OpenRecentAction` (Ctrl+R) picks with `contextKey: inRecentFilesPicker`, so Ctrl+R again runs
+/// `quickOpenNavigateNextInRecentFilesPicker` (Ctrl+Shift+R the previous one): the list moves on and releasing Ctrl
+/// accepts the pick (`quickInputService.navigate` with the command's keys).
+#[gpui::test]
+fn ctrl_r_again_in_open_recent_moves_on_and_releasing_ctrl_accepts(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("recent-navigate", "{}", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        let files = ["one.txt", "two.txt", "three.txt"].map(|name| crate::recently_opened::entry(crate::recently_opened::Kind::File, &dir.join("project").join(name), None));
+        crate::recently_opened::add(&mut workbench.shared_storage.lock().unwrap(), files.to_vec());
+    });
+    let focused = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().map(|input| input.focused.map(|row| input.rows[row].item.label.clone()).unwrap_or_default()))
+    };
+    // Ctrl+R on every platform, macOS included.
+    let (open, next, previous) = ("ctrl-r", "ctrl-r", "ctrl-shift-r");
+    cx.simulate_modifiers_change(gpui::Modifiers::control());
+    cx.simulate_keystrokes(open);
+    cx.run_until_parked();
+    let first = focused(&workbench, cx).expect("Open Recent shows");
+    let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(context["inRecentFilesPicker"], json!(true));
+    cx.simulate_keystrokes(next);
+    cx.run_until_parked();
+    let second = focused(&workbench, cx).expect("still showing");
+    assert_ne!(first, second, "Ctrl+R again moves on");
+    cx.simulate_modifiers_change(gpui::Modifiers::control_shift());
+    cx.simulate_keystrokes(previous);
+    cx.run_until_parked();
+    assert_eq!(focused(&workbench, cx), Some(first), "Ctrl+Shift+R moves back");
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(focused(&workbench, cx), None, "releasing Ctrl accepts");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// workspacesHistoryMainService.ts `macOSRecentDocumentsUpdater`: 800 ms after a change the Dock's recent documents
+/// (App Exposé, the Dock menu) are the existing folders after the files; Clear Recently Opened empties them.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_dock_follows_the_recently_opened_list_after_800_ms(cx: &mut TestAppContext) {
+    use crate::recently_opened::{Kind, add, clear, entry};
+    let (dir, workbench, cx) = workbench_with("dock", "{}", cx);
+    let (project, file) = (dir.join("project"), dir.join("project/a.txt"));
+    let change = |cx: &mut VisualTestContext, edit: &dyn Fn(&mut storage::Storage)| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            edit(&mut workbench.shared_storage.lock().unwrap());
+            workbench.recently_opened_changed(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let dock = |cx: &mut VisualTestContext| cx.read(|cx| cx.try_global::<super::DockDocuments>().and_then(|dock| dock.sent.clone()));
+    change(cx, &|shared| add(shared, vec![entry(Kind::Folder, &dir.join("gone"), None), entry(Kind::Folder, &project, None), entry(Kind::File, &file, None)]));
+    cx.executor().advance_clock(std::time::Duration::from_millis(799));
+    cx.run_until_parked();
+    assert_eq!(dock(cx), None, "not before the delay");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(dock(cx), Some(vec![(file, false), (project, true)]));
+    change(cx, &|shared| clear(shared));
+    cx.executor().advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    assert_eq!(dock(cx), Some(vec![]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// labels.ts `splitRecentLabel`: the Welcome page's Recent list and Open Recent show a Windows path's name with its
+/// parent beside it (win32 `basename` and `dirname`), not the whole path followed by `.`.
+#[test]
+fn recent_labels_split_into_name_and_parent_like_labels_ts() {
+    let split = |label: &str| super::split_recent_label(label);
+    let pair = |name: &str, parent: &str| (name.to_string(), parent.to_string());
+    // Windows paths take win32 `basename`/`dirname`: no "." parent after the whole path.
+    assert_eq!(split(r"D:\work\src\app"), pair("app", r"D:\work\src"));
+    assert_eq!(split(r"D:\work"), pair("work", r"D:\"));
+    assert_eq!(split(r"C:\"), pair(r"C:\", ""));
+    assert_eq!(split(r"C:\a\b\"), pair("b", r"C:\a"));
+    assert_eq!(split(r"\\server\share\dir"), pair("dir", r"\\server\share\"));
+    assert_eq!(split(r"D:\a\b (Workspace)"), pair("b (Workspace)", r"D:\a"));
+    assert_eq!(split("/home/u/project"), pair("project", "/home/u"));
+    assert_eq!(split("/project/"), pair("project", "/"));
+    assert_eq!(split("/"), pair("/", ""));
+    assert_eq!(split("project"), pair("project", "."));
+    assert_eq!(split("/home/u/project [SSH: host]"), pair("project [SSH: host]", "/home/u"));
+}
+
+#[test]
+fn open_recent_picks_show_the_icon_theme_icon_of_their_kind() {
+    use crate::recently_opened::{Kind, entry};
+    let icons = |kind, path: &Path| {
+        let item = super::recent_pick(&entry(kind, path, None), 0, None);
+        (item.file_icon, item.folder_icon, item.root_folder_icon)
+    };
+    let dir = std::env::temp_dir();
+    let (folder, workspace, file) = (dir.join("app"), dir.join("app.code-workspace"), dir.join("app").join("main.rs"));
+    assert_eq!(icons(Kind::Folder, &folder), (Some(folder.clone()), true, false));
+    assert_eq!(icons(Kind::Workspace, &workspace), (Some(workspace.clone()), false, true));
+    assert_eq!(icons(Kind::File, &file), (Some(file.clone()), false, false));
+}
+
+/// windowsMainService.ts `doResolveFilePath`: a recent file or folder picked in Open Recent (Ctrl+R) whose path does
+/// not exist anymore leaves the recently opened; the others stay.
+#[gpui::test]
+fn an_open_recent_pick_that_does_not_exist_leaves_the_list(cx: &mut TestAppContext) {
+    use crate::recently_opened::{self, Kind};
+    let (dir, workbench, cx) = workbench_with("recent-missing", "{}", cx);
+    let kept = [recently_opened::entry(Kind::Folder, &dir.join("project"), None), recently_opened::entry(Kind::File, &dir.join("project/a.txt"), None)];
+    let gone = [recently_opened::entry(Kind::Folder, &dir.join("gone"), None), recently_opened::entry(Kind::File, &dir.join("gone.txt"), None)];
+    workbench.update(cx, |workbench, _| {
+        let mut storage = workbench.shared_storage.lock().unwrap();
+        recently_opened::clear(&mut storage);
+        recently_opened::add(&mut storage, kept.iter().chain(&gone).cloned().collect());
+    });
+    // The picks are the folders, then the files: the missing folder is the second one, and with it gone the missing
+    // file the third.
+    for (handle, entry) in [(1, &gone[0]), (2, &gone[1])] {
+        run(&workbench, cx, "workbench.action.openRecent", Vec::new()).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let input = workbench.quick_inputs.current().expect("the Open Recent picker");
+            let id = input.id;
+            let Some(crate::main_thread_quick_open::Owner::RecentlyOpened(picks)) = workbench.quick_inputs.owner(id) else { panic!("the picker of the recent entries") };
+            assert_eq!(&picks[handle as usize], entry);
+            let input = workbench.quick_inputs.get_mut(id).unwrap();
+            input.set_active_items(&[handle]);
+            input.accept_from_ui();
+            workbench.flush_quick_input_events(window, cx);
+        });
+        cx.run_until_parked();
+    }
+    workbench.read_with(cx, |workbench, _| {
+        let recent = recently_opened::load(&mut workbench.shared_storage.lock().unwrap());
+        assert_eq!((recent.workspaces, recent.files), (vec![kept[0].clone()], vec![kept[1].clone()]));
+        assert_eq!((workbench.recently_opened.workspaces.len(), workbench.recently_opened.files.len()), (1, 1), "the menu's entries follow");
+    });
     let _ = std::fs::remove_dir_all(&dir);
 }

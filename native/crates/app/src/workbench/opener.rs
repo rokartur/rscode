@@ -133,6 +133,7 @@ impl Workbench {
         cx.observe_window_activation(window, |workbench, window, cx| {
             workbench.host.send("ExtHostWindow", "$onDidChangeWindowFocus", vec![json!(window.is_window_active())]);
             if window.is_window_active() {
+                workbench.system_wide_window_activated();
                 workbench.window_activated(None, cx);
             } else {
                 workbench.cancel_keybinding_repeat();
@@ -262,7 +263,7 @@ async fn open_in_editor(workbench: &WeakEntity<Workbench>, uri: Uri, open_to_sid
     };
     if let Err(error) = result {
         let _ = workbench.update(cx, |workbench, cx| {
-            workbench.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+            workbench.notify_error(error["message"].as_str().map_or_else(|| crate::nls::localize_args("rscode/workbench/errors#openEditor", "Unable to open the editor", &[]), str::to_owned));
             cx.notify();
         });
     }
