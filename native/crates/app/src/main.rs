@@ -196,7 +196,17 @@ use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
 
-fn main() -> anyhow::Result<()> {
+fn main() {
+    let mut main_log = None;
+    if let Err(error) = run(&mut main_log) {
+        let message = format!("{error:#}");
+        eprintln!("{message}");
+        log_fatal_error(main_log.as_deref(), &message);
+        std::process::exit(1);
+    }
+}
+
+fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args = argv::protocol_url_args(std::env::args().collect());
     #[cfg(target_os = "macos")]
@@ -250,10 +260,11 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(cli::main(args, &working_dir, &app_root));
     }
     let user_data = prepare_user_data(argv::user_data_dir(&args[1..]).as_deref())?;
+    *main_log = Some(main_log_path(&user_data));
     workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     zed_extensions::set_cache_directory(user_data.join("CachedData/zed-extensions"));
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
-    log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
+    log_panics_to(main_log_path(&user_data));
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -263,7 +274,7 @@ fn main() -> anyhow::Result<()> {
         diagnostics::print_status(&socket);
         return Ok(());
     }
-    if launch::send_to_running_instance(&socket, &args, &working_dir) {
+    if launch::send_to_running_instance(&socket, &args, &working_dir)? {
         return Ok(());
     }
     // A shell without a display can forward to an existing window, but must not claim the socket itself.
@@ -271,9 +282,9 @@ fn main() -> anyhow::Result<()> {
     if missing_display() {
         anyhow::bail!("Missing X server or $DISPLAY");
     }
-    let launches = launch::listen(&socket);
-    #[cfg(unix)]
-    let listening = launches.is_some();
+    let Some(launches) = launch::listen_or_forward(&socket, &args, &working_dir).with_context(|| format!("claiming {}", socket.display()))? else {
+        return Ok(());
+    };
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/reference/ref-screenshot types KEYS into the reference.
@@ -396,8 +407,10 @@ fn main() -> anyhow::Result<()> {
             open_window_or_log(restored_request(window), cx);
         }
         if opens_startup {
-            let (opened, files_window) = open_startup_windows(startup.into_iter(), |request| open_window(request, cx));
+            let mut failure = String::new();
+            let (opened, files_window) = open_startup_windows(startup.into_iter(), |request| open_window(request, cx).inspect_err(|error| failure = format!("{error:#}")));
             if opened == 0 && cx.windows().is_empty() {
+                log_fatal_error(Some(&main_log_path(&cx.global::<AppState>().user_data)), &failure);
                 std::process::exit(1);
             }
             if let Some(handle) = files_window.filter(|_| !hidden_window_mode) {
@@ -411,9 +424,7 @@ fn main() -> anyhow::Result<()> {
             let _ = handle.update(cx, |workbench, window, cx| workbench.show_resolve_shell_env_error(message, window, cx));
         }
         workbench::menubar::install(cx);
-        if let Some(launches) = launches {
-            launch::handle_launches(launches, cx);
-        }
+        launch::handle_launches(launches, cx);
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
         if hidden_application {
             cx.hide();
@@ -422,9 +433,8 @@ fn main() -> anyhow::Result<()> {
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
     // `deactivate` and exit before the process does. A launch meanwhile starts an instance of its own (main.ts unlinks
     // the instance lockfile on shutdown too).
-    #[cfg(unix)]
-    if listening {
-        let _ = std::fs::remove_file(&socket);
+    if let Err(error) = launch::shutdown() {
+        eprintln!("[launch] releasing the listener: {error}");
     }
     exthost::wait_for_exits();
     // What the extensions stored in `deactivate`.
@@ -586,6 +596,45 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
     assert_eq!(of(&["code"]), (false, Vec::new(), false));
 }
 
+/// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
+/// `native_title_bar` is the style a window that loads again was created with, else the settings decide.
+fn main_window_options(os: keybindings::Os, native_title_bar: Option<bool>, setting: impl Fn(&str) -> Option<serde_json::Value>) -> WindowOptions {
+    // window.ts `getTitleBarStyle`: tabs require the native title bar, including its buttons and drag region.
+    if os == keybindings::Os::Macintosh && native_title_bar.unwrap_or_else(|| setting("window.nativeTabs") == Some(json!(true))) {
+        return WindowOptions { tabbing_identifier: Some(product::name_short().to_owned()), ..Default::default() };
+    }
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
+    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    WindowOptions { titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_decorations, ..Default::default() }
+}
+
+/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle` (rscode#1157).
+#[test]
+fn native_tabs_use_the_product_identifier_and_native_title_bar_only_on_macos() {
+    use keybindings::Os;
+
+    let options = |os, value: Option<serde_json::Value>| main_window_options(os, None, |key| match key {
+        "window.nativeTabs" => value.clone(),
+        "window.titleBarStyle" => Some(json!("custom")),
+        _ => None,
+    });
+    for (os, value) in [(Os::Macintosh, None), (Os::Macintosh, Some(json!(false))), (Os::Macintosh, Some(json!("true"))), (Os::Linux, Some(json!(true))), (Os::Windows, Some(json!(true)))] {
+        let window = options(os, value);
+        assert_eq!(window.tabbing_identifier, None);
+        assert!(window.app_owns_titlebar_drag);
+        let titlebar = window.titlebar.unwrap();
+        assert!(titlebar.appears_transparent);
+        assert_eq!(titlebar.traffic_light_position, Some(point(px(10.), px(10.))));
+    }
+    let window = options(Os::Macintosh, Some(json!(true)));
+    assert_eq!(window.tabbing_identifier.as_deref(), Some(product::name_short()));
+    assert!(!window.app_owns_titlebar_drag);
+    let titlebar = window.titlebar.unwrap();
+    assert!(!titlebar.appears_transparent);
+    assert_eq!(titlebar.traffic_light_position, None);
+}
+
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
 pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
     if let Err(error) = open_window(request, cx) {
@@ -723,7 +772,6 @@ struct PreparedWindow {
     file_icons: Option<file_icons::FileIconTheme>,
     color_themes: Vec<theme::ColorThemeEntry>,
     keybindings_file: PathBuf,
-    window_decorations: Option<gpui::WindowDecorations>,
     extension_tests: bool,
 }
 
@@ -737,9 +785,9 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     let user_extensions_folder = app.user_extensions_folder.clone();
     let (profile, default_profile, profiles_home) = cx.update_global(|service: &mut user_data_profile::UserDataProfilesService, _| {
-        let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
-        (profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone())
-    });
+        let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some())?;
+        Ok::<_, String>((profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone()))
+    }).map_err(anyhow::Error::msg)?;
     let user_extensions = UserExtensions { global_storage: Some(user_data.join("User/globalStorage")), extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), ..UserExtensions::new(user_extensions_folder, &VERSION) };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
@@ -810,9 +858,6 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs); a
-    // window that loads again keeps the style it was created with.
-    let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
     // `noRecentEntry` keep them out.
     if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
@@ -892,7 +937,6 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         file_icons,
         color_themes,
         keybindings_file,
-        window_decorations,
         extension_tests,
     };
     Ok((prepared, ui))
@@ -902,7 +946,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
 /// `getNewWindowState`, a restored window's size, place and mode (`ui`), the title bar and the frame. With whether it
 /// opens minimized and whether it uses simple full screen.
 fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>, cx: &mut App) -> (WindowOptions, bool, bool) {
-    let PreparedWindow { workspace, backup_folder, user_data, settings, theme, window_decorations, extension_tests, .. } = prepared;
+    let PreparedWindow { workspace, backup_folder, user_data, settings, theme, native_title_bar, extension_tests, .. } = prepared;
     // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
@@ -921,14 +965,12 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
         let simple = full_screen::uses_simple_full_screen(&setting("window.nativeFullScreen").unwrap_or_default(), &setting("window.nativeTabs").unwrap_or_default());
         (windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, setting), simple)
     };
-    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
-    // desktop draws it under `native`).
-    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    let options = main_window_options(keybindings::OS, *native_title_bar, |key| settings.lock().unwrap().get_value(Some(key), &Overrides::default()));
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
     // KWin's ext-background-effect draws the blur under the theme's translucent colors.
-    let options = WindowOptions { window_background: theme.window_background(), window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
+    let options = WindowOptions { window_background: theme.window_background(), window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, ..options };
     (options, minimized, simple_full_screen)
 }
 
@@ -1141,6 +1183,25 @@ fn log_panics_to(main_log: PathBuf) {
         let message = format!("thread '{}' {info}\n{}", thread.name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
         output::logger::LogFile { path: main_log.clone(), rotating: true, formatted: true }.append(5, &message);
     }));
+}
+
+fn main_log_path(user_data: &Path) -> PathBuf {
+    exthost::session::window_logs_path(user_data).parent().expect("a session folder").join("main.log")
+}
+
+fn log_fatal_error(main_log: Option<&Path>, message: &str) {
+    let path = main_log.map_or_else(|| std::env::temp_dir().join("rscode-startup.log"), Path::to_path_buf);
+    output::logger::LogFile { path, rotating: true, formatted: true }.append(5, message);
+}
+
+#[test]
+fn a_fatal_startup_error_is_written_to_the_main_log() {
+    let main_log = std::env::temp_dir().join(format!("rscode-fatal-log-{}/main.log", std::process::id()));
+    let _ = std::fs::remove_dir_all(main_log.parent().unwrap());
+    log_fatal_error(Some(&main_log), "failed to open storage");
+    let text = std::fs::read_to_string(&main_log).unwrap();
+    std::fs::remove_dir_all(main_log.parent().unwrap()).unwrap();
+    assert!(text.contains("[error] failed to open storage"), "{text}");
 }
 
 #[test]
@@ -1461,7 +1522,7 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     match shell_env::resolve_shell_env(&env, force_disable, timeout) {
         Some(Ok(resolved)) => {
             for (key, value) in resolved {
-                // SAFETY: the host and the UI start later; the one other thread, `launch` (launch::listen), reads no environment variable.
+                // SAFETY: the host and UI start later. The launch listener and its client workers read no environment variables.
                 unsafe { std::env::set_var(key, value) };
             }
             None
@@ -1482,7 +1543,7 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
 fn use_shared_memory_webview_frames() {
     const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
     if std::env::var_os(FORCE_SHM).is_none() {
-        // SAFETY: as in `apply_shell_env`: the host and the UI start later; the `launch` thread reads no environment variable.
+        // SAFETY: as in `apply_shell_env`, only launch threads exist and none reads the environment.
         unsafe { std::env::set_var(FORCE_SHM, "1") };
     }
 }
@@ -1515,9 +1576,39 @@ fn a_checkout_run_scans_the_port_extensions() {
     }
 }
 
-/// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
+/// `os.homedir()`: on Windows prefer `USERPROFILE` (then `HOMEDRIVE`+`HOMEPATH`, then `HOME`) so Git Bash/MSYS2
+/// `HOME` overrides do not split user data from native Windows launches.
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+    home_dir_from(cfg!(windows), |key| std::env::var_os(key))
+}
+
+fn home_dir_from(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let non_empty = |key: &str| var(key).filter(|value| !value.is_empty());
+    if windows {
+        if let Some(profile) = non_empty("USERPROFILE") {
+            return Some(PathBuf::from(profile));
+        }
+        if let (Some(drive), Some(path)) = (non_empty("HOMEDRIVE"), non_empty("HOMEPATH")) {
+            let mut combined = drive;
+            combined.push(path);
+            return Some(PathBuf::from(combined));
+        }
+        non_empty("HOME").map(PathBuf::from)
+    } else {
+        non_empty("HOME").or_else(|| non_empty("USERPROFILE")).map(PathBuf::from)
+    }
+}
+
+#[test]
+fn home_dir_prefers_userprofile_on_windows() {
+    use std::ffi::OsString;
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
+    }
+    assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("USERPROFILE", r"C:\Users\Ann")])), Some(PathBuf::from(r"C:\Users\Ann")));
+    assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\Ann")])), Some(PathBuf::from(r"C:\Users\Ann")));
+    assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("USERPROFILE", "")])), Some(PathBuf::from("/c/msys")));
+    assert_eq!(home_dir_from(false, env(&[("HOME", "/home/ann"), ("USERPROFILE", r"C:\Users\Ann")])), Some(PathBuf::from("/home/ann")));
 }
 
 fn prepare_user_data(override_dir: Option<&str>) -> anyhow::Result<PathBuf> {

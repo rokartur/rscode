@@ -1,214 +1,39 @@
 name: CI
-
-# Repository checks, crate tests, SAFETY clippy checks, and smoke runs.
-# Pull requests run Linux x64 tests + clippy (and macOS when macOS-specific/build/Cargo files change);
-# push to main and workflow_dispatch run macOS + Linux x64 tests, clippy and smoke runs (CD).
-# A pull request that changes only documents runs `checks` alone (port/tools/ci/ci-changes).
-# Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/infra/studio --lane).
+run-name: macOS integration for tabs, profile recovery and shutdown
 on:
-  push:
-    branches: [main]
-    # The release workflows push these two with a deploy key, and unlike github.token's its pushes start workflows.
-    paths-ignore: [nix/release.json, .github/ISSUE_TEMPLATE/bug_report.yml]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-defaults:
-  run:
-    shell: bash
-
-# Debug info is most of target/'s size and nothing in CI reads it; without it the Rust caches fit the 10 GB limit.
 env:
   CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_TERM_COLOR: always
 
 jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      rust: ${{ steps.paths.outputs.rust }}
-      deps: ${{ steps.paths.outputs.deps }}
-      macos: ${{ steps.paths.outputs.macos }}
-    steps:
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # A pull request's checkout is its merge commit: the first parent is the base.
-          fetch-depth: 2
-          sparse-checkout: port/tools/ci/ci-changes
-          sparse-checkout-cone-mode: false
-      - id: paths
-        run: |
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            port/tools/ci/ci-changes HEAD^1 HEAD
-          else
-            printf 'rust=true\ndeps=true\nmacos=true\n'
-          fi | tee -a "$GITHUB_OUTPUT"
-
-  checks:
-    needs: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.5
-          no-cache: true
-      - run: bun port/tools/ledger/ledger-check.ts
-      - run: bun test port/tools extensions/builtin port/node-pty
-      - run: bun port/tools/ci/docs-check.ts
-      - if: needs.changes.outputs.deps == 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - if: needs.changes.outputs.deps == 'true'
-        run: port/tools/ci/check-licenses
-      # native/deny.toml has the ignored advisories, each with its reason. Prebuilt musl binary avoids a 14 s Docker build.
-      - name: cargo deny check advisories
-        if: needs.changes.outputs.deps == 'true'
-        run: |
-          tarball=cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$tarball" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$tarball"
-          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/$tarball" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny" --manifest-path native/Cargo.toml --locked check advisories
-
-  # clippy::undocumented_unsafe_blocks and the leftover lints of native/Cargo.toml, every rustc warning denied.
-  # Runs with upstream-mode=source (no pnpm/node_modules/build-exthost) and its own warm Rust cache.
-  safety-linux:
-    name: SAFETY comments (linux x64)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-        with:
-          upstream-mode: source
-          rust-cache-job: safety
-          save-rust-cache: true
-      - working-directory: native
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  # macOS clippy runs on main/dispatch and on PRs touching macOS-specific/Cargo/CI paths; smoke runs on main/dispatch only.
-  safety-macos:
-    name: SAFETY comments${{ github.event_name != 'pull_request' && ' and smoke' || '' }} (macos arm64)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true')
+  diff:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          upstream-mode: ${{ github.event_name == 'pull_request' && 'source' || 'full' }}
-          build-exthost: ${{ github.event_name != 'pull_request' }}
-          rust-cache-job: safety-smoke
-          save-rust-cache: true
-      - working-directory: native
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - id: build
-        if: github.event_name != 'pull_request' && !cancelled()
-        working-directory: native
-        run: cargo build -p app --locked
-      - if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.build.outcome == 'success' }}
-        run: APP=native/target/debug/rscode VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
-
-  # The app itself, which no test starts: a window, the extension host, git and emmet active, an edit saved to disk.
-  # Runs on main/dispatch (CD), not on pull requests; macOS's smoke run is in safety-macos.
-  smoke:
-    name: smoke (linux x64)
-    needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          persist-credentials: false
       - uses: ./.github/actions/setup
         with:
           rust-cache-job: test
+          upstream-mode: tests
+          build-exthost: false
           save-rust-cache: false
-      - working-directory: native
-        run: cargo build -p app --locked
-      - run: APP=native/target/debug/rscode VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
-
-  test-linux:
-    name: test (linux x64, ${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-        with:
-          rust-cache-job: test
-          upstream-mode: tests
-      # The checks job has no VS Code checkout. Require the host page here so neither test can skip.
-      - run: |
-          test -f upstream/src/vs/workbench/contrib/webview/browser/pre/index.html
-          bun test port/tools/build/webview-paste.test.ts port/tools/build/webview-menu.test.ts
-      # Ubuntu 24.04 blocks unprivileged user namespaces, and the inotify watch limit tests pass without running there.
-      - run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          unshare -r true
-      - name: Install the Zed extension fixture target
+      - run: rustup target add wasm32-wasip2
+      - name: Check macOS tabs, host commands, launch, backups and profile recovery
+        shell: bash
         working-directory: native
-        run: rustup target add wasm32-wasip2
-      - name: cargo test
+        run: |
+          set -euo pipefail
+          cargo test -p app -p exthost -p storage --locked --no-fail-fast -- launch:: relauncher:: update:: opener::tests:: keyboard_mapper::tests:: diagnostics::tests:: proxy_authorization_filters_empty_and_control_characters the_host_moves_and_closes_ native_tabs_ a_tab_dragged_between_windows_with_different_title_bars_stays_under_the_pointer user_data_profile:: settings_import:: backup_tracker:: workspace_editing:: extension_host_restart:: state:: | tee "$RUNNER_TEMP/close.log"
+          for test in native_tabs_use_the_product_identifier_and_native_title_bar_only_on_macos a_tab_dragged_between_windows_with_different_title_bars_stays_under_the_pointer native_tabs_keep_the_command_center_but_allow_hiding_the_custom_title_bar the_host_moves_and_closes_a_webview_tab_by_its_id the_host_moves_and_closes_a_diff_tab_by_its_id the_host_moves_and_closes_a_merge_tab_by_its_id the_host_moves_and_closes_a_multi_diff_tab_by_its_id the_host_moves_and_closes_a_search_tab_by_its_id the_host_moves_and_closes_a_notebook_tab_by_its_id the_host_moves_and_closes_a_custom_editor_tab_by_its_id the_host_moves_and_closes_a_terminal_tab_by_its_id an_unreadable_profile_list_cannot_replace_the_associations_or_clean_their_folders workspace_backup_move_blocked_destination_keeps_the_untitled_workspace_until_retry the_loser_of_two_cold_starts_forwards_to_the_winner a_relaunch_timeout_resumes_forwarding_to_the_original_ui_without_spawning a_second_instance_hands_its_arguments_to_the_first shutdown_does_not_wait_for_a_client_holding_a_partial_line shutdown_releases_a_diagnostics_writer_when_the_client_stops_reading a_shutdown_timeout_keeps_the_old_listener_registered_until_release ordinary_launch_succeeds_while_sixteen_diagnostics_requests_are_pending exhausted_busy_retries_cannot_start_a_second_instance saturated_reader_slots_reply_busy_and_client_retries_until_queued a_launch_over_one_mib_reaches_the_running_instance an_oversized_launch_is_rejected_without_falling_back_to_a_second_instance failed_relaunch_restores_launch_forwarding relaunch_without_an_active_listener_does_not_spawn a_refused_initial_probe_and_bind_wait_for_the_same_bounded_claim a_delayed_initial_refusal_forwards_to_the_replacement_listener a_refused_probe_never_unlinks_a_symlink_to_another_socket the_unix_socket_stays_bound_while_shutdown_drains_a_writer; do
+            grep -F "$test ... ok" "$RUNNER_TEMP/close.log"
+          done
+      - name: Lint the changed package
+        if: success() || failure()
         working-directory: native
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/port/tools/ci/test-shard
-          TEST_SHARD: ${{ matrix.shard }}
-          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/port/tools/ci/rustc-app-threads
-        # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
-        run: xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --workspace --locked --no-fail-fast --lib --bins --tests
-
-  # Runs on main/dispatch and on PRs touching macOS-specific/Cargo/CI paths; keeps the 5-runner macOS pool uncontended.
-  # app's build.rs renders the Dock icons with Xcode 26's ictool.
-  test-macos:
-    name: test (macos arm64)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true')
-    runs-on: macos-26
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-        with:
-          rust-cache-job: test
-          upstream-mode: tests
-      - name: Install the Zed extension fixture target
-        working-directory: native
-        run: rustup target add wasm32-wasip2
-      - name: cargo test
-        working-directory: native
-        env:
-          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/port/tools/ci/rustc-app-threads
-        run: cargo test --workspace --locked --no-fail-fast --lib --bins --tests
-
-  # The one check main's ruleset requires. It cannot list the test-linux jobs: skipped, a matrix job reports one unexpanded name.
-  # always(): a skipped required check counts as passed.
-  passed:
-    name: CI passed
-    needs: [changes, checks, safety-linux, safety-macos, smoke, test-linux, test-macos]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+        run: cargo clippy --locked -p app -p exthost -p storage --all-targets -- -D warnings

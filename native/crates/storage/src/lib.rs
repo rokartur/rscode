@@ -482,6 +482,12 @@ impl Database {
 
 /// `Storage.close` for the end of the process, which drops no `Storage`: every change goes to its file now.
 pub fn flush_all() {
+    flush_databases();
+    state::flush_all();
+}
+
+/// The SQLite half of the quit flush. Run it while the state file's backoff finishes in parallel.
+pub fn flush_databases() {
     for database in open_databases() {
         database.flush(OPEN_BUSY_TIMEOUT);
     }
