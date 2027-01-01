@@ -206,12 +206,12 @@ impl Workbench {
         let breadcrumbs = settings.get("config.breadcrumbs.enabled").and_then(Value::as_bool) != Some(false) && self.editor_has_breadcrumbs(editor);
         let part = div().flex_1().min_w_0().min_h_0().relative().flex().flex_col();
         // editorGroupView.ts `titleHeight.offset` is the tab strip's height without the breadcrumbs below it.
-        let (part, offset) = if show_tabs == "multiple" {
+        let (part, fixed_offset) = if show_tabs == "multiple" {
             // The title's add tab buttons and editor actions share one lazily built key context.
             let context = OnceCell::new();
             let tabs = self.editor_tabs(&settings, breadcrumbs);
             let part = self.measure_group_height(part, &tabs).child(self.tab_strip(&tabs, &context, window, cx));
-            (part, self.tab_strip_height(self.editors.id))
+            (part, None)
         } else {
             // editorDropTarget.ts `getDropAreaOffsetHeight` reserves space only in multiple-tab mode.
             self.clear_tab_strip_height();
@@ -219,13 +219,16 @@ impl Workbench {
                 let height = standard_tab_height(settings.get("config.window.density.editorTabHeight").and_then(Value::as_str) == Some("compact"));
                 let show_icons = settings.get("config.workbench.editor.showIcons").and_then(Value::as_bool) != Some(false);
                 let title = self.single_editor_tab_title(self.active_text_editor_control().unwrap_or(editor), breadcrumbs, height, show_icons, window, cx);
-                (part.child(title), height)
+                (part.child(title), Some(height))
             } else {
-                (part, 0.)
+                (part, Some(0.))
             }
         };
         let part = part
-            .children(self.editor_progress_bar(cx).map(|bar| bar.top(px((offset - 2.).max(0.)))))
+            .children(self.editor_progress_bar(cx).map(|bar| {
+                let offset = fixed_offset.unwrap_or_else(|| self.tab_strip_height(self.editors.id));
+                bar.top(px((offset - 2.).max(0.)))
+            }))
             .map(|part| match editor.document().scheme.as_str() {
                 // The playground's focused snippet is the active editor; the page draws it with the others.
                 _ if self.playground_active() => part.child(self.playground_body(window, cx)),
@@ -1006,7 +1009,7 @@ impl Workbench {
             // GPUI lays text out before group hitboxes exist, so the label's hover color is the tab's own hover style.
             .when(!active && decoration_color.is_none() && !orphaned, |tab| tab.hover(move |tab| tab.text_color(hover_foreground)))
             .when(classic, |tab| tab.child(self.classic_tab_fill(tabs, index, row, dirty, tab_group.clone(), window)))
-            .when(!active && !upper && tabs.connected(), |tab| tab.child(self.inactive_tab_hover_fill(colors, last_pinned_border, tab_group.clone())))
+            .when(!active && !upper && tabs.connected(), |tab| tab.child(self.inactive_tab_hover_fill(tabs, last_pinned_border, tab_group.clone())))
             .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(tabs, active, last_pinned_border, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
             .when(!classic && self.shows_tab_divider(tabs, index, row), |tab| {
                 // A pill's divider centers on its content box, inside the border-block.
@@ -1115,9 +1118,9 @@ impl Workbench {
         }
         // The fill starts in the part's top border row; its caps and shoulders are cornerRadius-medium plus the stroke.
         // connectedEditorTabs.css `--modern-ui-connected-tab-active-background`, its hover variant while hovered.
-        let surface = colors.active_background.unwrap_or(self.color("editor.background"));
+        let surface = colors.active_background.unwrap_or(editor_background);
         let hover_surface = colors.active_hover_background.unwrap_or(surface);
-        let border = self.connected_tab_border();
+        let border = tabs.strip_border.expect("connected tabs have a strip border");
         let radius = px(7.);
         let surface_bg = |piece: Div| piece.bg(surface).group_hover(tab_group.clone(), move |piece| piece.bg(hover_surface));
         // connectedEditorTabs.css: paint the shoulder outside a rounded hole, leaving the neighbor visible.
@@ -1187,7 +1190,7 @@ impl Workbench {
             .child(tab)
             .when(clip.left > 0., |tab| tab.child(fill().left(px(clip.left)).w(radius).when(!after_sticky, |cap| cap.border_l_1()).rounded_tl(radius)))
             .when(clip.right > 0., |tab| {
-                tab.child(div().absolute().top_0().bottom_0().right(px(clip.right) - radius).w(radius).bg(self.tab_strip_background()))
+                tab.child(div().absolute().top_0().bottom_0().right(px(clip.right) - radius).w(radius).bg(tabs.background))
                     .child(fill().right(px(clip.right)).w(radius).border_r_1().rounded_tr(radius))
             })
             .child(shoulder(div().right(px(clip.right + 1.) - radius), false))
@@ -1267,8 +1270,9 @@ impl Workbench {
     /// connectedEditorTabs.css: an inactive tab's `.tab-fill` is inset 2px at the sides and reaches 1px below the tab, in
     /// the explicit inactive color, else the strip's; hovered, the explicit hover color, else `color-mix(foreground 6%,
     /// strip background)`.
-    fn inactive_tab_hover_fill(&self, colors: crate::theme::EditorTabColors, last_pinned_border: Option<Rgba>, tab_group: gpui::SharedString) -> Div {
-        let hover = colors.hover_background.unwrap_or_else(|| crate::theme::color_mix(self.color("foreground"), 0.06, self.tab_strip_background()));
+    fn inactive_tab_hover_fill(&self, tabs: &EditorTabs, last_pinned_border: Option<Rgba>, tab_group: gpui::SharedString) -> Div {
+        let colors = tabs.colors;
+        let hover = colors.hover_background.unwrap_or_else(|| crate::theme::color_mix(self.color("foreground"), 0.06, tabs.background));
         div()
             .children(last_pinned_border.map(last_pinned_line))
             .absolute()
