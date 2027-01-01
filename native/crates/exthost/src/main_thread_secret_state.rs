@@ -287,11 +287,44 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn secrets_in_credential_manager() {
+        let _alone = windows::alone();
         let service = format!("RSCode Test Secret Storage {}", std::process::id());
         let mut state = MainThreadSecretState { secrets: Secrets::CredentialManager { service } };
         check_flow(&mut state);
         call(&mut state, "$deletePassword", &["pub.ext", "other"]);
         call(&mut state, "$deletePassword", &["pub.another", "token"]);
+    }
+
+    /// secrets.ts keeps a secret of any size, a credential 2560 bytes (rscode#1895).
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn secrets_larger_than_a_credential() {
+        let _alone = windows::alone();
+        let service = format!("RSCode Test Large Secrets {}", std::process::id());
+        let mut state = MainThreadSecretState { secrets: Secrets::CredentialManager { service } };
+        // The two bytes of `\u{e9}` lie on both sides of the first 2560. The last value is a large one, for the deletes.
+        let secrets = ["a".repeat(2560), "b".repeat(2561), format!("{}\u{e9}{}", "c".repeat(2559), "d".repeat(8000)), "short".to_owned(), "e".repeat(10825)];
+        // `to*en` is also a pattern that matches `token`; the long key is near the 513 characters of a user name.
+        let long = "k".repeat(400);
+        let keys = ["to*en", "token", long.as_str()];
+        for key in keys {
+            for secret in &secrets {
+                call(&mut state, "$setPassword", &["pub.ext", key, secret]);
+                let (_, stored) = call(&mut state, "$getPassword", &["pub.ext", key]);
+                assert!(stored == json!(secret), "{key}: a secret of {} bytes came back different", secret.len());
+            }
+        }
+        for (index, key) in keys.iter().enumerate() {
+            let (_, listed) = call(&mut state, "$getKeys", &["pub.ext"]);
+            let mut listed: Vec<&str> = listed.as_array().unwrap().iter().map(|key| key.as_str().unwrap()).collect();
+            listed.sort_by_key(|listed| keys.iter().position(|key| key == listed));
+            assert_eq!(listed, keys[index..]);
+            for kept in &keys[index..] {
+                assert!(call(&mut state, "$getPassword", &["pub.ext", kept]).1 == json!(secrets[4]), "{kept} changed with another key");
+            }
+            call(&mut state, "$deletePassword", &["pub.ext", key]);
+            assert_eq!(call(&mut state, "$getPassword", &["pub.ext", key]), (None, Value::Null));
+        }
     }
 
     #[test]
