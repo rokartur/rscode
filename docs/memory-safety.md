@@ -40,7 +40,8 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/app_icon.rs` | AppKit: the Dock icon | Main thread. |
 | `app/src/cli.rs` | Win32 console: attach, handles, screen buffer | NUL-terminated strings and local structs that live for the call. |
 | `app/src/clipboard.rs` | AppKit pasteboard name constants | The constants are set before `main`. |
-| `app/src/diagnostics.rs` | libc `getloadavg`, `getifaddrs`; `GlobalMemoryStatusEx`, `GetAdaptersAddresses` | Fixed-size buffers. The interface list is read before `freeifaddrs`; the adapter list lies in a buffer of the size the first call asked for, read while it lives. |
+| `app/src/diagnostics.rs` | libc `getloadavg`, `getifaddrs`; `GlobalMemoryStatusEx`, `GetAdaptersAddresses` | Fixed-size buffers. The interface list is read before `freeifaddrs`, and a macOS link address only inside the `sa_len` bytes of its record; the adapter list lies in a buffer of the size the first call asked for, read while it lives. |
+| `app/src/diagnostics/tests.rs` | macOS link address records given to `link_mac` | Each record is a vector that states its own length in `sa_len` and lives through the call. |
 | `app/src/dialog.rs` | The `NSView` behind a GPUI window handle | The view lives as long as the window. |
 | `app/src/dialog/linux.rs` | GTK dialog destroy, an X display query | The dialog and the display are the port's own and are not used after. |
 | `app/src/dialog/windows.rs` | `TaskDialogIndirect` | Strings and the button array outlive the modal call. |
@@ -68,12 +69,12 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/touch_bar.rs` | `-[NSObject removeObserver:forKeyPath:]` and `removeObserver:forKeyPath:context:` replaced at run time, Objective-C exceptions caught | The replacements have the signatures of the originals, which are stored before the replacements are installed, and call them with the caller's arguments. Only an `NSRangeException` of a `_NSTouchBarFinderObservation` observer is caught; every other exception is thrown again. |
 | `app/src/update.rs` | `NSProcessInfo` activity token | The token is the one `beginActivity` returned. |
 | `app/src/update/install.rs` | libc `access`, `kill` with signal 0 | A NUL-terminated path. Signal 0 only tests for the process. |
-| `app/src/webview/linux.rs` | WebKitGTK and GTK through `ffi`, synthesized GDK events | GTK calls on the GTK thread. Boxed callback data is taken back once. |
+| `app/src/webview/linux.rs` | WebKitGTK and GTK through `ffi`, synthesized GDK events, Xlib on GDK's display, XCB on GPUI's connection | GTK calls on the GTK thread. Boxed callback data is taken back once. Xlib errors are trapped by GDK. GPUI's XCB connection is borrowed, not closed. |
 | `app/src/webview/linux/pump.rs` | GLib's poll fds (`g_main_context_prepare`/`query`/`check`), an eventfd and `poll(2)` on the pump's doorbell thread | GLib's prepare, query and check with the default context acquired; the check keeps GDK's Wayland source from holding its announced display read past the call. The doorbell's thread only polls descriptor numbers and never closes them; a descriptor closed meanwhile reads as ready (`POLLNVAL`), which rings once. |
 | `app/src/webview/macos.rs` | WKWebView, its scheme and message handlers, three Objective-C classes, a method swizzle, a WKWebView attached as a GPUI `NativeView` | Main thread. WebKit retains the handlers. A scheme task is answered only before WebKit stops it. The swizzled method keeps the original signature. An attached view is in no other hierarchy, and GPUI alone sets its frame, hidden state and superview. |
 | `app/src/webview/windows.rs` | WebView2 through COM, child windows | The controller and its window are used on their thread while the webview lives. |
 | `app/src/win32.rs` | Window style and z-order of an `HWND` | The window is alive. |
-| `app/src/workbench/accessibility.rs` | Two `NSApplication` accessibility methods replaced at run time | The replacements have the signatures of the originals and call them for other attributes. |
+| `app/src/workbench/accessibility.rs` | Two `NSApplication` accessibility methods replaced at run time | The replacements have the signatures of the originals and call them for other attributes. The class of a value an accessibility client sets is checked before it is read. |
 | `app/src/workbench/dialogs.rs` | libc `uname` | The call writes only into the zeroed struct it is given; the strings are read from it without `unsafe`. |
 | `app/src/workbench/external_terminal/windows.rs` | `CreateProcessW`, process wait and exit query in the Windows test | The writable command line and terminated UTF-16 buffers live through creation. Each returned handle has one owner. The test holds its process handle through both calls. |
 | `app/src/workbench/menubar.rs` | `NSMenuItem` with a selector | The selectors are ones AppKit answers. Main thread. |
@@ -119,5 +120,4 @@ Notes on the checks:
 ## Known weak points
 
 - `app/src/main.rs::apply_shell_env` and `use_shared_memory_webview_frames` call `set_var` while the `launch` thread already runs. The thread reads no environment variable, so there is no race today. The fact is fragile: a later change to `app/src/launch.rs::listen` can break it without a compile error.
-- `app/src/workbench/accessibility.rs` sends `boolValue` to the value an accessibility client sets. A client that sends an object without that method stops the app with an exception.
 - `app/src/touch_bar.rs` catches the `NSRangeException` KVO raises when a Touch Bar finder observation removes an observation the view does not hold. It relies on KVO raising that exception before it changes any observation and after it releases its registration lock, which Apple does not document. Protective libraries for iOS (XXShield, JJException) wrap the same method the same way, and the Touch Bar Macs of rscode#337 ran on after the catch.

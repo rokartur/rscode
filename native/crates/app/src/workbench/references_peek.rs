@@ -316,7 +316,7 @@ impl Workbench {
         }
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.end.0, "endColumn": range.end.1 });
-        let mut options = json!({ "selection": selection, "pinned": pinned });
+        let mut options = json!({ "selection": selection, "selectionSource": "code.jump", "pinned": pinned });
         if side_by_side {
             options["position"] = json!(super::webview_panels::SIDE_GROUP);
         }
@@ -332,7 +332,7 @@ impl Workbench {
         self.drop_peek_editor(PeekOwner::References);
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
-        if self.try_show_text_document(&location.resource, &json!({ "selection": selection, "pinned": pinned }), window, cx).is_err() {
+        if self.try_show_text_document(&location.resource, &json!({ "selection": selection, "selectionSource": "code.jump", "pinned": pinned }), window, cx).is_err() {
             return;
         }
         let head = self.editors.active().expect("just shown").selection().head;
@@ -615,6 +615,7 @@ impl Workbench {
             .right_0()
             .top(px(top))
             .h(px(ROW_HEIGHT))
+            .overflow_hidden()
             .cursor_pointer()
             .flex()
             .items_center()
@@ -644,9 +645,26 @@ impl Workbench {
             from -= 1;
         }
         let before: String = chars[from..start].iter().collect::<String>().trim_start().to_string();
-        let inside = match range.start.0 == range.end.0 {
-            true => chars[start..end.max(start)].iter().collect(),
-            false => document.lines[range.start.0 - 1..range.end.0].join("\n").chars().skip(start).collect::<String>(),
+        let inside = match range.start.0.cmp(&range.end.0) {
+            std::cmp::Ordering::Equal => chars[start..end.max(start)].iter().collect(),
+            std::cmp::Ordering::Less => {
+                // Upstream `FilePreview.preview` stops at `endColumn`; CSS `nowrap` collapses runs of whitespace and
+                // newlines to one space while keeping a single space at match boundaries.
+                let mut normalized = String::new();
+                let mut pending_space = false;
+                push_collapsed(&mut normalized, &mut pending_space, line.chars().skip(start));
+                for middle in &document.lines[range.start.0..range.end.0 - 1] {
+                    pending_space = true;
+                    push_collapsed(&mut normalized, &mut pending_space, middle.chars());
+                }
+                pending_space = true;
+                push_collapsed(&mut normalized, &mut pending_space, end_line.chars().take(end));
+                if pending_space {
+                    normalized.push(' ');
+                }
+                normalized
+            }
+            std::cmp::Ordering::Greater => String::new(),
         };
         let after: String = end_line.chars().skip(end).collect::<String>().trim_end().to_string();
         Some((before, inside, after))
@@ -658,6 +676,21 @@ enum Selected {
     Open,
     Side,
     Goto,
+}
+
+/// Appends `chars` to `out`, collapsing whitespace runs to a single space without trimming boundary whitespace.
+fn push_collapsed(out: &mut String, pending_space: &mut bool, chars: impl Iterator<Item = char>) {
+    for ch in chars {
+        if ch.is_whitespace() {
+            *pending_space = true;
+        } else {
+            if *pending_space {
+                out.push(' ');
+                *pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
 }
 
 /// `tree.reveal`: the row scrolled into the tree's view.

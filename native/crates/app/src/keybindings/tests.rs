@@ -510,6 +510,9 @@ fn windows_and_linux_us_labels() {
         }
     }
     assert_eq!(parse_keybinding("ctrl+shift+p")[0].key_caps_in(Os::Windows), ["Ctrl", "Shift", "P"]);
+    let _pack = crate::nls::test_pack::set(serde_json::json!({ "vs/base/common/keybindingLabels": { "ctrlKey": "STRG", "shiftKey": "UMSCHALTTASTE" } }));
+    assert_eq!(label_in(Os::Windows, "ctrl+shift+alt+p"), "STRG+UMSCHALTTASTE+Alt+P");
+    assert_eq!(label_in(Os::Macintosh, "ctrl+shift+p"), "\u{2303}⇧P");
 }
 
 /// keybindingLabels.test.ts 'Aria label', 'Electron Accelerator label' and 'User Settings label' on Windows and Linux.
@@ -664,4 +667,19 @@ fn unsupported_window_zoom_has_no_default_shortcuts() {
             assert!(defaults.iter().all(|item| item.command != command), "{os:?}: {command}");
         }
     }
+}
+
+/// inputClipboardActions.ts registers `execCopy`/`execCut`/`execPaste` behind `platform.isMacintosh`: on Windows Ctrl+C
+/// with a terminal selection resolves to terminal.clipboard.contribution.ts `copyAndClearSelection`, and with no
+/// selection it stays `editor.action.clipboardCopyAction`, which is not in `commandsToSkipShell`, so the shell gets it.
+#[test]
+fn windows_ctrl_c_in_the_terminal_copies_its_selection() {
+    let resolver = Resolver::new(super::default_keybindings_in(Os::Windows, &[]), vec![]);
+    assert!(resolver.lookup_keybindings("execCopy").is_empty());
+    let selected = context(&[("terminalFocus", json!(true)), ("terminalHasBeenCreated", json!(true)), ("terminalTextSelected", json!(true))]);
+    assert_resolve(&resolver, &selected, "ctrl+c", "workbench.action.terminal.copyAndClearSelection");
+    let unselected = context(&[("terminalFocus", json!(true)), ("terminalHasBeenCreated", json!(true))]);
+    assert_resolve(&resolver, &unselected, "ctrl+c", "editor.action.clipboardCopyAction");
+    assert!(!crate::terminal::skip_shell::DEFAULT_COMMANDS_TO_SKIP_SHELL.contains(&"editor.action.clipboardCopyAction"));
+    assert!(crate::terminal::skip_shell::DEFAULT_COMMANDS_TO_SKIP_SHELL.contains(&"workbench.action.terminal.copyAndClearSelection"));
 }

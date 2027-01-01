@@ -41,7 +41,7 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     std::fs::create_dir_all(&downloads).unwrap();
     for (id, _, _) in entries {
         let extension = stores.installable_extension(id, None, false, None).unwrap();
-        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
+        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), exthost::zip::write_stored(&[("extension/package.json", b"{}")])).unwrap();
     }
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -326,6 +326,42 @@ fn failed_install_uses_the_gallery_message_and_preserves_the_id(cx: &mut TestApp
     }
 }
 
+#[gpui::test]
+fn refresh_finds_a_local_changelog_with_the_gallery_offline(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("offline-changelog", &[], cx);
+    let extensions = fixture.dir.join("extensions");
+    let folder = extensions.join("fixture.cache-1.0.0");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("package.json"), r#"{"name":"cache","publisher":"fixture","version":"1.0.0","engines":{"vscode":"^1.90.0"}}"#).unwrap();
+    std::fs::write(extensions.join("extensions.json"), r#"[{"identifier":{"id":"fixture.cache"},"version":"1.0.0","relativeLocation":"fixture.cache-1.0.0"}]"#).unwrap();
+    let (other_group, other_model) = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.stores = exthost::stores::test_support::product_gallery(&exthost::stores::test_support::closed_url(), &crate::VERSION);
+        workbench.extensions_viewlet.user = Some(UserExtensions::new(extensions, &crate::VERSION));
+        workbench.extensions_viewlet.builtins = vec![exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/markdown-language-features"), true).unwrap()];
+        assert!(workbench.rescan_installed_extensions());
+        let neighbor = workbench.find_extension("vscode.markdown-language-features").unwrap();
+        workbench.open_extension_editor(neighbor, false, window, cx);
+        let other = (workbench.editors.id, workbench.editors.pane_editor().unwrap().model_id);
+        drop(workbench.execute_command("workbench.action.newGroupRight", vec![], window, cx));
+        assert_ne!(workbench.editors.id, other.0);
+        let extension = workbench.find_extension("fixture.cache").unwrap();
+        workbench.open_extension_editor(extension, false, window, cx);
+        other
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-changelog-tab").is_none());
+    std::fs::write(folder.join("CHANGELOG.md"), "# New history").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.action.refreshExtension", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-changelog-tab").is_some());
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.group_active(other_group).map(|(pane, _)| pane.model_id), Some(other_model));
+        assert_eq!(workbench.extension_editors.len(), 2, "refresh keeps the other group's README state");
+    });
+}
+
 /// The Extensions view's installed Zed package names its languages by the window's ids: its "Shell Script" is
 /// VS Code's `shellscript`, not Zed's `shell script`.
 #[gpui::test]
@@ -408,4 +444,49 @@ fn a_zed_package_s_contributions_come_and_go_with_it(cx: &mut TestAppContext) {
         assert!(!workbench.languages.is_registered("toml"));
         assert!(!workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id));
     });
+}
+
+/// The reasons only the port has: a store that is off, removed, missing or changed.
+#[test]
+fn a_store_that_cannot_install_is_named_in_the_display_language() {
+    use exthost::stores::vscode::InstallError;
+    let _pack = crate::nls::test_pack::set(crate::nls::test_pack::gaps("de"));
+    let (id, store) = ("a.b".to_owned(), "Meins".to_owned());
+    for (error, message) in [
+        (InstallError::StoreDisabled(id.clone(), store.clone()), "Die Erweiterung „a.b“ kann nicht installiert werden, weil ihr Store „Meins“ deaktiviert ist."),
+        (InstallError::StoreRemoved(id.clone(), store), "Die Erweiterung „a.b“ kann nicht installiert werden, weil ihr Store „Meins“ entfernt wurde."),
+        (InstallError::NoStore(id.clone()), "Die Erweiterung „a.b“ kann nicht installiert werden, weil kein Erweiterungsstore aktiviert ist. Aktivieren Sie einen unter „Erweiterungen: Stores verwalten...“"),
+        (InstallError::SourceChanged(id.clone()), "Die Quelle von „a.b“ hat sich geändert oder wurde deaktiviert."),
+    ] {
+        assert_eq!(super::install_error(&error.into()), message);
+    }
+    // The error itself stays English, for a caller without the pack.
+    assert_eq!(InstallError::NotFound(id, None).to_string(), "The extension 'a.b' cannot be installed because it was not found.");
+}
+
+/// `installExtensions` runs its tasks together, and the dependencies and pack members still install in their order.
+#[test]
+fn a_pack_downloads_together_into_jobs_in_its_order() {
+    let ids = ["a.one", "a.two", "a.three", "a.four", "a.five", "a.six"];
+    let stores = exthost::stores::test_support::product_gallery(&serve_gallery(ids.iter().map(|id| (id.to_string(), gallery_entry(id, &[], &[]))).collect()), &crate::VERSION);
+    let downloads = std::env::temp_dir().join(format!("code-download-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&downloads);
+    let packages: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let extension = stores.installable_extension(id, None, false, None).unwrap();
+            std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), exthost::zip::write_stored(&[("extension/package.json", b"{}")])).unwrap();
+            (extension, exthost::stores::Operation::Install)
+        })
+        .collect();
+    let jobs = super::download_all(&stores, packages, &downloads, false).unwrap();
+    let installed: Vec<&str> = jobs
+        .iter()
+        .map(|job| match job {
+            Job::InstallGallery(_, extension) => extension.id.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(installed, ids);
+    std::fs::remove_dir_all(&downloads).unwrap();
 }
