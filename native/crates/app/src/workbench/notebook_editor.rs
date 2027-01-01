@@ -663,9 +663,13 @@ impl Workbench {
             return;
         }
         self.host.notebooks.renderer_messages.insert(renderer_id.clone(), vec![(editor_id, message)]);
+        let start = self.extension_host_starts;
         cx.spawn(async move |workbench, cx| {
             let _ = activation.await;
             workbench.update(cx, |workbench, _| {
+                if !workbench.is_current_host(start) {
+                    return;
+                }
                 for (editor_id, message) in workbench.host.notebooks.renderer_messages.remove(&renderer_id).expect("queued above") {
                     workbench.host.send("ExtHostNotebookRenderers", "$postRendererMessage", vec![json!(editor_id), json!(renderer_id), message]);
                 }
