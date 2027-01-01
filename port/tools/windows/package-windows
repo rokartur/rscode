@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 // Packages the Windows build as VS Code's Windows archive lays it out: the release binary (named applicationName) and
-// bun.exe, bin\<applicationName>.cmd from upstream's resources/win32/bin/code.cmd, the app files in resources\app
-// (port/tools/package/app-files.ts, packages copied hoisted: no links). Every native binary must be a PE of the target arch:
-// the VS Code tree's pnpm install on the same runner built them. Then it writes RSCode-<display version>-win32-<arch>.zip
-// next to the folder (the folder's content at the zip's root, as VS Code's) and the feed entries of port/notes.md
-// "Update feed": win32-<arch>-prerelease.json and, unless PRERELEASE=1, win32-<arch>.json.
+// bun.exe, bin\<applicationName>.cmd from upstream's resources/win32/bin/code.cmd and bin\<applicationName> (POSIX/MSYS2/WSL),
+// the app files in resources\app (port/tools/package/app-files.ts, packages copied hoisted: no links). Every native binary
+// must be a PE of the target arch: the VS Code tree's pnpm install on the same runner built them. Then it writes
+// RSCode-<display version>-win32-<arch>.zip next to the folder (the folder's content at the zip's root, as VS Code's) and
+// the feed entries of port/notes.md "Update feed": win32-<arch>-prerelease.json and, unless PRERELEASE=1, win32-<arch>.json.
 // Run on Windows after `cargo build --release -p app` and port/tools/build/build-exthost, for the host's arch (windows.yml):
 //   bun port/tools/windows/package-windows    env VSCODE_GPUI_EXTENSIONS (default the VS Code tree's extensions), OUT
 //   (default <target dir>/RSCode-win32-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
@@ -33,6 +33,25 @@ cpSync(realpathSync(Bun.which('bun')!), join(out, 'bun.exe'));
 const shellCommand = readFileSync(join(vscodeSrc, 'resources/win32/bin/code.cmd'), 'utf8').replaceAll('@@NAME@@', name);
 mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', `${name}.cmd`), shellCommand.replace(/\r?\n/g, '\r\n'));
+const posixCommand = `#!/usr/bin/env sh
+set -e
+RSCODE_PATH="$(dirname "$(dirname "$(realpath "$0")")")"
+ELECTRON="$RSCODE_PATH/${name}.exe"
+
+if [ -x "$(command -v cygpath)" ]; then
+	CLI="$(cygpath -m "$RSCODE_PATH/resources/app/out/cli.js")"
+elif [ -n "$WSL_DISTRO_NAME" ] && [ -x "$(command -v wslpath)" ]; then
+	CLI="$(wslpath -m "$RSCODE_PATH/resources/app/out/cli.js")"
+else
+	CLI="$RSCODE_PATH/resources/app/out/cli.js"
+fi
+
+# Avoid MSYS2/Git Bash HOME overriding Windows USERPROFILE
+unset HOME
+ELECTRON_RUN_AS_NODE=1 "$ELECTRON" "$CLI" "$@"
+exit $?
+`;
+writeFileSync(join(out, 'bin', name), posixCommand.replace(/\r?\n/g, '\n'), { mode: 0o755 });
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 await copyAppFiles(app, extensionsDir, platform, arch);
 
