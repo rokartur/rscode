@@ -582,7 +582,7 @@ impl Workbench {
         // the pinned order and view locations, so it only needs to happen once per render.
         let mut entries = self.tabs_with_active(part, active);
         let icon_bar = self.icon_composite_bar(part);
-        let hidden = entries.len() <= 1 && self.auto_hide_composite_bar(part);
+        let hidden = self.composite_bar_auto_hidden(part, entries.len());
         let label = if hidden || icon_bar.is_some() {
             entries.iter().find(|tab| Some(tab.id) == active).map(|tab| self.view_header_text(tab.title, false))
         } else {
@@ -694,12 +694,8 @@ impl Workbench {
 
     /// auxiliaryBarPart.ts `shouldShowCompositeBar`: with `workbench.activityBar.autoHide` the secondary side bar
     /// hides its composite bar while it has one container, at any activity bar location (1.148).
-    pub(super) fn composite_bar_auto_hidden(&self, part: Part) -> bool {
-        self.auto_hide_composite_bar(part) && self.part_tabs(part).len() <= 1
-    }
-
-    fn auto_hide_composite_bar(&self, part: Part) -> bool {
-        part == Part::AuxiliaryBar && self.setting("workbench.activityBar.autoHide") == true
+    fn composite_bar_auto_hidden(&self, part: Part, containers: usize) -> bool {
+        part == Part::AuxiliaryBar && containers <= 1 && self.setting("workbench.activityBar.autoHide") == true
     }
 
     /// auxiliaryBarPart.ts `resolveConfiguration`: with the activity bar on top or at the bottom the secondary side bar
