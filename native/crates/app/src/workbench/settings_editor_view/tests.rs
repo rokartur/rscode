@@ -374,6 +374,58 @@ fn the_focused_control_takes_the_keys(cx: &mut TestAppContext) {
     assert_eq!(state(cx), (None, false));
 }
 
+/// selectBoxCustom.ts: Tab picks in the open list as Enter does; on the closed select it moves the focus.
+#[gpui::test]
+fn tab_picks_in_an_open_enum_list_and_leaves_a_closed_select(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("editor.cursorBlinking");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    let select = cx.debug_bounds("setting-enum-editor.cursorBlinking").expect("the select box");
+    cx.simulate_click(select.center(), gpui::Modifiers::none());
+    let state = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let editor = &workbench.settings_editor;
+            let value = editor.inspections[editor.model.index_of("editor.cursorBlinking").expect("the setting")].value.clone();
+            (value, editor.dropdown, editor.control_focus.is_focused(window))
+        })
+    };
+    cx.simulate_keystrokes("down tab");
+    cx.run_until_parked();
+    assert_eq!(state(cx), (json!("smooth"), None, true));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), (json!("smooth"), None, false));
+}
+
+/// The open list keeps the keys when its row is scrolled out of view.
+#[gpui::test]
+fn escape_closes_an_enum_list_scrolled_out_of_view(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("editor.cursor");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    let select = cx.debug_bounds("setting-enum-editor.cursorBlinking").expect("the select box");
+    cx.simulate_click(select.center(), gpui::Modifiers::none());
+    let row = workbench.update(cx, |workbench, cx| {
+        let editor = &workbench.settings_editor;
+        let last = editor.rows.len() - 1;
+        editor.tree.scroll_to(gpui::ListOffset { item_ix: last, offset_in_item: px(0.) });
+        cx.notify();
+        editor.focused.expect("the select's row")
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let tree = &workbench.settings_editor.tree;
+        assert!(tree.logical_scroll_top().item_ix > row, "the row is out of view");
+        assert!(workbench.settings_editor.dropdown.is_some());
+    });
+    cx.simulate_keystrokes("escape");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.settings_editor.dropdown, None);
+        assert!(workbench.settings_editor.open && workbench.modal_group_open(), "Escape closes the list, not the editor");
+    });
+}
+
 /// selectBoxCustom.ts `selectList.onMouseOver` focuses the option under the mouse; the open list covers the rows
 /// below it, which do not take the hover.
 #[gpui::test]

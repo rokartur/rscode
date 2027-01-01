@@ -459,13 +459,10 @@ impl Workbench {
     }
 
     /// selectBoxCustom.ts: the open list has the focus in a context view, outside the editor and the modal part, so
-    /// their keybindings (Escape closes the modal editor) do not see its keys. A list scrolled out of view gets no keys.
+    /// their keybindings (Escape closes the modal editor) do not see its keys. Read while rendering: no scroll position here.
     pub(super) fn settings_dropdown_focused(&self, window: &Window) -> bool {
         let editor = &self.settings_editor;
-        editor.open
-            && editor.dropdown.is_some()
-            && editor.control_focus.is_focused(window)
-            && editor.focused.and_then(|row| editor.tree.bounds_for_item(row)).is_some_and(|row| row.intersects(&editor.tree.viewport_bounds()))
+        editor.open && editor.dropdown.is_some() && editor.control_focus.is_focused(window)
     }
 
     /// The context keys of the Settings editor (`inSettingsEditor` and its widgets').
@@ -1876,7 +1873,30 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// Keys on the focused control that no keybinding took: space toggles a checkbox, the dropdown moves and picks.
+    /// selectBoxCustom.ts `onSelectDropDownKeyDown`: the open list takes its keys before the keybindings, its row in view
+    /// or not. Tab picks as Enter does.
+    pub(super) fn settings_dropdown_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modifiers = &keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || !self.settings_dropdown_focused(window) {
+            return false;
+        }
+        let editor = &mut self.settings_editor;
+        let (Some(option), Some(index)) = (editor.dropdown, editor.focused_setting()) else { return false };
+        match keystroke.key.as_str() {
+            "enter" | "space" | "tab" => self.select_enum_option(index, option, window, cx),
+            "down" => {
+                let count = editor.model.settings[index].enum_values.as_ref().map_or(0, Vec::len);
+                editor.dropdown = Some((option + 1).min(count.saturating_sub(1)));
+            }
+            "up" => editor.dropdown = Some(option.saturating_sub(1)),
+            "escape" => editor.dropdown = None,
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// Keys on the focused control that no keybinding took: space toggles a checkbox and opens a select.
     fn setting_control_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &mut self.settings_editor;
         if !editor.control_focus.is_focused(window) {
@@ -1894,18 +1914,9 @@ impl Workbench {
                 cx.stop_propagation();
                 self.write_setting(index, Some(json!(!checked)), false, cx);
             }
-            ValueType::Enum => {
-                let count = editor.model.settings[index].enum_values.as_ref().map_or(0, Vec::len);
-                let dropdown = editor.dropdown;
+            ValueType::Enum if editor.dropdown.is_none() && matches!(key, "space" | "enter" | "down" | "up") => {
                 cx.stop_propagation();
-                match (dropdown, key) {
-                    (None, "space" | "enter" | "down" | "up") => self.settings_editor.dropdown = Some(self.selected_enum_option(index)),
-                    (Some(option), "enter" | "space") => self.select_enum_option(index, option, window, cx),
-                    (Some(option), "down") => self.settings_editor.dropdown = Some((option + 1).min(count.saturating_sub(1))),
-                    (Some(option), "up") => self.settings_editor.dropdown = Some(option.saturating_sub(1)),
-                    (Some(_), "escape") => self.settings_editor.dropdown = None,
-                    _ => {}
-                }
+                self.settings_editor.dropdown = Some(self.selected_enum_option(index));
                 cx.notify();
             }
             _ => {}
