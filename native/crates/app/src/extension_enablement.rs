@@ -63,6 +63,23 @@ pub struct EnablementInput<'a> {
     pub disabled_by_trust: bool,
 }
 
+/// extensionManagementUtil.ts `getExtensionDependencies`: the installed dependencies of `extensions[index]`, and theirs.
+fn all_dependencies(extensions: &[EnablementInput], index: usize) -> Vec<usize> {
+    let of = |index: usize| {
+        let ids = extensions[index].manifest["extensionDependencies"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        ids.filter_map(|id| extensions.iter().position(|extension| extension.identifier.id.eq_ignore_ascii_case(id)))
+    };
+    let mut found: Vec<usize> = Vec::new();
+    let mut pending: Vec<usize> = of(index).collect();
+    while let Some(dependency) = pending.pop() {
+        if !found.contains(&dependency) {
+            found.push(dependency);
+            pending.extend(of(dependency));
+        }
+    }
+    found
+}
+
 /// What `Enablement::set_enablement` did.
 #[derive(PartialEq, Eq, Debug, Default)]
 pub struct EnablementChange {
@@ -172,8 +189,7 @@ impl Enablement<'_> {
         match self.state(extensions, index) {
             EnablementState::DisabledByTrustRequirement => true,
             EnablementState::DisabledByExtensionDependency => {
-                let dependencies = extensions[index].manifest["extensionDependencies"].as_array().map_or(&[][..], Vec::as_slice);
-                extensions.iter().enumerate().filter(|(_, other)| dependencies.iter().filter_map(Value::as_str).any(|id| other.identifier.id.eq_ignore_ascii_case(id))).all(|(other, _)| {
+                all_dependencies(extensions, index).into_iter().all(|other| {
                     let state = self.state(extensions, other);
                     state.is_enabled() || state == EnablementState::DisabledByTrustRequirement
                 })

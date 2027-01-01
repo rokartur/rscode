@@ -180,6 +180,17 @@ fn enabling_for_the_workspace_asks_for_trust_through_a_dependency_chain() {
 }
 
 #[test]
+fn trust_is_not_asked_for_when_a_dependency_of_a_dependency_is_disabled() {
+    let mut fixture = Fixture::new();
+    let (bottom, blocked, top) = (json!({}), json!({ "extensionDependencies": ["pub.a"] }), json!({ "extensionDependencies": ["pub.b"] }));
+    let mut extensions = [input("pub.a", &bottom), input("pub.b", &blocked), input("pub.c", &top)];
+    extensions[1].disabled_by_trust = true;
+    let mut enablement = fixture.enablement();
+    enablement.set_user_state(&id("pub.a"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.set_enablement(&extensions, 2, EnablementState::DisabledWorkspace), stored(&[2]));
+}
+
+#[test]
 fn virtual_workspace_support_reads_the_setting_then_the_manifest() {
     let limited = json!({ "capabilities": { "virtualWorkspaces": { "supported": "limited", "description": "Read only." } } });
     let unsupported = json!({ "capabilities": { "virtualWorkspaces": false } });
