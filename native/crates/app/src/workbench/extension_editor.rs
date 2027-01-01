@@ -97,6 +97,11 @@ impl MarkdownView {
         }
     }
 
+    #[cfg(windows)]
+    fn belongs_to(&self, window: &Window) -> bool {
+        self.native().is_none_or(|page| page.view().belongs_to(window))
+    }
+
     fn id(&self) -> &str {
         match self {
             Self::Native(view) => view.id(),
@@ -147,11 +152,20 @@ impl MarkdownView {
 }
 
 impl MarkdownMount {
+    fn retained_for(&self, group: u32) -> bool {
+        // The old parent may already have destroyed its child before the editor moved.
+        #[cfg(windows)]
+        if self.view.native().is_some_and(|page| page.view().is_closed()) {
+            return false;
+        }
+        self.group == group
+    }
+
     /// A native press can move the keyboard before the page reports `did-focus`. A later GPUI focus change
     /// takes it back even if the report arrives before the next render.
     fn sync_focus(&mut self, focused: &Option<gpui::FocusHandle>, window: &mut Window, cx: &mut gpui::App) -> bool {
-        // WebView2's GotFocus records the GPUI focus request generation, including requests for the same
-        // handle. A later native press can also supersede a move to a different handle between frames.
+        // Both callers check the live owner before consuming GotFocus. Different windows
+        // can have the same focus request generation, including after refocusing a handle.
         let gpui_requested = match self.view.native() {
             Some(view) if cfg!(target_os = "windows") => !view.take_native_focus(window) && focused.is_some(),
             _ => self.gpui_focus.moved(focused),
@@ -370,6 +384,10 @@ impl Workbench {
     pub(super) fn extension_editor_gpui_press(&self, window: &Window, cx: &gpui::App) {
         if !self.extension_editors.is_empty() && window.focused(cx).is_some() {
             for mount in self.extension_editors.iter().filter_map(|editor| editor.webview.as_ref()) {
+                #[cfg(windows)]
+                if !mount.view.belongs_to(window) {
+                    continue;
+                }
                 if mount.view.has_keyboard() {
                     mount.view.release_keyboard();
                 }
@@ -395,7 +413,11 @@ impl Workbench {
                 editor.webview = None;
                 continue;
             };
-            if let Some(mount) = editor.webview.as_mut().filter(|mount| mount.group == group) {
+            if let Some(mount) = editor.webview.as_mut().filter(|mount| mount.retained_for(group)) {
+                #[cfg(windows)]
+                if !mount.view.belongs_to(window) {
+                    continue;
+                }
                 if covered {
                     mount.view.hide();
                 } else if focused.is_none() {
@@ -454,11 +476,19 @@ impl Workbench {
     }
 
     /// A message belongs to the mount that sent it. A tab or group can already be hidden before the next render.
-    pub(super) fn handle_extension_editor_event(&mut self, id: &str, channel: &str, data: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn handle_extension_editor_event(&mut self, event: webview::WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, mount)) = self.extension_editors.iter_mut().enumerate().find_map(|(index, editor)| {
             let mount = editor.webview.as_mut()?;
-            (mount.view.id() == id).then_some((index, mount))
+            (mount.view.id() == event.id).then_some((index, mount))
         }) else { return };
+        #[cfg(windows)]
+        if !mount.view.belongs_to(window) || event.page_source.as_ref().is_some_and(|source| {
+            !mount.view.native().is_some_and(|page| source.matches(&page.instance()))
+        }) {
+            return;
+        }
+        let channel = event.channel.as_str();
+        let data = &event.data;
         if channel == "webview-ready" {
             return mount.view.did_become_ready();
         }
@@ -491,7 +521,7 @@ impl Workbench {
                 }
                 if channel == "did-keydown" {
                     // Linux can return a held key after release_keyboard has already handed focus back.
-                    super::webview_panels::page_keydown(data, false, window, cx);
+                    super::webview_panels::page_keydown_from(data, false, event.page_source, window, cx);
                 }
             }
             _ => {}
@@ -520,7 +550,7 @@ impl Workbench {
     }
 
     /// The body of an extension editor (extensionEditor.css `.extension-editor`).
-    pub(super) fn extension_editor_body(&self, path: &Path, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn extension_editor_body(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let surface = TextSurface::Extension(self.editors.id, self.editors.pane_editor().expect("extension editor is drawn in a pane").model_id);
         let finish_selection = self.text_selection.begin_extension(surface);
         let Some((editor, extension)) = self.extension_editors.iter().find(|editor| editor.path == path)
@@ -540,6 +570,12 @@ impl Workbench {
             tabs.push((Tab::Changelog, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#changelog"), "Changelog")));
         }
         let webview = editor.webview.as_ref().filter(|mount| mount.group == self.editors.id).map(|mount| &mount.view);
+        #[cfg(windows)]
+        if let Some(page) = webview.and_then(MarkdownView::native)
+            && self.auxiliary_part_of_window(window).is_some()
+        {
+            super::webview_panels::sync_auxiliary_webview(page, self.extension_editor_webview_covered(), window, cx);
+        }
         let content = match editor.tab {
             Tab::Details => self.extension_details(surface, editor, webview, &extension, cx),
             Tab::Changelog => self.extension_markdown_area(surface, webview, &editor.changelog, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noChangelog"), "No Changelog available.")),
@@ -1495,6 +1531,100 @@ mod tests {
             }
             workbench.extension_editors[0].webview.as_mut().unwrap().view = recorded;
         });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_main_redraw_cannot_consume_or_release_an_auxiliary_readme_click(cx: &mut gpui::TestAppContext) {
+        let (dir, workbench, cx) = two_extension_pages("extension-auxiliary-focus", cx);
+        let main = cx.update(|window, _| window.window_handle());
+        run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+        let auxiliary = workbench.read_with(cx, |workbench, _| workbench.group_window(workbench.editor_group_id()).unwrap());
+        assert_ne!(main, auxiliary);
+        // Keep both windows in one event turn so no intervening auxiliary paint consumes GotFocus.
+        auxiliary.update(cx, |_, window, cx| {
+            main.update(cx, |_, main_window, cx| {
+                workbench.update(cx, |workbench, cx| {
+                    workbench.update_extension_editor_webviews(main_window, cx);
+                    let mount = workbench.extension_editors[1].webview.as_mut().unwrap();
+                    let id = mount.view.id().to_owned();
+                    let got_focus = Rc::new(Cell::new(None));
+                    let keyboard = Rc::new(Cell::new(false));
+                    let page = Webview::for_focus_test(&id, got_focus.clone(), keyboard.clone());
+                    page.view().test_window.set(Some(auxiliary));
+                    mount.view = MarkdownView::Native(page);
+                    for same_generation in [true, false] {
+                        main_window.focus(&workbench.editor_focus, cx);
+                        window.focus(&workbench.editor_focus, cx);
+                        let common = main_window.focus_request_generation().max(window.focus_request_generation());
+                        for _ in window.focus_request_generation()..common {
+                            window.focus(&workbench.editor_focus, cx);
+                        }
+                        for _ in main_window.focus_request_generation()..common {
+                            main_window.focus(&workbench.editor_focus, cx);
+                        }
+                        if !same_generation {
+                            main_window.focus(&workbench.editor_focus, cx);
+                        }
+                        let generation = window.focus_request_generation();
+                        assert_eq!(main_window.focus_request_generation() == generation, same_generation);
+                        got_focus.set(Some(generation));
+                        keyboard.set(true);
+                        workbench.update_extension_editor_webviews(main_window, cx);
+                        assert_eq!(got_focus.get(), Some(generation));
+                        assert!(keyboard.get() && workbench.editor_focus.is_focused(main_window));
+                        workbench.handle_webview_event(event(&id, "did-focus", Value::Null), window, cx);
+                        assert!(got_focus.get().is_none() && window.focused(cx).is_none());
+                        workbench.update_extension_editor_webviews(main_window, cx);
+                        workbench.extension_editor_gpui_press(main_window, cx);
+                        assert!(keyboard.get() && workbench.editor_focus.is_focused(main_window));
+                        window.focus(&workbench.editor_focus, cx);
+                        let page = workbench.extension_editors[1].webview.as_ref().unwrap().view.native().unwrap();
+                        super::super::webview_panels::sync_auxiliary_webview(page, false, window, cx);
+                        assert!(!keyboard.get(), "the owning window can still reclaim focus");
+                    }
+                });
+            }).unwrap();
+        }).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn replacing_a_readme_cancels_its_deferred_key_without_another_focus_request(cx: &mut gpui::TestAppContext) {
+        use crate::keybindings::{Item, parse_keybinding};
+        let (dir, workbench, cx) = two_extension_pages("extension-deferred-key", cx);
+        let calls = Rc::new(Cell::new(0));
+        let (events, mut queue) = futures::channel::mpsc::unbounded();
+        let key = r#"{"channel":"did-keydown","data":{"key":"p","code":"KeyP","keyCode":80,"ctrlKey":true}}"#;
+        workbench.update_in(cx, |workbench, window, cx| {
+            let calls = calls.clone();
+            workbench.commands.register("returnedKey", move |_, _, _, _| {
+                calls.set(calls.get() + 1);
+                crate::commands::Outcome::done()
+            });
+            workbench.set_user_keybindings(vec![Item::new(parse_keybinding("ctrl+p"), "returnedKey", None, None, false)]);
+            window.focus(&workbench.editor_focus, cx);
+            let generation = window.focus_request_generation();
+            let page = Webview::for_event_test("extension-editor-old", window, events.clone());
+            page.receive_for_test(key);
+            workbench.extension_editors[1].webview.as_mut().unwrap().view = MarkdownView::Native(page);
+            workbench.handle_webview_event(queue.try_recv().unwrap(), window, cx);
+            assert!(window.focused(cx).is_none(), "the mount accepted the key before replacement");
+            let replacement = Webview::for_event_test("extension-editor-new", window, events);
+            workbench.extension_editors[1].webview.as_mut().unwrap().view = MarkdownView::Native(replacement);
+            assert_eq!(window.focus_request_generation(), generation);
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 0, "the old key was already dequeued when its page closed");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let page = workbench.extension_editors[1].webview.as_ref().unwrap().view.native().unwrap();
+            page.receive_for_test(key);
+            workbench.handle_webview_event(queue.try_recv().unwrap(), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 1, "only the current README's key reaches the binding");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
