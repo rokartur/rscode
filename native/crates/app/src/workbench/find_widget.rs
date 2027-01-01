@@ -140,12 +140,10 @@ impl FindWidget {
 type FindAction = fn(&mut FindController, &mut OpenEditor, Viewport) -> (FocusAction, Option<ContentChanged>);
 
 /// The find actions under their `FIND_IDS` (findModel.ts).
-const FIND_COMMANDS: [(&str, FindAction); 16] = [
+const FIND_COMMANDS: [(&str, FindAction); 14] = [
     ("actions.find", |find, editor, viewport| (find.start_find(editor, viewport), None)),
     ("editor.action.startFindReplaceAction", |find, editor, viewport| (find.start_find_replace(editor, viewport), None)),
     ("actions.findWithSelection", |find, editor, viewport| { find.start_find_with_selection(editor, viewport); (FocusAction::NoFocusChange, None) }),
-    ("editor.action.nextMatchFindAction", |find, editor, viewport| { find.match_find_action(editor, viewport, true); (FocusAction::NoFocusChange, None) }),
-    ("editor.action.previousMatchFindAction", |find, editor, viewport| { find.match_find_action(editor, viewport, false); (FocusAction::NoFocusChange, None) }),
     ("editor.action.nextSelectionMatchFindAction", |find, editor, viewport| { find.selection_match_find_action(editor, viewport, true); (FocusAction::NoFocusChange, None) }),
     ("editor.action.previousSelectionMatchFindAction", |find, editor, viewport| { find.selection_match_find_action(editor, viewport, false); (FocusAction::NoFocusChange, None) }),
     ("closeFindWidget", |find, editor, viewport| { find.close_find_widget(editor, viewport); (FocusAction::NoFocusChange, None) }),
@@ -168,10 +166,6 @@ impl Workbench {
                     match id {
                         "actions.find" => workbench.show_notebook_find(false, window, cx),
                         "editor.action.startFindReplaceAction" => workbench.show_notebook_find(true, window, cx),
-                        "editor.action.nextMatchFindAction" | "editor.action.previousMatchFindAction" if workbench.notebook_find_visible() => {
-                            workbench.notebook_find_move(id == "editor.action.previousMatchFindAction", window, cx)
-                        }
-                        "editor.action.nextMatchFindAction" | "editor.action.previousMatchFindAction" => workbench.show_notebook_find(false, window, cx),
                         _ => workbench.run_find(window, cx, action),
                     }
                     return Outcome::done();
@@ -184,6 +178,18 @@ impl Workbench {
                 // `CommonFindController.selectAllMatches` focuses the editor.
                 if id == "editor.action.selectAllMatches" {
                     window.focus(&workbench.editor_focus, cx);
+                }
+                Outcome::done()
+            });
+        }
+        for (id, next) in [("editor.action.nextMatchFindAction", true), ("editor.action.previousMatchFindAction", false)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                if !workbench.notebook_find_target() {
+                    workbench.find_match(next, window, cx);
+                } else if workbench.notebook_find_visible() {
+                    workbench.notebook_find_move(!next, window, cx);
+                } else {
+                    workbench.show_notebook_find(false, window, cx);
                 }
                 Outcome::done()
             });
@@ -289,6 +295,16 @@ impl Workbench {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// findController.ts `matchFindAction` reads `closeOnResult` only for explicit navigation.
+    fn find_match(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let close_on_result = self.active_editor_option(&FIND_CLOSE_ON_RESULT);
+        self.run_find(window, cx, |find, editor, viewport| {
+            find.options.close_on_result = close_on_result;
+            find.match_find_action(editor, viewport, next);
+            (FocusAction::NoFocusChange, None)
+        });
     }
 
     /// Runs a controller action on the active editor, then tells the host what moved or changed, shows or hides
@@ -530,11 +546,10 @@ impl Workbench {
             _ => AutoFindInSelection::Never,
         };
         let is_loop = self.active_editor_option(&FIND_LOOP);
-        let close_on_result = self.active_editor_option(&FIND_CLOSE_ON_RESULT);
         let cursor_move_on_type = self.active_editor_option(&FIND_CURSOR_MOVE_ON_TYPE);
         let global_find_clipboard = self.active_editor_option(&FIND_GLOBAL_FIND_CLIPBOARD);
         let (word_separators, word_segmenter_locales) = self.word_separators(false).unwrap_or((word_operations::DEFAULT_WORD_SEPARATORS.to_string(), Vec::new()));
-        FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, close_on_result, global_find_clipboard, cursor_move_on_type, word_separators, word_segmenter_locales }
+        FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, close_on_result: false, global_find_clipboard, cursor_move_on_type, word_separators, word_segmenter_locales }
     }
 
     /// Typing in an input changes the state: the search string moves the cursor to the nearest match.
@@ -920,16 +935,10 @@ impl Workbench {
                     .when(!collapsed, |actions| {
                         actions
                             .child(self.find_button("arrow-up", "find-previous", prev_enabled, foreground, disabled, cx, |workbench, window, cx| {
-                                workbench.run_find(window, cx, |find, editor, viewport| {
-                                    find.match_find_action(editor, viewport, false);
-                                    (FocusAction::NoFocusChange, None)
-                                })
+                                workbench.find_match(false, window, cx)
                             }))
                             .child(self.find_button("arrow-down", "find-next", next_enabled, foreground, disabled, cx, |workbench, window, cx| {
-                                workbench.run_find(window, cx, |find, editor, viewport| {
-                                    find.match_find_action(editor, viewport, true);
-                                    (FocusAction::NoFocusChange, None)
-                                })
+                                workbench.find_match(true, window, cx)
                             }))
                     })
                     .child(self.find_selection_toggle(selection_checked, selection_checked || has_selection, foreground, disabled, cx)),
