@@ -38,6 +38,19 @@ mod tests;
 
 type HostResult = Result<Value, Value>;
 
+/// editor.ts `EditorActivation.RESTORE`: the editor shows in its group, which does not become the active one.
+const ACTIVATION_RESTORE: i64 = 2;
+
+/// The editor returned to the host and the changes to announce once its group is back in place.
+struct ShownTextEditor {
+    group: u32,
+    id: Option<String>,
+    notebook: Option<String>,
+    moved: bool,
+    scrolled: bool,
+    at_start: bool,
+}
+
 const TOO_LARGE_FOR_SYNCING: &str = "Files above 50MB cannot be synchronized with extensions.";
 
 fn cannot_open(scheme: &str, path: &Path, detail: &str) -> Value {
@@ -628,86 +641,155 @@ impl Workbench {
         Ok(json!(true))
     }
 
-    /// `$tryShowTextDocument`: opens the model in the group, preview unless pinned, and returns the editor's id.
+    /// mainThreadEditors.ts `$tryShowTextDocument` supplies `EditorActivation.RESTORE` for `preserveFocus`.
+    /// Without it, editorGroupFinder.ts `findGroup` can activate the column named by `_workbench.open`.
+    pub(crate) fn host_show_text_document(&mut self, uri: &Value, mut options: Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
+        if options["preserveFocus"] == true {
+            options["activation"] = json!(ACTIVATION_RESTORE);
+        }
+        self.try_show_text_document(uri, &options, window, cx)
+    }
+
+    /// editorGroupView.ts `doShowEditor`: restore the target without activating its group. Even a failed open
+    /// can already have switched groups. Publish the editor changes only after restoring the group and part.
     pub(crate) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
-        // A notebook cell's document shows in its notebook's editor.
-        if uri["scheme"] == crate::notebook::CELL_SCHEME
-            && let Some(shown) = self.show_notebook_of_cell(uri, options, window, cx)
-        {
-            return shown;
-        }
-        let (scheme, ref path) = uri_parts(uri)?;
-        if !self.enter_requested_modal_group(&options["position"], window, cx) {
-            self.activate_column(&options["position"], Some((scheme, path)));
-            let revealed = self.reveal_group(options, |editor| editor.document().matches_tab_resource(scheme, path));
-            if let Some(group) = revealed {
-                self.activate_group(group);
-            } else if !super::editor_groups::explicit_group(&options["position"]) {
-                self.enter_modal_group_for_all(window, cx);
-            }
-            if revealed.is_none() && !options["position"].as_i64().is_some_and(|column| column >= 0) {
-                self.leave_locked_group(scheme, path);
-            }
-        }
-        let pinned = options["pinned"] == json!(true);
-        if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().matches_tab_resource(scheme, path)) {
-            self.editors.activate(index);
-            if pinned {
-                self.editors.pin(index);
-            }
-        } else if let Some(index) = self.editors.models.iter().position(|model| model.document().matches_tab_resource(scheme, path)) {
-            // editorGroupView.ts pins a dirty editor when it opens.
-            let preview = !pinned && !self.editors.models[index].is_dirty();
-            self.editors.show_model(index, preview);
-        } else if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
-            let document = self.layout_settings_document(path).map_err(|error| serialized_error(&error))?;
-            self.editors.open(document, !pinned);
-        } else if on_disk(scheme) {
-            let document = self.read_document(scheme, path).map_err(|error| serialized_error(&crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()])))?;
-            self.editors.open(document, !pinned);
+        let shown = if options["activation"] == ACTIVATION_RESTORE {
+            let active = self.editors.id;
+            self.show_preserving_group(cx, |workbench, cx| {
+                let shown = workbench.open_text_editor(uri, options, window, cx)?;
+                // snippetController2.ts listens to its own editor, but the suggest widget belongs to the active one.
+                if shown.group != active && shown.moved {
+                    let _ = workbench.update_snippet_session();
+                }
+                Ok(shown)
+            })
         } else {
-            return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
+            self.open_text_editor(uri, options, window, cx)
+        }?;
+        let active = shown.group == self.editors.id;
+        // notebookEditorWidget.ts uses setSelection. editorOptions.ts defaults to TextEditorSelectionSource.NAVIGATION.
+        let source = if shown.notebook.is_some() { "api" } else { options["selectionSource"].as_str().unwrap_or("code.navigation") };
+        if active {
+            self.marked_text = None;
+            // historyService.ts hears the selection before the active editor changes, so a jump records its origin.
+            if shown.moved || !shown.at_start && self.navigation_editor_changed() {
+                self.record_opened_selection(crate::navigation::Reason::of_source(source));
+            }
         }
-        self.marked_text = None;
-        // editorOptions.ts applyTextEditorOptions: `selectionSource ?? TextEditorSelectionSource.NAVIGATION`.
-        let source = options["selectionSource"].as_str().unwrap_or("code.navigation");
-        let (mut moved, mut scrolled, mut at_start) = (false, false, true);
+        self.editors_changed(cx);
+        if let Some(key) = &shown.notebook {
+            self.update_notebook_cell_status_bars(key, cx);
+        }
+        if active {
+            if shown.moved {
+                self.cursor_position_changed(Cursor { moved: true, source, reveal: Reveal::Nothing }, cx);
+            }
+            if shown.scrolled {
+                self.editor_scrolled(cx);
+            }
+        } else if let Some((editor, viewport)) = self.editors.group_active(shown.group) {
+            // mainThreadEditor.ts observes each editor. The active editor's history, scrollbars and other
+            // listeners must not receive the background selection or scroll.
+            if shown.moved {
+                self.host.send_selection(editor, source);
+            }
+            if shown.scrolled {
+                self.host.send_editor_visible_ranges(editor, viewport);
+            }
+        }
+        Ok(json!(shown.id))
+    }
+
+    /// Open the tab and apply the selection while the target group's editor and viewport are in the fields.
+    fn open_text_editor(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<ShownTextEditor, Value> {
+        let notebook = if uri["scheme"] == crate::notebook::CELL_SCHEME { self.show_notebook_of_cell(uri, options, window, cx) } else { None };
+        if notebook.is_none() {
+            self.open_text_document_tab(uri, options, window, cx)?;
+            if options["preserveFocus"] != true {
+                window.focus(&self.editor_focus, cx);
+            }
+        }
+        // mainThreadEditors.ts returns the composite's active code editor at the time of opening.
+        let mut shown = ShownTextEditor { group: self.editors.id, id: None, notebook, moved: false, scrolled: false, at_start: true };
+        let viewport = self.editors.viewport;
+        let Some(editor) = self.editors.active_mut().filter(|editor| shown.notebook.is_none() || editor.document().scheme == crate::notebook::CELL_SCHEME) else { return Ok(shown) };
+        shown.id = Some(snapshot_id(editor));
         if !options["selection"].is_null() {
-            let viewport = self.editors.viewport;
-            let editor = self.editors.active_mut().expect("just shown");
             let (start, end) = selection_range(editor, &options["selection"]);
             let before = (editor.selections.clone(), editor.scroll);
             editor.move_to(start, false);
             editor.move_to(end, true);
-            moved = editor.selections != before.0;
-            at_start = end == Position::new(0, 0);
-            // editorOptions.ts applyTextEditorOptions: `TextEditorSelectionRevealType`, the center without one.
+            shown.moved = editor.selections != before.0;
+            shown.at_start = end == Position::new(0, 0);
+            // editorOptions.ts `applyTextEditorOptions`, notebookEditorWidget.ts `setOptions`.
             let reveal = match options["selectionRevealType"].as_u64() {
+                _ if shown.notebook.is_some() => VerticalReveal::CenterIfOutsideViewport,
                 Some(1) => VerticalReveal::CenterIfOutsideViewport,
                 Some(2) => VerticalReveal::NearTop,
                 Some(3) => VerticalReveal::NearTopIfOutsideViewport,
                 _ => VerticalReveal::Center,
             };
             editor.reveal_range(start, end, reveal, viewport);
-            scrolled = editor.scroll != before.1;
+            shown.scrolled = editor.scroll != before.1;
         }
-        if options["preserveFocus"] != json!(true) {
-            window.focus(&self.editor_focus, cx);
+        Ok(shown)
+    }
+
+    /// Open the text model in the requested group, preview unless pinned.
+    fn open_text_document_tab(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Value> {
+        let (scheme, ref path) = uri_parts(uri)?;
+        let matches = |editor: &OpenEditor| editor.document().matches_tab_resource(scheme, path);
+        let position = &options["position"];
+        let mut add_column = None;
+        if !self.enter_requested_modal_group(position, window, cx) {
+            self.leave_panel_group();
+            if let Some(column) = position.as_i64().filter(|column| *column >= 0 || *column == -2) {
+                match self.existing_column(column, Some((scheme, path))) {
+                    Some(group) => self.activate_group(group),
+                    None => add_column = Some(column),
+                }
+            } else if let Some(group) = self.reveal_group(options, matches) {
+                self.activate_group(group);
+            } else {
+                self.enter_modal_group_for_all(window, cx);
+                // As in `leave_locked_group`, prefer an unlocked group to creating one beside the locked group.
+                if self.editors.locked.contains(&self.editors.id) && !self.editors.editors.iter().any(matches) {
+                    if let Some(group) = self.editors.group_ids_mru().into_iter().find(|group| self.part_of_group(*group).is_some() && !self.editors.locked.contains(group)) {
+                        self.activate_group(group);
+                    } else {
+                        add_column = Some(super::webview_panels::SIDE_GROUP);
+                    }
+                }
+            }
         }
-        // historyService.ts hears the selection before the active editor changes, so a jump records its origin. The
-        // cursor of another file moves from its start (textFileEditor.ts `setInput`), also when it was there before.
-        if moved || !at_start && self.navigation_editor_changed() {
-            self.record_opened_selection(crate::navigation::Reason::of_source(source));
+        let pinned = options["pinned"] == json!(true);
+        if add_column.is_none() && let Some(index) = self.editors.editors.iter().position(matches) {
+            self.editors.activate(index);
+            if pinned {
+                self.editors.pin(index);
+            }
+            return Ok(());
         }
-        self.editors_changed(cx);
-        if moved {
-            // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
-            self.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
+        // Adding a column changes the split sizes and exits maximization. Wait until the model is available
+        // so a failed show leaves the old layout intact.
+        let model = if let Some(index) = self.editors.models.iter().position(matches) {
+            index
+        } else if scheme == config::service::layout::LAYOUT_SETTINGS_SCHEME {
+            let document = self.layout_settings_document(path).map_err(|error| serialized_error(&error))?;
+            self.editors.open_model(document)
+        } else if on_disk(scheme) {
+            let document = self.read_document(scheme, path).map_err(|error| serialized_error(&crate::nls::localize_args("vs/platform/files/common/fileService#err.read", "Unable to read file '{0}' ({1})", &[&path.to_string_lossy(), &error.to_string()])))?;
+            self.editors.open_model(document)
+        } else {
+            return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
+        };
+        if let Some(column) = add_column {
+            self.add_column(column);
         }
-        if scrolled {
-            self.editor_scrolled(cx);
-        }
-        Ok(json!(snapshot_id(self.editors.active().expect("just shown"))))
+        // editorGroupView.ts pins a dirty editor when it opens.
+        let preview = !pinned && !self.editors.models[model].is_dirty();
+        self.editors.show_model(model, preview);
+        Ok(())
     }
 
     /// editorCommands.ts `_workbench.open`: a resource in the editor group, a web link in the browser.

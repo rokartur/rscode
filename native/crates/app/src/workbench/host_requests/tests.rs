@@ -6,12 +6,17 @@ use serde_json::{Value, json};
 
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{EditReason, Position, Selection};
-use crate::host_sync::HostSync;
+use crate::host_sync::{HostMessage, HostSync, snapshot_id};
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
 fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (dir, workbench, cx, _) = workbench_with_messages(name, cx);
+    (dir, workbench, cx)
+}
+
+fn workbench_with_messages<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -19,8 +24,13 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("far.js"), "one\ntwo\nthree").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    (dir, workbench, cx)
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    (dir, workbench, cx, receiver)
+}
+
+fn show_from_host(workbench: &gpui::Entity<Workbench>, uri: &Value, options: Value, cx: &mut VisualTestContext) -> Result<Value, Value> {
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", "$tryShowTextDocument", &[uri.clone(), options], window, cx))
 }
 
 fn open(workbench: &gpui::Entity<Workbench>, args: Vec<Value>, cx: &mut VisualTestContext) -> Result<Value, Value> {
@@ -52,6 +62,318 @@ fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(
         workbench.try_show_text_document(&requested, &json!({ "position": 1 }), window, cx).unwrap();
         assert_eq!(workbench.editors.active().unwrap().model_id, expected);
         assert_eq!(workbench.editors.editors.len(), 1);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadEditors.ts `$tryShowTextDocument`: `activation: options.preserveFocus ? EditorActivation.RESTORE :
+/// undefined`, so the other column shows the document and the group that was active stays active (rscode#1824).
+/// `_workbench.open` sets no activation: editorGroupFinder.ts `findGroup` makes the column it names active.
+#[gpui::test]
+fn the_host_shows_a_document_in_another_column_without_making_it_active(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-preserve-focus", cx);
+    std::fs::write(dir.join("near.js"), "near\nline").unwrap();
+    let (far, near) = (file_uri(&dir.join("far.js")), file_uri(&dir.join("near.js")));
+    let show = |uri: &Value, options: Value, cx: &mut VisualTestContext| show_from_host(&workbench, uri, options, cx).unwrap();
+    let name = |editor: &crate::editor::OpenEditor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned();
+
+    show(&far, json!({ "position": 0, "pinned": true }), cx);
+    let first = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    let selection = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 3 });
+    let shown = show(&near, json!({ "position": 1, "preserveFocus": true, "selection": selection }), cx);
+    let second = workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, first, "the group that was active stays active");
+        assert_eq!(name(workbench.editors.active().unwrap()), "far.js");
+        let second = workbench.groups_in_grid_order()[1];
+        let (editor, _) = workbench.editors.group_active(second).unwrap();
+        assert_eq!(name(editor), "near.js", "the other column shows the document");
+        assert_eq!(json!(snapshot_id(editor)), shown, "the answer is the shown editor");
+        assert_eq!(editor.selections[0].head, Position::new(1, 2), "the selection goes to the shown editor");
+        assert!(!workbench.navigation_editor_changed(), "the navigation history hears nothing of an editor that is not active");
+        second
+    });
+
+    // snippetController2.ts listens to its own editor: a selection outside the placeholders ends its session.
+    let session = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_active(second).unwrap().0.snippet_session.is_some());
+    workbench.update(cx, |workbench, cx| {
+        let snippets = [(Position::new(0, 0), Position::new(0, 0), "${1:one} ${2:two}", false)];
+        let insert = crate::workbench::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "snippet" };
+        workbench.with_group(second, |workbench| workbench.insert_snippets(insert, cx));
+    });
+    assert!(session(cx), "the shown editor has a snippet session");
+    let outside = json!({ "startLineNumber": 2, "startColumn": 2, "endLineNumber": 2, "endColumn": 2 });
+    show(&near, json!({ "position": 1, "preserveFocus": true, "selection": outside }), cx);
+    assert!(!session(cx), "a selection outside the placeholders ends the shown editor's snippet session");
+
+    // The options of a choice are the active editor's suggest widget: a background selection inside one asks for none.
+    workbench.update(cx, |workbench, cx| {
+        let snippets = [(Position::new(0, 0), Position::new(0, 0), "${1|one,two|} ", false)];
+        let insert = crate::workbench::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "snippet" };
+        workbench.with_group(second, |workbench| workbench.insert_snippets(insert, cx));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.snippet_choice_shown = None);
+    let inside = json!({ "startLineNumber": 1, "startColumn": 2, "endLineNumber": 1, "endColumn": 2 });
+    show(&near, json!({ "position": 1, "preserveFocus": true, "selection": inside }), cx);
+    assert!(session(cx), "a selection inside a placeholder keeps the session");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.snippet_choice_shown.is_none()), "the choice of an editor that is not active shows no options");
+
+    open(&workbench, vec![near, json!([1, { "preserveFocus": true }])], cx).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), second, "a command's open makes its column active");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadEditors.ts `$tryShowTextDocument`: even an open that fails after resolving its column must
+/// leave the original editor active. A later request can still use the column.
+#[gpui::test]
+fn a_failed_background_show_restores_the_original_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, messages) = workbench_with_messages("show-preserve-focus-error", cx);
+    let first = show_from_host(&workbench, &file_uri(&dir.join("far.js")), json!({}), cx).unwrap();
+    let original = workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.explorer.focus, cx);
+        (workbench.editors.id, workbench.editor_groups.part)
+    });
+    messages.try_iter().for_each(drop);
+    let options = json!({ "position": 1, "preserveFocus": true });
+    for uri in [file_uri(&dir.join("missing.js")), json!({ "scheme": "unresolved", "path": "/missing" }), json!({ "scheme": "file", "path": "" })] {
+        let error = show_from_host(&workbench, &uri, options.clone(), cx).unwrap_err();
+        assert!(error["message"].is_string());
+        workbench.update_in(cx, |workbench, window, _| {
+            assert_eq!((workbench.editors.id, workbench.editor_groups.part), original);
+            assert_eq!(workbench.groups_in_grid_order(), [original.0]);
+            assert_eq!(json!(snapshot_id(workbench.editors.active().unwrap())), first);
+            assert!(workbench.explorer.focus.is_focused(window));
+            assert!(!workbench.navigation_editor_changed());
+        });
+    }
+    // The implicit fallback beside a locked group also waits for a successful read.
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.locked.insert(original.0);
+    });
+    assert!(show_from_host(&workbench, &file_uri(&dir.join("missing.js")), json!({ "preserveFocus": true }), cx).is_err());
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.groups_in_grid_order(), [original.0]);
+        assert_eq!(workbench.editors.id, original.0);
+        workbench.editors.locked.remove(&original.0);
+    });
+    assert!(!messages.try_iter().any(|message| message.method == "$acceptDocumentsAndEditorsDelta" && message.args[0].get("newActiveEditor").is_some_and(|id| id != &first)));
+    std::fs::write(dir.join("missing.js"), "now available").unwrap();
+    let shown = show_from_host(&workbench, &file_uri(&dir.join("missing.js")), options, cx).unwrap();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, original.0);
+        let other = workbench.groups_in_grid_order()[1];
+        assert_eq!(json!(snapshot_id(workbench.editors.group_active(other).unwrap().0)), shown);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorPart.ts `getGroups(MOST_RECENTLY_ACTIVE)`: a restored group has not been activated. Closing
+/// the active group must still choose the group the user visited before it.
+#[gpui::test]
+fn a_background_show_preserves_group_recency_on_success_and_failure(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-preserve-focus-recency", cx);
+    let file = file_uri(&dir.join("far.js"));
+    for column in [0, 1, 2, 1, 0] {
+        show_from_host(&workbench, &file, json!({ "position": column, "pinned": true }), cx).unwrap();
+    }
+    let groups = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order());
+    assert_eq!(groups.len(), 3);
+    let order = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru());
+    // A frame draws the third group last. Its temporary activation must not make it second in the MRU.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(order(cx), groups);
+    let options = json!({ "position": 2, "preserveFocus": true });
+    show_from_host(&workbench, &file, options.clone(), cx).unwrap();
+    assert_eq!(order(cx), groups);
+    assert!(show_from_host(&workbench, &file_uri(&dir.join("missing.js")), options, cx).is_err());
+    assert_eq!(order(cx), groups);
+    workbench.update(cx, |workbench, cx| {
+        workbench.remove_group(groups[0], cx);
+        assert_eq!(workbench.editors.id, groups[1]);
+        // Make the remaining groups' recency differ from grid order.
+        workbench.activate_group(groups[2]);
+        workbench.editors_changed(cx);
+    });
+
+    // Two new groups go after the previously active ones, in creation order.
+    show_from_host(&workbench, &file, json!({ "position": 3, "preserveFocus": true }), cx).unwrap();
+    cx.run_until_parked();
+    let expanded = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order());
+    assert_eq!(expanded.len(), 4);
+    assert_eq!(&expanded[..2], &groups[1..]);
+    assert_eq!(order(cx), [groups[2], groups[1], expanded[2], expanded[3]]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorGroupFinder.ts `doFindGroup`: a failed first open must leave no detached modal group or
+/// saved focus. A failure in a modal group already showing an editor leaves that editor in place.
+#[gpui::test]
+fn a_failed_background_show_discards_only_a_new_empty_modal_group(cx: &mut TestAppContext) {
+    use crate::editor::MODAL_GROUP;
+
+    let (dir, workbench, cx) = workbench_in("show-preserve-focus-modal", cx);
+    show_from_host(&workbench, &file_uri(&dir.join("far.js")), json!({}), cx).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{ "workbench.editor.useModal": "all" }"#).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
+    let active = workbench.update_in(cx, |workbench, window, cx| {
+        *workbench.settings.lock().unwrap() = settings;
+        window.focus(&workbench.explorer.focus, cx);
+        workbench.editors.id
+    });
+    let missing = file_uri(&dir.join("missing.js"));
+    let options = json!({ "preserveFocus": true });
+    for request in [options.clone(), json!({ "position": -4, "preserveFocus": true })] {
+        assert!(show_from_host(&workbench, &missing, request, cx).is_err());
+        workbench.update_in(cx, |workbench, window, _| {
+            assert_eq!(workbench.editors.group_ids_mru(), [active]);
+            assert!(workbench.editors.group(MODAL_GROUP).is_none());
+            assert!(workbench.editor_groups.modal_previous_focus.is_none());
+            assert!(workbench.explorer.focus.is_focused(window));
+        });
+    }
+
+    let path = dir.join("modal.js");
+    std::fs::write(&path, "shown").unwrap();
+    let shown = show_from_host(&workbench, &file_uri(&path), options.clone(), cx).unwrap();
+    assert!(show_from_host(&workbench, &missing, options, cx).is_err());
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.group_ids_mru(), [active, MODAL_GROUP]);
+        assert!(workbench.modal_group_open());
+        assert_eq!(json!(snapshot_id(workbench.editors.group_active(MODAL_GROUP).unwrap().0)), shown);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorPart.ts `doRestoreGroup` runs only after a successful show. In particular a failed read after
+/// switching to an existing, hidden column must keep both the active editor and the maximized layout.
+#[gpui::test]
+fn a_background_show_restores_a_hidden_column_only_on_success(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-preserve-focus-layout", cx);
+    let file = file_uri(&dir.join("far.js"));
+    let missing = file_uri(&dir.join("missing.js"));
+    let first = show_from_host(&workbench, &file, json!({}), cx).unwrap();
+    let options = json!({ "position": 1, "preserveFocus": true });
+    let second = show_from_host(&workbench, &file, options.clone(), cx).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let groups = workbench.groups_in_grid_order();
+        let part = workbench.editor_groups.part;
+        drop(workbench.execute_command("workbench.action.toggleMaximizeEditorGroup", Vec::new(), window, cx));
+        let grid = workbench.editor_groups.part_grid(part).unwrap();
+        assert!(grid.is_maximized());
+        let before = (grid.serialize(), grid.bounds());
+        for column in [1, 3, -2] {
+            let args = [missing.clone(), json!({ "position": column, "preserveFocus": true })];
+            assert!(workbench.answer_host_request("MainThreadTextEditors", "$tryShowTextDocument", &args, window, cx).is_err());
+            assert_eq!(workbench.editors.id, groups[0]);
+            assert_eq!(json!(snapshot_id(workbench.editors.active().unwrap())), first);
+            let grid = workbench.editor_groups.part_grid(part).unwrap();
+            assert!(grid.is_maximized());
+            assert_eq!((grid.serialize(), grid.bounds()), before);
+        }
+        let shown = workbench.answer_host_request("MainThreadTextEditors", "$tryShowTextDocument", &[file, options], window, cx).unwrap();
+        assert_eq!(shown, second);
+        assert_eq!(workbench.editors.id, groups[0]);
+        let grid = workbench.editor_groups.part_grid(part).unwrap();
+        assert!(!grid.is_maximized());
+        assert_eq!(grid.bounds().iter().map(|(group, _)| *group).collect::<Vec<_>>(), groups);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadEditors.ts returns the shown editor. mainThreadEditor.ts sends subsequent selection and visible
+/// range changes under that same id, even when two editors reveal the same lines.
+#[gpui::test]
+fn a_background_show_sends_the_shown_editors_selection_and_visible_ranges(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, messages) = workbench_with_messages("show-preserve-focus-ranges", cx);
+    let (first, second) = (dir.join("first.js"), dir.join("second.js"));
+    for path in [&first, &second] {
+        std::fs::write(path, "line\n".repeat(500)).unwrap();
+    }
+    let (first, second) = (file_uri(&first), file_uri(&second));
+    let active = show_from_host(&workbench, &first, json!({ "position": 0 }), cx).unwrap();
+    messages.try_iter().for_each(drop);
+    let other = show_from_host(&workbench, &second, json!({ "position": 1, "preserveFocus": true }), cx).unwrap();
+    assert_ne!(other, active);
+    let added = messages.try_iter().find(|message| message.method == "$acceptDocumentsAndEditorsDelta").unwrap();
+    assert_eq!(added.args[0]["newActiveEditor"], active);
+    assert_eq!(added.args[0]["addedEditors"][0]["id"], other);
+    assert_eq!(added.args[0]["addedEditors"][0]["editorPosition"], 1);
+    messages.try_iter().for_each(drop);
+
+    let selection = json!({ "startLineNumber": 400, "startColumn": 1, "endLineNumber": 400, "endColumn": 3 });
+    for (column, uri, id) in [(1, &second, &other), (0, &first, &active)] {
+        let options = json!({ "position": column, "preserveFocus": true, "selection": selection });
+        assert_eq!(&show_from_host(&workbench, uri, options.clone(), cx).unwrap(), id);
+        let changes: Vec<_> = messages.try_iter().filter(|message| message.proxy == "ExtHostEditors" && message.method == "$acceptEditorPropertiesChanged").collect();
+        let moves: Vec<_> = changes.iter().filter(|message| !message.args[1]["selections"].is_null()).collect();
+        assert_eq!(moves.len(), 1);
+        assert_eq!(&moves[0].args[0], id);
+        assert_eq!(moves[0].args[1]["selections"]["selections"][0]["positionLineNumber"], 400);
+        let scrolls: Vec<_> = changes.iter().filter(|message| !message.args[1]["visibleRanges"].is_null()).collect();
+        assert_eq!(scrolls.len(), 1);
+        assert_eq!(&scrolls[0].args[0], id);
+        let range = &scrolls[0].args[1]["visibleRanges"][0];
+        assert!(range["startLineNumber"].as_u64().unwrap() <= 400 && range["endLineNumber"].as_u64().unwrap() >= 400);
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(json!(snapshot_id(workbench.editors.active().unwrap())), active);
+            if column == 1 {
+                assert_eq!(workbench.editors.active().unwrap().scroll, crate::editor::Scroll::default());
+                assert!(!workbench.scrollbars.shown, "the active editor did not scroll");
+            }
+        });
+        assert_eq!(&show_from_host(&workbench, uri, options, cx).unwrap(), id);
+        assert!(!messages.try_iter().any(|message| message.method == "$acceptEditorPropertiesChanged" && (!message.args[1]["visibleRanges"].is_null() || !message.args[1]["selections"].is_null())));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// notebook.api.test.ts #106657: showing a cell document opens its notebook. With EditorActivation.RESTORE
+/// neither the text editor nor the notebook editor becomes active in the other column.
+#[gpui::test]
+fn a_background_show_of_a_notebook_cell_returns_its_text_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx, messages) = workbench_with_messages("show-preserve-focus-cell", cx);
+    let first = show_from_host(&workbench, &file_uri(&dir.join("far.js")), json!({}), cx).unwrap();
+    let cell = workbench.update_in(cx, |workbench, window, cx| {
+        let uri = json!({ "scheme": "untitled", "authority": "", "path": "Untitled-1.ipynb", "query": "", "fragment": "" });
+        let code = |source: &str| json!({ "cellKind": 2, "language": "python", "source": source, "outputs": [], "metadata": {} });
+        let data = json!({ "cells": [code("a"), code("b\ntext")], "metadata": {} });
+        workbench.host.notebooks.held.push(crate::notebook::uri_string(&uri));
+        workbench.add_notebook(uri, "jupyter-notebook", &data, false, cx);
+        window.focus(&workbench.explorer.focus, cx);
+        workbench.host.notebooks.models[0].cells[1].uri.clone()
+    });
+    messages.try_iter().for_each(drop);
+    let selection = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 3 });
+    let shown = show_from_host(&workbench, &cell, json!({ "position": 1, "preserveFocus": true, "selection": selection }), cx).unwrap();
+    workbench.update_in(cx, |workbench, window, _| {
+        workbench.host.notebooks.held.clear();
+        assert!(workbench.explorer.focus.is_focused(window));
+        assert_eq!(json!(snapshot_id(workbench.editors.active().unwrap())), first);
+        assert!(workbench.active_notebook_editor().is_none());
+        let second = workbench.groups_in_grid_order()[1];
+        let tab = workbench.editors.group_active_tab(second).unwrap();
+        assert_eq!(workbench.host.notebooks.editor(tab.model_id).unwrap().focus, 1);
+        let (editor, _) = workbench.editors.group_active(second).unwrap();
+        assert_eq!(editor.document().scheme, crate::notebook::CELL_SCHEME);
+        assert_eq!(json!(snapshot_id(editor)), shown);
+        assert_eq!(editor.selection().head, Position::new(1, 2));
+    });
+    let sent: Vec<_> = messages.try_iter().collect();
+    let notebook = sent.iter().find(|message| message.method == "$acceptDocumentAndEditorsDelta").unwrap();
+    let notebook = &notebook.args[0][exthost::rpc::WITH_BUFFERS_KEY];
+    assert_eq!(notebook["addedEditors"][0]["viewColumn"], 1);
+    assert!(notebook.get("newActiveEditor").is_none());
+    let deltas: Vec<_> = sent.iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| &message.args[0]).collect();
+    assert_eq!(deltas[0]["addedEditors"][0]["id"], shown);
+    assert_eq!(deltas[0]["newActiveEditor"], first);
+    assert!(deltas.iter().all(|delta| delta.get("newActiveEditor").is_none_or(|id| id == &first)));
+
+    // With no preserveFocus the same cell becomes the active editor.
+    assert_eq!(show_from_host(&workbench, &cell, json!({ "position": 1 }), cx).unwrap(), shown);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 1);
+        assert_eq!(json!(snapshot_id(workbench.editors.active().unwrap())), shown);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

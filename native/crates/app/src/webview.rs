@@ -131,9 +131,9 @@ fn pre_dir_on(app_root: &Path, os: Os) -> PathBuf {
 
 impl Webview {
     #[cfg(all(test, target_os = "windows"))]
-    pub(crate) fn for_focus_test(got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
+    pub(crate) fn for_focus_test(id: &str, got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
         let native = Native::for_focus_test(got_focus, keyboard);
-        let resources = Rc::new(Resources { id: String::new(), pre_dir: PathBuf::new(), roots: RefCell::default(), events: futures::channel::mpsc::unbounded().0 });
+        let resources = Rc::new(Resources { id: id.into(), pre_dir: PathBuf::new(), roots: RefCell::default(), events: futures::channel::mpsc::unbounded().0 });
         Self { native, resources, pending: None }
     }
 
@@ -218,6 +218,10 @@ impl Webview {
     /// The native view, for `place` from a paint callback.
     pub fn view(&self) -> View {
         self.native.view()
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.resources.id
     }
 
     pub fn hide(&self) {

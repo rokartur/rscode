@@ -36,7 +36,7 @@ pub(in crate::workbench) fn workbench_with<'a>(name: &str, files: &[&str], cx: &
     (dir, workbench, cx)
 }
 
-fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
+pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
     cx.run_until_parked();
 }

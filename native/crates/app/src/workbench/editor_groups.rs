@@ -1,7 +1,7 @@
 //! The editor part's groups (editorPart.ts, editorGroupView.ts, editorCommands.ts, editorActions.ts): split,
 //! focus, move and close groups, join them, the editor layouts, the grid's sashes and its state per group.
-//! The active group draws as the editor always did; another group draws through the same code while it is
-//! swapped in as the active one (`with_group`), with its focus, widgets and pointer input left out.
+//! Other groups draw through the active group's code while swapped in (`with_group`). Pointer events reach
+//! the group under the pointer. A press or a native webview taking focus makes that group active.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -613,7 +613,7 @@ impl Workbench {
                 _ => true,
             };
             if empty && removable {
-                self.remove_group(group);
+                self.remove_group(group, cx);
             }
         }
         self.focus_group(self.editors.id, window, cx);
@@ -633,23 +633,41 @@ impl Workbench {
     pub(super) fn activate_column(&mut self, column: &Value, opening: Option<(&str, &std::path::Path)>) {
         self.leave_panel_group();
         let Some(column) = column.as_i64().filter(|column| *column >= 0 || *column == -2) else { return };
+        match self.existing_column(column, opening) {
+            Some(target) => self.activate_group(target),
+            None => self.add_column(column),
+        }
+    }
+
+    /// Add and activate the requested column once the editor is ready to open.
+    pub(super) fn add_column(&mut self, column: i64) {
         let direction = self.side_by_side_direction();
-        if (0..9).contains(&column) {
-            while self.groups_in_grid_order().len() <= column as usize {
-                let last = *self.groups_in_grid_order().last().expect("one group at least");
+        let target = if (0..9).contains(&column) {
+            let mut groups = self.groups_in_grid_order();
+            while groups.len() <= column as usize {
+                let last = *groups.last().expect("one group at least");
                 self.activate_group(last);
                 self.add_group_beside(direction);
+                groups = self.groups_in_grid_order();
             }
-        }
-        let target = match self.groups_in_grid_order().get(column as usize) {
-            Some(&group) if column >= 0 => group,
-            _ => {
-                let has_opening = |workbench: &Self, group: u32| opening.is_some_and(|(scheme, path)| workbench.editors.group_tabs(group).0.iter().any(|editor| editor.document().matches_tab_resource(scheme, path)));
-                let side = self.group_in_direction(direction).filter(|group| !self.editors.locked.contains(group) || has_opening(self, *group));
-                side.unwrap_or_else(|| self.add_group_beside(direction))
-            }
+            groups[column as usize]
+        } else {
+            self.add_group_beside(direction)
         };
         self.activate_group(target);
+    }
+
+    /// Resolve a requested column without changing the layout. A missing column needs a new group.
+    pub(super) fn existing_column(&self, column: i64, opening: Option<(&str, &std::path::Path)>) -> Option<u32> {
+        if column >= 0 {
+            let group = self.groups_in_grid_order().get(column as usize).copied();
+            if group.is_some() || column < 9 {
+                return group;
+            }
+        }
+        self.group_in_direction(self.side_by_side_direction()).filter(|group| {
+            !self.editors.locked.contains(group) || opening.is_some_and(|(scheme, path)| self.editors.group_tabs(*group).0.iter().any(|editor| editor.document().matches_tab_resource(scheme, path)))
+        })
     }
 
     /// editorGroupFinder.ts `doFindGroup` for an open without a group or `options.index`: the most recently active group
@@ -696,6 +714,22 @@ impl Workbench {
         grid.add_group(reference, direction, group, sizing);
     }
 
+    /// Whether `group` still exists and has a code editor to receive a press.
+    pub(super) fn group_has_active_code_editor(&self, group: u32) -> bool {
+        if group == self.editors.id {
+            self.editors.active().is_some()
+        } else {
+            self.editors.group(group).is_some() && self.editors.group_active(group).is_some()
+        }
+    }
+
+    /// A press on a group's own scrollbar, minimap or context menu activates that group when it still has an editor.
+    pub(super) fn focus_group_for_press(&mut self, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if group != self.editors.id && self.group_has_active_code_editor(group) {
+            self.focus_group(group, window, cx);
+        }
+    }
+
     /// `activateGroup` and the focus of its editor (`IEditorGroup.focus`).
     pub(crate) fn focus_group(&mut self, group: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.activate_group(group);
@@ -726,9 +760,13 @@ impl Workbench {
 
     /// Makes `group` the active one: its code editor state comes back from `views`, the leaving one goes there.
     pub(super) fn activate_group(&mut self, group: u32) {
+        self.swap_group(group, 0);
+    }
+
+    fn swap_group(&mut self, group: u32, previous_rank: usize) -> usize {
         let previous = self.editors.id;
         if group == previous {
-            return;
+            return 0;
         }
         let view = self.editor_groups.views.remove(&group).unwrap_or_default();
         let leaving = GroupView {
@@ -737,19 +775,53 @@ impl Workbench {
             minimap_info: std::mem::replace(&mut self.minimap.info, view.minimap_info),
         };
         self.editor_groups.views.insert(previous, leaving);
-        self.editors.activate_group(group);
+        let rank = self.editors.swap_group(group, previous_rank);
         if let Some(part) = self.part_of_group(group) {
             self.editor_groups.switch_part(part);
         }
         self.find_editor_changed();
+        rank
     }
 
-    /// Runs `run` with `group` as the active group, then brings the active group and part back.
+    /// Run with `group` active, then restore the active group and part. Drawing or laying out an inactive
+    /// group must leave it in its original position in the order used by `remove_group`.
     pub(super) fn with_group<R>(&mut self, group: u32, run: impl FnOnce(&mut Self) -> R) -> R {
         let (active, part) = (self.editors.id, self.editor_groups.part);
-        self.activate_group(group);
+        let rank = self.swap_group(group, 0);
         let result = run(self);
+        self.swap_group(active, if self.editors.id == group { rank } else { 0 });
+        self.editor_groups.switch_part(part);
+        result
+    }
+
+    /// editorGroupView.ts `EditorActivation.RESTORE`: reveal the group on success, leave the original group
+    /// and part active even on error. Replacing a preview can close its focused secondary side.
+    pub(super) fn show_preserving_group<T>(&mut self, cx: &mut Context<Self>, show: impl FnOnce(&mut Self, &mut Context<Self>) -> Result<T, Value>) -> Result<T, Value> {
+        let (focused, part) = (self.editors.id, self.editor_groups.part);
+        let order = self.editors.group_ids_mru();
+        let had_modal = focused == MODAL_GROUP || self.editors.group(MODAL_GROUP).is_some();
+        let previous_focus = self.editor_groups.modal_previous_focus.clone();
+        self.leave_panel_group();
+        let active = self.editors.id;
+        let result = show(self, cx);
+        let group = self.editors.id;
+        if result.is_ok() && self.part_of_group(group).is_some() && let Some(grid) = self.editor_groups.grid.as_mut() {
+            let maximized = grid.is_maximized();
+            grid.restore_group(group);
+            if maximized && !grid.is_maximized() && self.editor_groups.part == MAIN_PART {
+                self.named_layout_group_restored();
+            }
+        }
         self.activate_group(active);
+        // `enter_modal_group` can create a detached group before the first file read fails.
+        if result.is_err() && !had_modal && self.editors.group(MODAL_GROUP).is_some_and(|group| group.editors.is_empty()) {
+            self.remove_group(MODAL_GROUP, cx);
+            self.editor_groups.modal_previous_focus = previous_focus;
+        }
+        if focused != active && (is_panel_group(focused) || self.editors.side_group() == Some(focused)) {
+            self.activate_group(focused);
+        }
+        self.editors.restore_group_order(&order);
         self.editor_groups.switch_part(part);
         result
     }
@@ -796,7 +868,7 @@ impl Workbench {
         let editor = self.editors.take_editor(index);
         self.activate_group(target);
         self.insert_moved_editor(editor);
-        self.close_group_if_empty(source);
+        self.close_group_if_empty(source, cx);
         self.focus_group(target, window, cx);
     }
 
@@ -814,7 +886,7 @@ impl Workbench {
                 }
             });
         });
-        self.remove_group(source);
+        self.remove_group(source, cx);
         self.focus_group(target, window, cx);
     }
 
@@ -833,12 +905,12 @@ impl Workbench {
         if has_editors {
             return self.merge_group(group, next, window, cx);
         }
-        self.remove_group(group);
+        self.remove_group(group, cx);
         self.focus_group(self.editors.id, window, cx);
     }
 
     /// editorGroupView.ts `doCloseEditor`: the last editor of a group closed with `workbench.editor.closeEmptyGroups`.
-    pub(super) fn close_group_if_empty(&mut self, group: u32) {
+    pub(super) fn close_group_if_empty(&mut self, group: u32, cx: &mut Context<Self>) {
         let empty = if group == self.editors.id { self.editors.editors.is_empty() } else { self.editors.group(group).is_some_and(|state| state.editors.is_empty()) };
         // The main part keeps its last group; an auxiliary part's last group goes with its window
         // (auxiliaryEditorPart.ts `removeGroup`).
@@ -849,19 +921,21 @@ impl Workbench {
         };
         // The modal part enforces `closeEmptyGroups`: its group goes with its last editor.
         if empty && (group == MODAL_GROUP || removable && self.setting("workbench.editor.closeEmptyGroups") != json!(false)) {
-            self.remove_group(group);
+            self.remove_group(group, cx);
         }
     }
 
     /// `removeGroup`: the group's editors close; the most recent other group becomes active when it was.
-    pub(super) fn remove_group(&mut self, group: u32) {
+    pub(super) fn remove_group(&mut self, group: u32, cx: &mut Context<Self>) {
         let part = self.part_of_group(group);
         if group == self.editors.id {
             let next = self.editors.group_ids_mru()[1];
             self.activate_group(next);
         }
+        self.cancel_pointer_drags_for_group(group, cx);
         self.editors.remove_group(group);
         self.editor_groups.views.remove(&group);
+        self.remove_extension_page_scroll(group);
         self.remove_from_navigation(|entry| entry.group == group);
         let sizing = self.split_sizing();
         let Some(part) = part else { return };
@@ -1149,15 +1223,22 @@ impl Workbench {
         if outermost {
             self.editor_groups.really_active = None;
         }
+        let tab = self.editors.group_active_tab(group);
         // A macOS NativeView blocks the parent body's hitbox. Observe the press above the
         // panel without consuming it, so AppKit still gives the same press and focus to WebKit.
         // The text editor wheel guard must not consume the panel's scroll either (rscode#414).
         #[cfg(target_os = "macos")]
-        if self.editors.group_active(group).is_some_and(|(editor, _)| editor.document().scheme == WEBVIEW_PANEL_SCHEME) {
+        if tab.is_some_and(|tab| tab.document().scheme == WEBVIEW_PANEL_SCHEME) {
             return body.child(div().absolute().inset_0().capture_any_mouse_down(cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
                 workbench.activate_group(group);
                 workbench.editors_changed(cx);
             })));
+        }
+        // Capture listeners run in paint order. The body activates the group before a frame editor takes focus.
+        let body = body.capture_any_mouse_down(cx.listener(move |workbench, _: &MouseDownEvent, window, cx| workbench.focus_group(group, window, cx)));
+        // The extension page and its README handle their own wheel, even when another group has focus.
+        if tab.is_some_and(|tab| tab.document().scheme == EXTENSION_EDITOR_SCHEME) {
+            return body;
         }
         let workbench = cx.entity();
         let guard = canvas(
@@ -1179,9 +1260,7 @@ impl Workbench {
                 });
             },
         );
-        // Capture listeners run in paint order: the body's, painted before its editors', activates the group before
-        // a frame editor's press takes the focus in it (a guard painted last ran after and dropped that focus).
-        body.capture_any_mouse_down(cx.listener(move |workbench, _: &MouseDownEvent, window, cx| workbench.focus_group(group, window, cx))).child(guard.absolute().inset_0())
+        body.child(guard.absolute().inset_0())
     }
 
     /// The text area of a group that is not active got its size (see `editor_laid_out`).
@@ -1586,7 +1665,7 @@ impl Workbench {
                     workbench.editors.move_editor(from, index);
                 }
             });
-            self.close_group_if_empty(dragged.group);
+            self.close_group_if_empty(dragged.group, cx);
         }
         self.focus_group(target, window, cx);
     }

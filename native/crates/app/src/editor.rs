@@ -1047,8 +1047,12 @@ pub struct GroupState {
 }
 
 impl GroupState {
+    pub fn active_tab_id(&self) -> Option<u32> {
+        self.recent.first().copied()
+    }
+
     pub fn active_index(&self) -> Option<usize> {
-        let id = *self.recent.first()?;
+        let id = self.active_tab_id()?;
         self.editors.iter().position(|editor| editor.model_id == id)
     }
 }
@@ -1636,6 +1640,20 @@ impl EditorGroup {
         std::iter::once(self.id).chain(self.group_mru.iter().copied()).filter(|id| !is_panel_group(*id) && !self.is_side_group(*id)).collect()
     }
 
+    /// Undo temporary group activations without reactivating every editor. As in editorPart.ts
+    /// `getGroups(MOST_RECENTLY_ACTIVE)`, groups never activated by the user follow in creation order.
+    pub(crate) fn restore_group_order(&mut self, previous: &[u32]) {
+        let mut restored = 0;
+        for &group in previous {
+            if group != self.id && let Some(offset) = self.group_mru[restored..].iter().position(|id| *id == group) {
+                self.group_mru.swap(restored, restored + offset);
+                restored += 1;
+            }
+        }
+        // Group ids increase as groups are added, including the intermediate columns of a distant open.
+        self.group_mru[restored..].sort_unstable();
+    }
+
     /// Whether `id` is the group of a side by side editor's secondary side.
     pub fn is_side_group(&self, id: u32) -> bool {
         self.side_by_sides.values().any(|group| *group == id)
@@ -1704,8 +1722,14 @@ impl EditorGroup {
 
     /// Makes group `id` the active one (`activateGroup`); its editor follows what other groups did to its model.
     pub fn activate_group(&mut self, id: u32) {
+        self.swap_group(id, 0);
+    }
+
+    /// Put the leaving group at `previous_rank` in the inactive groups' MRU and return the incoming group's
+    /// old rank. A temporary swap can then put it back without copying the MRU on each frame.
+    pub(crate) fn swap_group(&mut self, id: u32, previous_rank: usize) -> usize {
         if id == self.id {
-            return;
+            return 0;
         }
         let index = self.other_groups.iter().position(|group| group.id == id).expect("activating an open group");
         let mut group = self.other_groups.remove(index);
@@ -1718,11 +1742,15 @@ impl EditorGroup {
         std::mem::swap(&mut self.diff_part_width, &mut group.diff_part_width);
         std::mem::swap(&mut self.diff_split_ratio, &mut group.diff_split_ratio);
         self.other_groups.push(group);
-        self.group_mru.retain(|group| *group != id);
-        self.group_mru.insert(0, previous);
+        let rank = self.group_mru.iter().position(|group| *group == id).unwrap_or(self.group_mru.len());
+        if rank < self.group_mru.len() {
+            self.group_mru.remove(rank);
+        }
+        self.group_mru.insert(previous_rank.min(self.group_mru.len()), previous);
         if let Some(editor) = self.active_mut() {
             editor.sync_with_model();
         }
+        rank
     }
 
     /// Whether the part has more than one editor group.
