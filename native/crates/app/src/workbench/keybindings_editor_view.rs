@@ -152,6 +152,8 @@ pub struct KeybindingsEditor {
     pub(super) table_focus: FocusHandle,
     define_focus: FocusHandle,
     modal_focus: FocusHandle,
+    /// The modal part's block, whatever editor it shows.
+    pub(super) modal_block: FocusHandle,
     pub(super) list: ListState,
     /// The table's column headers, resized by their sashes and `list.resizeColumn`.
     columns: SplitView,
@@ -206,12 +208,13 @@ impl KeybindingsEditor {
             reveal_command: None,
             search: InputBox::default(),
             search_view: InputView::default(),
-            search_focus: cx.focus_handle(),
+            search_focus: cx.focus_handle().tab_stop(true),
             when_view: InputView::default(),
             when_focus: cx.focus_handle(),
-            table_focus: cx.focus_handle(),
+            table_focus: cx.focus_handle().tab_stop(true),
             define_focus: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
+            modal_block: cx.focus_handle(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             columns: table_columns(),
             sash_hovered: None,
@@ -1035,6 +1038,7 @@ impl Workbench {
             .child(editor);
         let block = div()
             .id("modal-editor-block")
+            .track_focus(&self.keybindings_editor.modal_block)
             .absolute()
             .inset_0()
             .bg(rgba(0x00000080))
