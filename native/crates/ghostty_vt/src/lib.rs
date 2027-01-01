@@ -688,6 +688,11 @@ impl Term {
         Column(self.columns() - 1)
     }
 
+    /// Whether the application has enabled mouse reporting.
+    pub fn is_mouse_tracking(&self) -> bool {
+        self.raw.is_mouse_tracking().unwrap()
+    }
+
     pub fn mode(&self) -> TermMode {
         let modes = [
             (1, TermMode::APP_CURSOR),

@@ -280,7 +280,7 @@ impl HostSync {
     /// One `$acceptTabOperation` per tab that closed, opened, moved or changed, as mainThreadEditorTabs.ts
     /// sends them: a whole `$acceptEditorTabModel` fires no `onDidChangeTabs`, which TypeScript's
     /// TabResourceTracker needs before it reports diagnostics.
-    /// An active-group change sends `$acceptTabGroupUpdate` for the old and new groups followed by tab operations;
+    /// An active-group change sends `$acceptTabGroupUpdate` for the newly active group followed by tab operations;
     /// a change to the group list itself (added, removed, reordered) sends the whole model, after the tabs that
     /// closed with their group.
     pub fn send_tabs(&mut self, group: &EditorGroup) {
@@ -295,12 +295,11 @@ impl HostSync {
             return;
         }
         if self.active_group != group.id {
-            let previous = self.active_group;
+            // mainThreadEditorTabs.ts _onDidGroupActivate: the host derives the old group's
+            // inactive state from its active group ID. A second update would fire a second event.
             self.active_group = group.id;
-            for (column, (id, _)) in groups.iter().enumerate() {
-                if *id == previous || *id == group.id {
-                    self.send("ExtHostEditorTabs", "$acceptTabGroupUpdate", vec![json!({ "groupId": id, "isActive": *id == group.id, "viewColumn": column, "tabs": self.tabs[column].1 })]);
-                }
+            if let Some((column, (id, tabs))) = self.tabs.iter().enumerate().find(|(_, (id, _))| *id == group.id) {
+                self.send("ExtHostEditorTabs", "$acceptTabGroupUpdate", vec![json!({ "groupId": id, "isActive": true, "viewColumn": column, "tabs": tabs })]);
             }
         }
         for (id, tabs) in groups {
@@ -323,10 +322,13 @@ impl HostSync {
         }
         let (before, after) = (inputs(&self.tabs), inputs(groups));
         for (id, tabs) in self.tabs.iter().filter(|(id, _)| groups.iter().all(|(open, _)| open != id)) {
-            // From the last tab, so that a close leaves the index of the next one as it is.
-            for (index, tab) in tabs.iter().enumerate().rev() {
+            // Moved tabs remain in the old host group until the model arrives.
+            let mut index = 0;
+            for tab in tabs {
                 let moved = groups.iter().map(|(open, _)| (*open, input(tab))).any(|tab| after.contains(&tab) && !before.contains(&tab));
-                if !moved {
+                if moved {
+                    index += 1;
+                } else {
                     self.send_tab_operation(*id, TAB_CLOSE, index, tab.clone(), None);
                 }
             }
@@ -1461,7 +1463,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_active_group_sends_group_updates_and_tab_close_operations() {
+    fn switching_active_group_sends_one_group_update_and_tab_close_operations() {
         let (sender, receiver) = channel();
         let mut sync = HostSync::new(sender);
         let mut group = EditorGroup::default();
@@ -1481,9 +1483,36 @@ mod tests {
         let sent = drain(&receiver);
         assert!(!sent.iter().any(|message| message.method == "$acceptEditorTabModel"));
         let group_updates: Vec<_> = sent.iter().filter(|message| message.method == "$acceptTabGroupUpdate").map(|message| (message.args[0]["groupId"].clone(), message.args[0]["isActive"].clone())).collect();
-        assert_eq!(group_updates, [(json!(0), json!(false)), (json!(second), json!(true))]);
+        assert_eq!(group_updates, [(json!(second), json!(true))]);
         let closed = sent.iter().find(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == TAB_CLOSE).expect("TAB_CLOSE for evicted tab");
         assert_eq!((closed.args[0]["groupId"].clone(), closed.args[0]["index"].clone(), closed.args[0]["tabDto"]["label"].clone()), (json!(0), json!(0), json!("a.txt")));
+    }
+
+    #[test]
+    fn closing_a_group_reports_closed_tabs_in_order_around_a_moved_tab() {
+        let (mut sync, mut group, second, receiver) = a_custom_editor_in_a_second_group();
+        group.open(document("/w/c.txt", "plaintext"), false);
+        group.open(document("/w/d.txt", "plaintext"), false);
+        sync.send_tabs(&group);
+        drain(&receiver);
+        let moved = group.take_editor(1);
+        group.close(1);
+        group.close(0);
+        group.activate_group(0);
+        group.editors.push(moved);
+        group.remove_group(second);
+        group.columns = vec![0];
+        sync.send_tabs(&group);
+        let sent = drain(&receiver);
+        let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
+        assert_eq!(methods, ["$acceptTabOperation", "$acceptTabOperation", "$acceptEditorTabModel"]);
+        for (index, label) in ["b.pdf", "d.txt"].into_iter().enumerate() {
+            let op = &sent[index].args[0];
+            assert_eq!(op["kind"], TAB_CLOSE);
+            assert_eq!(op["groupId"], second);
+            assert_eq!(op["index"], index);
+            assert_eq!(op["tabDto"]["label"], label);
+        }
     }
 
     #[test]

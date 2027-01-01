@@ -152,6 +152,35 @@ pub(in crate::workbench) fn workbench_with_extension_terminal(cx: &mut gpui::Tes
     (workbench, id, cx)
 }
 
+/// xterm.css and terminalLink.ts: the link modifier changes the cursor without another pointer move.
+#[gpui::test]
+fn terminal_mouse_cursor_follows_link_activation_and_mouse_tracking(cx: &mut gpui::TestAppContext) {
+    use gpui::{CursorStyle, Modifiers, Styled};
+
+    let (workbench, id, cx) = workbench_with_extension_terminal(cx);
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |w, cx| w.terminal_pane(id, false, w.color("terminal.border"), cx).style().mouse_cursor)
+    };
+    workbench.update_in(cx, |w, window, cx| {
+        w.terminal_data(id, b"https://example.com/", window, cx);
+        w.terminal_link_hover(id, 0, 3, Modifiers::none(), window, cx);
+    });
+    assert_eq!(cursor(cx), Some(CursorStyle::IBeam));
+    cx.simulate_modifiers_change(crate::keybindings::ctrl_cmd_key());
+    assert_eq!(cursor(cx), Some(CursorStyle::PointingHand));
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(cursor(cx), Some(CursorStyle::IBeam));
+    workbench.update_in(cx, |w, window, cx| w.terminal_data(id, b"\x1b[?1002h", window, cx));
+    assert_eq!(cursor(cx), Some(CursorStyle::Arrow));
+    let modifier = crate::keybindings::ctrl_cmd_key();
+    cx.simulate_modifiers_change(modifier);
+    assert_eq!(cursor(cx), Some(CursorStyle::PointingHand));
+    workbench.update_in(cx, |w, window, cx| w.terminal_link_hover(id, 1, 3, modifier, window, cx));
+    assert_eq!(cursor(cx), Some(CursorStyle::Arrow));
+    workbench.update_in(cx, |w, window, cx| w.terminal_data(id, b"\x1b[?1002l", window, cx));
+    assert_eq!(cursor(cx), Some(CursorStyle::IBeam));
+}
+
 #[gpui::test]
 fn zero_line_height_restores_the_default_terminal_grid(cx: &mut gpui::TestAppContext) {
     let (workbench, id, cx) = workbench_with_extension_terminal(cx);
@@ -1397,6 +1426,22 @@ fn a_program_gets_the_kitty_keyboard_protocol_it_asked_for(cx: &mut gpui::TestAp
     assert_eq!(press("enter", cx), "\r");
     assert_eq!(press("escape", cx), "\x1b[27u");
     assert_eq!(press("x", cx), "x", "text goes on as text");
+    #[cfg(target_os = "linux")]
+    {
+        // The XKB Compose prefix must not reach the application before the composed character.
+        received.borrow_mut().clear();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "[".into(), key_char: None },
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "aacute".into(), key_char: Some("á".into()) },
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert_eq!(received.borrow().as_str(), "á", "Compose prefix sends nothing and composed char reaches the terminal");
+    }
     // Ctrl+Shift+- on Linux and Windows, where GPUI's keystroke has no Shift.
     cx.simulate_modifiers_change(gpui::Modifiers { control: true, shift: true, ..Default::default() });
     assert_eq!(press("ctrl-_", cx), "\x1b[95;6u");
