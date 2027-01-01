@@ -12,7 +12,8 @@ use crate::markers::{ERROR, INFO, Marker, WARNING};
 
 static SOURCE_FILTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(!)?@source:("[^"]*"|[^\s,]+)(\s*)"#).unwrap());
 
-/// The `files.exclude` expressions of the "Hide Excluded Files" filter: per workspace folder, or global without one.
+/// The `files.exclude` expressions of the "Hide Excluded Files" filter: per workspace folder, under the path of its
+/// URI, or global without one.
 #[derive(Clone, PartialEq)]
 pub enum FilesExclude {
     ByRoot(Vec<(String, Map<String, Value>)>),
@@ -33,15 +34,27 @@ impl ResourceGlobMatcher {
 
     /// `matches(resource)` for the resource's path: the longest root containing it (`TernarySearchTree.findSubstr`).
     pub fn matches(&self, path: &str) -> bool {
-        let root = self.by_root.iter().filter(|(root, _)| path.strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with('/'))).max_by_key(|(root, _)| root.len());
-        if let Some((root, expression)) = root {
-            let relative = &path[root.len() + 1..];
-            if !relative.is_empty() && expression.matches(relative, None, None).is_some() {
-                return true;
-            }
-        }
-        self.global.matches(path, None, None).is_some()
+        // `uriIdentityService.extUri.ignorePathCasing`: the disk provider is `PathCaseSensitive` on Linux alone.
+        let ignore_case = !cfg!(target_os = "linux");
+        let root = self.by_root.iter().filter_map(|(root, expression)| Some((root.len(), below(path, root, ignore_case)?, expression))).max_by_key(|(length, ..)| *length);
+        let excluded = root.is_some_and(|(_, relative, expression)| !relative.is_empty() && expression.matches(relative, None, None).is_some());
+        excluded || self.global.matches(path, None, None).is_some()
     }
+}
+
+/// What follows `root` in `path`, name by name as `TernarySearchTree.forUris` walks two URI paths. With `ignore_case`
+/// names that differ by case alone are one: a folder opened as `C:\w` has the path `/C:/w`, and a resource whose URI
+/// went through `toString` the path `/c:/w/a.ts`.
+fn below<'a>(path: &'a str, root: &str, ignore_case: bool) -> Option<&'a str> {
+    let mut rest = path;
+    for name in root.split('/') {
+        let (head, tail) = rest.split_once('/')?;
+        if head != name && !(ignore_case && head.to_lowercase() == name.to_lowercase()) {
+            return None;
+        }
+        rest = tail;
+    }
+    Some(rest)
 }
 
 pub struct FilterOptions {

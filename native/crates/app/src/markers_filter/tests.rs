@@ -71,6 +71,28 @@ fn files_exclude_exceptions_are_not_excluded() {
     assert_eq!([options.excludes.matches("/root/node_modules/react/index.js"), options.excludes.matches("/root/node_modules/@types/node/index.d.ts")], [true, false]);
 }
 
+#[test]
+fn a_folder_s_expression_is_found_whatever_the_case_of_a_path_the_disk_does_not_tell_apart() {
+    // `TernarySearchTree.forUris(ignorePathCasing)`: a folder opened as `C:\w` has the URI path `/C:/w`, and a
+    // marker's resource, a URI that went through `toString`, the path `/c:/w/...`.
+    let expression = json!({ "**/*.ts": true }).as_object().unwrap().clone();
+    let options = FilterOptions::new("", FilesExclude::ByRoot(vec![("/C:/Work/App".into(), expression)]), true, true, true);
+    let matches = |path: &str| options.excludes.matches(path);
+    assert_eq!([matches("/C:/Work/App/src/b.ts"), matches("/c:/work/app/src/b.ts")], [true, !cfg!(target_os = "linux")]);
+    assert_eq!([matches("/C:/Work/App/src/a.txt"), matches("/C:/Work/Application/b.ts")], [false, false]);
+}
+
+#[test]
+fn the_path_below_a_root_is_what_follows_its_names() {
+    assert_eq!(below("/root/src/a.ts", "/root", false), Some("src/a.ts"));
+    assert_eq!(below("/Root/src/a.ts", "/root", false), None);
+    assert_eq!(below("/Root/src/a.ts", "/root", true), Some("src/a.ts"));
+    assert_eq!(below("/R\u{c9}SUM\u{c9}/a.ts", "/r\u{e9}sum\u{e9}", true), Some("a.ts"));
+    assert_eq!(below("/rooted/a.ts", "/root", true), None);
+    assert_eq!(below("/root", "/root", true), None);
+    assert_eq!(below("/a/b.ts", "", false), Some("a/b.ts"));
+}
+
 fn marker(severity: u8, message: &str, source: &str) -> Marker {
     Marker::new("owner", "file:///w/src/a.ts", &json!({ "severity": severity, "message": message, "source": source, "code": "2304", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 })).unwrap()
 }
