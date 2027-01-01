@@ -580,14 +580,16 @@ impl Workbench {
         }
         let scroll = StableScroll::capture(editor, viewport);
         // `_handleEolEdits`: listeners need the original lines to move their decorations to the new EOL.
-        if let Some(change) = eol.and_then(|sequence| editor.push_eol(sequence)) {
+        // With EOL alone, notify after revealing the cursor so the host sees the final viewport.
+        let mut eol_change = eol.and_then(|sequence| editor.push_eol(sequence));
+        if !edits.is_empty() && let Some(change) = eol_change.take() {
             self.model_content_changed(Some(change), Cursor::model_change(), cx);
             editor = self.editors.model_mut(&key.scheme, &key.path).expect("a formatted model");
         }
         // `_isFullModelReplaceEdit`: one edit over the whole model keeps the markers (`replace`), others move them.
         let whole = edits.len() == 1 && edits[0].0 == Position::new(0, 0) && edits[0].1 == bulk_end(&editor.document().lines);
         let edits = edits.into_iter().map(|(start, end, text)| (start, end, text, !whole)).collect();
-        let change = editor.execute_edits(edits, None, EditReason::Unknown("formatEditsCommand"));
+        let change = editor.execute_edits(edits, None, EditReason::Unknown("formatEditsCommand")).or(eol_change);
         if explicit {
             editor.push_undo_stop();
         }
