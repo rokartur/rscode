@@ -701,6 +701,51 @@ fn isolated_settings(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestCon
     dir
 }
 
+#[gpui::test]
+fn modern_ui_reflows_the_open_custom_dialog_and_gates_quick_input_motion(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Kind, QuickInput};
+    use crate::workbench::dialog_view::{CustomDialog, DialogButton};
+    let (dir, settings) = writable_settings();
+    let (workbench, cx) = open_with_settings(None, &stores(), settings, cx);
+    cx.simulate_resize(gpui::size(gpui::px(992.), gpui::px(600.)));
+    let mut reply = workbench.update(cx, |workbench, cx| {
+        workbench.show_custom_dialog(CustomDialog {
+            icon: "info", message: "Message".into(), detail: Some("Detail".into()), details: vec![], inputs: vec![],
+            checkbox: None, checkbox_checked: false, buttons: vec![DialogButton { label: "OK".into(), detail: None }], cancel: Some(0),
+        }, cx)
+    });
+    let mode = |modern: bool, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("workbench.experimental.modernUI", json!(modern));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    for (modern, width) in [(true, 450.), (false, 498.), (true, 450.)] {
+        mode(modern, cx);
+        assert_eq!(cx.debug_bounds("custom-dialog").unwrap().size.width, gpui::px(width));
+        assert!(reply.try_recv().unwrap().is_none());
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(reply.try_recv().unwrap().map(|result| result.button), Some(0));
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("workbench.modernUIFrostedGlass", json!(false));
+        workbench.update_setting("workbench.reduceMotion", json!("off"));
+    });
+    for modern in [false, true, false] {
+        mode(modern, cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+            workbench.show_quick_input(id, window, cx);
+            workbench.hide_quick_input_by_id(id, window, cx);
+            assert_eq!(workbench.quick_input_widget(window, cx).is_some(), modern);
+        });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// modernUI.contribution.test.ts "applies startup density and relayouts when density or enablement changes".
 #[gpui::test]
 fn modern_ui_switches_the_grid_at_startup_and_live_without_losing_density(cx: &mut TestAppContext) {

@@ -63,6 +63,58 @@ fn modern_ui_remeasures_a_live_notification_with_its_details(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn classic_toasts_fit_whole_actions_and_keep_the_rest_in_the_center(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, px, size};
+    let (workbench, cx) = workbench(cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("workbench.experimental.modernUI", json!(false));
+        workbench.update_setting("workbench.reduceMotion", json!("on"));
+        workbench.update_setting("workbench.statusBar.visible", json!(true));
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(800.), px(300.)));
+    let mut replies = ["First", "Second", "Third"].map(|message| {
+        show_message(&workbench, vec![json!(1), json!(message), json!({}), json!([{"title": "OK", "handle": 0}])], cx)
+    });
+    let keys = workbench.read_with(cx, |workbench, _| {
+        let ui = &workbench.notifications;
+        assert_eq!(ui.model.items.len(), 3);
+        ui.toasts.iter().map(|toast| toast.key).collect::<Vec<_>>()
+    });
+    assert_eq!(keys.len(), 3);
+    for (height, count) in [(300., 1), (800., 3), (300., 1)] {
+        cx.simulate_resize(size(px(800.), px(height)));
+        cx.run_until_parked();
+        for (index, &key) in keys.iter().enumerate() {
+            let toast = cx.debug_bounds(&format!("notification-toast-{key}"));
+            let action = cx.debug_bounds(&format!("notification-button-{key}-0"));
+            assert_eq!(toast.is_some(), index < count);
+            assert_eq!(action.is_some(), index < count);
+            workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.toast_shown(key), index < count));
+            if let (Some(toast), Some(action)) = (toast, action) {
+                assert!(toast.top() >= px(0.) && toast.bottom() <= px(height - 22.));
+                assert!(action.top() >= toast.top() && action.bottom() <= toast.bottom());
+            }
+        }
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.focus_toast(|visible, _| visible.last().copied(), window, cx);
+            assert_eq!(workbench.notifications.focused, Some(keys[count - 1]));
+        });
+        cx.run_until_parked();
+    }
+    let button = cx.debug_bounds(&format!("notification-button-{}-0", keys[0])).unwrap();
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(replies[2].try_recv().unwrap(), Some(Ok(json!(0))));
+    workbench.read_with(cx, |workbench, _| {
+        let ui = &workbench.notifications;
+        assert_eq!(ui.model.items.len(), 2);
+        assert!(ui.toast_shown(keys[1]));
+        assert!(!ui.toast_shown(keys[2]));
+    });
+}
+
+#[gpui::test]
 fn extension_message_answers_the_picked_item_and_shows_in_the_bell(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(cx);
     let commands = json!([{ "title": "Yes", "handle": 0, "isCloseAffordance": false }, { "title": "No", "handle": 1, "isCloseAffordance": false }]);

@@ -53,6 +53,8 @@ pub(crate) struct NotificationsUi {
     pub center_visible: bool,
     /// Newest first; a toast past `MAX_TOASTS` waits hidden until one above it goes.
     toasts: Vec<Toast>,
+    /// Prefix that fits the viewport. Hidden entries stay in the center and can reappear after resize.
+    shown: usize,
     /// Added since the last render, newest last; the render turns them into toasts.
     new_toasts: Vec<u64>,
     /// Bumped by every notification added or replaced, so a caller can tell the model changed under it.
@@ -94,6 +96,7 @@ impl NotificationsUi {
             model: Notifications::default(),
             center_visible: false,
             toasts: Vec::new(),
+            shown: 0,
             new_toasts: Vec::new(),
             generation: 0,
             recent_toasts: VecDeque::new(),
@@ -111,11 +114,11 @@ impl NotificationsUi {
     }
 
     pub fn toasts_visible(&self) -> bool {
-        !self.toasts.is_empty()
+        self.shown != 0 && !self.toasts.is_empty()
     }
 
     pub fn toast_shown(&self, key: u64) -> bool {
-        self.toasts.iter().take(MAX_TOASTS).any(|toast| toast.key == key)
+        self.toasts.iter().take(self.shown).any(|toast| toast.key == key)
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -392,6 +395,7 @@ impl Workbench {
         let ui = &mut self.notifications;
         let had_focus = ui.focus.is_focused(window) && !ui.center_visible;
         ui.toasts.clear();
+        ui.shown = 0;
         ui.new_toasts.clear();
         if had_focus {
             ui.focused = None;
@@ -402,7 +406,7 @@ impl Workbench {
 
     fn focus_toast(&mut self, pick: impl Fn(&[u64], Option<usize>) -> Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.notifications;
-        let visible: Vec<u64> = ui.toasts.iter().take(MAX_TOASTS).map(|toast| toast.key).collect();
+        let visible: Vec<u64> = ui.toasts.iter().take(ui.shown).map(|toast| toast.key).collect();
         let index = ui.focused.and_then(|key| visible.iter().position(|toast| *toast == key));
         let Some(key) = pick(&visible, index) else { return };
         ui.focused = Some(key);
@@ -515,18 +519,49 @@ impl Workbench {
             return Some(self.place_notifications(center, position, false, window).into_any_element());
         }
         if self.notifications.toasts.is_empty() {
+            self.notifications.shown = 0;
             return None;
         }
-        let keys: Vec<u64> = self.notifications.toasts.iter().take(MAX_TOASTS).map(|toast| toast.key).collect();
-        let last = keys.len() - 1;
+        // notificationsToasts.ts layoutContainer gives one toast the full height and a stack
+        // 61.8% of it. The two borders and the outer margins must fit as well as the content.
+        let available = self.notifications_available_height(viewport, window);
+        let mut visible = [(0, 0.); MAX_TOASTS];
+        let mut count = 0;
+        let mut used = 0.;
+        for toast in self.notifications.toasts.iter().take(MAX_TOASTS) {
+            let Some(item) = self.notifications.model.item(toast.key) else { break };
+            let row = self.notification_height(item, window);
+            used += row + 2. + if modern && count != 0 { 4. } else { 8. };
+            let limit = if count == 0 { available } else { (available * 0.618).round() };
+            if used > limit {
+                break;
+            }
+            visible[count] = (toast.key, row);
+            count += 1;
+        }
+        let ui = &mut self.notifications;
+        ui.shown = count;
+        if ui.hovered.is_some_and(|key| !ui.toast_shown(key)) {
+            ui.hovered = None;
+        }
+        if ui.focused.is_some_and(|key| !ui.toast_shown(key)) {
+            ui.focused = count.checked_sub(1).map(|index| visible[index].0);
+        }
+        let Some(last) = count.checked_sub(1) else {
+            if ui.focus.is_focused(window) {
+                window.focus(&self.editor_focus, cx);
+            }
+            return None;
+        };
         let animate = !self.is_motion_reduced();
-        let toasts = keys.into_iter().enumerate().filter_map(|(index, key)| {
+        let toasts = visible.into_iter().take(count).enumerate().filter_map(|(index, (key, row))| {
             let item = self.notifications.model.item(key)?.clone();
-            let height = self.notification_height(&item, window) + 2.;
-            let toast = self.notification_row(&item, false, false, window, cx);
+            let height = row + 2.;
+            let toast = self.notification_row(&item, row, false, false, window, cx);
             let hovered_key = key;
             let element = div()
                     .id(("notification-toast", key))
+                    .debug_selector(move || format!("notification-toast-{key}"))
                     .mx(px(4.))
                     .mt(px(4.))
                     .when(!modern || index == last, |toast| toast.mb(px(4.)))
@@ -585,14 +620,19 @@ impl Workbench {
         }
     }
 
+    /// notificationsCenter.ts layout and notificationsToasts.ts getMaxDimensions
+    /// reserve 22px for each visible bar even in Modern UI, plus 12px at each end.
+    fn notifications_available_height(&self, viewport: Size<Pixels>, window: &Window) -> f32 {
+        let status = if self.is_status_bar_visible() { 22. } else { 0. };
+        let title = if self.shows_custom_title_bar(window) { 22. } else { 0. };
+        (f32::from(viewport.height) - status - title - 24.).max(0.)
+    }
+
     fn notifications_center(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let items = self.notifications.model.items.clone();
         let modern = self.modern_ui();
         let radius = if modern { 8. } else { 4. };
-        // notificationsCenter.ts layout measures the visible parts using 22px allowances, even in Modern UI.
-        let status = if self.is_status_bar_visible() { 22. } else { 0. };
-        let title = if self.shows_custom_title_bar(window) { 22. } else { 0. };
-        let available = (f32::from(viewport.height) - status - title - 24. - CENTER_HEADER_HEIGHT).max(0.);
+        let available = (self.notifications_available_height(viewport, window) - CENTER_HEADER_HEIGHT).max(0.);
         let top_right = self.notifications_position() == Position::TopRight;
         let list_height: f32 = items.iter().map(|item| self.notification_height(item, window)).sum::<f32>().min(CENTER_MAX_HEIGHT.min(available));
         // notificationsCenter.ts "No new notifications", which Modern UI's fontRamp.css shows `text-transform: capitalize`.
@@ -647,7 +687,8 @@ impl Workbench {
         let focused = self.notifications.focus.is_focused(window).then_some(self.notifications.focused).flatten();
         // notificationsList.css: every row but the last has a bottom border inside its height.
         let rows = items.iter().enumerate().map(|(index, item)| {
-            let row = self.notification_row(item, true, focused == Some(item.key), window, cx);
+            let height = self.notification_height(item, window);
+            let row = self.notification_row(item, height, true, focused == Some(item.key), window, cx);
             row.when(index + 1 < items.len(), |row| row.border_b_1().border_color(self.color("notifications.border")))
                 .when(index + 1 == items.len(), |row| row.rounded_b(px(radius - 1.)))
         }).collect::<Vec<_>>();
@@ -691,9 +732,8 @@ impl Workbench {
     }
 
     /// `NotificationTemplateRenderer`: the main row (icon, message, toolbar) over the details row (source, buttons).
-    fn notification_row(&mut self, item: &Item, in_center: bool, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn notification_row(&mut self, item: &Item, height: f32, in_center: bool, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = item.key;
-        let height = self.notification_height(item, window);
         // An item whose rows fit one line is not expandable (`collapse(true)` in getHeight).
         let modern = self.modern_ui();
         let expanded = item.expanded && height > self.notification_row_height();
@@ -908,6 +948,7 @@ impl Workbench {
         let hover_color = self.color(hover);
         div()
             .id(("notification-button", key * 64 + index as u64))
+            .debug_selector(move || format!("notification-button-{key}-{index}"))
             .h(px(26.))
             .px(px(8.))
             .map(|button| if self.modern_ui() { button.mr(px(4.)) } else { button.mx(px(5.)).my(px(4.)) })
