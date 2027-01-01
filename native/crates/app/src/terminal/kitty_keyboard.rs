@@ -136,10 +136,10 @@ impl<'a> KeyEvent<'a> {
         if key == "space" {
             return Some(' ');
         }
-        // Without a text-suppressing modifier (Ctrl, Alt, Meta), a key with no `key_char`
-        // (such as an XKB dead key whose `key` came from `guess_ascii`) types no character.
+        // XKB leaves the key name in place but clears key_char during a Compose sequence.
+        // On key up, the protocol still needs the name even when the OS supplies no text.
         let m = &self.keystroke.modifiers;
-        if !m.control && !m.alt && !m.platform {
+        if crate::keybindings::OS == crate::keybindings::Os::Linux && !self.release && self.keystroke.key_char.is_none() && !m.control && !m.alt && !m.platform {
             return None;
         }
         match single(key) {
