@@ -159,6 +159,43 @@ fn modern_ui_remeasures_wrapped_fit_tabs_and_both_pinned_rows(cx: &mut TestAppCo
     assert!(tabs.cx.debug_bounds("tab-action-0").is_none());
 }
 
+/// tabs.css and multieditortabscontrol.css apply the same cursor rules to wrapped and separately pinned rows.
+#[gpui::test]
+fn wrapped_and_pinned_rows_keep_the_hand_on_tabs_only_in_modern_ui(cx: &mut TestAppContext) {
+    let mut tabs = Tabs::new("row-cursors", &["a", "b"], cx);
+    tabs.set(json!({
+        "workbench.editor.tabSizing": "fixed", "workbench.editor.tabSizingFixedMinWidth": 120,
+        "workbench.editor.tabSizingFixedMaxWidth": 120, "workbench.editor.newTabButton": false,
+    }));
+    for pinned in [false, true] {
+        if pinned {
+            tabs.wb.update(tabs.cx, |wb, _| wb.editors.stick(0));
+        }
+        tabs.set(json!({"workbench.editor.wrapTabs": !pinned, "workbench.editor.pinnedTabsOnSeparateRow": pinned}));
+        for style in STYLES {
+            tabs.style(style);
+            tabs.layout(200.);
+            let [first, second] = [tabs.tab(0), tabs.tab(1)];
+            assert!(second.top() >= first.bottom(), "expected two rows for {style}, pinned={pinned}");
+            let tab = if pinned { first } else { second };
+            let strip = tabs.cx.debug_bounds("editor-tab-strip").unwrap();
+            assert!(tab.right() < strip.right());
+            let empty = point((tab.right() + strip.right()) / 2., tab.center().y);
+            let cx = &mut *tabs.cx;
+            let cursor = |cx: &mut VisualTestContext| cx.read(|app| app.debug_state()["windows"][0]["cursor_style"].clone());
+            cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+            assert_eq!(cursor(cx), "PointingHand");
+            cx.simulate_mouse_move(empty, None, Modifiers::none());
+            assert_eq!(cursor(cx), if style == "legacy" { "PointingHand" } else { "Arrow" });
+            cx.simulate_mouse_down(tab.center(), gpui::MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(empty, gpui::MouseButton::Left, Modifiers::none());
+            assert!(cx.read(|app| app.has_active_drag()));
+            assert_eq!(cx.read(|app| app.active_drag_cursor_style()), None);
+            cx.simulate_mouse_up(tab.center(), gpui::MouseButton::Left, Modifiers::none());
+        }
+    }
+}
+
 #[gpui::test]
 fn modern_ui_off_paints_classic_tabs_through_their_edges(cx: &mut TestAppContext) {
     let mut tabs = Tabs::new("classic-edges", &["a", "b", "c"], cx);
