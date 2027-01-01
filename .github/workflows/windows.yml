@@ -68,7 +68,7 @@ jobs:
           $tmp = $env:RUNNER_TEMP.Substring(0, 1).ToLower() + $env:RUNNER_TEMP.Substring(1) + '\tests'
           $env:TMP = $tmp
           $env:TEMP = $tmp
-          $exe = (Get-ChildItem target/debug/deps/rscode-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          $exe = (Get-ChildItem target/debug -Recurse -Filter rscode-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
           "cdb: $(Test-Path $cdb)"
           $tests = & $exe --list --format terse @($env:FILTERS -split ' ') | Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' } | Sort-Object -Unique
