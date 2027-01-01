@@ -482,6 +482,30 @@ fn the_search_caret_only_redraws_while_focused(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// searchView.ts tracks focus on the exclude input even when Tab reaches it from the results.
+#[gpui::test]
+fn tabbing_back_from_search_results_blinks_the_unvisited_exclude_field(cx: &mut TestAppContext) {
+    use crate::workbench::{input_box_view::InputId, search_view::SearchField};
+
+    let (dir, workbench, cx) = editing("search-tab-blink", 20, cx);
+    command(&workbench, "workbench.action.findInFiles", vec![serde_json::json!({ "query": "line", "triggerSearch": true, "onlyOpenEditors": true })], cx);
+    command(&workbench, "workbench.action.search.toggleQueryDetails", vec![], cx);
+    command(&workbench, "search.action.focusSearchList", vec![], cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.focus.is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.input(SearchField::Exclude).focus.is_focused(window)));
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.input_caret_painted(InputId::Search(SearchField::Exclude)));
+    assert!(visible(cx));
+    for expected in [false, true] {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(visible(cx), expected);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// inputBox.ts's native input shows its caret immediately when the window regains focus.
 #[gpui::test]
 fn reactivating_search_shows_the_caret_before_the_next_blink(cx: &mut TestAppContext) {
