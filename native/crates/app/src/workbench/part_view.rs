@@ -51,8 +51,10 @@ impl Render for PartView {
 
 /// For a size measured while drawing: `Window::refresh` is dropped during a draw, and a cached part would keep the
 /// old layout, so the view drawing it draws again after this frame.
+#[track_caller]
 pub(super) fn redraw_after_frame(window: &Window, cx: &mut App) {
     let view = window.current_view();
+    eprintln!("REDRAW {view:?} from {}", std::panic::Location::caller());
     cx.defer(move |cx| cx.notify(view));
 }
 

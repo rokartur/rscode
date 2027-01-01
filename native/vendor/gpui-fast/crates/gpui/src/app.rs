@@ -2440,6 +2440,7 @@ impl App {
     /// such as notifying observers, emitting events, etc. Effects can themselves
     /// cause effects, so we continue looping until all effects are processed.
     fn flush_effects(&mut self) {
+        let mut rounds = 0;
         loop {
             self.release_dropped_entities();
             self.release_dropped_focus_handles();
@@ -2486,6 +2487,14 @@ impl App {
                         })
                         .collect::<Vec<_>>();
                     let mut drawn_dirty_again = false;
+                    if !dirty_windows.is_empty() {
+                        rounds += 1;
+                    }
+                    if rounds > 20 {
+                        crate::window::TRACE_INVALIDATIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!("ROUND {rounds} dirty {dirty_windows:?}");
+                    }
+                    assert!(rounds < 24, "the windows never settle");
                     for window in dirty_windows {
                         self.update_window(window, |_, window, cx| {
                             window.draw(cx).clear(cx);

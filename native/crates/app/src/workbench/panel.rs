@@ -1440,6 +1440,7 @@ pub(super) fn size_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement
     gpui::canvas(
         move |painted, window, cx| {
             if bounds.get().size != painted.size {
+                eprintln!("SIZE {:?} {:?} -> {:?}", window.window_handle().window_id(), bounds.get(), painted);
                 super::part_view::redraw_after_frame(window, cx);
             }
             bounds.set(painted);

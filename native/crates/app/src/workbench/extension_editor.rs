@@ -1542,6 +1542,7 @@ mod tests {
         run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
         let auxiliary = workbench.read_with(cx, |workbench, _| workbench.group_window(workbench.editor_group_id()).unwrap());
         assert_ne!(main, auxiliary);
+        eprintln!("STAGE moved, main {main:?} auxiliary {auxiliary:?}");
         // Keep both windows in one event turn so no intervening auxiliary paint consumes GotFocus.
         auxiliary.update(cx, |_, window, cx| {
             main.update(cx, |_, main_window, cx| {
@@ -1584,6 +1585,7 @@ mod tests {
                         super::super::webview_panels::sync_auxiliary_webview(page, false, window, cx);
                         assert!(!keyboard.get(), "the owning window can still reclaim focus");
                     }
+                    eprintln!("STAGE asserted");
                 });
             }).unwrap();
         }).unwrap();

@@ -71,9 +71,9 @@ jobs:
           $exe = (Get-ChildItem target/debug -Recurse -Filter rscode-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
           "cdb: $(Test-Path $cdb)"
-          $tests = & $exe --list --format terse @($env:FILTERS -split ' ') | Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' } | Sort-Object -Unique
+          $tests = & $exe --list --format terse a_main_redraw_cannot_consume_or_release_an_auxiliary_readme_click | Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' } | Sort-Object -Unique
           "tests: $($tests.Count)"
-          if ($tests.Count -lt 300) { throw 'the filters matched too few tests' }
+          if ($tests.Count -ne 1) { throw 'the filters matched too few tests' }
           Set-Location crates/app
           $failed = @()
           foreach ($test in $tests) {
@@ -86,7 +86,7 @@ jobs:
               Get-Content $err -Tail 20
               $p.Kill(); $failed += "HUNG $test"
             } elseif ($p.ExitCode -ne 0) {
-              "FAILED $test"; Get-Content $out, $err -Tail 30; $failed += "FAILED $test"
+              "FAILED $test"; Get-Content $out, $err -Tail 1500; $failed += "FAILED $test"
             }
           }
           "passed: $($tests.Count - $failed.Count)"

@@ -156,6 +156,14 @@ pub(crate) struct WindowInvalidator {
     pub(crate) inner: Rc<RefCell<WindowInvalidatorInner>>,
 }
 
+pub(crate) static TRACE_INVALIDATIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn trace_invalidation(what: &str) {
+    if TRACE_INVALIDATIONS.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("INVALIDATE {what}\n{}", std::backtrace::Backtrace::force_capture());
+    }
+}
+
 impl WindowInvalidator {
     pub(crate) fn new(#[allow(unused_variables)] window_id: WindowId) -> Self {
         WindowInvalidator {
@@ -174,6 +182,7 @@ impl WindowInvalidator {
     }
 
     pub(crate) fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
+        trace_invalidation(&format!("view {entity:?}"));
         let mut inner = self.inner.borrow_mut();
         inner.update_count += 1;
         inner.dirty_views.insert(entity);
@@ -211,6 +220,9 @@ impl WindowInvalidator {
         dirty: bool,
         #[cfg(feature = "profiler")] now: impl FnOnce() -> Instant,
     ) {
+        if dirty {
+            trace_invalidation("window");
+        }
         let mut inner = self.inner.borrow_mut();
         let became_dirty = dirty && !inner.dirty;
         inner.dirty = dirty;
