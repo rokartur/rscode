@@ -2584,6 +2584,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         });
                     }
                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+                        crate::set_active_keyboard(keymap_state);
                         let modifiers = state.modifiers;
                         let input = PlatformInput::KeyUp(KeyUpEvent {
                             keystroke: keystroke_from_xkb(keymap_state, state.modifiers, keycode),

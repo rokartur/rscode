@@ -1229,6 +1229,7 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+                crate::set_active_keyboard(&key_event_state);
 
                 let keystroke = {
                     let code = event.detail.into();

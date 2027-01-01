@@ -16,12 +16,12 @@ pub fn current_key() -> Option<(u32, Modifiers)> {
     KEY_DOWN.get()
 }
 
-/// The keymap and the active layout in it as of this thread's last key down.
+/// The keymap and the active layout in it as of this thread's last key event.
 pub fn active_keyboard() -> Option<(Keymap, u32)> {
     KEYBOARD.with_borrow(Clone::clone)
 }
 
-/// Whether AltGr was held at this thread's last key down: `Modifiers` has no field for it. Chromium reads Mod5 too.
+/// Whether AltGr was held at this thread's last key event: `Modifiers` has no field for it. Chromium reads Mod5 too.
 pub fn alt_graph_down() -> bool {
     ALT_GRAPH.get()
 }
