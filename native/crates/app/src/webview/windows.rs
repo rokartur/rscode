@@ -564,7 +564,7 @@ impl Host {
         }
     }
 
-    fn set_visible(&self, visible: bool) {
+    pub(super) fn set_visible(&self, visible: bool) {
         self.placed.set(visible);
         self.sync_visibility();
     }

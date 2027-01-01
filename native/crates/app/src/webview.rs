@@ -336,13 +336,35 @@ impl Placement {
     }
 
     pub(crate) fn place(self: &Rc<Self>, window: &mut Window, bounds: Bounds<Pixels>, cx: &mut gpui::App) {
+        #[cfg(any(target_os = "windows", test))]
+        if bounds.is_empty() {
+            return self.hide_out_of_view();
+        }
         if let PlacementTarget::Page(view) = &self.target {
             place(view, window, bounds, cx);
         }
         self.placed(window, bounds, cx);
     }
 
+    /// The frame left the view no area to show over. A child window on Windows gets at least one pixel when it is
+    /// placed, so it hides until a frame places it again.
+    #[cfg(any(target_os = "windows", test))]
+    fn hide_out_of_view(&self) {
+        #[cfg(target_os = "windows")]
+        match &self.target {
+            PlacementTarget::Page(view) => view.set_visible(false),
+            PlacementTarget::Clip(_, clip) => clip.hide(),
+            #[cfg(test)]
+            PlacementTarget::Recorded { .. } => {}
+        }
+        self.frame.set(None);
+    }
+
     pub(crate) fn place_in_clip(self: &Rc<Self>, window: &mut Window, bounds: Bounds<Pixels>, frame: Bounds<Pixels>, hits: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut gpui::App) {
+        #[cfg(any(target_os = "windows", test))]
+        if bounds.is_empty() {
+            return self.hide_out_of_view();
+        }
         if let PlacementTarget::Clip(view, clip) = &self.target {
             clip.place(view, window, bounds, frame, hits, hole, cx);
             #[cfg(target_os = "macos")]
