@@ -132,6 +132,11 @@ impl EditorTabs {
         self.style == TabStyle::Connected
     }
 
+    /// tabs.css resets the pointer from editortabscontrol.css on the modern `.title.tabs` container.
+    fn strip_cursor(&self) -> gpui::CursorStyle {
+        if self.classic() { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow }
+    }
+
     /// tabs.css: the 4px border-block becomes 2px in wrapped rows. Classic tabs have no such padding.
     fn wrapped_row_height(&self) -> f32 {
         if self.classic() { self.height } else { self.height - 4. }
@@ -341,13 +346,12 @@ impl Workbench {
         let lower_tabs = tabs.split..self.editors.editors.len();
         let upper_padding = if tabs.connected() { 2. } else { 0. };
         let upper_height = if tabs.split == 0 { 0. } else { tabs.height - upper_padding };
-        // editortabscontrol.css: the whole title, tabs and their close buttons included, is cursor pointer.
         let lower = div()
             .debug_selector(|| "editor-tab-strip".into())
             .relative()
             .h(px(tabs.height))
             .flex_none()
-            .cursor_pointer()
+            .cursor(tabs.strip_cursor())
             .flex()
             .bg(tabs.background)
             .when(tabs.style == TabStyle::Pill, |bar| bar.pl(px(2.)))
@@ -364,7 +368,7 @@ impl Workbench {
         let upper = div()
             .relative()
             .flex_none()
-            .cursor_pointer()
+            .cursor(tabs.strip_cursor())
             .flex()
             .h(px(upper_height))
             .pt(px(upper_padding))
@@ -1000,6 +1004,7 @@ impl Workbench {
         let tab = div()
             .id(("tab", index))
             .debug_selector(move || format!("editor-tab-{index}"))
+            .cursor_pointer()
             .when(window.is_a11y_active(), |tab| tab.role(gpui::Role::Tab).aria_label(self.editor_name(editor)).aria_selected(active))
             .relative()
             .h_full()
@@ -5084,6 +5089,35 @@ mod tests {
         let (dir, cx, model_id, wrapped, _) = wrapped_file("wrapped-indent-guides-none", "none", cx);
         assert!(indent_guide(model_id, wrapped, 0, cx).is_some());
         assert!(indent_guide(model_id, wrapped + 1, 0, cx).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// tabs.css resets the cursor on the modern strip, while multieditortabscontrol.css keeps tabs clickable.
+    #[gpui::test]
+    fn empty_tab_strip_uses_the_arrow_only_in_modern_ui(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("tab-cursor", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+        let cursor = |cx: &mut VisualTestContext, position| {
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+            cx.read(|app| app.debug_state()["windows"][0]["cursor_style"].clone())
+        };
+        for (modern, style, expected) in [(true, "connected", "Arrow"), (true, "pill", "Arrow"), (false, "pill", "PointingHand")] {
+            workbench.update_in(cx, |workbench, window, _| {
+                workbench.update_setting("workbench.experimental.modernUI", json!(modern));
+                workbench.update_setting("workbench.experimental.modernUIEditorTabStyle", json!(style));
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let tab = cx.debug_bounds("editor-tab-0").unwrap();
+            let close = cx.debug_bounds("tab-action-0").unwrap();
+            let toolbar = cx.debug_bounds("editor-tab-toolbar").unwrap();
+            assert_eq!(cursor(cx, tab.center()), "PointingHand");
+            assert_eq!(cursor(cx, close.center()), "PointingHand");
+            let empty = gpui::point((tab.right() + toolbar.left()) / 2., tab.center().y);
+            assert_eq!(cursor(cx, empty), expected, "modern={modern}, style={style}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

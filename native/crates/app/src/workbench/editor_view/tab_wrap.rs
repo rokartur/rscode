@@ -402,7 +402,7 @@ impl Workbench {
             .relative()
             .flex_none()
             .h(px(height))
-            .cursor_pointer()
+            .cursor(tabs.strip_cursor())
             .flex()
             .flex_col()
             .bg(tabs.background)
