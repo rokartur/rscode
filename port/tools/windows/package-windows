@@ -35,6 +35,10 @@ mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', `${name}.cmd`), shellCommand.replace(/\r?\n/g, '\r\n'));
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 await copyAppFiles(app, extensionsDir, platform, arch);
+// The file type icons code.iss registers for the associatewithfiles task, as upstream ships them.
+for (const icon of new Bun.Glob('*.ico').scanSync(join(vscodeSrc, 'resources/win32'))) {
+	cpSync(join(vscodeSrc, 'resources/win32', icon), join(app, 'resources/win32', icon));
+}
 
 // IMAGE_FILE_HEADER.Machine of a PE file: 0x8664 x64, 0xaa64 arm64. A .NET assembly (1.150.0's PSReadLine DLLs) says
 // 0x14c whatever it runs on: one with a CLR header (data directory 14) is skipped.
