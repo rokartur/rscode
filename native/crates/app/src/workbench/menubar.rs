@@ -680,6 +680,12 @@ impl Workbench {
     /// from their hit test areas; a frameless Linux window from their clicks (electron-browser titlebarPart.ts
     /// `minimizeWindow`, `maximizeWindow` or `unmaximizeWindow`, `closeWindow`, which asks the lifecycle first).
     pub(super) fn window_controls(&self, foreground: Rgba, background: Option<Rgba>, window: &Window, cx: &mut Context<Self>) -> Div {
+        self.window_controls_with_close(foreground, background, window, cx.listener(|workbench, _, window, cx| {
+            drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx))
+        }))
+    }
+
+    pub(super) fn window_controls_with_close(&self, foreground: Rgba, background: Option<Rgba>, window: &Window, close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Div {
         let linux = cfg!(target_os = "linux");
         // titlebarpart.css `.window-icon:hover`: dark on a `.light` bar. On Linux titlebarPart.ts `updateStyles` sets
         // `.light` when the bar's background `isLighter` (YIQ brightness of 128 or more); Windows keeps the theme's kind.
@@ -710,9 +716,7 @@ impl Workbench {
             .flex()
             .child(control("window-minimize", "chrome-minimize", WindowControlArea::Min, hover).when(linux, |control| control.on_click(|_, window, _| window.minimize_window())))
             .child(control("window-maximize", maximize, WindowControlArea::Max, hover).when(linux, |control| control.on_click(|_, window, _| window.zoom_window())))
-            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)).group("window-close").when(linux, |control| {
-                control.on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx))))
-            }))
+            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)).group("window-close").when(linux, |control| control.on_click(close)))
     }
 }
 
