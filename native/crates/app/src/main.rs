@@ -396,7 +396,7 @@ fn main() -> anyhow::Result<()> {
             if opened == 0 && cx.windows().is_empty() {
                 std::process::exit(1);
             }
-            if let Some(handle) = files_window {
+            if let Some(handle) = files_window.filter(|_| !hidden_window_mode) {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
         }
@@ -607,11 +607,34 @@ fn a_dock_click_before_the_app_finished_launching_opens_no_window(cx: &mut gpui:
     });
 }
 
+/// windowImpl.ts: a hidden extension test window uses the saved bounds alone. Restoring
+/// fullscreen or maximizing can order the window front even if it starts hidden.
+fn hide_test_window(options: &mut WindowOptions) {
+    options.show = false;
+    options.focus = false;
+    options.window_bounds = options.window_bounds.map(|state| WindowBounds::Windowed(state.get_bounds()));
+}
+
+#[test]
+fn hidden_windows_keep_their_bounds_without_showing_or_taking_focus() {
+    let bounds = Bounds::new(point(px(10.), px(20.)), size(px(800.), px(600.)));
+    for state in [WindowBounds::Windowed(bounds), WindowBounds::Maximized(bounds), WindowBounds::Fullscreen(bounds)] {
+        let mut options = WindowOptions { window_bounds: Some(state), focus: true, show: true, ..Default::default() };
+        hide_test_window(&mut options);
+        assert!(!options.show && !options.focus);
+        assert!(matches!(options.window_bounds, Some(WindowBounds::Windowed(frame)) if frame == bounds));
+    }
+}
+
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     let (prepared, ui) = prepare_window(request, cx)?;
     let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
+    let hidden = cx.has_global::<launch::HiddenWindowMode>();
+    if hidden {
+        hide_test_window(&mut options);
+    }
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
     let enters_simple_full_screen = match options.window_bounds {
         Some(WindowBounds::Fullscreen(bounds)) if simple_full_screen => {
@@ -633,7 +656,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             workbench
         })
     })?;
-    if minimized {
+    if minimized && !hidden {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     if enters_simple_full_screen {
