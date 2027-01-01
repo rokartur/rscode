@@ -1299,16 +1299,25 @@ fn merge_tasks(configured: Vec<Task>, provided: Vec<Task>) -> Vec<Task> {
     result
 }
 
-/// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
-/// they hold spaces.
+/// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments, each quoted
+/// where it is empty or holds shell syntax, in the quoting the argument asks for.
 fn shell_command_line(execution: &Value) -> String {
     if let Some(command_line) = execution["commandLine"].as_str() {
         return command_line.to_owned();
     }
-    let text = |value: &Value| value.as_str().map(str::to_owned).unwrap_or_else(|| value["value"].as_str().unwrap_or_default().to_owned());
-    let quote = |value: String| if value.contains(' ') && !value.starts_with('\'') && !value.starts_with('"') { format!("'{value}'") } else { value };
-    let mut parts = vec![quote(text(&execution["command"]))];
-    parts.extend(execution["args"].as_array().into_iter().flatten().map(|arg| quote(text(arg))));
+    fn quote(value: &Value) -> String {
+        let text = value.as_str().unwrap_or_else(|| value["value"].as_str().unwrap_or_default());
+        let strong = || format!("'{}'", text.replace('\'', "'\\''"));
+        match value["quoting"].as_str() {
+            Some("strong") => strong(),
+            Some("weak") => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`")),
+            Some("escape") => text.chars().flat_map(|c| if c.is_alphanumeric() || "-_./:=@%+,".contains(c) { vec![c] } else { vec!['\\', c] }).collect(),
+            _ if text.is_empty() || text.chars().any(|c| !(c.is_alphanumeric() || "-_./:=@%+,".contains(c))) => strong(),
+            _ => text.to_owned(),
+        }
+    }
+    let mut parts = vec![quote(&execution["command"])];
+    parts.extend(execution["args"].as_array().into_iter().flatten().map(quote));
     parts.join(" ")
 }
 
@@ -1317,6 +1326,18 @@ mod tests {
     use gpui::Entity;
 
     use super::*;
+
+    #[test]
+    fn shell_command_line_quotes_shell_syntax() {
+        let line = |args: Value| shell_command_line(&json!({ "command": "echo", "args": args }));
+        assert_eq!(line(json!(["plain", "a b"])), "echo plain 'a b'");
+        assert_eq!(line(json!(["a;id"])), "echo 'a;id'");
+        assert_eq!(line(json!(["$(id)"])), "echo '$(id)'");
+        assert_eq!(line(json!(["a|id", ""])), "echo 'a|id' ''");
+        assert_eq!(line(json!([{ "value": "a'b", "quoting": "strong" }])), "echo 'a'\\''b'");
+        assert_eq!(line(json!([{ "value": "a$b", "quoting": "weak" }])), "echo \"a\\$b\"");
+        assert_eq!(line(json!([{ "value": "a;b", "quoting": "escape" }])), "echo a\\;b");
+    }
 
     #[test]
     fn wait_on_exit_follows_get_wait_on_exit_value() {
