@@ -51,6 +51,38 @@ fn view_renders(workbench: &gpui::Entity<Workbench>, part: CachedPart, cx: &mut 
     workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(part).expect("the part draws").read(cx).renders)
 }
 
+#[gpui::test]
+fn modern_ui_switches_extension_counts_and_file_decorations_in_the_same_window(cx: &mut TestAppContext) {
+    use crate::decorations::Decoration;
+    use gpui::Styled;
+    let (dir, workbench, cx) = explorer("badge-styles", cx);
+    let file = Decoration { letter: Some("M".into()), ..Default::default() };
+    let folder = Decoration { bubbled: true, ..Default::default() };
+    workbench.update(cx, |w, cx| w.show_extensions_views(false, cx));
+    for modern in [true, false, true] {
+        workbench.update(cx, |w, cx| {
+            w.update_setting("workbench.experimental.modernUI", serde_json::json!(modern));
+            cx.notify();
+        });
+        draw(cx);
+        workbench.read_with(cx, |w, _| {
+            let mut count = w.extensions_view_badge("workbench.views.extensions.installed").unwrap();
+            let style = count.style();
+            assert_eq!(style.min_size.width, Some(px(if modern { 19. } else { 18. }).into()));
+            assert_eq!(style.margin.right, Some(px(if modern { 6. } else { 12. }).into()));
+            assert_eq!(style.padding.left, Some(px(if modern { 6. } else { 5. }).into()));
+            assert_eq!(style.text.font_size, Some(px(if modern { 10. } else { 11. }).into()));
+            let mut letter = w.decoration_badge(Some(&file), w.color("foreground")).unwrap();
+            assert_eq!(letter.style().margin.right, Some(px(if modern { 8. } else { 16. }).into()));
+            assert_eq!(letter.style().text.font_size, Some(px(if modern { 11. } else { 11.7 }).into()));
+            let mut bubble = w.decoration_badge(Some(&folder), w.color("foreground")).unwrap();
+            assert_eq!(bubble.style().margin.right, Some(px(if modern { 8. } else { 14. }).into()));
+            assert_eq!(bubble.style().size.width, Some(px(if modern { 11. } else { 14. }).into()));
+        });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// modernUI.contribution.ts applies the whole set to existing windows. The saved
 /// density, header preference and theme colors must survive a round trip through classic.
 #[gpui::test]

@@ -473,7 +473,8 @@ impl Workbench {
             let settings = self.settings.lock().unwrap();
             let overrides = Overrides::default();
             let get = |key| settings.get_value(Some(key), &overrides).unwrap_or(Value::Null);
-            let mode = if get(MODERN_UI) == false {
+            // ModernUIContribution.isEnabled and the layout density menu require a boolean true.
+            let mode = if get(MODERN_UI) != true {
                 LayoutMode::Classic
             } else if get(LAYOUT_DENSITY) == "compact" {
                 LayoutMode::Compact

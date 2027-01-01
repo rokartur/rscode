@@ -775,7 +775,7 @@ fn modern_ui_switches_the_grid_at_startup_and_live_without_losing_density(cx: &m
         workbench.update(cx, |workbench, cx| {
             workbench.update_setting(key, value);
             // An auxiliary editor can ask for its chrome before the main grid's next render.
-            assert_eq!(workbench.modern_ui(), workbench.setting("workbench.experimental.modernUI") != false);
+            assert_eq!(workbench.modern_ui(), workbench.setting("workbench.experimental.modernUI") == true);
             assert_eq!(workbench.compact_density(), workbench.modern_ui() && workbench.setting("window.density.layout") == "compact");
             cx.notify();
         });
