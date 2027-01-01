@@ -50,12 +50,17 @@ impl Workbench {
     }
 
     pub(super) fn save_group_editor(&mut self, group: u32, index: usize, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
+        // notebookEditorInput.ts `save`: the tab's notebook, also while a cell of it is the editor that has the cursor.
+        let tab = self.editors.group_tabs(group).0[index].document();
+        if tab.scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
+            let key = tab.path.to_string_lossy().into_owned();
+            drop(tab);
+            return self.save_notebook_editor(&key, cx);
+        }
+        drop(tab);
         let document = self.editors.editor_model(&self.editors.group_tabs(group).0[index]).document();
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
-        if scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
-            return self.save_notebook_editor(&path.to_string_lossy(), cx);
-        }
         self.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, ..options }, cx)
     }
 

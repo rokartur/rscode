@@ -216,7 +216,7 @@ impl Workbench {
         };
         let uri = (1..).map(|counter| notebook::untitled_uri(counter, &ending, &view_type)).find(|uri| self.host.notebooks.model(&notebook::uri_string(uri)).is_none()).expect("a free name");
         let content = options.get("content").filter(|content| !content.is_null()).cloned();
-        // The untitled model stays until it is disposed: a save as lets it go (`replace_notebook_editor`).
+        // The untitled model stays until it is disposed: a save as lets it go (`close_saved_notebook`).
         self.host.notebooks.held.push(notebook::uri_string(&uri));
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
@@ -432,35 +432,53 @@ impl Workbench {
         Ok(Value::Null)
     }
 
-    /// Saves a notebook: the serializer turns its snapshot into bytes, which are written to its resource.
+    /// Saves a notebook: the serializer turns its snapshot into bytes, which are written to its resource. One save of a
+    /// notebook runs at a time (storedFileWorkingCopy.ts `doSave`): a slow one would else write over a later one. A
+    /// call for the version being written shares its result, one for a later version waits and then saves.
     pub(super) fn save_notebook(&mut self, key: &str, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (sender, receiver) = oneshot::channel();
         let Some(model) = self.host.notebooks.model(key).filter(|model| model.uri["scheme"] != "untitled") else {
             let _ = sender.send(false);
             return receiver;
         };
+        let version = model.version_id;
+        if let Some(save) = self.host.notebooks.saves.iter_mut().find(|save| save.notebook == key) {
+            match save.version == version {
+                true => save.joined.push(sender),
+                false => save.queued.push(sender),
+            }
+            return receiver;
+        }
+        let model = self.host.notebooks.model(key).expect("found above");
         let snapshot = model.snapshot(|cell| self.cell_text(&cell.uri));
-        let (uri, view_type, version) = (model.uri.clone(), model.view_type.clone(), model.version_id);
+        let (uri, view_type) = (model.uri.clone(), model.view_type.clone());
         let key = key.to_owned();
+        self.host.notebooks.saves.push(notebook::Save { notebook: key.clone(), version, joined: vec![sender], queued: Vec::new() });
         cx.spawn(async move |workbench, cx| {
-            let bytes = notebook_to_data(&workbench, cx, &view_type, snapshot).await;
-            let written = match bytes {
-                Ok(bytes) => match workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Write(resource(&uri), bytes))) {
-                    Ok(write) => matches!(write.await, Ok(Ok(_))),
-                    Err(_) => false,
-                },
-                Err(_) => false,
-            };
+            let written = write_notebook(&workbench, cx, &uri, &view_type, snapshot).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let Some(model) = workbench.host.notebooks.model_mut(&key).filter(|_| written) else { return };
-                if model.version_id == version && model.dirty {
-                    model.dirty = false;
-                    workbench.host.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(false)]);
+                if let Some(model) = workbench.host.notebooks.model_mut(&key).filter(|_| written) {
+                    if model.version_id == version && model.dirty {
+                        model.dirty = false;
+                        workbench.host.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(false)]);
+                    }
+                    workbench.host.send("ExtHostNotebookDocuments", "$acceptModelSaved", vec![uri]);
+                    workbench.editors_changed(cx);
                 }
-                workbench.host.send("ExtHostNotebookDocuments", "$acceptModelSaved", vec![uri]);
-                workbench.editors_changed(cx);
+                let saves = &mut workbench.host.notebooks.saves;
+                let Some(index) = saves.iter().position(|save| save.notebook == key) else { return };
+                let save = saves.swap_remove(index);
+                if !save.queued.is_empty() {
+                    let next = workbench.save_notebook(&key, cx);
+                    cx.background_executor()
+                        .spawn(async move {
+                            let saved = next.await.unwrap_or(false);
+                            save.queued.into_iter().for_each(|sender| { let _ = sender.send(saved); });
+                        })
+                        .detach();
+                }
+                save.joined.into_iter().for_each(|sender| { let _ = sender.send(written); });
             });
-            let _ = sender.send(written);
         })
         .detach();
         receiver
@@ -476,8 +494,10 @@ impl Workbench {
     }
 
     /// `NotebookEditorInput.saveAs`: the save dialog at the workspace's folder with the notebook's name, the
-    /// serialized notebook written there, the target notebook opened in place of the source editor; an untitled
-    /// source is disposed (notebookEditorModel.ts `saveAs` reverts it).
+    /// notebook as it is once a file is picked serialized and written there (fileWorkingCopyManager.ts `doSaveAs`),
+    /// the target notebook opened in place of the source editor; an untitled source is disposed (notebookEditorModel.ts
+    /// `saveAs` reverts it). The source stays, and the answer is false, if it changed after its snapshot, which upstream
+    /// loses (a running cell's output, say), or if the target does not open.
     pub(super) fn save_notebook_as(&mut self, key: &str, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (sender, receiver) = oneshot::channel();
         let Some(model) = self.host.notebooks.model(key) else {
@@ -489,45 +509,30 @@ impl Workbench {
             true => self.default_file_path().join(name),
             false => uri_parts(&model.uri).map(|(_, path)| path).unwrap_or_default(),
         };
-        let snapshot = model.snapshot(|cell| self.cell_text(&cell.uri));
-        let (source, view_type, untitled) = (model.uri.clone(), model.view_type.clone(), model.uri["scheme"] == "untitled");
         let picked = self.pick_file_to_save(suggested, cx);
         let key = key.to_owned();
         cx.spawn(async move |workbench, cx| {
-            let Ok(Some(target)) = picked.await else {
-                let _ = sender.send(false);
-                return;
+            let saved = match picked.await {
+                Ok(Some(target)) => save_notebook_to(&workbench, cx, &key, &exthost::scan::file_uri(&target)).await,
+                _ => false,
             };
-            let written = match notebook_to_data(&workbench, cx, &view_type, snapshot).await {
-                Ok(bytes) => match workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Write(resource(&exthost::scan::file_uri(&target)), bytes))) {
-                    Ok(write) => matches!(write.await, Ok(Ok(_))),
-                    Err(_) => false,
-                },
-                Err(_) => false,
-            };
-            if written {
-                let _ = workbench.update(cx, |workbench, cx| workbench.replace_notebook_editor(&key, &source, untitled, &target, &view_type, cx));
-            }
-            let _ = sender.send(written);
+            let _ = sender.send(saved);
         })
         .detach();
         receiver
     }
 
-    /// After a save as: the source notebook's editor closes (an untitled source is clean and let go) and the target
-    /// opens as a notebook in its place.
-    fn replace_notebook_editor(&mut self, key: &str, source: &Value, untitled: bool, target: &std::path::Path, view_type: &str, cx: &mut Context<Self>) {
-        if untitled && let Some(model) = self.host.notebooks.model_mut(key) {
+    /// After a save as opened its target: the source notebook's editor closes (an untitled source is clean and let go).
+    fn close_saved_notebook(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(model) = self.host.notebooks.model_mut(key).filter(|model| model.uri["scheme"] == "untitled") {
             model.dirty = false;
-            self.host.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![source.clone(), json!(false)]);
+            let source = model.uri.clone();
+            self.host.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![source, json!(false)]);
         }
         self.host.notebooks.held.retain(|held| held != key);
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(NOTEBOOK_EDITOR_SCHEME, Path::new(key))) {
             self.editors.close(index);
         }
-        let target_uri = exthost::scan::file_uri(target);
-        let view_type = view_type.to_owned();
-        self.in_window(cx, move |workbench, window, cx| drop(workbench.open_with_resolver(&target_uri, Some(&view_type), json!({ "pinned": true }), window, cx)));
         self.editors_changed(cx);
     }
 
@@ -1538,6 +1543,60 @@ async fn notebook_to_data(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, 
     let handle = serializer_handle(workbench, cx, view_type).await?;
     let call = workbench.update(cx, |workbench, _| workbench.host.call("ExtHostNotebook", "$notebookToData", vec![json!(handle), json!({ WITH_BUFFERS_KEY: buffers_of(data) })])).map_err(canceled)?;
     Ok(buffer_bytes(&call.await.map_err(canceled)??))
+}
+
+/// Serializes a notebook's snapshot and writes it to `uri`: whether both went well.
+async fn write_notebook(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, uri: &Value, view_type: &str, snapshot: Value) -> bool {
+    let Ok(bytes) = notebook_to_data(workbench, cx, view_type, snapshot).await else { return false };
+    match workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Write(resource(uri), bytes))) {
+        Ok(write) => matches!(write.await, Ok(Ok(_))),
+        Err(_) => false,
+    }
+}
+
+/// The part of a save as after the dialog (`Workbench::save_notebook_as`): writes the notebook `key` to `target` and
+/// shows that one in its place.
+async fn save_notebook_to(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, key: &str, target: &Value) -> bool {
+    // `saveAs` onto the notebook's own file is a save.
+    if notebook::uri_string(target) == key {
+        let Ok(saved) = workbench.update(cx, |workbench, cx| workbench.save_notebook(key, cx)) else { return false };
+        return saved.await.unwrap_or(false);
+    }
+    let source = workbench.update(cx, |workbench, _| {
+        let model = workbench.host.notebooks.model(key)?;
+        Some((model.snapshot(|cell| workbench.cell_text(&cell.uri)), model.view_type.clone(), model.version_id))
+    });
+    let Ok(Some((snapshot, view_type, version))) = source else { return false };
+    if !write_notebook(workbench, cx, target, &view_type, snapshot).await {
+        return false;
+    }
+    let unchanged = |workbench: &Workbench| workbench.host.notebooks.model(key).is_some_and(|model| model.version_id == version);
+    let (sender, opened) = oneshot::channel();
+    let resource = target.clone();
+    let opening = workbench.update(cx, |workbench, cx| {
+        let unchanged = unchanged(workbench);
+        if unchanged {
+            workbench.in_window(cx, move |workbench, window, cx| drop(sender.send(workbench.open_with_resolver(&resource, Some(&view_type), json!({ "pinned": true }), window, cx))));
+        }
+        unchanged
+    });
+    if !opening.unwrap_or(false) {
+        return false;
+    }
+    let opened = match opened.await {
+        Ok(Outcome::Ready(opened)) => opened,
+        Ok(Outcome::Pending(opened)) => opened.await.unwrap_or(Err(Value::Null)),
+        Err(_) => return false,
+    };
+    // The source may have changed once more while the target opened.
+    let closed = workbench.update(cx, |workbench, cx| {
+        let unchanged = opened.is_ok() && unchanged(workbench);
+        if unchanged {
+            workbench.close_saved_notebook(key, cx);
+        }
+        unchanged
+    });
+    closed.unwrap_or(false)
 }
 
 /// The resource's bytes (its file system or content provider), deserialized.

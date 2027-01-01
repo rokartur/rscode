@@ -30,6 +30,8 @@ pub struct Notebooks {
     pub editors: Vec<NotebookEditor>,
     /// Notebooks the extension host opened (`BoundModelReferenceCollection`): kept while no editor shows them.
     pub held: Vec<String>,
+    /// The saves under way, at most one per notebook.
+    pub saves: Vec<Save>,
     /// What the extension host has: notebook URI strings, editor ids, the active editor, the visible ones.
     pub sent_documents: Vec<(String, Value)>,
     pub sent_editors: Vec<String>,
@@ -46,6 +48,17 @@ pub struct Notebooks {
     pub interactive_window_open: bool,
     /// Renderer messages from the webviews (editor id, message) that wait for `onRenderer:<id>`, by renderer id.
     pub renderer_messages: std::collections::HashMap<String, Vec<(String, Value)>>,
+}
+
+/// A notebook's save under way (storedFileWorkingCopy.ts `saveSequentializer`).
+pub struct Save {
+    /// The notebook's URI string, and the version that is written.
+    pub notebook: String,
+    pub version: u64,
+    /// The callers that asked for the same version meanwhile.
+    pub joined: Vec<futures::channel::oneshot::Sender<bool>>,
+    /// The callers that asked for a later one, which one more save writes.
+    pub queued: Vec<futures::channel::oneshot::Sender<bool>>,
 }
 
 /// An interactive window's or REPL editor's input editor model and its history (interactiveHistoryService.ts).

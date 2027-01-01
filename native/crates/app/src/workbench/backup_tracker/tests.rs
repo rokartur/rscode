@@ -433,6 +433,168 @@ fn closing_the_notebooks_source_does_not_publish_it_or_detach_the_existing_view(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// notebookEditorInput.ts `save` (fileCommands.ts `saveSelectedEditors` saves the active editor input): with the cursor
+/// in a cell both save commands write the notebook, not the cell's text model.
+#[gpui::test]
+fn a_save_with_the_cursor_in_a_cell_writes_the_notebook(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let path = dir.join("folder/a.tnb");
+    std::fs::write(&path, "saved").unwrap();
+    let uri = crate::uri::Uri::file(&path.to_string_lossy());
+    let key = crate::notebook::uri_string(&uri.to_json());
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_notebook(uri.to_json(), NOTEBOOK.into(), json!({}), window, cx)));
+    cx.run_until_parked();
+    answer(next_message(&receiver, "resolveTextContent"), json!("saved"), cx);
+    answer(next_message(&receiver, "$dataToNotebook"), notebook_data("x"), cx);
+    for (command, source, encoded, written) in [("workbench.action.files.save", "1x", "T05F", "ONE"), ("workbench.action.files.saveWithoutFormatting", "11x", "VFdP", "TWO")] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            window.focus(&workbench.editor_focus, cx);
+            _ = workbench.execute_command("type", vec![json!({ "text": "1" })], window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.active().unwrap().document().scheme, crate::notebook::CELL_SCHEME, "the cursor is in the cell");
+            assert!(workbench.host.notebooks.model(&key).unwrap().dirty);
+        });
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, vec![], window, cx));
+        cx.run_until_parked();
+        let to_data = next_message(&receiver, "$notebookToData");
+        assert_eq!(to_data.args[1]["$withBuffers"]["cells"][0]["source"], source, "{command}");
+        answer(to_data, json!({ "$vsbuffer": encoded }), cx);
+        let write = receiver.try_iter().find_map(|message| message.files).expect("the bytes are written");
+        write.run(&mut files::disk::Disk);
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written, "{command}");
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.host.notebooks.model(&key).unwrap().dirty), "{command}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Types `text` into the focused cell of the notebook shown.
+fn type_in_cell(workbench: &gpui::Entity<Workbench>, text: &str, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.editor_focus, cx);
+        _ = workbench.execute_command("type", vec![json!({ "text": text })], window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Answers a pending `$notebookToData` with `encoded`, base64, and writes the file it asks for.
+fn write_saved(to_data: crate::host_sync::HostMessage, encoded: &str, receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, cx: &mut VisualTestContext) {
+    answer(to_data, json!({ "$vsbuffer": encoded }), cx);
+    let write = receiver.try_iter().find_map(|message| message.files).expect("the bytes are written");
+    write.run(&mut files::disk::Disk);
+    cx.run_until_parked();
+}
+
+/// storedFileWorkingCopy.ts `doSave`: a save during another one waits for it, so the file ends with the later cells
+/// whichever of them the serializer takes longer for; one for the version being written shares that save.
+#[gpui::test]
+fn a_save_during_a_save_of_the_notebook_writes_after_it(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let path = dir.join("folder/a.tnb");
+    std::fs::write(&path, "saved").unwrap();
+    let uri = crate::uri::Uri::file(&path.to_string_lossy());
+    let key = crate::notebook::uri_string(&uri.to_json());
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_notebook(uri.to_json(), NOTEBOOK.into(), json!({}), window, cx)));
+    cx.run_until_parked();
+    answer(next_message(&receiver, "resolveTextContent"), json!("saved"), cx);
+    answer(next_message(&receiver, "$dataToNotebook"), notebook_data("x"), cx);
+    let save = |cx: &mut VisualTestContext| {
+        let saved = workbench.update(cx, |workbench, cx| workbench.save_notebook(&key, cx));
+        cx.run_until_parked();
+        saved
+    };
+    type_in_cell(&workbench, "1", cx);
+    let mut first = save(cx);
+    let to_data = next_message(&receiver, "$notebookToData");
+    let mut same = save(cx);
+    type_in_cell(&workbench, "2", cx);
+    let (mut later, mut last) = (save(cx), save(cx));
+    assert!(!receiver.try_iter().any(|message| message.method == "$notebookToData"), "one save at a time");
+    answer(to_data, json!({ "$vsbuffer": "T05F" }), cx);
+    let write = receiver.try_iter().find_map(|message| message.files).expect("the bytes are written");
+    write.run(&mut files::disk::Disk);
+    cx.run_until_parked();
+    assert_eq!((first.try_recv(), same.try_recv(), later.try_recv(), last.try_recv()), (Ok(Some(true)), Ok(Some(true)), Ok(None), Ok(None)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "ONE");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.model(&key).unwrap().dirty), "changed since");
+    let to_data = next_message(&receiver, "$notebookToData");
+    assert_eq!(to_data.args[1]["$withBuffers"]["cells"][0]["source"], "12x");
+    write_saved(to_data, "VFdP", &receiver, cx);
+    assert_eq!((later.try_recv(), last.try_recv()), (Ok(Some(true)), Ok(Some(true))));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "TWO");
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.host.notebooks.model(&key).unwrap().dirty && workbench.host.notebooks.saves.is_empty()));
+    assert!(!receiver.try_iter().any(|message| message.method == "$notebookToData"), "both later saves are one");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// fileWorkingCopyManager.ts `doSaveAs` takes the source's contents once a target is picked: a change made while the
+/// dialog is open is in the file. One made after that keeps the untitled notebook open and dirty, as does a target
+/// that does not open, and the next save as replaces it.
+#[gpui::test]
+fn a_save_as_of_an_untitled_notebook_loses_no_change(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    let created = workbench.update_in(cx, |workbench, window, cx| workbench.handle_notebook_request("MainThreadNotebookDocuments", "$tryCreateNotebook", &[json!({ "viewType": NOTEBOOK, "content": notebook_data("x") })], window, cx));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Pending(mut created) = created else { panic!("a pending notebook") };
+    let source = created.try_recv().unwrap().expect("created").expect("an untitled notebook");
+    let key = crate::notebook::uri_string(&source);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_notebook(source, NOTEBOOK.into(), json!({}), window, cx)));
+    cx.run_until_parked();
+    let tabs = |cx: &mut VisualTestContext| -> Vec<String> {
+        let shown = |editor: &crate::editor::OpenEditor| (editor.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME).then(|| editor.document().path.to_string_lossy().into_owned());
+        workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().filter_map(shown).collect())
+    };
+    let dirty = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.model(&key).is_some_and(|model| model.dirty));
+    let save = |cx: &mut VisualTestContext| {
+        let saved = workbench.update(cx, |workbench, cx| workbench.save_editor(workbench.editors.active_index().unwrap(), cx));
+        cx.run_until_parked();
+        saved
+    };
+
+    let changed = dir.join("folder/changed.tnb");
+    let mut saved = save(cx);
+    type_in_cell(&workbench, "1", cx);
+    cx.simulate_new_path_selection(|_| Some(changed.clone()));
+    cx.run_until_parked();
+    let to_data = next_message(&receiver, "$notebookToData");
+    assert_eq!(to_data.args[1]["$withBuffers"]["cells"][0]["source"], "1x", "typed while the dialog was open");
+    type_in_cell(&workbench, "2", cx);
+    write_saved(to_data, "T05F", &receiver, cx);
+    assert_eq!(std::fs::read_to_string(&changed).unwrap(), "ONE");
+    assert_eq!(saved.try_recv(), Ok(Some(false)), "the last change is in no file");
+    assert_eq!((tabs(cx), dirty(cx)), (vec![key.clone()], true));
+
+    let broken = dir.join("folder/broken.tnb");
+    let mut saved = save(cx);
+    cx.simulate_new_path_selection(|_| Some(broken.clone()));
+    cx.run_until_parked();
+    write_saved(next_message(&receiver, "$notebookToData"), "VFdP", &receiver, cx);
+    let _ = next_message(&receiver, "resolveTextContent").reply.expect("a call").send(Err(json!("gone")));
+    cx.run_until_parked();
+    assert_eq!(saved.try_recv(), Ok(Some(false)), "the target did not open");
+    assert_eq!((tabs(cx), dirty(cx)), (vec![key.clone()], true));
+
+    let target = dir.join("folder/b.tnb");
+    let mut saved = save(cx);
+    cx.simulate_new_path_selection(|_| Some(target.clone()));
+    cx.run_until_parked();
+    let to_data = next_message(&receiver, "$notebookToData");
+    assert_eq!(to_data.args[1]["$withBuffers"]["cells"][0]["source"], "12x");
+    write_saved(to_data, "VFdP", &receiver, cx);
+    answer(next_message(&receiver, "resolveTextContent"), json!("TWO"), cx);
+    assert!(dirty(cx), "the source stays until the target shows");
+    answer(next_message(&receiver, "$dataToNotebook"), notebook_data("12x"), cx);
+    assert_eq!(saved.try_recv(), Ok(Some(true)));
+    assert_eq!(tabs(cx), [crate::notebook::uri_string(&crate::uri::Uri::file(&target.to_string_lossy()).to_json())]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.model(&key).is_none()), "the untitled notebook is let go");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// notebookEditorModel.ts with workingCopyBackupTracker.ts: a dirty notebook backs up the serializer's bytes as a
 /// `notebook/<type>/<type>` working copy, a quit keeps it, the next window opens the notebook in the background
 /// from it (`$dataToNotebook` of the backed up bytes) and dirty, and a revert drops the backup.
