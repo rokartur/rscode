@@ -23,6 +23,20 @@ fn parses_a_typescript_hover() {
 }
 
 #[test]
+fn history_links_show_their_title_or_web_and_email_destination() {
+    let value = concat!(
+        r#"[**Ana**](mailto:ana@example.com) Merge pull request [#42](https://github.com/o/r/issues/42) "#,
+        r#"[docs](https://example.org "Read more") [$(copy)](command:git.copyContentToClipboard "Copy Commit Hash") "#,
+        r#"[run](command:git.viewCommit?%5B%5D) [blocked](command:other "Blocked")"#,
+    );
+    let parsed = parse(&MarkdownString { value, is_trusted: &json!({ "enabledCommands": ["git.copyContentToClipboard", "git.viewCommit"] }), support_theme_icons: true, support_html: false });
+    let inline = paragraph(&parsed[0]);
+    let titles: Vec<_> = inline.spans.iter().filter_map(|span| span.link_title.as_deref()).collect();
+    assert_eq!(titles, ["mailto:ana@example.com", "https://github.com/o/r/issues/42", "Read more"]);
+    assert_eq!(inline.icon_links[0].1.link_title.as_deref(), Some("Copy Commit Hash"));
+}
+
+#[test]
 fn bare_web_links_keep_their_text_styles_and_order() {
     let parsed = blocks("See **https://react.dev/**, [docs](https://example.org) and (http://example.org/a(b)?x=1&amp;y=2).");
     let inline = paragraph(&parsed[0]);
@@ -130,7 +144,7 @@ fn a_span_keeps_only_the_styles_the_sanitizer_allows() {
     };
     assert_eq!(style("color:#81b88b;"), color("#81b88b"));
     assert_eq!(style("color:var(--vscode-scmGraph-historyItemHoverAdditionsForeground);"), color("var(--vscode-scmGraph-historyItemHoverAdditionsForeground)"));
-    let label = HtmlStyle { color: Some("var(--vscode-panel-background)".into()), background_color: Some("#007ACC".into()), inline_block: true, border_radius: Some(10.) };
+    let label = HtmlStyle { title: None, color: Some("var(--vscode-panel-background)".into()), background_color: Some("#007ACC".into()), inline_block: true, border_radius: Some(10.) };
     assert_eq!(style("color:var(--vscode-panel-background);background-color:#007ACC;display:inline-block;border-radius:10px;"), label);
     assert_eq!(style("background-color:var(--vscode-badge-background);border-radius:10px;"), HtmlStyle { background_color: Some("var(--vscode-badge-background)".into()), border_radius: Some(10.), ..HtmlStyle::default() });
     for rejected in ["color: #fff;", "color:red;", "color:#fff", "color:#;", "color:var(--vscode-);", "color:var(--other-color);", "background-color:#fff;color:#000;", "border-radius:10%;", "border-radius:px;", "font-weight:bold;", "color:#fff;font-weight:bold;"] {
@@ -139,6 +153,12 @@ fn a_span_keeps_only_the_styles_the_sanitizer_allows() {
     // Single quotes and other attributes around it, as scmHistory.ts writes its labels.
     let value = "<span title=\"main\" style='color:#fff;'>x</span>";
     assert_eq!(styled(value, &Value::Null, true)[0].1, color("#fff"));
+}
+
+#[test]
+fn a_label_title_decodes_character_references_once() {
+    let value = r#"<span title="it&#39;s &#x24;&#X1F600; &amp;lt; &amp;#36; &lt;&gt; &#oops;" style="background-color:#fff;">label</span>"#;
+    assert_eq!(styled(value, &Value::Null, true)[0].1.title.as_deref(), Some("it's $😀 &lt; &#36; <> &#oops;"));
 }
 
 /// `renderer.html` without `supportHtml` keeps `<span …>` and `</span>` of a trusted string only; with it every span

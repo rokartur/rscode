@@ -926,6 +926,7 @@ impl Workbench {
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             InputId::Search(field) => self.focus_search_input(field, false, window, cx),
+            InputId::QuickInput => self.focus_quick_input(window, cx),
             _ => window.focus(&self.input_focus(id).clone(), cx),
         }
         // A click in the quick input box moves the DOM focus there from the list.

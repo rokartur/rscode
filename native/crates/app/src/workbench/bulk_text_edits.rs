@@ -48,6 +48,13 @@ impl Workbench {
                 None => resources.push((scheme, path, vec![edit])),
             }
         }
+        // An editor placeholder's empty document is not the file's text. Checked before anything opens.
+        // shortcut: a too large file is rejected too, upgrade by reading it in the background without the editor's limit.
+        for (scheme, path, _) in &resources {
+            if self.editors.model(scheme, path).is_some_and(|model| model.document().open_error.is_some()) {
+                return Err(serialized_error(&format!("Unable to resolve text model content for resource {}", uri_string(scheme, path))));
+            }
+        }
         let mut opened = false;
         for (scheme, path, _) in &resources {
             if self.editors.model(scheme, path).is_none() {
@@ -120,7 +127,7 @@ impl Workbench {
             let change = if in_active_editor && replaces.iter().any(|replace| replace.3) {
                 let templates: Vec<String> = replaces.iter().map(|&(_, _, text, is_snippet, _, _)| if is_snippet { text.to_string() } else { escape_snippet(text) }).collect();
                 let snippets: Vec<_> = replaces.iter().zip(&templates).map(|(&(start, end, _, _, keep_whitespace, _), template)| (start, end, template.as_str(), keep_whitespace)).collect();
-                let (edits, selections, _) = snippet_edits(model, &self.languages, &snippets, clipboard.as_deref());
+                let (edits, selections, _) = snippet_edits(model, &self.languages, self.folder.as_ref().map(|tree| &tree.workspace), &snippets, clipboard.as_deref());
                 let pairs = self.languages.rules(&model.document().language_id).map(|rules| rules.auto_closing_pairs.as_slice()).unwrap_or_default();
                 model.execute_edits_tracking_pairs(edits, Some(selections), EditReason::Unknown("snippet"), pairs)
             } else if in_active_editor {

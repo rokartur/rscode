@@ -176,12 +176,15 @@ pub enum ReplElement {
     Output { session_id: String, value: String, severity: Severity, source: Option<(String, u32)>, count: u32 },
     /// `ReplVariableElement`: an output event with `variablesReference`.
     Variable { session_id: String, variable: Variable, severity: Severity },
-    /// `ReplEvaluationInput` and `ReplEvaluationResult`.
-    Evaluation { session_id: String, input: String, result: Option<Variable> },
+    /// `ReplEvaluationInput` and `ReplEvaluationResult`; `id` finds it when the result arrives.
+    Evaluation { id: usize, session_id: String, input: String, result: Option<Variable> },
 }
 
 /// A pending DAP request: what answers it.
 pub type Pending = oneshot::Sender<Result<Value, Value>>;
+
+/// debugCompoundRoot.ts: one stop flag shared by a launch, including pending starts and restarts.
+pub type CompoundRoot = std::rc::Rc<std::cell::Cell<bool>>;
 
 /// debugSession.ts `DebugSession` with its raw session's request state.
 pub struct Session {
@@ -195,6 +198,7 @@ pub struct Session {
     pub parent: Option<String>,
     /// `IDebugSessionOptions` the session started with (`repl`, `compact`, `lifecycleManagedByParent`, `suppress*`).
     pub options: Value,
+    pub compound_root: Option<CompoundRoot>,
     pub capabilities: Value,
     /// `initialized`: the adapter answered `initialize`.
     pub initialized: bool,
@@ -224,6 +228,7 @@ impl Session {
             unresolved_configuration,
             folder_uri,
             options,
+            compound_root: None,
             capabilities: json!({}),
             initialized: false,
             configuration_done: false,
