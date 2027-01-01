@@ -1819,6 +1819,38 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_with_no_area_hides_the_child_and_its_clip() {
+        use super::super::{Overlay, PlacementTarget};
+
+        let fixture = fixture();
+        let overlay = Rc::new(Overlay::default());
+        let frame = RECT { right: 200, bottom: 100, ..RECT::default() };
+        // SAFETY: the HWND is a live child of the fixture on this thread.
+        let shows = |hwnd: HWND| unsafe { GetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE.0 as i32 != 0 };
+
+        let page = Rc::new(Host::new(fixture.parent));
+        assert!(page.move_to(frame));
+        page.set_visible(true);
+        assert!(shows(page.hwnd));
+        overlay.register(PlacementTarget::Page(page.clone())).hide_out_of_view();
+        assert!(!shows(page.hwnd));
+
+        let host = Rc::new(Host::new(fixture.parent));
+        let removed = Closed::default();
+        let hwnd = child_window(fixture.parent, &removed);
+        // SAFETY: the fixture owns both live children on this thread, as in ClipView::new.
+        unsafe { SetParent(host.hwnd, Some(hwnd)) }.unwrap();
+        let clip = Rc::new(ClipView { hwnd, host: host.clone(), frame: Cell::default(), visible: Cell::new(true), removed, shown: Cell::default(), region: RefCell::default() });
+        host.clip.replace(Rc::downgrade(&clip));
+        assert!(host.move_to(frame));
+        host.set_visible(true);
+        clip.region.borrow_mut().request((vec![frame], None));
+        assert!(clip.update_region(None) && shows(hwnd));
+        overlay.register(PlacementTarget::Clip(host.clone(), clip.clone())).hide_out_of_view();
+        assert!(!shows(hwnd) && !clip.visible.get());
+    }
+
+    #[test]
     fn menu_clips_and_disables_only_the_child_hwnd_until_dismissed() {
         let fixture = fixture();
         let host = Host::new(fixture.parent);
