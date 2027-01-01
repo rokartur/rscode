@@ -44,6 +44,7 @@ use crate::theme::Theme;
 pub type View = Rc<Offscreen>;
 
 mod clipboard;
+mod primary;
 mod pump;
 
 thread_local! {
@@ -312,7 +313,10 @@ pub fn pump_gtk(cx: &mut App) {
             }
             cx.update(upload_painted);
             if clipboard::bridged() {
-                cx.update(clipboard::sync);
+                cx.update(|cx| {
+                    clipboard::sync(cx);
+                    primary::sync(cx);
+                });
             }
             pump.ran(&context, dispatched);
             pump.wait(cx.background_executor()).await;
@@ -1752,6 +1756,9 @@ impl Native {
         // The URL of the committed page: `uri()` names a requested page from the start of its load, while the old document
         // still runs, so only `Committed` says which document is the one posting.
         let committed = Rc::new(Cell::new(false));
+        if clipboard::bridged() {
+            primary::install(&content, &web, committed.clone());
+        }
         web.connect_load_changed({
             let resources = resources.clone();
             let committed = committed.clone();
@@ -1912,6 +1919,9 @@ impl Drop for Native {
     fn drop(&mut self) {
         self.content.unregister_script_message_handler(MESSAGE_HANDLER);
         self.content.unregister_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
+        if clipboard::bridged() {
+            self.content.unregister_script_message_handler_in_world(primary::HANDLER, primary::WORLD);
+        }
         self.release_keyboard();
         self.proxy.stop();
         self.proxy.close();
