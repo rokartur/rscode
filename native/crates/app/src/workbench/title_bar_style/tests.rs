@@ -81,7 +81,11 @@ fn process_explorer_draws_client_controls_and_closes_only_its_own_window(cx: &mu
         explorer.update(|window, cx| drop(window.draw(cx)));
         let tree: serde_json::Value = serde_json::from_str(&explorer.update(|window, _| window.debug_a11y_tree_json()).unwrap()).unwrap();
         let nodes = tree["nodes"].as_object().unwrap();
-        assert!(nodes.values().any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label), "missing button: {label}");
+        let node = nodes.values().find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label).unwrap_or_else(|| panic!("missing button: {label}"));
+        // GPUI includes the element ID in the accessibility tree only in debug builds.
+        if cfg!(debug_assertions) {
+            assert_eq!(node["element_id"], format!("{:?}", gpui::ElementId::from(button)), "{label}");
+        }
         let control = explorer.debug_bounds(button).expect(button);
         explorer.simulate_click(control.center(), gpui::Modifiers::default());
     };
