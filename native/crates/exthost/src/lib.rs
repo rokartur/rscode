@@ -1,6 +1,10 @@
 //! Parent side of the extension host connection: starts the host process on Bun or Node,
 //! speaks `PersistentProtocol` over a Unix socket (a named pipe on Windows), and runs the Ready / init data / Initialized handshake.
 
+#[cfg(not(test))]
+#[macro_use(eprintln)]
+extern crate stdio;
+
 pub mod activation_events;
 pub mod console;
 pub mod extension_development;
@@ -217,7 +221,7 @@ fn check_bun(exe: &Path) -> BunCheck {
     let remedy = format!("the packaged app bundles Bun {major}.{minor}.{patch}, or put a newer Bun first on PATH");
     let mut version = Command::new(exe);
     version.arg("--version");
-    hide_console(&mut version);
+    detach_console(&mut version);
     match version.output() {
         Ok(output) if output.status.success() => {
             let found = String::from_utf8_lossy(&output.stdout);
@@ -246,7 +250,7 @@ fn bun_version_error(exe: &Path) -> Option<String> {
 fn node_runs(exe: &Path) -> bool {
     let mut version = Command::new(exe);
     version.arg("--version");
-    hide_console(&mut version);
+    detach_console(&mut version);
     version.output().is_ok_and(|output| output.status.success() && parse_version(&String::from_utf8_lossy(&output.stdout)).is_some_and(|version| version >= MIN_NODE_VERSION))
 }
 
@@ -736,6 +740,14 @@ impl ExtensionHost {
         let mut listener = Listener::bind(&socket_path)?;
 
         let mut command = background_command(runtime.executable());
+        match std::env::current_exe() {
+            Ok(path) => command.env("VSCODE_EXEC_PATH", path),
+            Err(_) => command.env_remove("VSCODE_EXEC_PATH"),
+        };
+        // The app supplies its own configuration including the platform locale.
+        if !options.extra_env.iter().any(|(key, _)| key == "VSCODE_NLS_CONFIG") {
+            command.env("VSCODE_NLS_CONFIG", language_packs::nls_config_json(language_packs::nls()));
+        }
         command
             .args(runtime.runtime_args())
             .args(options.extra_args)
@@ -991,14 +1003,16 @@ mod linux_tests {
         parent.kill().unwrap();
         parent.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while matches!(process_state(host), Some(state) if state != 'Z') && Instant::now() < deadline {
+        // 'X': the process is dead and its /proc entry about to go.
+        let running = |state: Option<char>| state.is_some_and(|state| !matches!(state, 'Z' | 'X'));
+        while running(process_state(host)) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         let state = process_state(host);
-        if matches!(state, Some(state) if state != 'Z') {
+        if running(state) {
             let _ = Command::new("kill").args(["-9", &host.to_string()]).status();
         }
-        assert!(matches!(state, None | Some('Z')), "the host outlived its killed parent (state {state:?})");
+        assert!(!running(state), "the host outlived its killed parent (state {state:?})");
     }
 }
 

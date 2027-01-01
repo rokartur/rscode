@@ -34,6 +34,18 @@ fn a_click_on_an_injection_goes_to_its_column() {
 }
 
 #[test]
+fn mouse_visible_maps_injections_to_model_columns_and_keeps_the_overflow() {
+    // "ab" + "abc" (3 columns wide) + "cd": layout x 6 is the model boundary after `c`, column 3.
+    let layout = LineLayout::new("abcd", 4, [(2, 3., "abc")]);
+    assert_eq!(layout.mouse_visible(3.), 2., "on the injection");
+    assert_eq!(layout.mouse_visible(6.), 3.);
+    assert_eq!(layout.mouse_visible(7.), 7., "at the rendered line's end");
+    assert_eq!(layout.mouse_visible(8.), 8., "past the rendered line's end");
+    // A tab snaps once to the boundary past its midpoint, not through the rounded pointer column.
+    assert_eq!(LineLayout::new("\ta", 4, []).mouse_visible(2.2), 4.);
+}
+
+#[test]
 fn a_hover_takes_the_char_under_the_mouse() {
     // "ab" + "abc" (3 columns wide) + "cd": a hover x on a char's right half stays on that char.
     let layout = LineLayout::new("abcd", 4, [(2, 3., "abc")]);
@@ -41,6 +53,19 @@ fn a_hover_takes_the_char_under_the_mouse() {
     assert_eq!(layout.model_x(3.), 2.);
     assert_eq!(layout.model_x(5.5), 2.5);
     assert_eq!(layout.model_x(9.), 6.);
+}
+
+#[test]
+fn hidden_text_takes_no_room() {
+    // `t('ab')` with "xyz" drawn in place of the hidden "ab".
+    let layout = LineLayout::new("t('ab')", 4, [(3, 3., "xyz")]).hiding(vec![Range { start: 3, end: 5 }]);
+    assert_eq!((layout.char_x(3), layout.x(5), layout.width()), (6., 6., 8.));
+    assert_eq!(layout.injection_x().collect::<Vec<_>>(), [(0, 3.)]);
+    assert_eq!(layout.range(3, 5), (6., 6.));
+    // A click on the drawn text goes to the hidden text's start, one right of it to the first char shown after it.
+    assert_eq!((layout.column_at(4.), layout.column_at(6.2), layout.column_at(6.8)), (3, 5, 6));
+    // A hover on the drawn text takes the hidden text's start, one after it the char under the mouse.
+    assert_eq!((layout.model_x(4.), layout.model_x(6.5), layout.model_x(9.)), (3., 5.5, 8.));
 }
 
 #[test]
@@ -314,4 +339,36 @@ fn moving_down_twice_at_a_shaped_document_end_resets_the_preferred_column() {
     editor.move_vertically(true, false, 1);
     editor.move_vertically(false, false, 1);
     assert_eq!(editor.selection().head, Position::new(0, 1));
+}
+
+/// A layout takes time in proportion to its line, and every frame and cursor move asks for it: a very long line is
+/// laid out once, until the line or what is drawn between its chars changes.
+#[test]
+fn a_very_long_line_is_laid_out_once_until_it_changes() {
+    let mut editor = crate::editor::edit::tests::editor(&"a".repeat(200_000), "\n");
+    let first = editor.line_layout(0);
+    assert_eq!(editor.line_layout(0).visible.as_ptr(), first.visible.as_ptr(), "laid out again");
+    let hint = InjectedText { position: Position::new(0, 0), columns: 3., content: "abc".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true };
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+    assert_eq!(editor.line_layout(0).x(1), 4.);
+    editor.type_text("b");
+    assert_eq!(editor.line_layout(0).len(), 200_001);
+}
+
+#[test]
+fn long_layouts_bound_retained_buffers_even_when_few_lines_are_cached() {
+    let key = LayoutKey { model_version: 1, text_len: 3, tab_size: 4, injection_signature: 0, hidden: Vec::new(), shaped: None };
+    let layout = LineLayout::new("abc", 4, []);
+    let cost = layout.buffer_bytes(&key);
+    assert!(cost >= 4 * size_of::<f32>() + 3 * size_of::<usize>());
+    let mut cache = ShapedLineCache::default();
+    for line in [0, 1, 0] {
+        cache.keep_layout_with_budget(line, key.clone(), layout.clone(), cost * 2);
+    }
+    assert_eq!(cache.long_layouts.len(), 2, "replacing a layout only charges it once");
+    cache.keep_layout_with_budget(2, key.clone(), layout.clone(), cost * 2);
+    assert_eq!(cache.long_layouts.len(), 1);
+    assert!(cache.long_layout(2, &key).is_some());
+    cache.keep_layout_with_budget(2, key, layout, cost - 1);
+    assert!(cache.long_layouts.is_empty(), "an oversized replacement also retires the old entry");
 }
