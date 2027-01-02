@@ -239,13 +239,18 @@ impl Workbench {
                 self.welcome.settings[index].1 = value;
             }
         }
-        let context = if self.welcome.contexts.is_empty() { Default::default() } else { self.key_context(window) };
-        for (expression, held) in &mut self.welcome.contexts {
-            let holds = walkthroughs::when_holds(Some(expression), &context);
-            if holds && !*held {
-                events.push(format!("onContext:{expression}"));
+        if !self.welcome.contexts.is_empty() {
+            let context = self.key_context(window);
+            let mut remaining = Vec::new();
+            for (expression, held) in std::mem::take(&mut self.welcome.contexts) {
+                let holds = walkthroughs::when_holds(Some(&expression), &context);
+                if holds && !held {
+                    events.push(format!("onContext:{expression}"));
+                } else {
+                    remaining.push((expression, holds));
+                }
             }
-            *held = holds;
+            self.welcome.contexts = remaining;
         }
         let views = self.shown_view_ids();
         for view in &views {
@@ -255,9 +260,11 @@ impl Workbench {
         }
         self.welcome.visible_views = views;
         let mut progressed = Vec::new();
-        for event in events {
-            progressed.extend(self.walkthroughs_mut().progress_by_event(&event));
+        for event in &events {
+            progressed.extend(self.walkthroughs_mut().progress_by_event(event));
         }
+        let spent: Vec<String> = self.welcome.contexts.iter().filter(|(expression, _)| self.walkthroughs().event_spent(&format!("onContext:{expression}"))).map(|(expression, _)| expression.clone()).collect();
+        self.welcome.contexts.retain(|(expression, _)| !spent.contains(expression));
         if !progressed.is_empty() {
             self.steps_progressed(progressed, window);
         }
@@ -383,8 +390,27 @@ impl Workbench {
         self.profile_storage.lock().unwrap().set(walkthroughs::METADATA_KEY, model.metadata_json());
         self.welcome.extension_ids = self.extensions.iter().map(|extension| extension.id.clone()).collect();
         self.welcome.settings = model.listened("onSettingChanged").into_iter().map(|key| (key.clone(), self.setting(&key))).collect();
-        self.welcome.contexts = model.listened("onContext").into_iter().map(|expression| (expression.clone(), walkthroughs::when_holds(Some(&expression), &self.context_keys))).collect();
         self.welcome.model = Some(model);
+        self.refresh_welcome_contexts();
+    }
+
+    /// The `onContext:` expressions still able to complete a step this session; one whose event is spent (already
+    /// holds at registration or fired once) needs no key context built on every render.
+    fn refresh_welcome_contexts(&mut self) {
+        let Some(model) = self.welcome.model.as_ref() else { return };
+        let previous = std::mem::take(&mut self.welcome.contexts);
+        self.welcome.contexts = model
+            .listened("onContext")
+            .into_iter()
+            .filter(|expression| !model.event_spent(&format!("onContext:{expression}")))
+            .map(|expression| {
+                let held = match previous.iter().find(|(pending, _)| *pending == expression) {
+                    Some((_, held)) => *held,
+                    None => walkthroughs::when_holds(Some(&expression), &self.context_keys),
+                };
+                (expression, held)
+            })
+            .collect();
     }
 
     /// `onDidInstallExtensions` and the extension point's added and removed walkthroughs. A newly installed
@@ -421,6 +447,7 @@ impl Workbench {
         let metadata = model.metadata_json();
         self.profile_storage.lock().unwrap().set(walkthroughs::METADATA_KEY, metadata);
         self.welcome.extension_ids = self.extensions.iter().map(|extension| extension.id.clone()).collect();
+        self.refresh_welcome_contexts();
         let open_on_install = self.setting("workbench.welcomePage.walkthroughs.openOnInstall") != json!(false) && window.is_window_active();
         if let Some(category) = to_open.filter(|_| open_on_install) {
             cx.defer_in(window, move |workbench, window, cx| {
@@ -2168,6 +2195,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
+            workbench.context_keys.insert("git.state".into(), json!("initialized"));
             workbench
         });
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
@@ -2176,5 +2204,62 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.open_panel_view(super::super::problems_view::MARKERS_CONTAINER_ID, cx));
         cx.run_until_parked();
         assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#panel")));
+        assert!(workbench.read_with(cx, |workbench, _| workbench.welcome.contexts.is_empty()), "the spent context expression is dropped");
+        workbench.update_in(cx, |workbench, window, cx| {
+            crate::workbench::keyboard::KEY_CONTEXT_BUILDS.with(|builds| builds.set(0));
+            workbench.welcome_page_frame(window, cx);
+            assert_eq!(crate::workbench::keyboard::KEY_CONTEXT_BUILDS.with(|builds| builds.get()), 0, "no key context is built while no context expression waits");
+        });
+    }
+
+    /// gettingStartedService.ts `_registerWalkthrough`: an `onContext:` expression that already holds at
+    /// registration is spent for the session, so the Welcome page never builds a key context for it.
+    #[gpui::test]
+    fn an_on_context_step_that_already_holds_at_registration_builds_no_key_context(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let step = json!({ "id": "git", "title": "Git", "description": "", "completionEvents": ["onContext:git.state == 'initialized'"], "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
+            workbench.context_keys.insert("git.state".into(), json!("initialized"));
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.welcome.contexts.is_empty()));
+        workbench.update_in(cx, |workbench, window, cx| {
+            crate::workbench::keyboard::KEY_CONTEXT_BUILDS.with(|builds| builds.set(0));
+            workbench.welcome_page_frame(window, cx);
+            assert_eq!(crate::workbench::keyboard::KEY_CONTEXT_BUILDS.with(|builds| builds.get()), 0);
+        });
+    }
+
+    /// gettingStartedService.ts `_registerWalkthrough`: refreshing pending `onContext:` expressions after an
+    /// extension change keeps their held state, so a key that turned true before the next frame still fires.
+    #[gpui::test]
+    fn refreshing_contexts_after_an_extension_change_keeps_a_pending_transition(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let step = json!({ "id": "git", "title": "Git", "description": "", "completionEvents": ["onContext:git.state == 'initialized'"], "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
+            workbench.context_keys.insert("git.state".into(), json!("none"));
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#git")));
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.welcome.contexts.clone()), vec![("git.state == 'initialized'".to_string(), false)]);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.context_keys.insert("git.state".into(), json!("initialized"));
+            workbench.extensions.push(exthost::scan::ScannedExtension { id: "other.ext".into(), location: "/other".into(), description: json!({}).into() });
+            workbench.welcome_page_frame(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#git")));
     }
 }

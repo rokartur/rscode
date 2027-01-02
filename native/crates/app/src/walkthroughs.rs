@@ -337,6 +337,11 @@ impl Walkthroughs {
         steps.into_iter().filter(|step| self.progress_step(step)).collect()
     }
 
+    /// Whether `event` already fired (or held at registration) this session and can do nothing more.
+    pub fn event_spent(&self, event: &str) -> bool {
+        self.session_events.contains(event)
+    }
+
     /// `progressStep`: whether the step was not done before.
     pub fn progress_step(&mut self, step: &str) -> bool {
         if self.is_done(step) {
