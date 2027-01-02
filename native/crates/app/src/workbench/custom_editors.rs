@@ -1288,7 +1288,8 @@ impl Workbench {
     /// text editor's tab is its file's editor, and a diff's sides are not restored.
     pub(super) fn serialized_custom_editor(&self, editor: &crate::editor::OpenEditor) -> Option<Value> {
         let panel = self.webview_panels.panels.iter().find(|panel| panel.scheme == WEBVIEW_PANEL_SCHEME && panel.shows(editor))?;
-        let custom = panel.custom.as_ref().filter(|custom| custom.diff.is_none())?;
+        // A media preview has no provider that would fill its restored editor in.
+        let custom = panel.custom.as_ref().filter(|custom| custom.diff.is_none() && panel.media.is_none())?;
         let mut options = panel.content_options.clone();
         options["enableFindWidget"] = json!(panel.find_enabled);
         options["retainContextWhenHidden"] = json!(panel.retain_context_when_hidden);
