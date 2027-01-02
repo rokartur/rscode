@@ -34,12 +34,13 @@ impl ResourceGlobMatcher {
         ResourceGlobMatcher { global: parse(global), by_root: by_root.iter().map(|(folder, expression)| (root(folder), parse(expression))).collect() }
     }
 
-    /// `matches(resource)`: the longest root containing the resource (`TernarySearchTree.findSubstr`).
+    /// `matches(resource)`: the deepest root containing the resource (`TernarySearchTree.findSubstr`). The roots are
+    /// ranked by their names, not their bytes: two cases of a letter may differ in bytes.
     pub fn matches(&self, resource: &Uri) -> bool {
         // `uriIdentityService.extUri.ignorePathCasing`: the disk provider is `PathCaseSensitive` on Linux alone.
         let ignore_case = !cfg!(target_os = "linux");
-        let root = self.by_root.iter().filter_map(|(root, expression)| Some((root.path.len(), below(resource, root, ignore_case)?, expression))).max_by_key(|(length, ..)| *length);
-        let excluded = root.is_some_and(|(_, relative, expression)| !relative.is_empty() && expression.matches(relative, None, None).is_some());
+        let root = self.by_root.iter().filter_map(|(root, expression)| Some((below(resource, root, ignore_case)?, root.path.split('/').count(), expression))).max_by_key(|(_, depth, _)| *depth);
+        let excluded = root.is_some_and(|(relative, _, expression)| !relative.is_empty() && expression.matches(relative, None, None).is_some());
         excluded || self.global.matches(&resource.path, None, None).is_some()
     }
 }
@@ -55,12 +56,17 @@ fn below<'a>(resource: &'a Uri, root: &Uri, ignore_case: bool) -> Option<&'a str
     let mut rest = resource.path.as_str();
     for name in root.path.split('/') {
         let (head, tail) = rest.split_once('/')?;
-        if head != name && !(ignore_case && head.to_lowercase() == name.to_lowercase()) {
+        if head != name && !(ignore_case && differ_by_case_alone(head, name)) {
             return None;
         }
         rest = tail;
     }
     Some(rest)
+}
+
+/// ASCII first, then the lower-case letters one by one: the view asks for each resource in view, so no string is built.
+fn differ_by_case_alone(head: &str, name: &str) -> bool {
+    head.eq_ignore_ascii_case(name) || (!(head.is_ascii() && name.is_ascii()) && head.chars().flat_map(char::to_lowercase).eq(name.chars().flat_map(char::to_lowercase)))
 }
 
 pub struct FilterOptions {

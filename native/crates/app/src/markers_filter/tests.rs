@@ -100,6 +100,16 @@ fn a_folder_s_expression_stays_with_its_host_and_its_scheme() {
 }
 
 #[test]
+fn the_deepest_folder_gives_its_expression_whatever_the_bytes_of_its_letters() {
+    // `Ⱥ` takes 2 bytes and its lower case `ⱥ` 3: the outer folder's path is the longer of the two in bytes.
+    let outer = (file("/\u{2c65}\u{2c65}\u{2c65}\u{2c65}"), json!({ "**/*.ts": true }).as_object().unwrap().clone());
+    let inner = (file("/\u{23a}\u{23a}\u{23a}\u{23a}/x"), json!({ "**/*.js": true }).as_object().unwrap().clone());
+    let options = FilterOptions::new("", FilesExclude::ByRoot(vec![outer, inner]), true, true, true);
+    let matches = |path: &str| options.excludes.matches(&file(path));
+    assert_eq!([matches("/\u{23a}\u{23a}\u{23a}\u{23a}/x/a.js"), matches("/\u{23a}\u{23a}\u{23a}\u{23a}/x/a.ts")], [true, false]);
+}
+
+#[test]
 fn the_path_below_a_root_is_what_follows_its_names() {
     let below = |path: &str, root: &str, ignore_case: bool| below(&file(path), &file(root), ignore_case).map(str::to_owned);
     assert_eq!(below("/root/src/a.ts", "/root", false).as_deref(), Some("src/a.ts"));
