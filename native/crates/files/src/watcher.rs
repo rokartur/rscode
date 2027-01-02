@@ -1685,7 +1685,7 @@ mod tests {
         let (suspended, registered) = { let watches = watcher.watches.lock().unwrap(); (watches[&2].suspended, watches[&2].registered) };
         assert!(!suspended && !registered, "covered by the recursive watch");
         // FSEvents can report a file twice that is made just after its stream started.
-        std::thread::sleep(Duration::from_millis(200));
+        pass_earlier_changes(&batches, &dir);
         std::fs::write(dir.join("later.txt"), "").unwrap();
         let added = Change { path: dir.join("later.txt"), kind: ChangeType::Added };
         let mut changes = Vec::new();
@@ -1788,8 +1788,7 @@ mod tests {
             for (id, root) in (0..).zip(roots) {
                 watcher.watch(id, root, true, &["never".to_owned()]).unwrap();
             }
-            // FSEvents still reports the folders made above.
-            while batches.recv_timeout(Duration::from_millis(300)).is_ok() {}
+            pass_earlier_changes(&batches, &folder);
             std::fs::remove_file(&link).unwrap();
             let removed = changes_until(&batches, &link, || {});
             let written = target.join("sub/a.txt");
@@ -1820,8 +1819,7 @@ mod tests {
         for (id, root) in [(0, &folder), (1, &link), (2, &target)] {
             watcher.watch(id, root, true, &["never".to_owned()]).unwrap();
         }
-        // FSEvents still reports the folders made above.
-        while batches.recv_timeout(Duration::from_millis(300)).is_ok() {}
+        pass_earlier_changes(&batches, &folder);
         std::fs::rename(folder.join("new"), &link).unwrap();
         let replaced = changes_until(&batches, &link, || {});
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1852,8 +1850,14 @@ mod tests {
         }
     }
 
+    /// FSEvents can report the folders made before the watch seconds late, but in order: past this file, they are through.
+    fn pass_earlier_changes(batches: &Receiver<Vec<Change>>, folder: &Path) {
+        let last = folder.join("last-earlier-change");
+        let earlier = changes_until(batches, &last, || std::fs::write(&last, "").unwrap());
+        assert!(earlier.iter().any(|change| change.path == last), "{earlier:?}");
+    }
+
     /// Every change up to the batch with `wanted`, for 5 s at most; `act` runs before each wait.
-    #[cfg(unix)]
     fn changes_until(batches: &Receiver<Vec<Change>>, wanted: &Path, act: impl Fn()) -> Vec<Change> {
         let mut seen: Vec<Change> = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2406,16 +2410,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("files-watch-many-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for id in 1..=2000 {
-            std::fs::write(dir.join(format!("{id}.ts")), "").unwrap();
-        }
         let mut watcher = Watcher::new(|_| {}).unwrap();
+        let (asked, backend) = channel();
+        // Each watch or unwatch notify is asked for restarts its one stream.
+        *watcher.fs_events.lock().unwrap() = Box::new(StubBackend(move |op: &PathOp| {
+            asked.send(op.as_path().to_path_buf()).unwrap();
+            Ok(())
+        }));
         watcher.watch(0, &dir, true, &[]).unwrap();
-        let start = Instant::now();
-        for id in 1..=2000 {
-            watcher.watch(id, &dir.join(format!("{id}.ts")), false, &[]).unwrap();
+        assert_eq!(backend.try_iter().count(), 1, "the folder's watch starts the stream");
+        for id in 1..=3 {
+            let file = dir.join(format!("{id}.ts"));
+            std::fs::write(&file, "").unwrap();
+            watcher.watch(id, &file, false, &[]).unwrap();
         }
-        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        assert_eq!(backend.try_iter().collect::<Vec<_>>(), Vec::<PathBuf>::new());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
