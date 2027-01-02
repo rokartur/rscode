@@ -78,6 +78,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Penulis",
 			"couldNotConnect": "{0}: tidak dapat terhubung.",
+			"enabledStores": "Toko yang diaktifkan: {0}",
 			"hostNotRunning": "Host ekstensi tidak berjalan.",
 			"invalidGalleryId": "Galeri mengirim ID atau versi ekstensi yang tidak valid: '{0}'.",
 			"languageServers": "Server Bahasa",

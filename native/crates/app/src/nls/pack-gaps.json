@@ -71,6 +71,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Autoři",
 			"couldNotConnect": "{0}: nepovedlo se připojit.",
+			"enabledStores": "Povolené obchody: {0}",
 			"hostNotRunning": "Hostitel rozšíření není spuštěný.",
 			"invalidGalleryId": "Galerie poslala neplatné ID nebo verzi rozšíření: {0}.",
 			"languageServers": "Jazykové servery",
@@ -389,6 +390,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Autoren",
 			"couldNotConnect": "{0}: Verbindung nicht möglich.",
+			"enabledStores": "Aktivierte Stores: {0}",
 			"hostNotRunning": "Der Erweiterungshost wird nicht ausgeführt.",
 			"invalidGalleryId": "Der Katalog hat eine ungültige Erweiterungs-ID oder -Version gesendet: „{0}“.",
 			"languageServers": "Sprachserver",
@@ -707,6 +709,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Autores",
 			"couldNotConnect": "{0}: no se pudo conectar.",
+			"enabledStores": "Tiendas habilitadas: {0}",
 			"hostNotRunning": "El host de extensiones no se está ejecutando.",
 			"invalidGalleryId": "La galería envió un identificador o una versión de extensión no válidos: \"{0}\".",
 			"languageServers": "Servidores de lenguaje",
@@ -1025,6 +1028,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Auteurs",
 			"couldNotConnect": "{0} : connexion impossible.",
+			"enabledStores": "Boutiques activées : {0}",
 			"hostNotRunning": "L’hôte d’extension n’est pas en cours d’exécution.",
 			"invalidGalleryId": "La galerie a envoyé un identificateur ou une version d’extension non valide : « {0} ».",
 			"languageServers": "Serveurs de langage",
@@ -1343,6 +1347,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Autori",
 			"couldNotConnect": "{0}: connessione non riuscita.",
+			"enabledStores": "Store abilitati: {0}",
 			"hostNotRunning": "L'host dell'estensione non è in esecuzione.",
 			"invalidGalleryId": "La raccolta ha inviato un ID o una versione di estensione non validi: '{0}'.",
 			"languageServers": "Server di linguaggio",
@@ -1661,6 +1666,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "作成者",
 			"couldNotConnect": "{0}: 接続できませんでした。",
+			"enabledStores": "有効なストア: {0}",
 			"hostNotRunning": "拡張機能ホストが実行されていません。",
 			"invalidGalleryId": "ギャラリーから無効な拡張機能 ID またはバージョンが送信されました: '{0}'。",
 			"languageServers": "言語サーバー",
@@ -1979,6 +1985,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "작성자",
 			"couldNotConnect": "{0}: 연결할 수 없습니다.",
+			"enabledStores": "사용하도록 설정된 스토어: {0}",
 			"hostNotRunning": "확장 호스트가 실행되고 있지 않습니다.",
 			"invalidGalleryId": "갤러리에서 잘못된 확장 ID 또는 버전을 보냈습니다. '{0}'",
 			"languageServers": "언어 서버",
@@ -2297,6 +2304,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Autorzy",
 			"couldNotConnect": "{0}: nie można nawiązać połączenia.",
+			"enabledStores": "Włączone sklepy: {0}",
 			"hostNotRunning": "Host rozszerzenia nie jest uruchomiony.",
 			"invalidGalleryId": "Galeria przysłała nieprawidłowy identyfikator lub wersję rozszerzenia: „{0}”.",
 			"languageServers": "Serwery języka",
@@ -2615,6 +2623,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Autores",
 			"couldNotConnect": "{0}: não foi possível conectar.",
+			"enabledStores": "Lojas habilitadas: {0}",
 			"hostNotRunning": "O host da extensão não está em execução.",
 			"invalidGalleryId": "A galeria enviou uma ID ou uma versão de extensão inválida: '{0}'.",
 			"languageServers": "Servidores de Linguagem",
@@ -2933,6 +2942,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Авторы",
 			"couldNotConnect": "{0}: не удалось подключиться.",
+			"enabledStores": "Включённые магазины: {0}",
 			"hostNotRunning": "Хост расширений не запущен.",
 			"invalidGalleryId": "Коллекция прислала недопустимый идентификатор или версию расширения: \"{0}\".",
 			"languageServers": "Языковые серверы",
@@ -3251,6 +3261,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Yazarlar",
 			"couldNotConnect": "{0}: bağlanılamadı.",
+			"enabledStores": "Etkin mağazalar: {0}",
 			"hostNotRunning": "Uzantı ana bilgisayarı çalışmıyor.",
 			"invalidGalleryId": "Galeri geçersiz bir uzantı kimliği veya sürümü gönderdi: '{0}'.",
 			"languageServers": "Dil Sunucuları",
@@ -3569,6 +3580,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "作者",
 			"couldNotConnect": "{0}: 无法连接。",
+			"enabledStores": "已启用的商店: {0}",
 			"hostNotRunning": "扩展宿主未运行。",
 			"invalidGalleryId": "库发送了无效的扩展 ID 或版本:“{0}”。",
 			"languageServers": "语言服务器",
@@ -3887,6 +3899,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "作者",
 			"couldNotConnect": "{0}: 無法連線。",
+			"enabledStores": "已啟用的市集: {0}",
 			"hostNotRunning": "延伸主機未執行。",
 			"invalidGalleryId": "資源庫傳送了無效的延伸模組識別碼或版本: '{0}'。",
 			"languageServers": "語言伺服器",

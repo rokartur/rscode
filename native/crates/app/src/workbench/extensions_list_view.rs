@@ -198,7 +198,8 @@ impl Workbench {
             _ if pane.loading => None,
             _ => pane.message.as_ref().map(|(_, message)| {
                 let manage = pane.no_stores.then(|| self.text_link("manage-stores", &crate::nls::localize_args("rscode/workbench/manageStores#title", "Manage Stores", &[]), cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::manage_stores::MANAGE_STORES, Vec::new(), window, cx)))));
-                div().flex_1().child(self.pane_message_line().child(message.clone()).children(manage.map(|link| link.ml(px(4.))))).into_any_element()
+                div().flex_1().child(self.pane_message_line().child(message.clone()).children(manage.map(|link| link.ml(px(4.)))))
+                    .children(pane.gallery_hint().map(|sources| self.gallery_hint_row(sources, cx))).into_any_element()
             }),
         };
         if !pane.stores.iter().any(|paging| paging.error.is_some()) && pane.errors_height.get() == 0. {
@@ -262,15 +263,33 @@ impl Workbench {
             .child(count.to_string())
     }
 
+    fn gallery_hint_row(&self, sources: &str, cx: &mut Context<Self>) -> Div {
+        let stores = gpui::SharedString::from(crate::nls::localize_args("rscode/workbench/extensions#enabledStores", "Enabled stores: {0}", &[sources]));
+        let label = localize_key(Some("vs/workbench/contrib/extensions/browser/extensions.contribution#InstallFromVSIX"), "Install from VSIX...");
+        let link = self.text_link("gallery-install-vsix", &label, cx.listener(|workbench, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            drop(workbench.execute_command("workbench.extensions.action.installVSIX", Vec::new(), window, cx));
+        }));
+        self.pane_message_line().h(px(ROW_HEIGHT)).flex_col().justify_center()
+            .child(div().id("gallery-enabled-stores").role(gpui::Role::Label).aria_label(stores.clone()).whitespace_nowrap().text_ellipsis().overflow_hidden().child(stores))
+            .child(link.role(gpui::Role::Link).aria_label(label.into_owned()).track_focus(&self.extensions_viewlet.vsix_focus).focus_visible(|style| style.underline()))
+    }
+
     fn extensions_list(&self, index: usize, pane: &Pane, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let count = pane.extensions.len();
+        let count = pane.extensions.len() + usize::from(pane.gallery_hint().is_some());
         let list = uniform_list(
             ("extensions-list", index),
             count,
             cx.processor(move |workbench, range: std::ops::Range<usize>, window, cx| {
                 let end = range.end;
                 let view = window.current_view();
-                let rows: Vec<AnyElement> = range.map(|row| workbench.extension_row(index, row, list_focused, view, cx)).collect();
+                let rows: Vec<AnyElement> = range.filter_map(|row| {
+                    let pane = &workbench.extensions_viewlet.panes[index];
+                    if row >= pane.extensions.len() {
+                        return pane.gallery_hint().map(|sources| workbench.gallery_hint_row(sources, cx).into_any_element());
+                    }
+                    Some(workbench.extension_row(index, row, list_focused, view, cx))
+                }).collect();
                 if end + 5 >= workbench.extensions_viewlet.panes[index].extensions.len() {
                     workbench.load_next_extensions_page(index, cx);
                 }

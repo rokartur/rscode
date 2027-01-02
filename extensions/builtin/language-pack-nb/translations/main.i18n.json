@@ -76,6 +76,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Forfattere",
 			"couldNotConnect": "{0}: kunne ikke koble til.",
+			"enabledStores": "Aktiverte butikker: {0}",
 			"hostNotRunning": "Utvidelsesverten kjører ikke.",
 			"invalidGalleryId": "Galleriet sendte en ugyldig utvidelses-ID eller -versjon: «{0}».",
 			"languageServers": "Språkservere",

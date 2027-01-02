@@ -261,6 +261,7 @@ pub struct Pane {
     pub stores: Vec<StorePaging>,
     /// A gallery query with no store enabled: the message offers Manage Stores.
     pub no_stores: bool,
+    gallery_sources: Option<String>,
     /// The viewlet's number of the last gallery query sent for the view; an answer to any other is dropped.
     request: usize,
     /// The pages being asked of the stores.
@@ -279,6 +280,16 @@ impl Pane {
 
     fn has_store_errors(&self) -> bool {
         self.stores.iter().any(|store| store.error.is_some())
+    }
+
+    pub(super) fn gallery_hint(&self) -> Option<&str> {
+        let sources = self.gallery_sources.as_deref()?;
+        if self.loading || self.no_stores || self.has_store_errors() || self.has_more()
+            || matches!(self.message, Some((Severity::Warning | Severity::Error, _)))
+        {
+            return None;
+        }
+        Some(sources)
     }
 
     /// The message of a list that shows nothing: none while a store's error row stands in for it.
@@ -399,6 +410,7 @@ pub struct ExtensionsViewlet {
     pub search_view: InputView,
     pub search_focus: FocusHandle,
     pub list_focus: FocusHandle,
+    pub(super) vsix_focus: FocusHandle,
     pub panes: Vec<Pane>,
     /// The built-in extensions and the user extensions folder, scanned again after each change.
     pub builtins: Vec<ScannedExtension>,
@@ -445,6 +457,7 @@ impl ExtensionsViewlet {
             search_view: InputView::default(),
             search_focus: cx.focus_handle().tab_stop(true),
             list_focus: cx.focus_handle().tab_stop(true),
+            vsix_focus: cx.focus_handle().tab_stop(true),
             panes: Vec::new(),
             builtins: Vec::new(),
             user: None,
@@ -1165,6 +1178,7 @@ impl Workbench {
                 gallery: None,
                 stores: Vec::new(),
                 no_stores: false,
+                gallery_sources: None,
                 request: 0,
                 load: None,
                 id_lookup: None,
@@ -1313,6 +1327,8 @@ impl Workbench {
         let query = Query::parse(&pane.query);
         let stores = if query.store.is_empty() { self.stores.clone() } else { self.stores.only(&query.store) };
         let ids: Vec<String> = stores.enabled().map(|store| store.id.clone()).collect();
+        pane.gallery_sources = (!ids.is_empty() && pane.descriptor.id == "workbench.views.extensions.marketplace")
+            .then(|| stores.enabled().map(|store| store.name.as_str()).collect::<Vec<_>>().join(", "));
         if ids.is_empty() {
             pane.no_stores = query.store.is_empty();
             pane.gallery = Some(Vec::new());

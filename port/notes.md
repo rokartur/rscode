@@ -1616,6 +1616,8 @@ The public catalog uses the versioned gitlinks in [zed-industries/extensions](ht
 
 ## Extension stores (milestone 31, rscode#19)
 
+- Gallery search (rscode#2147). Unlike `extensionsViews.ts`, RSCode lists enabled stores and offers Install from VSIX after the last page, including empty results. An exact ID can be found in the first store before any others are contacted.
+
 Scope: several VS Code galleries in `extensions.stores`, one merged search, `@store:`, Extensions: Manage Stores..., Add Store..., per-store install, update and download folder, https-only store and asset URLs (http on the loopback host). Taken over from rscode#270 (its split plan's PR 1), with no Zed store, no tree-sitter and no new crate. The code: `exthost/src/stores/mod.rs`, `exthost/src/stores/vscode.rs`, `app/src/workbench/manage_stores.rs`; the behavior table is docs/extensions.md "Stores".
 
 - Decision (Artur, 2026-12): the default of `extensions.stores` and port/product.json `extensionStores` is Open VSX (`open-vsx`) followed by Zed Community (`zed-community`). The setting's default is what the code reads; product.json `extensionStores` is the product's record of it, and `the_product_stores_are_the_setting_default` keeps the two lists equal.

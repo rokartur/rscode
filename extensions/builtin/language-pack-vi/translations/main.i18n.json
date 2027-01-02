@@ -78,6 +78,7 @@
 		"rscode/workbench/extensions": {
 			"authors": "Tác giả",
 			"couldNotConnect": "{0}: không thể kết nối.",
+			"enabledStores": "Cửa hàng đã bật: {0}",
 			"hostNotRunning": "Máy chủ tiện ích mở rộng không chạy.",
 			"invalidGalleryId": "Bộ sưu tập đã gửi ID hoặc phiên bản tiện ích mở rộng không hợp lệ: '{0}'.",
 			"languageServers": "Máy chủ ngôn ngữ",

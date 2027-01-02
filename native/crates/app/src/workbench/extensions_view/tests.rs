@@ -826,3 +826,39 @@ fn a_late_row_does_not_change_the_store_of_an_unsigned_install(cx: &mut gpui::Te
     cx.run_until_parked();
     assert_eq!(installs(&fixture.messages), [("redhat.toml".to_owned(), "mirror".to_owned())]);
 }
+
+#[gpui::test]
+fn gallery_hint_names_enabled_stores(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("gallery-hint", both(gallery(), gallery()), cx);
+    for (query, expected) in [("toml", Some("Open VSX, Mirror")), ("@id:redhat.toml", Some("Open VSX, Mirror")), ("@store:Mirror toml", Some("Mirror")), ("@installed", None)] {
+        search(&workbench, cx, query);
+        workbench.read_with(cx, |wb, _| assert_eq!(wb.extensions_viewlet.panes[0].gallery_hint(), expected));
+    }
+}
+
+#[gpui::test]
+fn gallery_hint_opens_the_vsix_picker_with_and_without_matches(cx: &mut gpui::TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_stores("gallery-picker", both(gallery(), gallery()), cx);
+    cx.simulate_accessibility_activation();
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    for (query, empty) in [("toml", false), ("unmatched", true)] {
+        search(&workbench, cx, query);
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let tree: Value = serde_json::from_str(&cx.update(|window, _| window.debug_a11y_tree_json()).unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(nodes.values().any(|node| node["aria"]["role"] == "Label" && node["aria"]["label"] == "Enabled stores: Open VSX, Mirror"), "{query}");
+        workbench.update_in(cx, |wb, window, cx| {
+            assert_eq!(wb.extensions_viewlet.panes[0].extensions.is_empty(), empty);
+            wb.extensions_viewlet.vsix_focus.focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories);
+            None
+        });
+    }
+}
