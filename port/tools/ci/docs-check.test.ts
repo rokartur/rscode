@@ -27,6 +27,20 @@ test('live paths, symbols and links pass, from the repo root or from a crate', (
 	expect(code).toBe(0);
 });
 
+test('links with optional titles still check the destination', () => {
+	const { code, out } = check('[ok](docs/memory-safety.md "Safety rules") and [missing](gone.md "Missing file")');
+	expect(code).toBe(1);
+	expect(out).toContain('ARCHITECTURE.md:1: `gone.md` does not exist');
+	expect(out).not.toContain('memory-safety.md');
+});
+
+test('escaped title delimiters do not hide missing destinations', () => {
+	const { out } = check(String.raw`[x](gone.md#section "A \"quoted\" title") [y](other.md 'it\'s missing') [z](last.md (a \) title))`);
+	for (const target of ['gone.md', 'other.md', 'last.md']) {
+		expect(out).toContain(`\`${target}\` does not exist`);
+	}
+});
+
 test('a dead path, symbol or link fails with its line', () => {
 	expect(check('ok\n`app/src/gone.rs`').out).toContain('ARCHITECTURE.md:2: `app/src/gone.rs` does not exist');
 	expect(check('`app/src/main.rs::close_window`').out).toContain('ARCHITECTURE.md:1: `close_window` is not in app/src/main.rs');
