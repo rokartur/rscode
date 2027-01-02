@@ -166,6 +166,21 @@ impl Registry {
             unreachable!("port-settings.json holds an object")
         };
         settings.extend(port);
+        // editorOptions.ts: selectionClipboard is included only on Linux. The macOS snapshot
+        // has its schema only in notebook.editorOptionsCustomizations, marked excluded.
+        if cfg!(target_os = "linux") {
+            if let Some(schema) = settings.get_mut("notebook.editorOptionsCustomizations").and_then(|schema| schema.pointer_mut("/allOf/0/properties/editor.selectionClipboard")) {
+                schema["included"] = json!(true);
+            }
+            settings.insert("editor.selectionClipboard".into(), json!({
+                "type": "boolean",
+                "default": true,
+                "description": "Controls whether the Linux primary clipboard should be supported.",
+                "section": { "id": "editor", "title": "Editor", "order": 5 },
+                "scope": 6,
+                "restricted": false,
+            }));
+        }
         if cfg!(windows) {
             settings.extend(windows_settings());
         }
@@ -808,6 +823,17 @@ mod tests {
         assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
         assert_eq!(windows_settings()["security.restrictUNCAccess"]["default"], json!(true));
         assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
+    }
+
+    #[test]
+    fn selection_clipboard_is_enabled_by_default_only_on_linux() {
+        let registry = Registry::with_extensions(&[]);
+        let property = registry.properties.get("editor.selectionClipboard");
+        assert_eq!(property.is_some(), cfg!(target_os = "linux"));
+        if let Some(property) = property {
+            assert_eq!(property.schema["default"], json!(true));
+            assert_eq!(property.schema["scope"], json!(6));
+        }
     }
 
     /// workbench.contribution.ts registers `window.menuBarVisibility` on Windows and Linux only.

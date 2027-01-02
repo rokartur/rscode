@@ -255,6 +255,8 @@ mod debug_hover;
 mod debug_console_find;
 mod rename;
 mod links;
+#[cfg(target_os = "linux")]
+mod selection_clipboard;
 mod selection_ranges;
 mod semantic_tokens;
 mod linked_editing;
@@ -568,6 +570,8 @@ pub struct Workbench {
     marked_text: Option<Range<usize>>,
     /// A left or middle press in the text or the gutter is held, so moves extend the selection.
     selecting_text: Option<editor_view::MouseDown>,
+    #[cfg(target_os = "linux")]
+    selection_clipboard: selection_clipboard::SelectionClipboard,
     text_drag: Option<editor_view::drag_and_drop::TextDrag>,
     /// editorOptions.ts `stopRenderingLineAfter` (10000) of the group's code editor; longLinesHelper.ts clears it.
     stop_rendering_line_after: Option<usize>,
@@ -1053,6 +1057,8 @@ impl Workbench {
             input_carets_hidden: false,
             marked_text: None,
             selecting_text: None,
+            #[cfg(target_os = "linux")]
+            selection_clipboard: Default::default(),
             text_drag: None,
             stop_rendering_line_after: Some(10_000),
             editor_zoom: Default::default(),

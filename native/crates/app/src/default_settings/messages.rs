@@ -521,6 +521,8 @@ const SETTINGS: &[Row] = &[
     ("editor.scrollbar.vertical", "vs/editor/common/config/editorOptions#scrollbar.vertical", "", &["vs/editor/common/config/editorOptions#scrollbar.vertical.auto", "vs/editor/common/config/editorOptions#scrollbar.vertical.visible", "vs/editor/common/config/editorOptions#scrollbar.vertical.fit"]),
     ("editor.scrollbar.verticalScrollbarSize", "vs/editor/common/config/editorOptions#scrollbar.verticalScrollbarSize", "", &[]),
     ("editor.selectedTextMatchMode", "vs/editor/common/config/editorOptions#selectedTextMatchMode", "", &["vs/editor/common/config/editorOptions#selectedTextMatchMode.findOptions", "vs/editor/common/config/editorOptions#selectedTextMatchMode.caseSensitive", "vs/editor/common/config/editorOptions#selectedTextMatchMode.caseInsensitive"]),
+    #[cfg(target_os = "linux")]
+    ("editor.selectionClipboard", "vs/editor/common/config/editorOptions#selectionClipboard", "", &[]),
     ("editor.selectionHighlight", "vs/editor/common/config/editorOptions#selectionHighlight", "", &[]),
     ("editor.selectionHighlightMaxLength", "vs/editor/common/config/editorOptions#selectionHighlightMaxLength", "", &[]),
     ("editor.selectionHighlightMultiline", "vs/editor/common/config/editorOptions#selectionHighlightMultiline", "", &[]),

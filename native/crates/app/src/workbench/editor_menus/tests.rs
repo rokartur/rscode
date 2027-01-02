@@ -543,6 +543,14 @@ fn text_clicks_select_words_lines_and_everything_and_drags_go_on_by_them(cx: &mu
 #[gpui::test]
 fn a_middle_button_drag_past_every_line_end_adds_a_cursor_at_each_end(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("middle-column-past-end", &["a.txt"], cx);
+    // viewController.ts uses a middle drag for column selection only with PRIMARY off.
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "editor.selectionClipboard": false }"#).unwrap();
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
+    }
     let text = "return response()->json([\n    'message' => 'Role deleted successfully',\n    'success' => true,\n]);";
     workbench.update(cx, |workbench, _| {
         let edit = (Position::new(0, 0), Position::new(1, 11), text.to_string(), false);

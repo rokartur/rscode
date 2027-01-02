@@ -511,6 +511,8 @@ pub fn enabled_commands(menu: &[MenuItem], context: &dyn Context, commands: &Com
 /// The `EditorAction`s of the active editor this port runs, by id, label, upstream localization key and precondition (findController.ts,
 /// folding.ts, multicursor.ts, linesOperations.ts, indentation.ts, comment.ts).
 pub const EDITOR_ACTIONS: &[(&str, &str, &str, Option<&str>)] = &[
+    #[cfg(target_os = "linux")]
+    ("editor.action.selectionClipboardPaste", "Paste Selection Clipboard", "vs/workbench/contrib/codeEditor/electron-browser/selectionClipboard#actions.pasteSelectionClipboard", Some("!editorReadonly")),
     ("editor.unfold", "Unfold", "vs/editor/contrib/folding/browser/folding#unfoldAction.label", Some("foldingEnabled")),
     ("editor.unfoldRecursively", "Unfold Recursively", "vs/editor/contrib/folding/browser/folding#unFoldRecursivelyAction.label", Some("foldingEnabled")),
     ("editor.fold", "Fold", "vs/editor/contrib/folding/browser/folding#foldAction.label", Some("foldingEnabled")),

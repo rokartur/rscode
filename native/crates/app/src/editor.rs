@@ -932,6 +932,9 @@ pub struct OpenEditor {
     /// The cursors' selections, the primary one first (`CursorCollection`).
     pub selections: Vec<Selection>,
     pub cursor_changed: bool,
+    /// A pending PRIMARY paste must see a cursor move even after a return to the same selection.
+    #[cfg(target_os = "linux")]
+    pub selection_generation: u64,
     /// The cursor added last, which wins a merge of its direction (`lastAddedCursorIndex`).
     last_added: usize,
     /// Per cursor, visible columns a vertical move could not place at the anchor and the head, kept while
@@ -1082,7 +1085,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), highlights_generation: 0, occurrences_highlight_off: true, word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), reveal_after_layout: None, max_line_width: 0., view_zones: Vec::new(), max_zone_columns: 0., snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), hidden_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, #[cfg(target_os = "linux")] selection_generation: 0, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), highlights_generation: 0, occurrences_highlight_off: true, word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), reveal_after_layout: None, max_line_width: 0., view_zones: Vec::new(), max_zone_columns: 0., snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), hidden_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1537,10 +1540,15 @@ impl EditorGroup {
     /// The group's code editors: its tabs, its models without a tab (which the diff views draw by hand), its diff
     /// editors' side editors and its multi diff editors' file side editors.
     pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.editors.iter().chain(&self.models).chain(self.side_editors())
+    }
+
+    /// Side editors stay in the shared inputs when their group loses focus.
+    pub(crate) fn side_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
         let file_editors = self.multi_diffs.values().flat_map(MultiDiffInput::editors);
         let input_editors = self.merges.values().flat_map(|merge| &merge.input_editors).flatten();
-        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(input_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
+        side_editors.chain(file_editors).chain(input_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
     }
 
     pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
@@ -1699,8 +1707,7 @@ impl EditorGroup {
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
         // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
-        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(self.merges.values().flat_map(|merge| &merge.input_editors).flatten()).chain(self.peek_editors.iter().map(|peek| &peek.editor));
-        let diff_editors = side_editors.filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
+        let diff_editors = self.side_editors().filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
         }
