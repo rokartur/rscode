@@ -70,8 +70,7 @@ impl IgnoreFile {
 
     fn is_path_ignored(&self, path: &str, is_dir: bool) -> bool {
         let in_location = match self.ignore_case {
-            // `startsWithIgnoreCase` lower-cases the letters beyond ASCII too.
-            true => path.get(..self.location.len()).is_some_and(|start| start.eq_ignore_ascii_case(&self.location) || (!start.is_ascii() && lower_case(start).eq(lower_case(&self.location)))),
+            true => starts_with_ignore_case(path, &self.location),
             false => path.starts_with(&self.location),
         };
         if !in_location {
@@ -93,8 +92,14 @@ impl IgnoreFile {
     }
 }
 
-fn lower_case(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().flat_map(char::to_lowercase)
+/// strings.ts `startsWithIgnoreCase`, which lower-cases the letters beyond ASCII too. The two forms of a letter may
+/// differ in bytes (`Ⱥ` takes 2, `ⱥ` 3), so past ASCII the letters are walked, not a slice of the start's length.
+fn starts_with_ignore_case(text: &str, start: &str) -> bool {
+    if text.get(..start.len()).is_some_and(|head| head.eq_ignore_ascii_case(start)) {
+        return true;
+    }
+    let mut text = text.chars().flat_map(char::to_lowercase);
+    start.chars().flat_map(char::to_lowercase).all(|letter| text.next() == Some(letter))
 }
 
 /// `gitignoreLineToGlob`: a line without an inner `/` matches at any depth, one with it from the file's folder.
