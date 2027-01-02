@@ -28,5 +28,5 @@ export function readLedger(root = join(import.meta.dir, '../../..')) {
 }
 
 function tableRows(path: string) {
-	return readFileSync(path, 'utf8').split('\n').filter(line => line.startsWith('| ') && !line.startsWith('|---')).slice(1);
+	return readFileSync(path, 'utf8').split(/\r?\n/).filter(line => line.startsWith('| ') && !line.startsWith('|---')).slice(1);
 }
