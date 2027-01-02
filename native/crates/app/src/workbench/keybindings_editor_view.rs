@@ -555,6 +555,14 @@ impl Workbench {
         cx.notify();
     }
 
+    /// keybindingsEditor.ts `focus`: the focused entry, else the search.
+    pub(super) fn focus_keybindings_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keybindings_editor.selected.filter(|index| *index < self.keybindings_editor.entries.len()) {
+            Some(index) => self.select_keybinding_entry(index, true, window, cx),
+            None => self.focus_keybindings_search(window, cx),
+        }
+    }
+
     pub(super) fn focus_keybindings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.keybindings_editor.search_focus.clone();
         window.focus(&focus, cx);

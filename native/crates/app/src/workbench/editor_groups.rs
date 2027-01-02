@@ -761,15 +761,24 @@ impl Workbench {
     /// not `window`.
     pub(super) fn focus_editor_in_its_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.group_window(self.editors.id).filter(|target| *target != window.window_handle()) else {
-            return window.focus(&self.editor_focus, cx);
+            return self.focus_editor_pane(window, cx);
         };
-        let focus = self.editor_focus.clone();
+        let workbench = cx.entity();
         cx.defer(move |cx| {
             let _ = target.update(cx, |_, window, cx| {
                 window.activate_window();
-                window.focus(&focus, cx);
+                workbench.update(cx, |workbench, cx| workbench.focus_editor_pane(window, cx));
             });
         });
+    }
+
+    /// The active group's preferences editor, or `editor_focus`, which an empty group's own element tracks.
+    fn focus_editor_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let preferences = self.editors.active().map(|editor| editor.document()).filter(|document| document.scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME).map(|document| document.path.clone());
+        match preferences.as_ref().and_then(|path| path.to_str()) {
+            Some(path) => self.focus_preferences_editor(path, window, cx),
+            None => window.focus(&self.editor_focus, cx),
+        }
     }
 
     /// Makes `group` the active one: its code editor state comes back from `views`, the leaving one goes there.
@@ -1168,6 +1177,7 @@ impl Workbench {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
+                    .when(group == self.editors.id, |empty| empty.track_focus(&self.editor_focus))
                     .child(watermark)
                     .children(toolbar)
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)));
@@ -1242,7 +1252,10 @@ impl Workbench {
             // editorgroupview.css: the watermark box is 70px shorter than the group, below the toolbar, so it stays centered.
             None => {
                 let group = self.editors.id;
+                let active = !self.editor_groups.drawing_inactive;
+                let outline = self.theme.color("editorGroup.focusedEmptyBorder").filter(|_| active && self.editor_focus.is_focused(window));
                 div()
+                    .when(active, |empty| empty.track_focus(&self.editor_focus))
                     .size_full()
                     .relative()
                     .flex()
@@ -1251,6 +1264,7 @@ impl Workbench {
                     .justify_center()
                     .child(self.watermark(200.))
                     .children(self.empty_group_toolbar(group, cx))
+                    .children(outline.map(|color| div().debug_selector(|| "empty-group-focus-outline".into()).absolute().inset(px(1.)).border_1().border_color(color)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)))
             }
         }

@@ -483,6 +483,63 @@ fn a_new_group_leaves_the_focus_in_a_view(cx: &mut TestAppContext) {
     assert_eq!(focused(cx), Some(FocusPart::Panel));
 }
 
+/// editorGroupView.ts `focus`: an empty group's own element takes the focus, by a press too.
+#[gpui::test]
+fn a_press_on_an_empty_group_focuses_it(cx: &mut TestAppContext) {
+    for split in [false, true] {
+        let (dir, workbench, cx) = workbench_with(&format!("empty-focus-{split}"), if split { &["a.txt"] } else { &[] }, cx);
+        if split {
+            run(&workbench, "workbench.action.newGroupRight", cx);
+        }
+        run(&workbench, "workbench.actions.view.problems", cx);
+        let focused = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.focused_part(window, cx));
+        assert_eq!(focused(cx), Some(FocusPart::Panel));
+        workbench.update(cx, |workbench, cx| {
+            workbench.theme.set_customizations(&json!({ "editorGroup.focusedEmptyBorder": "#FF0000" }), &json!({}));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("empty-group-focus-outline").is_none());
+        let part = cx.debug_bounds("editor-part").expect("drawn");
+        cx.simulate_click(gpui::point(part.right() - gpui::px(20.), part.bottom() - gpui::px(20.)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+        assert_eq!(cx.debug_bounds("empty-group-focus-outline").is_some(), split);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// `IEditorGroup.focus` focuses the active pane: Settings where it had the focus, Keyboard Shortcuts at its focused
+/// entry, both at first in the search.
+#[gpui::test]
+fn focusing_a_group_focuses_its_preferences_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("focus-preferences", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_user_setting("workbench.editor.useModal", json!("off"));
+    });
+    run(&workbench, "workbench.action.newGroupRight", cx);
+    let key = |key: &str, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get(key).cloned());
+    let editors = [
+        ("workbench.action.openSettings2", "inSettingsSearch", "settings.action.focusTOC", "settingsTocRowFocus"),
+        ("workbench.action.openGlobalKeybindings", "inKeybindingsSearch", "keybindings.editor.focusKeybindings", "keybindingFocus"),
+    ];
+    for (open, search, focus_list, list) in editors {
+        run(&workbench, open, cx);
+        for expected in [search, list] {
+            if expected == list {
+                run(&workbench, focus_list, cx);
+            }
+            run(&workbench, "workbench.action.focusFirstEditorGroup", cx);
+            assert_eq!(key("editorTextFocus", cx), Some(json!(true)));
+            run(&workbench, "workbench.action.focusNextGroup", cx);
+            assert_eq!(key(expected, cx), Some(json!(true)), "{open}: {expected}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a command answers at once.
 fn answer(workbench: &gpui::Entity<Workbench>, command: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext) -> Result<serde_json::Value, serde_json::Value> {
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, args, window, cx));

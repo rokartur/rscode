@@ -57,7 +57,16 @@ impl ListEditor {
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {
-        [&self.focus, &self.key_focus, &self.value_focus].into_iter().any(|focus| focus.is_focused(window))
+        self.parts().into_iter().any(|focus| focus.is_focused(window))
+    }
+
+    pub fn parts(&self) -> [&FocusHandle; 3] {
+        [&self.focus, &self.key_focus, &self.value_focus]
+    }
+
+    /// Whether `focus` is a part of the list that no longer shows.
+    pub fn is_closed(&self, focus: &FocusHandle) -> bool {
+        *focus == self.focus && self.setting.is_none() || [&self.key_focus, &self.value_focus].contains(&focus) && self.editing.is_none()
     }
 
     /// `cancelEdit` and the selection drop, as when the row is rendered for another element.
@@ -524,7 +533,7 @@ impl Workbench {
     }
 
     /// `editSetting` and the Add button: the row turns into inputs holding its key and sibling or value.
-    fn start_list_edit(&mut self, index: usize, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_list_edit(&mut self, index: usize, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_tree_row_of(index);
         let kind = crate::settings_editor::value_type(&self.settings_editor.model.settings[index]);
         let widget = widget_of(kind);

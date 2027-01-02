@@ -150,10 +150,10 @@ impl Workbench {
         }
     }
 
-    fn focus_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         match path {
-            SETTINGS_EDITOR_PATH => self.focus_settings_search(false, window, cx),
-            KEYBINDINGS_EDITOR_PATH => self.focus_keybindings_search(window, cx),
+            SETTINGS_EDITOR_PATH => self.focus_settings_editor(window, cx),
+            KEYBINDINGS_EDITOR_PATH => self.focus_keybindings_editor(window, cx),
             PROFILES_EDITOR_PATH => self.focus_profiles_editor(window, cx),
             WORKSPACE_TRUST_EDITOR_PATH => self.focus_workspace_trust_editor(window, cx),
             _ => self.focus_appearance_editor(window, cx),
@@ -238,10 +238,6 @@ impl Workbench {
             self.editors.activate(active);
         }
         self.focus_group(target, window, cx);
-        let path = self.editors.active().filter(|editor| editor.document().scheme == PREFERENCES_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
-        if let Some(path) = path.as_ref().and_then(|path| path.to_str()) {
-            self.focus_preferences_editor(path, window, cx);
-        }
     }
 
     /// The modal context keys while focus is in the modal part.

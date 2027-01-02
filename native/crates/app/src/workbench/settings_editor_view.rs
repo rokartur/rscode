@@ -107,6 +107,8 @@ pub struct SettingsEditor {
     control_focus: FocusHandle,
     tree_focus: FocusHandle,
     toc_focus: FocusHandle,
+    /// settingsEditor2.ts `_currentFocusContext`: the search, control, list, tree or TOC focused last.
+    last_focus: Option<FocusHandle>,
     pub(super) modal_focus: FocusHandle,
     pub(super) tree: ListState,
     toc_list: ListState,
@@ -152,6 +154,7 @@ impl SettingsEditor {
             control_focus: cx.focus_handle(),
             tree_focus: cx.focus_handle(),
             toc_focus: cx.focus_handle(),
+            last_focus: None,
             modal_focus: cx.focus_handle(),
             // settingsTree.ts rows have dynamic heights: listView.ts `probeDynamicHeight` reads their `offsetHeight`.
             tree: ListState::new(0, ListAlignment::Top, px(400.)).with_whole_pixel_item_heights(),
@@ -442,6 +445,7 @@ impl Workbench {
         editor.searching = None;
         editor.dropdown = None;
         editor.value = None;
+        editor.last_focus = None;
         editor.list.reset();
         editor.suggest = None;
         editor.search_view.reset();
@@ -553,6 +557,20 @@ impl Workbench {
         editor.tree.reset(editor.rows.len());
         editor.toc_list.reset(editor.toc.len());
         cx.notify();
+    }
+
+    /// settingsEditor2.ts `focus`: the part focused last, at first the search.
+    pub(super) fn focus_settings_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = &self.settings_editor;
+        let closed = |focus: &FocusHandle| *focus == editor.value_focus && editor.value.is_none() || editor.list.is_closed(focus);
+        let settled = editor.searching.is_none();
+        // Without results only the search draws.
+        let no_results = editor.results.as_ref().is_some_and(Vec::is_empty);
+        match editor.last_focus.clone().filter(|focus| !no_results && *focus != editor.search_focus && !closed(focus)) {
+            Some(focus) => window.focus(&focus, cx),
+            // `focusSearch` keeps the caret while the user is still searching.
+            None => self.focus_settings_search(settled, window, cx),
+        }
     }
 
     pub(super) fn focus_settings_search(&mut self, select_all: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -776,6 +794,7 @@ impl Workbench {
         editor.target = target;
         editor.folder = folder;
         editor.value = None;
+        editor.list.reset();
         self.refresh_settings_model(true, false);
         self.render_settings(cx);
     }
@@ -951,7 +970,16 @@ impl Workbench {
 
     /// `.settings-editor`: the header with the search and the target tabs, then the TOC and the tree.
     pub(super) fn settings_editor_pane(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let editor = &self.settings_editor;
+        let parts = [&editor.search_focus, &editor.value_focus, &editor.control_focus, &editor.tree_focus, &editor.toc_focus];
+        let focused = parts.into_iter().chain(editor.list.parts()).find(|focus| focus.is_focused(window)).cloned();
+        if focused.is_some() {
+            self.settings_editor.last_focus = focused;
+        }
         let narrow = width < NARROW_TOTAL_WIDTH;
+        if narrow && self.settings_editor.last_focus.as_ref() == Some(&self.settings_editor.toc_focus) {
+            self.settings_editor.last_focus = None;
+        }
         let body_width = width.min(1400.);
         let no_results = self.settings_editor.results.as_ref().is_some_and(Vec::is_empty);
         let body = if no_results {
