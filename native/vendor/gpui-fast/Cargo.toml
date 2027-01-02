@@ -2,7 +2,7 @@
 # vendored crates inherit from. Members are the vendored crates; every other gpui-fast crate stays the git dependency.
 [workspace]
 resolver = "2"
-members = ["crates/gpui", "crates/gpui_platform_apple", "crates/gpui_platform_linux", "crates/gpui_platform_macos", "crates/gpui_platform_windows"]
+members = ["crates/gpui", "crates/gpui_platform_apple", "crates/gpui_platform_linux", "crates/gpui_platform_macos", "crates/gpui_platform_windows", "crates/gpui_renderer_d3d11"]
 
 [workspace.package]
 version = "0.3.0"
