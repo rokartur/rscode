@@ -83,6 +83,57 @@ fn new_file_takes_a_validated_name_and_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+fn double_click(position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent { position, modifiers: Modifiers::none(), button: MouseButton::Left, click_count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position, modifiers: Modifiers::none(), button: MouseButton::Left, click_count });
+    }
+    cx.run_until_parked();
+}
+
+/// explorerView.ts `onMouseDblClick` (rscode#1572): a double click below the rows names a new file; a single click there
+/// and a double click on a row do not.
+#[gpui::test]
+fn a_double_click_on_the_empty_space_creates_a_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-empty-space-double-click", cx);
+    let naming = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.explorer.edit.is_some());
+    let empty = point(px(120.), px(300.));
+    cx.simulate_click(empty, Modifiers::none());
+    cx.run_until_parked();
+    assert!(!naming(cx), "a single click names nothing");
+
+    double_click(empty, cx);
+    assert!(naming(cx), "a double click names a new file");
+    cx.simulate_input("new.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(names(&dir), ["a.txt", "new.txt", "sub"]);
+    assert!(dir.join("new.txt").is_file());
+
+    // The a.txt row, below sub.
+    double_click(point(px(120.), px(129.)), cx);
+    assert!(!naming(cx), "a double click on a row opens it");
+    let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
+    assert_eq!(opened, Some(dir.join("a.txt")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `onMouseDblClick`: not with `workbench.list.scrollByPage` (upstream #173261).
+#[gpui::test]
+fn a_double_click_on_the_empty_space_creates_nothing_while_scrolling_by_page(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-double-click-scroll-by-page", cx);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_setting("workbench.list.scrollByPage", json!(true));
+        assert_eq!(workbench.setting("workbench.list.scrollByPage"), json!(true));
+    });
+    double_click(point(px(120.), px(300.)), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.explorer.edit.is_none()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// explorerService.test.ts (1.150.0 #352019): a rename started while a new item is named cancels it, so no nameless
 /// placeholder, whose path is its parent folder's, stays behind; a second New File while naming one goes next to it.
 #[gpui::test]
