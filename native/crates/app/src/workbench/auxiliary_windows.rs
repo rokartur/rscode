@@ -140,11 +140,12 @@ impl Workbench {
         for (id, transfer) in transfers {
             self.commands.register(id, move |workbench, args, window, cx| {
                 workbench.leave_panel_group();
-                // `resolveCommandsContext`: the tab menu's editor is the one that goes.
+                // `resolveCommandsContext`: the tab menu's editor is the one that goes, with the other selected ones.
+                let tabs = workbench.context_tabs(&args);
                 if let Some(index) = workbench.context_editor(&args).filter(|_| matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor)) {
                     workbench.editors.activate(index);
                 }
-                workbench.transfer_to_new_window(transfer, window, None, cx);
+                workbench.transfer_to_new_window(transfer, tabs, window, None, cx);
                 Outcome::done()
             });
         }
@@ -177,7 +178,7 @@ impl Workbench {
     /// `AUX_WINDOW_GROUP`: a new editor window with one empty group, the active one.
     pub(super) fn open_empty_editor_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.leave_panel_group();
-        self.transfer_to_new_window(Transfer::Nothing, window, None, cx);
+        self.transfer_to_new_window(Transfer::Nothing, Vec::new(), window, None, cx);
     }
 
     /// `AUX_WINDOW_GROUP` with `auxiliary: { compact: true }` (`newInNewWindow`): the new window opens compact, its
@@ -224,9 +225,9 @@ impl Workbench {
 
     /// `transferToNewWindow`: a new part with one group in a new window, the editor or the group moved or copied
     /// into it; the window takes the focus.
-    fn transfer_to_new_window(&mut self, transfer: Transfer, window: &Window, drop_at: Option<(Point<Pixels>, Point<Pixels>)>, cx: &mut Context<Self>) {
+    fn transfer_to_new_window(&mut self, transfer: Transfer, tabs: Vec<u32>, window: &Window, drop_at: Option<(Point<Pixels>, Point<Pixels>)>, cx: &mut Context<Self>) {
         let source = self.editors.id;
-        if matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor) && self.editors.active().is_none() {
+        if matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor) && tabs.is_empty() {
             return;
         }
         #[cfg(windows)]
@@ -240,16 +241,17 @@ impl Workbench {
             self.cancel_pointer_drags_for_group(source, cx);
         }
         let copies: Vec<_> = match transfer {
-            Transfer::CopyEditor => self.copy_active_editor().into_iter().collect(),
-            Transfer::CopyGroup => self.copy_group_editors(),
+            Transfer::CopyEditor => self.copy_tabs(&tabs),
+            Transfer::CopyGroup => self.copy_tabs(&self.editors.editors.iter().map(|editor| editor.model_id).collect::<Vec<_>>()),
             _ => Vec::new(),
         };
         let moved: Vec<_> = match transfer {
-            Transfer::MoveEditor => vec![self.editors.take_editor(self.editors.active_index().expect("checked above"))],
+            Transfer::MoveEditor => self.tab_indices(&tabs).into_iter().rev().map(|index| self.editors.take_editor(index)).collect::<Vec<_>>().into_iter().rev().collect(),
             Transfer::MoveGroup => (0..self.editors.editors.len()).map(|_| self.editors.take_editor(0)).collect(),
             _ => Vec::new(),
         };
         let active = self.editors.active_index();
+        let main = copies.iter().find(|(source, _)| tabs.first() == Some(source)).map(|(_, copy)| copy.model_id).or(tabs.first().copied());
         // Windows reports desktop coordinates. Give GPUI the same monitor for its logical-to-device conversion.
         let display = if cfg!(windows) {
             drop_at.and_then(|(screen, _)| cx.displays().into_iter().find(|display| display.bounds().contains(&screen))).or_else(|| window.display(cx))
@@ -268,6 +270,8 @@ impl Workbench {
         }
         if let (Transfer::CopyGroup | Transfer::MoveGroup, Some(active)) = (transfer, active) {
             self.editors.activate(active.min(self.editors.editors.len().saturating_sub(1)));
+        } else if let Some(index) = self.editors.editors.iter().position(|editor| Some(editor.model_id) == main) {
+            self.editors.activate(index);
         }
         // `mergeGroup` removes the moved group unless it is its part's last.
         let several = self.part_of_group(source).is_some_and(|part| self.part_groups(part).len() > 1);
@@ -299,11 +303,11 @@ impl Workbench {
         }
     }
 
-    /// Copies of the active group's editors in tab order, each with the model id of the tab it copies.
-    fn copy_group_editors(&mut self) -> Vec<(u32, crate::editor::OpenEditor)> {
+    /// Copies of the active group's `tabs` in tab order, each with the model id of the tab it copies.
+    pub(super) fn copy_tabs(&mut self, tabs: &[u32]) -> Vec<(u32, crate::editor::OpenEditor)> {
         let Some(active) = self.editors.active_index() else { return Vec::new() };
         let mut copies = Vec::new();
-        for index in 0..self.editors.editors.len() {
+        for index in self.tab_indices(tabs) {
             self.editors.activate(index);
             copies.extend(self.copy_active_editor());
         }
@@ -803,8 +807,9 @@ impl Workbench {
         if dragged.index >= self.editors.editors.len() {
             return;
         }
+        let tabs = self.tabs_with(group, self.editors.editors[dragged.index].model_id);
         self.editors.activate(dragged.index);
-        self.transfer_to_new_window(Transfer::MoveEditor, window, Some((screen, dragged.offset)), cx);
+        self.transfer_to_new_window(Transfer::MoveEditor, tabs, window, Some((screen, dragged.offset)), cx);
     }
 }
 

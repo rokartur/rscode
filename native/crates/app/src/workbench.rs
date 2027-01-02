@@ -237,6 +237,7 @@ mod language_detection;
 pub mod snippet_actions;
 mod emmet;
 mod tab_completion;
+mod tab_selection;
 mod open_editors_view;
 mod outline_actions;
 mod inlay_hints_accessibility;
@@ -1540,6 +1541,7 @@ impl Workbench {
         if std::mem::take(&mut self.editors.closed_last_editor) {
             self.close_group_if_empty(self.editors.id, cx);
         }
+        self.end_tab_selections();
         self.editors.record_active_tab();
         if let Some(opened) = self.editors.opened_editor.take() {
             self.ensure_editor_limit(Some(opened), cx);

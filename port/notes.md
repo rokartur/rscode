@@ -1792,6 +1792,10 @@ A separate GPUI trace compared the base and the Explorer and Settings fixes befo
 
 - Jekyll SEO Tag (`lib/template.html`) shares page fields across social cards. VitePress (`src/node/build/render.ts`, `renderPage`) merges page metadata during static rendering. RSCode uses TanStack Start’s prerendered head with `site/src/seo.ts` (`pageHead`) so crawlers get the metadata without running JavaScript. Public URLs follow nginx directory paths.
 
+## Selected editor tabs (rscode#2064)
+
+`workbench/tab_selection.rs` keeps each group's tab selection beside its active editor (editorGroupModel.ts `selection`): a selection holds while its active editor stays the group's, so every other way to open an editor ends it, as `openEditor` does upstream. `context_editors` is `resolveCommandsContext` for the tab commands. One difference: a tab is selected when the click ends, as tabs are activated here, where upstream selects on the press.
+
 ## Non-ASCII shaped layout and grapheme alignment
 
 - Before this fix, RSCode measured column positions (`app/src/editor.rs::column_x`, `column_at_visible`, `app/src/editor/injected_text.rs::LineLayout::new`, and `app/src/editor/word_wrap.rs::line_breaks`) by counting each UTF-8 `char` as 1 column and stepping `InputBox` carets by scalar codepoint. Complex scripts with zero-width combining vowels and tone marks such as Thai (`"ที่นี่มีน้ำใสๆ"`) rendered shorter than their naive `char` count, shifting carets, selections, hovers, word wrapping and mouse hit-testing increasingly far from the drawn glyphs.

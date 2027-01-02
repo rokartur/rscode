@@ -1905,7 +1905,7 @@ impl EditorGroup {
 
     /// A copy of the side by side editor `source` is one too (`SideBySideEditorInput` opens as is in another group):
     /// `copy` gets a secondary group of its own with a copy of the secondary side's editor.
-    fn copy_side_by_side(&mut self, source: u32, copy: u32) {
+    pub fn copy_side_by_side(&mut self, source: u32, copy: u32) {
         let Some(side) = self.side_by_sides.get(&source).copied() else { return };
         let (editors, active) = self.group_tabs(side);
         let secondary = &editors[active.expect("a secondary side shows its editor")];

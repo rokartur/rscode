@@ -49,7 +49,11 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("compareSelected", |workbench, args, window, cx| {
-            if let [original, modified] = workbench.multi_selected_resources(&args, window).as_slice() {
+            // files.ts `getMultiSelectedResources`: the focused Explorer's selection goes before the tabs'.
+            let tabs = args.first().filter(|_| !workbench.explorer.focus.is_focused(window)).and_then(|resource| workbench.selected_tab_resources(resource));
+            if let Some([original, modified]) = tabs.as_deref() {
+                workbench.compare_resources(original.clone(), modified.clone(), None, window, cx);
+            } else if let [original, modified] = workbench.multi_selected_resources(&args, window).as_slice() {
                 workbench.compare_resources(file_side(original.clone()), file_side(modified.clone()), None, window, cx);
             }
             Outcome::done()

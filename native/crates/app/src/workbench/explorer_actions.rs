@@ -271,6 +271,9 @@ impl Workbench {
             }
         }
         if let Some(uri) = args.first().filter(|uri| uri["path"].is_string()) {
+            if let Some(tabs) = self.selected_tab_resources(uri) {
+                return Some(tabs.into_iter().filter(|tab| !local_only || crate::editor::on_disk(&tab.scheme)).map(|tab| tab.path).collect());
+            }
             return Some((!local_only || uri["scheme"].as_str().is_none_or(crate::editor::on_disk)).then(|| PathBuf::from(crate::uri::json_fs_path(uri))).into_iter().collect());
         }
         let document = self.editors.active()?.document();
