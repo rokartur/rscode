@@ -116,6 +116,10 @@ fn next_document_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A webview with the keyboard, when it is a panel that can get it back, and what the menu bar's Paste runs there.
+#[cfg(windows)]
+pub(super) type FocusedWebview = (Option<WebviewMenuOwner>, super::context_menu::ItemRun);
+
 #[cfg(target_os = "windows")]
 pub(crate) fn normalize_webview_menu_focus(native_focused: bool, window: &mut Window, cx: &mut Context<Workbench>) {
     if native_focused {
@@ -141,6 +145,9 @@ pub struct WebviewPanels {
     view_states: Value,
     /// The validated panel only while its menu action runs, including Cut, Copy, Paste and Copy Image.
     pub(super) context_menu_panel: Option<WebviewMenuOwner>,
+    /// A menu that took the keyboard from a webview runs its command: an edit acts on what the page had selected then.
+    #[cfg(windows)]
+    pub(super) menu_command: bool,
     /// Only the extension callback that received a menu argument can forward it to a clipboard command.
     menu_callbacks: HashMap<String, PendingWebviewMenu>,
     /// Only the image viewer asked to copy may answer with clipboard bytes.
@@ -1921,9 +1928,21 @@ impl Workbench {
         self.webview_panels.panels.iter().find(|panel| panel.path == path)
     }
 
-    /// The menu bar needs a focus destination without giving its other commands a webview argument.
+    /// The webview a menu of the menu bar is about to take the keyboard from. The menu bar needs a focus destination
+    /// without giving its other commands a webview argument. The page keeps what is selected for them.
     #[cfg(windows)]
-    pub(super) fn focused_webview_paste(&mut self, window: &Window) -> Option<(Option<WebviewMenuOwner>, super::context_menu::ItemRun)> {
+    pub(super) fn focused_webview_for_menu(&mut self, window: &Window) -> Option<FocusedWebview> {
+        let page = self.focused_webview_paste(window);
+        if let Some((Some(owner), _)) = &page
+            && let Some(webview) = self.webview_panel_mut(&owner.handle).and_then(|panel| panel.webview.as_mut())
+        {
+            webview.send("save-menu-selection", Value::Null);
+        }
+        page
+    }
+
+    #[cfg(windows)]
+    fn focused_webview_paste(&mut self, window: &Window) -> Option<FocusedWebview> {
         for panel in &self.webview_panels.panels {
             let Some(page) = &panel.webview else { continue };
             let Some(paste) = page.menu_paste() else { continue };
@@ -1984,6 +2003,11 @@ impl Workbench {
         let insets = self.webview_panels.insets.iter_mut().filter_map(|inset| inset.webview.as_mut());
         let webview = panels.chain(insets).chain(self.notebook_views.webviews_mut()).find(|webview| webview.has_keyboard());
         let Some(webview) = webview else { return false };
+        #[cfg(windows)]
+        if self.webview_panels.menu_command {
+            webview.edit_from_menu(command);
+            return true;
+        }
         webview.edit_command(command);
         true
     }
@@ -3121,7 +3145,7 @@ mod tests {
             let (workbench, cx) = menu_window_with_host(cx, sync);
             let pastes = |workbench: &mut Workbench| {
                 let page = workbench.webview_panel_mut("h1").unwrap().webview.as_mut().unwrap();
-                page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", "paste""#)).count()
+                page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", {"command":"paste","menu":true}"#)).count()
             };
             let (owner, keyboard) = workbench.update_in(cx, |workbench, window, cx| {
                 let keyboard = install_focused_menu_page(workbench, window);
@@ -3283,7 +3307,7 @@ mod tests {
         let events = workbench.update_in(cx, register_menu_callback);
         let copies = |workbench: &mut Workbench| {
             let page = workbench.webview_panel_mut("h1").unwrap().webview.as_mut().unwrap();
-            page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", "copy""#)).count()
+            page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", {"command":"copy","menu":true}"#)).count()
         };
         for change in ["none", "html", "native page", "editor", "inactive callback"] {
             let (mut call, key) = workbench.update_in(cx, |workbench, window, cx| {
@@ -3857,7 +3881,7 @@ mod tests {
                     let args = [json!("editor.action.clipboardCopyAction"), json!([call.args[1]]), json!(true), json!(key)];
                     workbench.answer_host_request("MainThreadCommands", "$executeCommand", &args, window, cx).unwrap();
                     let page = workbench.webview_panel_mut("h1").unwrap().webview.as_mut().unwrap();
-                    let copies = page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", "copy""#)).count();
+                    let copies = page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", {"command":"copy","menu":true}"#)).count();
                     assert_eq!(copies, 1, "main-window modal = {modal}");
                     workbench.end_webview_menu_callback(key);
                 });
@@ -3987,6 +4011,84 @@ mod tests {
         });
     }
 
+    /// The title bar's menus took the keyboard from a webview for good, so Edit > Copy found no page to copy from.
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_title_bar_menu_edits_the_page_that_had_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use crate::menus::MenuAction;
+        const COPY: &str = "editor.action.clipboardCopyAction";
+        let (workbench, cx) = menu_window(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            // File and Edit, as the pointer or the keys open them.
+            for open in ["press", "hover", "alt"] {
+                window.focus(&workbench.editor_focus, cx);
+                let page = Webview::for_event_test("h1", window, unbounded().0);
+                page.view().press_for_test(window);
+                workbench.webview_panel_mut("h1").unwrap().webview = Some(page);
+                let has_keyboard = |workbench: &mut Workbench| workbench.webview_panel_mut("h1").unwrap().webview.as_ref().unwrap().has_keyboard();
+                match open {
+                    "press" => workbench.menubar_title_mouse_down(1, window, cx),
+                    "hover" => {
+                        workbench.menubar_title_mouse_down(0, window, cx);
+                        workbench.update_webview_panels(window, cx);
+                        workbench.menubar_title_hover(1, window, cx);
+                    }
+                    _ => {
+                        workbench.menubar_alt_released(window, cx);
+                        workbench.update_webview_panels(window, cx);
+                        for key in ["right", "down"] {
+                            assert!(workbench.menubar_key(&Keystroke::parse(key).unwrap(), window, cx));
+                        }
+                    }
+                }
+                workbench.update_webview_panels(window, cx);
+                assert!(!has_keyboard(workbench), "{open}: the menu has the keyboard");
+                let menu = workbench.context_menu.as_ref().expect("the Edit menu is open");
+                let copy = menu.levels[0].actions.iter().position(|action| matches!(action, MenuAction::Command { id, enabled: true, .. } if id == COPY)).expect("Copy is enabled");
+                workbench.run_context_menu_item(0, copy, false, window, cx);
+                assert!(workbench.context_menu.is_none() && window.focused(cx).is_none());
+                assert!(has_keyboard(workbench), "{open}: the page has the keyboard back");
+                let page = workbench.webview_panel_mut("h1").unwrap().webview.as_mut().unwrap();
+                let sent = |text: &str, page: &mut Webview| page.queued_scripts_for_test().iter().filter(|script| script.contains(text)).count();
+                assert_eq!(sent(r#""save-menu-selection""#, page), 1, "{open}: once, before the page lost the keyboard");
+                assert_eq!(sent(r#""execCommand", {"command":"copy","menu":true}"#, page), 1, "{open}");
+            }
+        });
+    }
+
+    /// Leaving the menu bar without a command gives the page the keyboard back too, but not while the bar keeps it.
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn leaving_the_title_bar_menus_returns_the_keyboard_to_the_page(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = menu_window(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let page = Webview::for_event_test("h1", window, unbounded().0);
+            page.view().press_for_test(window);
+            workbench.webview_panel_mut("h1").unwrap().webview = Some(page);
+            let has_keyboard = |workbench: &mut Workbench| workbench.webview_panel_mut("h1").unwrap().webview.as_ref().unwrap().has_keyboard();
+            let escape = Keystroke::parse("escape").unwrap();
+            // Escape closes the menu back to its title, then leaves the bar.
+            workbench.menubar_title_mouse_down(1, window, cx);
+            workbench.update_webview_panels(window, cx);
+            assert!(workbench.menubar_key(&escape, window, cx));
+            assert!(workbench.context_menu.is_none() && !has_keyboard(workbench), "the title has the focus");
+            workbench.update_webview_panels(window, cx);
+            assert!(workbench.menubar_key(&escape, window, cx));
+            assert!(has_keyboard(workbench) && window.focused(cx).is_none());
+            // A second press on the title closes its menu and leaves the bar at once.
+            workbench.menubar_title_mouse_down(1, window, cx);
+            workbench.update_webview_panels(window, cx);
+            workbench.menubar_title_mouse_down(1, window, cx);
+            assert!(has_keyboard(workbench) && window.focused(cx).is_none());
+            // The editor had the focus: the menus leave the page alone.
+            window.focus(&workbench.editor_focus, cx);
+            workbench.update_webview_panels(window, cx);
+            workbench.menubar_title_mouse_down(1, window, cx);
+            workbench.hide_context_menu(window, cx);
+            assert!(!has_keyboard(workbench) && workbench.editor_focus.is_focused(window));
+        });
+    }
+
     /// A dialog moves to the window that becomes active. The one it left could redraw first, and cut the dialog's old box
     /// out of its webviews with nothing to draw there.
     #[cfg(target_os = "windows")]
@@ -4100,7 +4202,7 @@ mod tests {
                 let args = vec![json!({ "webview": "preview" })];
                 drop(workbench.forward_webview_menu_edit(key, "editor.action.clipboardPasteAction", args, window, cx));
                 let page = workbench.webview_panel_mut("h1").unwrap().webview.as_mut().unwrap();
-                let pastes = page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", "paste""#)).count();
+                let pastes = page.queued_scripts_for_test().iter().filter(|script| script.contains(r#""execCommand", {"command":"paste","menu":true}"#)).count();
                 assert_eq!(pastes, index, "only the second callback belongs to this page");
                 workbench.end_webview_menu_callback(key);
             }

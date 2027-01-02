@@ -134,6 +134,13 @@ impl ContextMenu {
     fn action(&self, level: usize, index: usize) -> Option<&MenuAction> {
         self.levels.get(level)?.actions.get(index)
     }
+
+    /// A menu of the menu bar, which took the keyboard from `page`: closing gives it back, and Paste runs there.
+    #[cfg(windows)]
+    pub(super) fn return_to_webview(&mut self, (owner, paste): super::webview_panels::FocusedWebview) {
+        self.webview_to_return = owner;
+        self.item_runs.insert("editor.action.clipboardPasteAction".into(), paste);
+    }
 }
 
 impl Workbench {
@@ -557,6 +564,8 @@ impl Workbench {
             expand(self, &mut args);
         }
         let item_run = menu.item_runs.get(&id).cloned();
+        #[cfg(windows)]
+        let webview_menu = menu.webview_to_return.is_some();
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
         }
@@ -572,7 +581,14 @@ impl Workbench {
                 let _ = self.with_webview_menu_target(owner, window, |workbench, window| run(workbench, window, cx));
                 None
             }
-            None => Some(self.execute_menu_command(&id, args, builtin_args, owner, window, cx)),
+            None => {
+                #[cfg(windows)]
+                { self.webview_panels.menu_command = webview_menu; }
+                let outcome = self.execute_menu_command(&id, args, builtin_args, owner, window, cx);
+                #[cfg(windows)]
+                { self.webview_panels.menu_command = false; }
+                Some(outcome)
+            }
         };
         self.appearance_editor.menu_terminal = None;
         if let Some(outcome) = outcome {

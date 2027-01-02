@@ -694,11 +694,17 @@ impl Webview {
 
     /// Dismissal may have failed to clear the native region twice. Leave focus recovery
     /// to the next paint and consume this edit without posting it to the disabled child.
+    /// On Windows the host page runs it on what was selected when the menu opened.
     pub(crate) fn edit_from_menu(&mut self, command: &str) {
         #[cfg(target_os = "windows")]
-        if self.native.menu_blocks_input() {
-            return;
+        {
+            if self.native.menu_blocks_input() {
+                return;
+            }
+            self.native.take_keyboard();
+            self.send("execCommand", json!({ "command": command, "menu": true }));
         }
+        #[cfg(not(target_os = "windows"))]
         self.edit_command(command);
     }
 

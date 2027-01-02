@@ -3,32 +3,47 @@ diff --git a/src/vs/workbench/contrib/webview/browser/pre/index.html b/src/vs/wo
 +++ b/src/vs/workbench/contrib/webview/browser/pre/index.html
 @@ -8 +8 @@
 -		content="default-src 'none'; script-src 'sha256-uIzUYNV4JNSdMwHv9snaBOEsRFdwNQHOttolNtA3MaU=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
-+		content="default-src 'none'; script-src 'sha256-4F3tFYHuU9+EzGQaPsSWqs3pW+d0+O7LFsRjV51+GP8=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
-@@ -1004,0 +1005,8 @@
++		content="default-src 'none'; script-src 'sha256-gyK6r4IG4LEn/GB8ylwkQYn3EY0u20VH/Ki2JLY4DdY=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+@@ -1004,0 +1005,23 @@
 +			/**
-+			 * What was selected when the host menu opened, until the next press or key. The menu takes the keyboard from
-+			 * the window, and content that focuses its input when the window gets it back drops the selection, before or
-+			 * after the menu's command arrives here.
++			 * What was selected when the host's last menu opened, for that menu's commands only, until the next press or
++			 * key. The menu takes the keyboard from the window, and content that focuses its input when the window gets it
++			 * back drops the selection, before or after the menu's command arrives here.
 +			 * @type {Range | undefined}
 +			 */
 +			let menuSelection;
 +
-@@ -1274,0 +1283,3 @@
++			/**
++			 * @param {Window | null | undefined} contentWindow
++			 */
++			const saveMenuSelection = (contentWindow) => {
++				menuSelection = undefined;
++				const selection = contentWindow?.getSelection();
++				// An input keeps its own selection, which a range of the document cannot name.
++				if (selection?.isCollapsed === false && !/^(INPUT|TEXTAREA)$/.test(contentWindow?.document.activeElement?.tagName ?? '')) {
++					menuSelection = selection.getRangeAt(0).cloneRange();
++				}
++			};
++
++			// The menu bar's menus open without a press here.
++			hostMessaging.onMessage('save-menu-selection', () => saveMenuSelection(getActiveFrame()?.contentWindow));
++
+@@ -1274,0 +1298,3 @@
 +					for (const type of ['mousedown', 'keydown']) {
 +						contentWindow.addEventListener(type, () => { menuSelection = undefined; }, true);
 +					}
-@@ -1282,0 +1294,6 @@
-+						// An input keeps its own selection, which a range of the document cannot name.
-+						const selection = contentWindow.getSelection();
-+						if (selection?.isCollapsed === false && !/^(INPUT|TEXTAREA)$/.test(contentWindow.document.activeElement?.tagName ?? '')) {
-+							menuSelection = selection.getRangeAt(0).cloneRange();
-+						}
+@@ -1282,0 +1309,2 @@
++						saveMenuSelection(contentWindow);
 +
-@@ -1308,0 +1326 @@
+@@ -1308,0 +1337 @@
 +							documentGeneration: data.documentGeneration,
-@@ -1374,0 +1393,5 @@
-+				if (menuSelection?.collapsed === false && menuSelection.startContainer.ownerDocument === contentDocument) {
+@@ -1374,0 +1404,6 @@
++				// A menu's command comes as `{ command, menu: true }`, any other as the command alone.
++				if (data.menu && menuSelection?.collapsed === false && menuSelection.startContainer.ownerDocument === contentDocument) {
 +					selection?.removeAllRanges();
 +					selection?.addRange(menuSelection);
 +				}
 +				menuSelection = undefined;
+@@ -1381 +1416 @@
+-				contentDocument.execCommand(data);
++				contentDocument.execCommand(data.command ?? data);
