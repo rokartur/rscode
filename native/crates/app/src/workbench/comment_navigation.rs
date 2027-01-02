@@ -118,6 +118,9 @@ impl Workbench {
     fn collapse_visible_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.pane_editor() else { return };
         let lines = editor.visible_lines(self.pane_editor_viewport());
+        if lines.is_empty() {
+            return;
+        }
         let (first, last) = (editor.model_line(lines.start), editor.model_line(lines.end - 1));
         let uri = editor.document().uri();
         let mut visible = Vec::new();

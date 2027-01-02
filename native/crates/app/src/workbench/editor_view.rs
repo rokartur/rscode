@@ -3565,6 +3565,9 @@ impl Workbench {
     /// whether `position` is on the text, not the margin or below the last line.
     pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> (usize, f32, bool) {
         let editor = self.editors.active().expect("a laid out code editor is active");
+        if editor.view_line_count() == 0 {
+            return (0, 0., false);
+        }
         let metrics = self.editor_metrics(editor, window);
         let x = f32::from(position.x - origin.x) - metrics.content_left();
         let view_line = editor.view_line_at(f32::from(position.y - origin.y) + editor.scroll.top, self.editors.viewport);
@@ -3581,7 +3584,7 @@ impl Workbench {
     /// column under the pointer take it as the line's own press would.
     pub(super) fn click_active_editor_at(&mut self, origin: gpui::Point<Pixels>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.code_editor_focus_moved();
-        if self.editors.active().is_none() {
+        if self.editors.active().is_none_or(|editor| editor.view_line_count() == 0) {
             return;
         }
         let (line, visible, _) = self.active_editor_text_at(origin, event.position, window);

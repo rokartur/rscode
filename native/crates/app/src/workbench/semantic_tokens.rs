@@ -757,6 +757,9 @@ fn encode_full_tokens(data: &[u32]) -> Value {
 /// above and below, as model line ranges around the folded lines.
 pub(super) fn visible_ranges_plus_viewport_above_below(editor: &OpenEditor, viewport: crate::editor::Viewport) -> Vec<(usize, usize)> {
     let lines = editor.completely_visible_lines(viewport);
+    if lines.is_empty() {
+        return Vec::new();
+    }
     let around = ((viewport.height / viewport.line_height).round() as usize).max(20);
     let start = lines.start.saturating_sub(around);
     let end = (lines.end - 1).saturating_add(around).min(editor.view_line_count() - 1);

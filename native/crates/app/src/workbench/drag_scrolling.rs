@@ -41,6 +41,10 @@ impl Workbench {
         let editor = self.editors.active().expect("a selecting drag runs on an open editor");
         let (x, y) = (f32::from(pointer.x - origin.x) - content_left, f32::from(pointer.y - origin.y));
         let visible = (x + editor.scroll.left) / viewport.char_width;
+        if editor.view_line_count() == 0 {
+            self.drag_scrolling = None;
+            return;
+        }
         let last = editor.view_line_count() - 1;
         let view_line = editor.view_line_at((editor.scroll.top + y).max(0.), viewport);
         let segment = editor.segment(view_line.min(last));
@@ -112,6 +116,9 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let editor = self.editors.active().expect("a drag scrolling runs on an open editor");
         let lines = editor.visible_lines(viewport);
+        if lines.is_empty() {
+            return (editor.selection().head, visible);
+        }
         let last = editor.view_line_count() - 1;
         let edge = if above { lines.start } else { lines.end - 1 };
         let cannot_scroll = if above { lines.start == 0 } else { lines.end - 1 == last };

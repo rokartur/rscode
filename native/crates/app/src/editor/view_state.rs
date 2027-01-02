@@ -88,7 +88,7 @@ impl OpenEditor {
             .iter()
             .map(|selection| json!({ "inSelectionMode": selection.anchor != selection.head, "selectionStart": position(selection.anchor), "position": position(selection.head) }))
             .collect();
-        let first_view_line = self.view_line_at(self.scroll.top, viewport).min(self.view_line_count() - 1);
+        let first_view_line = self.view_line_at(self.scroll.top, viewport).min(self.view_line_count().saturating_sub(1));
         let first_position = Position::new(self.model_line(first_view_line), 0);
         let mut folding = json!({ "lineCount": lines.len(), "foldedImports": self.folded_imports });
         if let Some(regions) = self.folding.get_memento(lines) {

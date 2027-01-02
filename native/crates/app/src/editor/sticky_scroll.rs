@@ -197,6 +197,9 @@ impl OpenEditor {
             return StickyScrollState::default();
         }
         let view_lines = self.visible_lines(viewport);
+        if view_lines.is_empty() {
+            return StickyScrollState::default();
+        }
         let range = StickyRange { start: self.model_line(view_lines.start) + 1, end: self.model_line(view_lines.end - 1) + 1 };
         let model = self.sticky_outline.as_ref().map_or(&self.sticky_model, |(outline, _)| outline);
         let candidates = candidates_intersecting(model, range, self.document().lines.len(), viewport.line_height, self.folding.hidden());

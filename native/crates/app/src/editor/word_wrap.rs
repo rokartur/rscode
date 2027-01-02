@@ -513,6 +513,10 @@ impl ViewStarts {
     }
 
     fn model_line(&self, view_line: usize) -> usize {
+        // Every line hidden (an Output filter that matches nothing): no view line, the last model line stands in.
+        if self.0.summary().view == 0 {
+            return self.0.summary().model.saturating_sub(1);
+        }
         let view_line = view_line.min(self.0.summary().view.saturating_sub(1));
         let (before, offsets) = self.chunk(LineTarget::View(view_line));
         let local = view_line - before.view;
@@ -709,7 +713,8 @@ impl OpenEditor {
 
     /// The first view line of model line `line`; a hidden line shows on its fold's line.
     pub(super) fn wrapped_view_line(&self, line: usize) -> usize {
-        let shown = self.folding.model_line(self.folding.view_line(line));
+        // Hidden areas covering the whole model map to a line past the end; the last line stands in, on view line 0.
+        let shown = self.folding.model_line(self.folding.view_line(line)).min(self.document().lines.len().saturating_sub(1));
         self.view_starts().view_line(shown)
     }
 

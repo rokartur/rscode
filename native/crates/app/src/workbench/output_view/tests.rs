@@ -364,6 +364,29 @@ fn an_append_goes_on_in_the_last_entry(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A filter that hides every line leaves an empty view, and clearing it fills the view again (rscode#2117).
+#[gpui::test]
+fn a_filter_that_hides_every_line_leaves_an_empty_view(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx);
+    let file = dir.join("1-hello.log");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
+    request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, true]));
+    assert_eq!(shown_text(&workbench, cx).unwrap().1, "one\ntwo\n");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_output_filter(|input| input.set_value("nomatch".into()), window, cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(shown_text(&workbench, cx).unwrap().1, "", "every line hidden, no panic");
+    assert_eq!(model_text(&workbench, cx), "one\ntwo\n");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_output_filter(|input| input.set_value("".into()), window, cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(shown_text(&workbench, cx).unwrap().1, "one\ntwo\n", "clearing the filter fills the view again");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// xorshift, as in brackets/edits/tests.rs.
 struct Random(u64);
 

@@ -169,14 +169,19 @@ impl OpenEditor {
     }
 
     pub fn model_line(&self, view_line: usize) -> usize {
-        if self.wraps() {
-            return self.wrapped_model_line(view_line);
-        }
-        self.folding.model_line(view_line)
+        let line = match self.wraps() {
+            true => self.wrapped_model_line(view_line),
+            false => self.folding.model_line(view_line),
+        };
+        // Hidden areas covering the whole model: no view line, the last model line stands in.
+        line.min(self.document().lines.len().saturating_sub(1))
     }
 
     /// The view lines at least partly in the viewport (`getLinesViewportData` start and end).
     pub fn visible_lines(&self, viewport: Viewport) -> Range<usize> {
+        if self.view_line_count() == 0 {
+            return 0..0;
+        }
         let last = self.view_line_count() - 1;
         let start = self.view_line_at(self.scroll.top, viewport).min(last);
         let bottom = self.scroll.top + viewport.height;
@@ -189,6 +194,9 @@ impl OpenEditor {
     /// line counts only when it is the only line.
     pub fn completely_visible_lines(&self, viewport: Viewport) -> Range<usize> {
         let lines = self.visible_lines(viewport);
+        if lines.is_empty() {
+            return lines;
+        }
         let (mut start, mut end) = (lines.start, lines.end - 1);
         if start < end && self.line_top(start, viewport) < self.scroll.top {
             start += 1;
@@ -203,6 +211,9 @@ impl OpenEditor {
     /// lines (`_toModelVisibleRanges`).
     pub fn visible_model_ranges(&self, viewport: Viewport) -> Vec<(usize, usize)> {
         let lines = self.completely_visible_lines(viewport);
+        if lines.is_empty() {
+            return Vec::new();
+        }
         self.folding.shown_ranges(self.model_line(lines.start), self.model_line(lines.end - 1))
     }
 
