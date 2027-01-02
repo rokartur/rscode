@@ -673,3 +673,31 @@ fn wrapped_mapping_skips_an_entire_hidden_chunk_after_shaping() {
         }
     }
 }
+
+/// cursor.test.ts "issue #112301: new stickyTabStops feature interferes with word wrap": only the first view line has
+/// an indentation, and injected text ends it.
+#[test]
+fn sticky_tab_stops_follow_the_view_line() {
+    let moved = |editor: &mut OpenEditor, column: usize, right: bool| {
+        editor.tab_stops.sticky = true;
+        editor.move_to(Position::new(0, column), false);
+        editor.move_horizontally(right, false);
+        editor.selection().head.column
+    };
+    let mut wrapped = editor(&(" ".repeat(40) + "x"), 20);
+    let wrapped = wrapped.active_mut().unwrap();
+    assert_eq!(wrapped.segment(0).end, 20);
+    assert_eq!([moved(wrapped, 4, true), moved(wrapped, 24, true), moved(wrapped, 24, false), moved(wrapped, 20, false)], [8, 25, 23, 19]);
+
+    let mut hinted = editor("        x\n    y", 20);
+    let hinted = hinted.active_mut().unwrap();
+    let injected = |owner| InjectedText { position: Position::new(0, 2), columns: 4., content: "hint".into(), wrap: WrapWidth::Chars, owner, id: 0, at_range_start: false };
+    hinted.set_injected_text(InjectionOwner::DecorationContent, vec![injected(InjectionOwner::DecorationContent)]);
+    assert_eq!([moved(hinted, 4, true), moved(hinted, 8, false)], [8, 4]);
+    // The first line of a ghost text that starts with a line break.
+    hinted.set_injected_text(InjectionOwner::GhostText, vec![InjectedText { columns: 0., content: "".into(), ..injected(InjectionOwner::GhostText) }]);
+    assert_eq!([moved(hinted, 4, true), moved(hinted, 8, false)], [8, 4]);
+    hinted.set_injected_text(InjectionOwner::InlayHint, vec![injected(InjectionOwner::InlayHint)]);
+    assert_eq!([moved(hinted, 4, true), moved(hinted, 8, false)], [5, 7]);
+    assert_eq!(hinted.tab_stop(Position::new(0, 5), crate::editor::TabStop::Nearest), None);
+}

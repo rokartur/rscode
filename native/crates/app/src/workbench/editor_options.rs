@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::editor_view::font_info::{FONT_LIGATURES_OFF, FONT_LIGATURES_ON};
-use crate::editor::OpenEditor;
+use crate::editor::{OpenEditor, TabStops};
 
 /// editorOptions.ts `IEditorOption`: the setting and its `validate`, which falls back to the option's default.
 pub(crate) struct EditorOption<T> {
@@ -49,6 +49,25 @@ impl Workbench {
             enabled: BRACKET_PAIR_COLORIZATION_ENABLED.read(&settings, editor),
             independent_color_pool_per_bracket_type: BRACKET_PAIR_COLORIZATION_INDEPENDENT_COLOR_POOL_PER_BRACKET_TYPE.read(&settings, editor),
         }
+    }
+
+    /// The tab stop settings of the active editor, which its next command uses (cursorCommon.ts `CursorConfiguration`).
+    pub(super) fn refresh_tab_stops(&mut self) {
+        let tab_stops = self.editors.active().map(|editor| self.tab_stops(editor));
+        if let (Some(editor), Some(tab_stops)) = (self.editors.active_mut(), tab_stops) {
+            editor.tab_stops = tab_stops;
+        }
+    }
+
+    pub(super) fn tab_stops(&self, editor: &OpenEditor) -> TabStops {
+        let model = editor.text_model();
+        if let Some(tab_stops) = model.tab_stops.get() {
+            return tab_stops;
+        }
+        let settings = self.settings.lock().unwrap();
+        let tab_stops = TabStops { use_tab_stops: USE_TAB_STOPS.read(&settings, editor), sticky: STICKY_TAB_STOPS.read(&settings, editor), trim_on_delete: TRIM_WHITESPACE_ON_DELETE.read(&settings, editor) };
+        model.tab_stops.set(Some(tab_stops));
+        tab_stops
     }
 
     /// `configurationService.getValue` of an editor option outside a code editor: no language override.
@@ -176,12 +195,14 @@ pub(super) const STICKY_SCROLL_ENABLED: EditorOption<bool> = EditorOption { key:
 pub(super) const STICKY_SCROLL_MAX_LINE_COUNT: EditorOption<usize> = EditorOption { key: "editor.stickyScroll.maxLineCount", validate: |value| clamped_int(value, 5, 1, 20) };
 pub(super) const STICKY_SCROLL_SCROLL_WITH_EDITOR: EditorOption<bool> = EditorOption { key: "editor.stickyScroll.scrollWithEditor", validate: |value| boolean(value, true) };
 /// 0 is `editor.fontSize`'s.
+pub(super) const STICKY_TAB_STOPS: EditorOption<bool> = EditorOption { key: "editor.stickyTabStops", validate: |value| boolean(value, false) };
 pub(super) const SUGGEST_FONT_SIZE: EditorOption<usize> = EditorOption { key: "editor.suggestFontSize", validate: |value| clamped_int(value, 0, 0, 1000) };
 /// 0 is `editor.lineHeight`'s.
 pub(super) const SUGGEST_LINE_HEIGHT: EditorOption<usize> = EditorOption { key: "editor.suggestLineHeight", validate: |value| clamped_int(value, 0, 0, 1000) };
 pub(super) const TAB_FOCUS_MODE: EditorOption<bool> = EditorOption { key: "editor.tabFocusMode", validate: |value| boolean(value, false) };
 /// editorConfigurationSchema.ts, a model option: the schema's default and minimum.
 pub(super) const TAB_SIZE: EditorOption<usize> = EditorOption { key: "editor.tabSize", validate: |value| clamped_int(value, 4, 1, MAX_SAFE_SMALL_INTEGER) };
+pub(super) const TRIM_WHITESPACE_ON_DELETE: EditorOption<bool> = EditorOption { key: "editor.trimWhitespaceOnDelete", validate: |value| boolean(value, false) };
 /// `UnicodeHighlight.validateBooleanMap`: the characters mapped to `true`.
 pub(super) const UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS: EditorOption<Value> = EditorOption {
     key: "editor.unicodeHighlight.allowedCharacters",
@@ -190,6 +211,7 @@ pub(super) const UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS: EditorOption<Value> = Edi
         _ => json!({}),
     },
 };
+pub(super) const USE_TAB_STOPS: EditorOption<bool> = EditorOption { key: "editor.useTabStops", validate: |value| boolean(value, true) };
 pub(super) const WORD_SEPARATORS: EditorOption<String> = EditorOption { key: "editor.wordSeparators", validate: |value| string(value, crate::editor::word_operations::DEFAULT_WORD_SEPARATORS) };
 pub(super) const WORD_WRAP_INDICATOR: EditorOption<bool> = EditorOption { key: "editor.wordWrapIndicator", validate: |value| boolean(value, false) };
 

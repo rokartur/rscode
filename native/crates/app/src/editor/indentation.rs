@@ -8,6 +8,9 @@ use crate::syntax::Tokenization;
 impl OpenEditor {
     /// `model.updateOptions`: the indent guides follow the new sizes.
     pub fn set_indentation(&mut self, indentation: Indentation) {
+        // model.ts `TextModelResolvedOptions`: `Math.max(1, size | 0)`.
+        let limit = |size: usize| (size as i32).max(1) as usize;
+        let indentation = Indentation { tab_size: limit(indentation.tab_size), indent_size: indentation.indent_size.map(limit), ..indentation };
         let mut model = self.text_model_mut();
         model.document.indentation = indentation;
         let guides = indent_guides(&model.document.lines, indentation.tab_size, indentation.indent_size(), model.document.off_side);

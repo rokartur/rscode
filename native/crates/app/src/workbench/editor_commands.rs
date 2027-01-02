@@ -752,6 +752,7 @@ impl Workbench {
     /// `run_on_active_editor` with the reveal the command itself asks for: most commands reveal their cursors,
     /// `editor.action.selectAll` does not.
     fn run_on_active_editor_revealing(&mut self, command: impl FnOnce(&mut OpenEditor) -> Option<ContentChanged>, reveal: Reveal, cx: &mut Context<Self>) -> Outcome {
+        self.refresh_tab_stops();
         let Some(editor) = self.editors.active_mut() else { return Outcome::done() };
         let selections_before = editor.selections.clone();
         let change = command(editor);
@@ -761,6 +762,7 @@ impl Workbench {
     /// Runs an editor command that indents by the language's rules, with `editor.autoIndent` and the auto-closing
     /// settings of the editor's language; each model change it makes reaches the host in turn.
     pub(super) fn run_indenting(&mut self, command: impl FnOnce(&mut OpenEditor, AutoIndent) -> Vec<ContentChanged>, cx: &mut Context<Self>) -> Outcome {
+        self.refresh_tab_stops();
         let Some(editor) = self.editors.active_mut() else { return Outcome::done() };
         let document = editor.document();
         let overrides = Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) };

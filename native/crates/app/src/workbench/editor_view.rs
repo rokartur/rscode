@@ -3654,7 +3654,12 @@ impl Workbench {
             Some((limit, _, _)) if visible >= editor.column_x_of(line, limit) => limit - 1,
             _ => editor.column_at_x(line, visible),
         };
-        Position::new(line, column)
+        // mouseTarget.ts `_snapToSoftTabBoundary`.
+        let position = Position::new(line, column);
+        if !self.tab_stops(editor).sticky {
+            return position;
+        }
+        editor.tab_stop(position, crate::editor::TabStop::Nearest).unwrap_or(position)
     }
 
     /// viewController.ts `dispatchMouse` on the text, `select` being its selection mode (Shift, or a drag): a click

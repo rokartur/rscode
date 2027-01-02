@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::injected_text::InjectedText;
-use super::{Indentation, folding, graphemes};
+use super::{Indentation, TabStops, folding, graphemes};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
@@ -126,6 +126,41 @@ pub fn right(lines: &[String], position: Position) -> Position {
     } else {
         position
     }
+}
+
+/// cursorAtomicMoveOperations.ts `Direction`.
+#[derive(Clone, Copy)]
+pub enum TabStop {
+    Left,
+    Right,
+    Nearest,
+}
+
+/// `AtomicTabMoveOperations.atomicPosition`: the column of the tab stop next to `column` inside the indentation of the
+/// line's first `limit` chars, or `None` outside it and next to a partial indent.
+pub fn tab_stop_column(line: &str, limit: usize, column: usize, tab_size: usize, direction: TabStop) -> Option<usize> {
+    let mut visible = vec![0];
+    for c in line.chars().take(limit.min(column + tab_size)).take_while(|&c| c == ' ' || c == '\t') {
+        visible.push(next_visible_column(c, visible[visible.len() - 1], tab_size));
+    }
+    let past_stop = visible.get(column)? % tab_size;
+    let left = match direction {
+        TabStop::Left => true,
+        TabStop::Right => false,
+        TabStop::Nearest if past_stop == 0 => return Some(column),
+        TabStop::Nearest => past_stop * 2 <= tab_size,
+    };
+    if left {
+        let stop = (0..column).rev().find(|&stop| visible[stop] % tab_size == 0)?;
+        return visible.contains(&(visible[stop] + tab_size)).then_some(stop);
+    }
+    let target = visible[column] + tab_size - past_stop;
+    visible.iter().position(|&visible| visible == target)
+}
+
+/// `right` with `editor.stickyTabStops` (`rightPositionAtomicSoftTabs`).
+pub fn right_to_tab_stop(lines: &[String], position: Position, tab_size: usize) -> Position {
+    tab_stop_column(&lines[position.line], usize::MAX, position.column, tab_size, TabStop::Right).map_or_else(|| right(lines, position), |column| Position::new(position.line, column))
 }
 
 /// `MoveOperations.vertical` on view lines: keeps the visible column, plus what the line could not hold
@@ -286,8 +321,8 @@ pub fn line_end(lines: &[String], position: Position) -> Position {
     Position::new(position.line, line_len(lines, position.line))
 }
 
-/// `deleteLeft`: the selection, else back to the previous indent stop inside the indentation, else the
-/// last emoji component or one char (`strings.getLeftDeleteOffset`).
+/// `deleteLeft` with `editor.useTabStops`: back to the previous indent stop inside the indentation, else
+/// `delete_char_left_range`.
 pub fn delete_left_range(lines: &[String], selection: Selection, indentation: Indentation) -> (Position, Position) {
     if !selection.is_empty() {
         return (selection.start(), selection.end());
@@ -300,6 +335,15 @@ pub fn delete_left_range(lines: &[String], selection: Selection, indentation: In
         let to = (from - 1) - (from - 1) % indentation.indent_size();
         return (Position::new(position.line, column_from_visible(text, to, indentation.tab_size)), position);
     }
+    delete_char_left_range(lines, selection)
+}
+
+/// The selection, else the last emoji component or one char (`strings.getLeftDeleteOffset`).
+pub fn delete_char_left_range(lines: &[String], selection: Selection) -> (Position, Position) {
+    if !selection.is_empty() {
+        return (selection.start(), selection.end());
+    }
+    let position = selection.head;
     if position.column == 0 {
         return (left(lines, position), position);
     }
@@ -307,11 +351,19 @@ pub fn delete_left_range(lines: &[String], selection: Selection, indentation: In
     (Position::new(position.line, column), position)
 }
 
-pub fn delete_right_range(lines: &[String], selection: Selection) -> (Position, Position) {
+/// `getDeleteRightRange`: the selection, else to where a move right goes. With `editor.trimWhitespaceOnDelete` a join
+/// of two lines that both have text takes the indentation of the second too.
+pub fn delete_right_range(lines: &[String], selection: Selection, tab_size: usize, tab_stops: TabStops) -> (Position, Position) {
     if !selection.is_empty() {
         return (selection.start(), selection.end());
     }
-    (selection.head, right(lines, selection.head))
+    let head = selection.head;
+    let end = if tab_stops.sticky { right_to_tab_stop(lines, head, tab_size) } else { right(lines, head) };
+    if tab_stops.trim_on_delete && end.line != head.line && first_non_whitespace(&chars(lines, head.line)).is_some() {
+        let indent = first_non_whitespace(&chars(lines, end.line)).unwrap_or(0);
+        return (head, Position::new(end.line, indent));
+    }
+    (head, end)
 }
 
 /// `deleteAllLeft`: to the line start, or the line break before it at column 0; a selection widens to its first line start.
@@ -369,6 +421,19 @@ pub fn shifted_indent(visible: usize, indentation: Indentation, unshift: bool) -
         false => visible + size - visible % size,
     };
     if indentation.insert_spaces { " ".repeat(stop) } else { "\t".repeat(stop / size) }
+}
+
+/// `ShiftCommand` without `useTabStops`: one indent put before the line or taken off its start, wherever its
+/// indentation ends.
+pub fn shift_line_by_one_indent(line: &str, indentation: Indentation, unshift: bool, indent_empty: bool) -> Option<(usize, String)> {
+    let size = indentation.indent_size();
+    if !unshift {
+        let indent = if indentation.insert_spaces { " ".repeat(size) } else { "\t".into() };
+        return (indent_empty || !line.is_empty()).then_some((0, indent));
+    }
+    let spaces = line.chars().take(size).take_while(|&c| c == ' ').count();
+    let end = if spaces < size && line[spaces..].starts_with('\t') { spaces + 1 } else { spaces };
+    (end > 0).then(|| (end, String::new()))
 }
 
 /// The lines a shift (Tab or Shift+Tab over a selection) touches: a selection ending at column 0 leaves its last line out.
@@ -469,7 +534,7 @@ mod tests {
         assert_eq!(delete_left(at(1, 1)), at(1, 0));
         assert_eq!(delete_left(at(2, 2)), at(2, 1));
         assert_eq!(delete_left(at(2, 0)), at(1, 8));
-        assert_eq!(delete_right_range(&text, Selection::caret(at(2, 0))), (at(2, 0), at(2, 2)));
+        assert_eq!(delete_right_range(&text, Selection::caret(at(2, 0)), 4, TabStops::default()), (at(2, 0), at(2, 2)));
     }
 
     #[test]
@@ -503,6 +568,37 @@ mod tests {
         assert_eq!(line_start(&text, at(0, 4)), at(0, 0));
         assert_eq!(line_start(&text, at(0, 0)), at(0, 4));
         assert_eq!(line_end(&text, at(0, 0)), at(0, 9));
+    }
+
+    /// cursorAtomicMoveOperations.test.ts "Test atomicPosition", -1 as `None`.
+    #[test]
+    fn tab_stop_columns_like_upstream() {
+        let cases: [(&str, &[isize], &[isize], &[isize]); 6] = [
+            ("        ", &[-1, 0, 0, 0, 0, 4, 4, 4, 4, -1], &[4, 4, 4, 4, 8, 8, 8, 8, -1, -1], &[0, 0, 0, 4, 4, 4, 4, 8, 8, -1]),
+            (" \t", &[-1, 0, 0, -1], &[2, 2, -1, -1], &[0, 0, 2, -1]),
+            ("\t ", &[-1, 0, -1, -1], &[1, -1, -1, -1], &[0, 1, -1, -1]),
+            (" \t ", &[-1, 0, 0, -1, -1], &[2, 2, -1, -1, -1], &[0, 0, 2, -1, -1]),
+            ("        A", &[-1, 0, 0, 0, 0, 4, 4, 4, 4, -1, -1], &[4, 4, 4, 4, 8, 8, 8, 8, -1, -1, -1], &[0, 0, 0, 4, 4, 4, 4, 8, 8, -1, -1]),
+            ("      foo", &[-1, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1], &[4, 4, 4, 4, -1, -1, -1, -1, -1, -1, -1], &[0, 0, 0, 4, 4, -1, -1, -1, -1, -1, -1]),
+        ];
+        for (line, left, right, nearest) in cases {
+            for (direction, expected) in [(TabStop::Left, left), (TabStop::Right, right), (TabStop::Nearest, nearest)] {
+                let actual: Vec<isize> = (0..expected.len()).map(|column| tab_stop_column(line, usize::MAX, column, 4, direction).map_or(-1, |column| column as isize)).collect();
+                assert_eq!(actual, expected, "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shift_without_tab_stops_moves_by_one_indent() {
+        let tabs = Indentation { tab_size: 4, indent_size: None, insert_spaces: false };
+        assert_eq!(shift_line_by_one_indent("  x", SPACES_4, false, false), Some((0, "    ".into())));
+        assert_eq!(shift_line_by_one_indent("x", tabs, false, false), Some((0, "\t".into())));
+        assert_eq!(shift_line_by_one_indent("", SPACES_4, false, false), None);
+        assert_eq!(shift_line_by_one_indent("      x", SPACES_4, true, false), Some((4, String::new())));
+        assert_eq!(shift_line_by_one_indent("  \t\tx", SPACES_4, true, false), Some((3, String::new())));
+        assert_eq!(shift_line_by_one_indent("    \tx", SPACES_4, true, false), Some((4, String::new())));
+        assert_eq!(shift_line_by_one_indent("x", SPACES_4, true, false), None);
     }
 
     #[test]

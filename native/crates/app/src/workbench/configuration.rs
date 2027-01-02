@@ -230,9 +230,19 @@ impl Workbench {
         self.refresh_surrounding_lines();
     }
 
+    pub(super) fn tab_stops_changed(&self, change: &Change) {
+        if change.overrides.is_empty() && !["editor.useTabStops", "editor.stickyTabStops", "editor.trimWhitespaceOnDelete"].iter().any(|key| affects(change, key)) {
+            return;
+        }
+        for editor in self.editors.all_editors().chain(self.editors.peek_editors.iter().map(|peek| &peek.editor)) {
+            editor.text_model().tab_stops.set(None);
+        }
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.surrounding_lines_changed(change);
+        self.tab_stops_changed(change);
         self.part_grid.layout_settings_changed(change);
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.

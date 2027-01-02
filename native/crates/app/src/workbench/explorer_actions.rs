@@ -479,6 +479,7 @@ impl Workbench {
                 self.host.send_configuration_change(&settings, &change);
                 drop(settings);
                 self.surrounding_lines_changed(&change);
+                self.tab_stops_changed(&change);
                 if let Some(tree) = &self.folder {
                     tree.invalidate_rows();
                 }

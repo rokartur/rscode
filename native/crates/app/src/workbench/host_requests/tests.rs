@@ -944,6 +944,11 @@ fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) 
     };
     assert_eq!(zen_line_numbers(cx), [json!(0)]);
     assert_eq!(zen_line_numbers(cx), [json!(2)]);
+
+    for (size, stored) in [(json!(7), 7), (json!(18446744073709550000_u64), 1)] {
+        set(json!({ "tabSize": size }), cx).unwrap();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().indentation.tab_size), stored);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
