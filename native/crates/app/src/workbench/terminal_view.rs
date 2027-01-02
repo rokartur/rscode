@@ -2154,14 +2154,25 @@ impl Workbench {
         }
         let tabs_left = self.setting("terminal.integrated.tabs.location") == "left";
         let tabs = self.terminal_tabs_shown().then(|| self.terminal_tabs_width(window.current_view()));
+        let owner = cx.entity_id();
+        let highlight = self.theme.color("terminal.dropBackground").unwrap_or(self.color("editorGroup.dropBackground"));
         div()
             .id("terminal-view")
+            .on_drop(cx.listener(|workbench, tab: &super::editor_groups::DraggedTab, window, cx| {
+                if tab.is_terminal_from(cx.entity_id()) {
+                    cx.stop_propagation();
+                    workbench.drop_terminal_tab_on_panel(tab, window, cx);
+                }
+            }))
             .track_focus(&view.focus)
             .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .bg(background)
+            .drag_over::<super::editor_groups::DraggedTab>(move |style, tab, _, _| {
+                if tab.is_terminal_from(owner) { style.border_2().border_color(highlight) } else { style }
+            })
             .when(tabs_left, |body| body.flex_row_reverse())
             .child(panes)
             .when_some(tabs, |body, width| {

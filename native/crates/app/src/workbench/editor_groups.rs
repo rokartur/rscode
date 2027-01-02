@@ -37,6 +37,7 @@ struct GroupView {
 /// it, and its label for the drag image.
 #[derive(Clone)]
 pub(super) struct DraggedTab {
+    terminal: Option<u32>,
     workbench: gpui::EntityId,
     pub(super) group: u32,
     pub(super) index: usize,
@@ -48,6 +49,10 @@ pub(super) struct DraggedTab {
 }
 
 impl DraggedTab {
+    pub(super) fn is_terminal_from(&self, workbench: gpui::EntityId) -> bool {
+        self.terminal.is_some() && self.is_from(workbench)
+    }
+
     pub(super) fn is_from(&self, workbench: gpui::EntityId) -> bool {
         self.workbench == workbench
     }
@@ -1302,6 +1307,7 @@ impl Workbench {
             workbench: cx.entity_id(),
             group,
             index,
+            terminal: super::terminal_editor::terminal_editor_id(tab),
             resource: Some(tab.document()).filter(|document| document.scheme == "file").map(|document| document.path.clone()),
             offset: gpui::Point::default(),
             label: self.editor_name(&self.editors.group_tabs(group).0[index]).into(),
@@ -1545,6 +1551,17 @@ impl Workbench {
         let Some(target) = self.drop_target_group(group) else { return };
         self.activate_group(target);
         self.move_terminal_to_editor(dragged.id, super::terminal_editor::EditorTarget::SameGroup, window, cx);
+    }
+
+    /// terminalTabbedView.ts _handleContainerDrop: move the original instance even if tab indices changed.
+    pub(super) fn drop_terminal_tab_on_panel(&mut self, tab: &DraggedTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = tab.terminal.filter(|_| tab.is_from(cx.entity_id())) else { return };
+        self.editor_groups.dragged_tab = None;
+        self.editor_groups.tab_drop = None;
+        self.editor_groups.drop_target = None;
+        if self.terminal_view.editor_instances.contains(&id) && self.terminal_view.instance(id).is_some() {
+            self.move_terminal_to_panel(id, window, cx);
+        }
     }
 
     /// `moveEditor` / `doMoveEditorAcrossGroups` of a dropped tab, to `index` or after the target's active editor.
