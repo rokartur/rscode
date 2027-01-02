@@ -392,6 +392,31 @@ fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppConte
     });
 }
 
+/// The Keyboard Shortcuts editor moved out of the modal part fills its group, and its title has the JSON action, which
+/// opens keybindings.json in that group; keybindings.json has Open Keyboard Shortcuts.
+#[gpui::test]
+fn the_keyboard_shortcuts_editor_works_in_the_main_window(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "keybindings-to-main");
+    run(&workbench, "workbench.action.openGlobalKeybindings", cx);
+    run(&workbench, "workbench.action.moveModalEditorToMain", cx);
+    assert!(cx.debug_bounds("modal-editor").is_none());
+    let table = cx.debug_bounds("keybindings-table").expect("the table is drawn in the group");
+    assert!(table.size.height > px(200.), "the rows have room below the header: {table:?}");
+    let json = cx.debug_bounds("workbench.action.openGlobalKeybindingsFile").expect("Open Keyboard Shortcuts (JSON) is in the editor title");
+    cx.simulate_click(json.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.modal_group_open());
+        assert_eq!(workbench.editors.id, 0);
+        assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("keybindings.json"));
+    });
+    let editor = cx.debug_bounds("workbench.action.openGlobalKeybindings").expect("Open Keyboard Shortcuts is in the title of keybindings.json");
+    cx.simulate_click(editor.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(workbench.modal_shows(super::KEYBINDINGS_EDITOR_PATH)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// editorGroupFinder.ts `doFindGroup` with `workbench.editor.useModal: all`: a file and a diff open in the modal part,
 /// whose header shows the diff's Previous and Next Change (editor.contribution.ts `enableInModalMode`); a diff at an
 /// explicit column stays in the grid.

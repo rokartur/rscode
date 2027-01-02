@@ -581,6 +581,22 @@ impl Workbench {
             let button = self.command_button_with_icon(id, Some(&icon), title, Vec::new(), foreground, cx).debug_selector(move || id.into());
             actions.push((1., self.title_action(bar, &actions.len().to_string(), button, cx)));
         }
+        // preferences.contribution.ts Open Keyboard Shortcuts (JSON) (no order) in the Keyboard Shortcuts editor, and Open
+        // Keyboard Shortcuts (order 1) on keybindings.json.
+        let keybindings = pane.filter(|_| self.editors.active_diff().is_none()).and_then(|editor| {
+            let document = editor.document();
+            if document.is(super::modal_editor_group::PREFERENCES_EDITOR_SCHEME, Path::new(super::modal_editor_group::KEYBINDINGS_EDITOR_PATH)) {
+                let title = crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openGlobalKeybindingsFile"), "Open Keyboard Shortcuts (JSON)");
+                return Some((0., "workbench.action.openGlobalKeybindingsFile", title, vec![json!({ "groupId": self.editors.id })]));
+            }
+            let title = || crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openGlobalKeybindings"), "Open Keyboard Shortcuts");
+            (self.keybindings.user_file.as_deref() == Some(document.path.as_path())).then(|| (1., super::keybindings_editor_view::OPEN_COMMAND, title(), Vec::new()))
+        });
+        if let Some((order, id, title, args)) = keybindings {
+            let icon = crate::menus::CommandIcon::Codicon("go-to-file".into());
+            let button = self.command_button_with_icon(id, Some(&icon), title.to_string(), args, foreground, cx).debug_selector(move || id.into()).role(gpui::Role::Button).aria_label(title);
+            actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
+        }
         // preferences.contribution.ts Open Settings (UI) (order 1) on a user, workspace or folder settings file outside a
         // diff editor, and editor.contribution.ts Toggle Layout of a side by side editor, left of Split Editor.
         let settings_ui = pane.filter(|_| self.editors.active_diff().is_none()).and_then(|editor| {
