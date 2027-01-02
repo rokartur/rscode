@@ -28,6 +28,24 @@
 
 ![RSCode editing its own Rust source in the Dark Modern theme](port/assets/readme-editor.png)
 
+## Import settings
+
+On first launch, RSCode offers to import once when it finds a supported editor in its standard location and the default RSCode profile has no settings file. To import later, open the Command Palette and run `Preferences: Import from VS Code (Stable or Insiders), Cursor or VSCodium...`.
+
+The automatic offer is skipped when RSCode is started with `--user-data-dir` or in portable mode; you can still run the Command Palette command manually if a supported editor is detected.
+
+Choose which settings, keyboard shortcuts, snippets, extensions, UI state and recently opened local folders or files to import into the current profile. Settings for features RSCode leaves out, including AI, sign-in, telemetry, remote development and settings sync, are not imported, as are extensions for AI, remote development, Live Share and editor-owned features. Extensions are installed from Open VSX when available; otherwise RSCode tries to copy them from the source editor's extensions folder, which may be needed for Marketplace-only extensions. Publisher trust may be requested.
+
+The importer checks these standard locations. `<editor>` is `Code` (VS Code Stable), `Code - Insiders`, `Cursor` or `VSCodium`; extension paths correspond to those editors in the same order.
+
+| System | Editor user data | Extension folders |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/<editor>/User` | `~/.vscode/extensions`, `~/.vscode-insiders/extensions`, `~/.cursor/extensions`, `~/.vscode-oss/extensions` |
+| Linux | `~/.config/<editor>/User` | `~/.vscode/extensions`, `~/.vscode-insiders/extensions`, `~/.cursor/extensions`, `~/.vscode-oss/extensions` |
+| Windows | `%APPDATA%\<editor>\User` | `%USERPROFILE%\.vscode\extensions`, `%USERPROFILE%\.vscode-insiders\extensions`, `%USERPROFILE%\.cursor\extensions`, `%USERPROFILE%\.vscode-oss\extensions` |
+
+On Linux, the importer uses `~/.config` even when `XDG_CONFIG_HOME` is set. Custom or portable source-editor data folders are not detected. RSCode's default user data is `~/.rscode` (or `%USERPROFILE%\.rscode` on Windows when `HOME` is unset); `--user-data-dir` overrides it, and portable RSCode keeps user data under its portable data folder.
+
 ## Sponsor RSCode
 
 Does your team use RSCode or build extensions for VS Code? [Sponsor RSCode on GitHub](https://github.com/sponsors/rokartur) to help test extensions, catch performance regressions and ship releases for macOS, Linux and Windows.
