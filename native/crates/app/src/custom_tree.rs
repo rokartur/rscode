@@ -75,6 +75,15 @@ impl TreeItem {
     pub fn theme_icon(&self) -> Option<&str> {
         self.dto["themeIcon"]["id"].as_str()
     }
+
+    /// treeView.ts `getFileKind`: the `file` and `folder` theme icons say it, else whether the item has children.
+    pub fn is_folder(&self) -> bool {
+        match self.theme_icon() {
+            Some("file") => false,
+            Some("folder") => true,
+            _ => self.collapsible != Collapsible::None,
+        }
+    }
 }
 
 /// mainThreadTreeViews.ts `TreeViewDragAndDropController`.

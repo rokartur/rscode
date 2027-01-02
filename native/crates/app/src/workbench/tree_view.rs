@@ -842,11 +842,20 @@ impl Workbench {
         let hover = self.tree_item_hover(id, tree, item);
         let checkbox = item.checked().map(|checked| self.tree_item_checkbox(id, &handle, checked, selected, cx));
         let label = self.tree_item_label(item);
+        // `renderElement` passes `explorer.decorations` as the resource label's `fileDecorations`; the focused list's
+        // selection foreground wins over the decoration's color.
+        let decoration = resource_path(&item.dto["resourceUri"]).filter(|_| item.dto["resourceUri"]["scheme"] == "file").and_then(|path| self.file_decoration(&path, item.is_folder()));
+        let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("explorer.decorations.colors") != json!(false)).filter(|_| !(selected && focused));
+        let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| self.setting("explorer.decorations.badges") != json!(false)).map(|badge| {
+            let selector = format!("tree-badge-{handle}");
+            badge.when(selected && focused, |badge| badge.text_color(selection_foreground.unwrap_or(foreground))).debug_selector(move || selector)
+        });
         // `description: true`: the resource's folder as the label service shows it, relative to the workspace.
         let description = match item.dto["description"] {
             Value::Bool(true) => resource_path(&item.dto["resourceUri"]).and_then(|path| path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace()))),
             _ => item.description(),
         };
+        let has_description = description.is_some();
         let clicked = handle.clone();
         let dragged = self.tree_items_drag(id, tree, item, selected);
         let workbench = cx.entity().downgrade();
@@ -889,8 +898,11 @@ impl Workbench {
             .children(checkbox)
             .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
-            .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
+            .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).when_some(decoration_color, |label, color| label.text_color(color)).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
+            // iconlabel.css: the label container grows, so the badge sits at the row's end.
+            .when(badge.is_some() && !has_description, |row| row.child(div().flex_1()))
+            .children(badge)
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, event.modifiers(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {

@@ -526,6 +526,33 @@ fn a_resource_with_a_query_draws_its_files_icon(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// treeView.ts `renderElement`: an item with a file `resourceUri` is a resource label with `explorer.decorations`, so a
+/// decoration provider's badge follows it; an item without a resource has none (rscode#241).
+#[gpui::test]
+fn a_resource_item_shows_its_file_decoration(cx: &mut TestAppContext) {
+    let mut decorated = item("a", None, 0);
+    decorated["resourceUri"] = json!({ "$mid": 1, "scheme": "file", "path": "/project/a.ts" });
+    let (workbench, cx, receiver) = shown_tree("decorations", json!({}), &[(Value::Null, json!([[0, decorated, item("b", None, 0)]]))], false, cx);
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadDecorations", method: "$registerDecorationProvider".into(), args: vec![json!(7), json!("Projects")] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(register, window, cx)));
+    let answer = |method: &str, args: &[Value]| match method {
+        "$provideDecorations" => args[1].as_array().unwrap().iter().filter(|request| request["uri"]["path"] == "/project/a.ts").map(|request| (request["id"].to_string(), json!([false, "Project", "PR", { "id": "list.warningForeground" }]))).collect(),
+        _ => Value::Null,
+    };
+    let asked = sent_with(&receiver, cx, answer);
+    assert_eq!(asked.iter().filter(|(method, _)| *method == "$provideDecorations").count(), 1);
+    assert!(cx.debug_bounds("tree-badge-a").is_some(), "the badge follows the label");
+    assert!(cx.debug_bounds("tree-badge-b").is_none());
+    let user = std::env::temp_dir().join(format!("rscode-tree-view-{}-decorations/User", std::process::id()));
+    workbench.update(cx, |workbench, cx| {
+        *workbench.settings.lock().unwrap() = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None);
+        workbench.settings.lock().unwrap().update_value("explorer.decorations.badges", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("tree-badge-a").is_none(), "explorer.decorations.badges");
+}
+
 /// treeView.ts `URI.revive(icon)`: a file icon URI is opened through its `fsPath`, other schemes keep their `path`.
 #[test]
 fn a_file_icon_uri_is_opened_through_its_fs_path() {
