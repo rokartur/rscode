@@ -1,6 +1,8 @@
+#[cfg(not(windows))]
 use std::path::PathBuf;
 
 use chrono::TimeZone;
+#[cfg(not(windows))]
 use config::workspace::WorkspaceFolder;
 
 use super::*;
