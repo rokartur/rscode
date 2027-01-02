@@ -40,6 +40,17 @@ test('a fix keeps track of the pasted text', () => {
 	expect(applyFix(pasted, [{ range: { start: { line: 1, character: 0 }, end: { line: 2, character: 1 } }, newText: '' }])).toBeUndefined();
 });
 
+test('paste replacements keep CRLF together when line endings change', () => {
+	expect(changedPart('a\r\nb', 'a\nb')).toEqual({ start: 1, end: 3, text: '\n' });
+	expect(changedPart('a\nb', 'a\r\nb')).toEqual({ start: 1, end: 2, text: '\r\n' });
+});
+
+test('paste replacements keep both halves of a supplementary character', () => {
+	// The first pair shares a high surrogate, the second a low surrogate.
+	expect(changedPart('x😀y', 'x😁y')).toEqual({ start: 1, end: 3, text: '😁' });
+	expect(changedPart('x😀y', 'x🈀y')).toEqual({ start: 1, end: 3, text: '🈀' });
+});
+
 test('the changed part is the smallest replacement', () => {
 	expect(changedPart('same', 'same')).toBeUndefined();
 	for (const [before, after] of [['import { a } from "x";\n', 'import { a, b } from "x";\n'], ['', 'import b;\n'], ['aa', 'aaa'], ['aaa', 'a']]) {

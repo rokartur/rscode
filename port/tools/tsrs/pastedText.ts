@@ -38,7 +38,13 @@ export function applyFix({ text, start, end }: Pasted, edits: TextEdit[]): Paste
 	return { text, start, end };
 }
 
-/** The smallest replacement that turns `before` into `after`. */
+// ExtHostDocumentData._positionAt maps the middle of CRLF to the end of the line.
+// A split surrogate pair would also leave an unpaired surrogate in the edit text.
+function splitsPair(text: string, offset: number) {
+	return offset > 0 && (text.codePointAt(offset - 1)! > 0xffff || (text[offset - 1] === '\r' && text[offset] === '\n'));
+}
+
+/** The smallest replacement that keeps line endings and Unicode code points intact. */
 export function changedPart(before: string, after: string) {
 	if (before === after) return undefined;
 	const shorter = Math.min(before.length, after.length);
@@ -46,5 +52,7 @@ export function changedPart(before: string, after: string) {
 	while (start < shorter && before[start] === after[start]) start++;
 	let same = 0;
 	while (same < shorter - start && before[before.length - 1 - same] === after[after.length - 1 - same]) same++;
+	if (splitsPair(before, start) || splitsPair(after, start)) start--;
+	if (splitsPair(before, before.length - same) || splitsPair(after, after.length - same)) same--;
 	return { start, end: before.length - same, text: after.slice(start, after.length - same) };
 }
