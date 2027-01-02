@@ -79,6 +79,16 @@ fn translation(mapper: &KeyboardMapper, keybinding: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_pinned_snapshot_keeps_its_mapper_and_generation() {
+    let pinned_mapper = Arc::new(mapper("mac_en_us", true));
+    let snapshot = MapperSnapshot { generation: 7, mapper: Some(pinned_mapper.clone()), windows: None };
+    let _pinned = pin_snapshot_value(snapshot);
+    assert_eq!(generation(), 7);
+    assert!(Arc::ptr_eq(&current().unwrap(), &pinned_mapper));
+    assert_eq!(parse_keybinding("cmd+z")[0].dispatch().as_deref(), Some("meta+[KeyZ]"), "dispatch uses the pinned mapper, not the global one");
+}
+
+#[test]
 fn mac_de_ch_mapping() {
     assert_eq!(mapper("mac_de_ch", false).dump_debug_info(), fixture("mac_de_ch.txt"));
 }

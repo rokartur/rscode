@@ -3,7 +3,7 @@
 //! keystroke interceptor, so the cases check the commands run and the status messages.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -68,6 +68,16 @@ fn workbench_with(items: Vec<Item>, cx: &mut TestAppContext) -> (Entity<Workbenc
         workbench
     });
     (workbench, cx, calls)
+}
+
+fn add_keyboard_window(theme: crate::theme::Theme, app_root: PathBuf, items: Vec<Item>, cx: &mut TestAppContext) -> gpui::WindowHandle<Workbench> {
+    cx.add_window(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        workbench.set_default_keybindings(items);
+        workbench.set_user_keybindings(Vec::new());
+        workbench
+    })
 }
 
 /// Presses `key` and returns the commands it ran, the chord status and the status bar message after it.
@@ -707,4 +717,30 @@ fn keybinding_repeat_ends_on_a_native_menu_command(cx: &mut TestAppContext) {
     cx.dispatch_action(RunMenuCommand { id: "workbench.action.moveActiveEditorGroupLeft".into() });
     cx.run_until_parked();
     assert_eq!(run_keys("right", cx, &calls), ["workbench.action.moveActiveEditorGroupLeft", "cursorRight"]);
+}
+
+#[gpui::test]
+fn a_mapper_change_refreshes_the_other_windows_keybindings_editor(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let items = vec![kb_item("cmd+k", "myCommand", None)];
+    let first = add_keyboard_window(theme.clone(), app_root.clone(), items.clone(), cx);
+    let second = add_keyboard_window(theme, app_root, items, cx);
+    second.update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openGlobalKeybindings", Vec::new(), window, cx))).unwrap();
+    cx.run_until_parked();
+    let generations = |cx: &mut TestAppContext| {
+        let read = |handle: gpui::WindowHandle<Workbench>, cx: &mut TestAppContext| {
+            handle.read_with(cx, |workbench, _| (workbench.keybindings.generation, workbench.keybindings_editor.model_generation)).unwrap()
+        };
+        (read(first, cx), read(second, cx))
+    };
+    let (first_before, second_before) = generations(cx);
+    assert_eq!(second_before.0, second_before.1, "the open editor starts from the current keybindings");
+    cx.update(|cx| super::notify_keyboard_mappers_changed_with(cx, |workbench| workbench.rebuild_resolver()));
+    cx.run_until_parked();
+    let (first_after, second_after) = generations(cx);
+    assert_eq!(first_after.0, first_before.0 + 1, "the other window rebuilds its resolver");
+    assert_eq!(second_after.0, second_before.0 + 1, "the editor's window rebuilds its resolver");
+    assert_eq!(second_after.1, second_after.0, "the open Keyboard Shortcuts editor rebuilds from the new layout");
 }

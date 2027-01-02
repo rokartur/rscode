@@ -88,6 +88,24 @@ impl Default for Keybindings {
     }
 }
 
+/// Refreshes every workbench window after the shared keyboard mapper changed, so its resolver and open Keyboard
+/// Shortcuts editor show the new layout without waiting for a key press in that window.
+fn notify_keyboard_mappers_changed(cx: &mut App) {
+    notify_keyboard_mappers_changed_with(cx, |workbench| {
+        workbench.refresh_keyboard_mapper();
+    });
+}
+
+fn notify_keyboard_mappers_changed_with(cx: &mut App, mut refresh: impl FnMut(&mut Workbench)) {
+    for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+        let _ = handle.update(cx, |workbench, window, cx| {
+            refresh(workbench);
+            workbench.keybindings_changed(window, cx);
+            cx.notify();
+        });
+    }
+}
+
 /// The keys of `Workbench::view_when_context`: the workspace and trust keys over the borrowed keys extensions set.
 pub(in crate::workbench) struct ViewWhenContext<'a> {
     workspace: [(&'static str, Value); 7],
@@ -212,8 +230,9 @@ impl Workbench {
     }
 
     /// nativeKeyboardLayout.ts: a new keyboard mapper when the input source or `keyboard.dispatch` and
-    /// `keyboard.mapAltGrToCtrlAlt` change, and the keybindings resolved again on it.
-    pub fn refresh_keyboard_mapper(&mut self) {
+    /// `keyboard.mapAltGrToCtrlAlt` change, and the keybindings resolved again on it. Returns whether this window
+    /// saw a new shared mapper, so the caller can refresh the other windows too.
+    pub fn refresh_keyboard_mapper(&mut self) -> bool {
         let setting = |key| self.settings.lock().unwrap().get_value(Some(key), &Default::default());
         let dispatch_key_code = setting("keyboard.dispatch") == Some(json!("keyCode"));
         let map_alt_gr_to_ctrl_alt = setting("keyboard.mapAltGrToCtrlAlt") == Some(json!(true));
@@ -221,12 +240,14 @@ impl Workbench {
         let wayland_keymap = setting("keyboard.waylandKeymap") != Some(json!(false));
         #[cfg(target_os = "linux")]
         crate::keyboard_layout::set_wayland_keymap(wayland_keymap);
-        let _ = crate::keyboard_mapper::refresh(dispatch_key_code, map_alt_gr_to_ctrl_alt, wayland_keymap);
+        let installed = crate::keyboard_mapper::refresh(dispatch_key_code, map_alt_gr_to_ctrl_alt, wayland_keymap);
         // Every window compares its own resolver's mapper generation: the first window installs the shared mapper,
         // the others still rebuild their resolver from that new mapper.
-        if self.keybindings.mapper_generation != crate::keyboard_mapper::generation() {
+        let stale = self.keybindings.mapper_generation != crate::keyboard_mapper::generation();
+        if stale {
             self.rebuild_resolver();
         }
+        installed || stale
     }
 
     /// GPUI's `on_keyboard_layout_change` on Linux and the initial load: read the OS keymap off the GPUI thread.
@@ -271,6 +292,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 if installed {
                     workbench.refresh_keyboard_mapper();
+                    cx.defer(notify_keyboard_mappers_changed);
                 }
                 cx.notify();
             });
@@ -388,12 +410,6 @@ impl Workbench {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = key_code;
-        // A press-selected layout in another window changes the shared mapper; rebuild this window's resolver before
-        // resolving this key even when layout validation does not switch layouts again.
-        #[cfg(target_os = "linux")]
-        if self.keybindings.mapper_generation != crate::keyboard_mapper::generation() {
-            self.rebuild_resolver();
-        }
         if self.keybindings.hold_mode.is_some() {
             // A lone modifier keystroke is that modifier's key up (see below), and every key up ends hold mode.
             if !is_lone_modifier_up(keystroke) {
@@ -405,13 +421,22 @@ impl Workbench {
         // Windows has no native event to read; its layout check is one GetKeyboardLayout per key. Tests keep the
         // US key codes, as macOS tests have no native event.
         if native_event.is_some() || (keybindings::OS == keybindings::Os::Windows && cfg!(not(test))) {
-            self.refresh_keyboard_mapper();
+            if self.refresh_keyboard_mapper() {
+                cx.defer(notify_keyboard_mappers_changed);
+            }
         }
         // Linux: the window picks the active layout from the key press when the main process cannot tell which one of
         // several is active (keyboardLayoutOfKeyPress.ts, nativeKeyboardLayout.ts).
         #[cfg(target_os = "linux")]
-        if self.linux_layout_of_key_press(key_code, keystroke, window) {
-            self.refresh_keyboard_mapper();
+        if self.linux_layout_of_key_press(key_code, keystroke, window) && self.refresh_keyboard_mapper() {
+            cx.defer(notify_keyboard_mappers_changed);
+        }
+        // Pin the shared mapper for this key press: a background load that installs another mapper now must not mix
+        // it with this window's old resolver or change the mapper under the event's chord.
+        let _pinned_mapper = crate::keyboard_mapper::pin_snapshot();
+        if self.keybindings.mapper_generation != crate::keyboard_mapper::generation() {
+            self.rebuild_resolver();
+            cx.defer(notify_keyboard_mappers_changed);
         }
         let chord = crate::keyboard_mapper::event_chord(keystroke);
         if self.keybindings.logging {

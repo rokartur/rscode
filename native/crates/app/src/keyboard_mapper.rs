@@ -8,7 +8,6 @@ pub(crate) mod tests;
 pub mod windows;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::Value;
@@ -102,36 +101,82 @@ impl KeyMapping {
     }
 }
 
+/// The current keyboard layout's mapper and the keymap generation it was built from.
+struct MapperState {
+    mapper: Option<Arc<KeyboardMapper>>,
+    windows: Option<Arc<WindowsKeyboardMapper>>,
+    generation: u64,
+}
+
 /// The mapper of the current keyboard layout; none until the workbench reads the layout, and in tests, where the
 /// US key code labels and dispatch of `FallbackKeyboardMapper` apply.
-static CURRENT: RwLock<Option<Arc<KeyboardMapper>>> = RwLock::new(None);
-/// Counts installed mapper changes, so every window knows to rebuild its own resolver on the new mapper.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+static CURRENT: RwLock<MapperState> = RwLock::new(MapperState { mapper: None, windows: None, generation: 0 });
+
+/// A consistent mapper snapshot: its generation and both platform mappers, so one key press cannot mix old and new.
+#[derive(Clone)]
+pub(super) struct MapperSnapshot {
+    generation: u64,
+    mapper: Option<Arc<KeyboardMapper>>,
+    windows: Option<Arc<WindowsKeyboardMapper>>,
+}
+
+thread_local! {
+    static PINNED: std::cell::RefCell<Option<MapperSnapshot>> = const { std::cell::RefCell::new(None) };
+}
+
+fn current_snapshot() -> MapperSnapshot {
+    let current = CURRENT.read().expect("the keyboard mapper lock is never poisoned");
+    MapperSnapshot { generation: current.generation, mapper: current.mapper.clone(), windows: current.windows.clone() }
+}
+
+pub(super) fn snapshot() -> MapperSnapshot {
+    PINNED.with(|pinned| pinned.borrow().clone()).unwrap_or_else(current_snapshot)
+}
 
 pub fn current() -> Option<Arc<KeyboardMapper>> {
-    CURRENT.read().expect("the keyboard mapper lock is never poisoned").clone()
+    snapshot().mapper
 }
 
 pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Relaxed)
+    snapshot().generation
 }
 
 pub fn install(mapper: Option<KeyboardMapper>) {
-    *CURRENT.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    let mut current = CURRENT.write().expect("the keyboard mapper lock is never poisoned");
+    current.mapper = mapper.map(Arc::new);
+    current.generation = current.generation.wrapping_add(1);
 }
 
 /// The current layout's mapper on Windows, where nativeKeyboardLayout.ts makes a `WindowsKeyboardMapper` for every
 /// layout; none with `keyboard.dispatch: keyCode`, in tests and elsewhere.
-static CURRENT_WINDOWS: RwLock<Option<Arc<WindowsKeyboardMapper>>> = RwLock::new(None);
-
 pub fn current_windows() -> Option<Arc<WindowsKeyboardMapper>> {
-    CURRENT_WINDOWS.read().expect("the keyboard mapper lock is never poisoned").clone()
+    snapshot().windows
 }
 
 pub fn install_windows(mapper: Option<WindowsKeyboardMapper>) {
-    *CURRENT_WINDOWS.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    let mut current = CURRENT.write().expect("the keyboard mapper lock is never poisoned");
+    current.windows = mapper.map(Arc::new);
+    current.generation = current.generation.wrapping_add(1);
+}
+
+/// Pins the current mapper snapshot on this thread until dropped, so one key press uses one mapper throughout.
+pub struct PinnedMapperSnapshot {
+    previous: Option<MapperSnapshot>,
+}
+
+impl Drop for PinnedMapperSnapshot {
+    fn drop(&mut self) {
+        PINNED.with(|pinned| *pinned.borrow_mut() = self.previous.take());
+    }
+}
+
+fn pin_snapshot_value(snapshot: MapperSnapshot) -> PinnedMapperSnapshot {
+    let previous = PINNED.with(|pinned| pinned.borrow_mut().replace(snapshot));
+    PinnedMapperSnapshot { previous }
+}
+
+pub fn pin_snapshot() -> PinnedMapperSnapshot {
+    pin_snapshot_value(current_snapshot())
 }
 
 /// The layout info, selected mapping and settings the installed mapper was made for.

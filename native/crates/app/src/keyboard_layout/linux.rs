@@ -55,6 +55,8 @@ static STATE: Mutex<Option<LinuxState>> = Mutex::new(None);
 static LAYOUT_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The newest background layout load; an older load that finishes later must not overwrite it.
 static LAYOUT_LOAD_REQUEST: AtomicU64 = AtomicU64::new(0);
+/// Bumped when a key press picks another layout, so a pending load keeps that newer selection.
+static SELECTION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn bump_generation() {
     LAYOUT_GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -69,32 +71,50 @@ pub fn has_loaded_layout() -> bool {
     STATE.lock().expect("the Linux keyboard layout lock is never poisoned").is_some()
 }
 
-pub fn begin_layout_load() -> u64 {
-    LAYOUT_LOAD_REQUEST.fetch_add(1, Ordering::Relaxed) + 1
+/// One background layout load and the press-selected layout state when it began.
+#[derive(Clone, Copy, Debug)]
+pub struct LayoutLoadRequest {
+    request: u64,
+    selection_generation: u64,
+}
+
+pub fn begin_layout_load() -> LayoutLoadRequest {
+    let selection_generation = SELECTION_GENERATION.load(Ordering::SeqCst);
+    let request = LAYOUT_LOAD_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
+    LayoutLoadRequest { request, selection_generation }
 }
 
 /// A keymap read off the display server, ready to install on the GPUI thread.
 pub struct LoadedLayout {
     state: LinuxState,
-    request: u64,
+    request: LayoutLoadRequest,
 }
 
-pub fn load_layout(enabled: bool, request: u64) -> LoadedLayout {
+pub fn load_layout(enabled: bool, request: LayoutLoadRequest) -> LoadedLayout {
     LoadedLayout { state: read_state(enabled), request }
 }
 
 impl LoadedLayout {
     /// Installs the result only when it belongs to the newest layout-change request; returns whether it did.
+    /// A layout selected by a key press while this load was pending wins over the loaded layout.
     pub fn install(self) -> bool {
         let mut shared = STATE.lock().expect("the Linux keyboard layout lock is never poisoned");
-        if self.request != LAYOUT_LOAD_REQUEST.load(Ordering::Relaxed) {
-            return false;
-        }
-        *shared = Some(self.state);
+        let installed = install_state(&mut shared, self.state, self.request, LAYOUT_LOAD_REQUEST.load(Ordering::SeqCst), SELECTION_GENERATION.load(Ordering::SeqCst));
         drop(shared);
-        bump_generation();
-        true
+        if installed {
+            bump_generation();
+        }
+        installed
     }
+}
+
+fn install_state(shared: &mut Option<LinuxState>, state: LinuxState, request: LayoutLoadRequest, current_request: u64, selection_generation: u64) -> bool {
+    if request.request != current_request {
+        return false;
+    }
+    let selection_changed = selection_generation != request.selection_generation;
+    *shared = Some(state.preserve_selection(shared.as_ref(), selection_changed));
+    true
 }
 
 /// Called when `keyboard.waylandKeymap` changes; the setting takes effect after a restart, as upstream documents.
@@ -145,12 +165,20 @@ pub fn validate_key_press(key_press: &KeyPress) -> bool {
     };
     let switched = state.validate_key_press(key_press);
     if switched {
+        SELECTION_GENERATION.fetch_add(1, Ordering::SeqCst);
         bump_generation();
     }
     switched
 }
 
 impl LinuxState {
+    fn preserve_selection(mut self, previous: Option<&LinuxState>, selection_changed: bool) -> LinuxState {
+        if selection_changed {
+            self.selected = previous.and_then(|previous| previous.selected.clone());
+        }
+        self
+    }
+
     fn validate_key_press(&mut self, key_press: &KeyPress) -> bool {
         if self.layouts.len() < 2 {
             return false;
@@ -749,6 +777,48 @@ mod tests {
         let ctrl_y = |key| KeyPress { code: "KeyF", key, alt_graph_key: false, is_composing: false };
         assert!(!state.validate_key_press(&ctrl_y("а")), "Ctrl+F on the Russian layout keeps Russian");
         assert!(state.validate_key_press(&ctrl_y("f")), "a Latin key still selects the US layout");
+    }
+
+    #[test]
+    fn a_completed_load_keeps_a_layout_selected_after_it_started() {
+        let us = crate::keyboard_mapper::tests::raw_mapping("linux_en_us");
+        let ru = crate::keyboard_mapper::tests::raw_mapping("linux_ru");
+        let layout = |name: &str, mapping: &Value| LayoutData { info: json!({ "layout": name, "group": 0 }), mapping: mapping.clone() };
+        let old = LinuxState {
+            info: json!({ "layout": "ru", "group": 0 }),
+            mapping: ru.clone(),
+            layouts: vec![layout("us", &us), layout("ru", &ru)],
+            selected: Some(layout("ru", &ru)),
+        };
+        let loaded = || LinuxState {
+            info: json!({ "layout": "us", "group": 0 }),
+            mapping: us.clone(),
+            layouts: vec![layout("us", &us), layout("ru", &ru)],
+            selected: None,
+        };
+        let request = LayoutLoadRequest { request: 3, selection_generation: 5 };
+        let mut shared = Some(old);
+        assert!(install_state(&mut shared, loaded(), request, 3, 6), "the newest load installs");
+        assert_eq!(shared.as_ref().unwrap().selected.as_ref().unwrap().info["layout"], "ru");
+        assert_eq!(shared.as_ref().unwrap().selected.as_ref().unwrap().mapping["KeyA"]["value"], json!("ф"));
+
+        let mut shared = Some(LinuxState {
+            info: json!({ "layout": "ru", "group": 0 }),
+            mapping: ru.clone(),
+            layouts: vec![layout("us", &us), layout("ru", &ru)],
+            selected: Some(layout("ru", &ru)),
+        });
+        assert!(install_state(&mut shared, loaded(), request, 3, 5));
+        assert!(shared.as_ref().unwrap().selected.is_none(), "a selection made before the load does not survive the OS layout change");
+
+        let mut shared = Some(LinuxState {
+            info: json!({ "layout": "ru", "group": 0 }),
+            mapping: ru.clone(),
+            layouts: vec![layout("us", &us), layout("ru", &ru)],
+            selected: Some(layout("ru", &ru)),
+        });
+        assert!(!install_state(&mut shared, loaded(), request, 4, 6), "an older load is discarded");
+        assert_eq!(shared.as_ref().unwrap().selected.as_ref().unwrap().info["layout"], "ru");
     }
 
     #[test]

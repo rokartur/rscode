@@ -127,7 +127,7 @@ pub struct KeybindingsEditor {
     pub(super) group_pane_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     model: Model,
     /// The `Keybindings::generation` the rows were built from.
-    model_generation: u64,
+    pub(super) model_generation: u64,
     entries: Vec<Entry>,
     /// The table's focused and selected row.
     selected: Option<usize>,
@@ -506,7 +506,7 @@ impl Workbench {
     }
 
     /// `onDidUpdateKeybindings`: the shown editor rebuilds its model, keeping the focused row.
-    fn keybindings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keybindings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.keybindings_editor.open || self.keybindings_editor.model_generation == self.keybindings.generation {
             return;
         }
