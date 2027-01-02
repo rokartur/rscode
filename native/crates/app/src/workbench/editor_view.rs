@@ -33,6 +33,8 @@ pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
 #[cfg(test)]
 mod fit_tabs;
+#[cfg(all(test, target_os = "linux"))]
+mod primary_tests;
 mod tab_labels;
 pub(super) mod tab_scroll;
 pub(super) mod tab_wrap;
@@ -1966,7 +1968,14 @@ impl Workbench {
                             let (dragged, origin, height) = (scrolled.clone(), point(bounds.left() + px(margin_shift), bounds.top()), f32::from(bounds.size.height));
                             // Capture runs before the lines' bubble listeners, so they see whether this move scrolls.
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                                if phase != DispatchPhase::Capture { return }
+                                let selecting = match event.pressed_button {
+                                    Some(MouseButton::Left) => true,
+                                    #[cfg(target_os = "linux")]
+                                    Some(MouseButton::Middle) => dragged.update(cx, |workbench, _| workbench.primary_drag(event.position)),
+                                    _ => false,
+                                };
+                                if selecting {
                                     dragged.update(cx, |workbench, cx| workbench.drag_select_moved(origin, height, (metrics.content_left(), content_right), event.position, event.modifiers, cx));
                                 }
                             });
@@ -2012,18 +2021,22 @@ impl Workbench {
                         let lines = lines.on_mouse_down(
                             MouseButton::Middle,
                             cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                                if workbench.row_line_active(model_id, 0) {
+                                if workbench.row_line_active(model_id, 0) && workbench.active_editor_option(&super::editor_options::SELECTION_CLIPBOARD) {
                                     window.focus(&workbench.editor_focus, cx);
-                                    let last = workbench.editors.active().unwrap().document().lines.len() - 1;
-                                    workbench.begin_primary_paste(last, f32::MAX, event.position, cx);
+                                    // mouseTarget.ts _hitTestViewLines: end of the last visible line,
+                                    // even if folding hides the tail or "Show more" truncates the row.
+                                    let editor = workbench.editors.active().unwrap();
+                                    let end = editor.last_shown_position();
+                                    let column = editor.column_x_of(end.line, end.column);
+                                    workbench.begin_primary_paste(end, column, event, cx);
                                 }
                             }),
                         ).on_mouse_up(
                             MouseButton::Middle,
                             cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
                                 if workbench.row_line_active(model_id, 0) {
-                                    let last = workbench.editors.active().unwrap().document().lines.len() - 1;
-                                    workbench.finish_primary_paste(last, event, window, cx);
+                                    let end = workbench.editors.active().unwrap().last_shown_position();
+                                    workbench.finish_primary_paste(end.line, event, window, cx);
                                 }
                             }),
                         );
@@ -3318,7 +3331,9 @@ impl Workbench {
                         let visible = visible_at(workbench, event.position.x);
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         #[cfg(target_os = "linux")]
-                        if workbench.begin_primary_paste(index, visible, event.position, cx) {
+                        if workbench.active_editor_option(&super::editor_options::SELECTION_CLIPBOARD) {
+                            let position = workbench.text_position(index, visible);
+                            workbench.begin_primary_paste(position, mouse_visible_at(workbench, event.position.x), event, cx);
                             workbench.keep_click_at_row_end(view_line, visible);
                             workbench.show_long_line(index, visible, char_width, cx);
                             return;
@@ -3387,6 +3402,15 @@ impl Workbench {
                                 let position = workbench.text_position(index, visible);
                                 workbench.drag_select_at(position, mouse_visible_at(workbench, event.position.x), event.modifiers, true, cx);
                                 workbench.keep_click_at_row_end(view_line, visible);
+                            }
+                            #[cfg(target_os = "linux")]
+                            Some(MouseButton::Middle) if workbench.primary_drag(event.position) => {
+                                if workbench.drag_scrolling.is_none() {
+                                    let visible = visible_at(workbench, event.position.x);
+                                    let position = workbench.text_position(index, visible);
+                                    workbench.drag_select_at(position, mouse_visible_at(workbench, event.position.x), event.modifiers, true, cx);
+                                    workbench.keep_click_at_row_end(view_line, visible);
+                                }
                             }
                             Some(MouseButton::Middle) if workbench.selecting_text.is_some() => workbench.column_select_text(index, mouse_visible_at(workbench, event.position.x), true, cx),
                             _ => {}
@@ -3700,7 +3724,7 @@ impl Workbench {
     /// line, four clicks everything; their drags go on by words or lines. With Alt (`multiCursorModifier`) a click
     /// adds or removes a cursor, and a drag or a double or triple click works on the cursor added last; with Shift
     /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
-    fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
+    pub(super) fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
         let column_selection = self.active_editor_option(&COLUMN_SELECTION);
         let selects_block = self.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
         let classifier = self.word_classifier(false).expect("text is clickable only with an editor open");
@@ -3770,17 +3794,21 @@ impl Workbench {
         self.active_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd"
     }
 
-    fn end_text_selection(&mut self, _cx: &mut Context<Self>) {
+    pub(super) fn end_text_selection(&mut self, _cx: &mut Context<Self>) {
         if self.selecting_text.take().is_some() {
             #[cfg(target_os = "linux")]
-            self.publish_primary_selection(_cx);
+            if let Some(editor) = self.editors.active() {
+                self.publish_primary_selection(editor, _cx);
+            }
         }
     }
 
-    fn end_middle_press(&mut self, _group: u32, _model_id: u32) {
+    fn end_middle_press(&mut self, group: u32, model_id: u32) {
         #[cfg(target_os = "linux")]
-        self.cancel_primary_paste(_group, _model_id);
-        self.selecting_text = None;
+        self.cancel_primary_paste(group, model_id);
+        if self.editors.id == group && self.row_editor_active(model_id) {
+            self.selecting_text = None;
+        }
     }
 
     /// Without the selection clipboard the middle button selects a column (`editor.scrollOnMiddleClick` off): from the pointer, or with
@@ -4820,7 +4848,7 @@ mod tests {
         assert_eq!(selection_corners(None, (20.5, 80.), Some((20., 60.)), 2.), corners(Extern, Flat, Extern, Extern));
     }
 
-    fn workbench_in<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    pub(super) fn workbench_in<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();

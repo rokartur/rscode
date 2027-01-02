@@ -1,19 +1,21 @@
 //! Linux's editor selection (codeEditor/electron-browser/selectionClipboard.ts).
-//! The native editor has no browser to paste PRIMARY on release. Use GPUI's seat
-//! for both directions and keep the ordinary clipboard and its metadata separate.
+//! GPUI owns the seat. The regular clipboard and its paste metadata stay separate.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
-use gpui::{ClipboardItem, Context, MouseUpEvent, Pixels, Point, Task, Window, px};
+use futures::channel::oneshot;
+use gpui::{ClipboardItem, Context, MouseDownEvent, MouseUpEvent, Pixels, Point, Task, Window, px};
 use serde_json::Value;
 
-use super::Workbench;
-use crate::editor::Position;
 use super::editor_options::SELECTION_CLIPBOARD;
+use super::editor_view::MouseDown;
+use super::Workbench;
+use crate::commands::Outcome;
+use crate::editor::{OpenEditor, Position};
 
 #[derive(Default)]
 pub(super) struct SelectionClipboard {
-    pending: Option<Task<()>>,
+    pending: HashMap<(u32, u32), Task<()>>,
     press: Option<Press>,
 }
 
@@ -22,47 +24,69 @@ struct Press {
     model: u32,
     caret: Position,
     origin: Point<Pixels>,
+    dragged: bool,
+    plain_click: bool,
+}
+
+impl Press {
+    fn moved(&mut self, position: Point<Pixels>) {
+        let delta = position - self.origin;
+        self.dragged |= delta.x.abs() > px(4.) || delta.y.abs() > px(4.);
+    }
 }
 
 impl Workbench {
-    /// Coalesce keyboard changes as SelectionClipboard does. For mouse selections
-    /// the release publishes immediately, without copying on every drag event.
+    /// Each code editor has its own scheduler. In particular with_host_editor
+    /// restores the active group before the timer for another split runs.
     pub(super) fn primary_selection_changed(&mut self, source: &str, cx: &mut Context<Self>) {
-        self.selection_clipboard.pending = None;
-        if source == "restoreState" || (source == "mouse" && self.selecting_text.is_some()) {
-            return;
-        }
         let Some(editor) = self.editors.active() else { return };
-        if editor.selection().is_empty() {
+        let key = (self.editors.id, editor.model_id);
+        if !self.selection_clipboard.pending.is_empty() {
+            self.selection_clipboard.pending.remove(&key);
+        }
+        if editor.selection().is_empty() || source == "restoreState" || (source == "mouse" && self.selecting_text.is_some()) {
             return;
         }
-        let (group, model) = (self.editors.id, editor.model_id);
-        self.selection_clipboard.pending = Some(cx.spawn(async move |workbench, cx| {
+        let task = cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                if workbench.editors.id == group && workbench.editors.active().is_some_and(|editor| editor.model_id == model) {
-                    workbench.publish_primary_selection(cx);
+                workbench.selection_clipboard.pending.remove(&key);
+                let (group, model) = key;
+                let editor = if workbench.editors.id == group {
+                    workbench.editors.editor_by_id(model)
+                } else {
+                    workbench.editors.group(group).and_then(|group| group.editors.iter().find(|editor| editor.model_id == model))
+                };
+                if let Some(editor) = editor {
+                    workbench.publish_primary_selection(editor, cx);
                 }
             });
-        }));
+        });
+        self.selection_clipboard.pending.insert(key, task);
     }
 
-    pub(super) fn publish_primary_selection(&self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
+    pub(super) fn publish_primary_selection(&self, editor: &OpenEditor, cx: &mut Context<Self>) {
         if !editor.selection().is_empty() && self.editor_option(editor, &SELECTION_CLIPBOARD) && let Some(text) = editor.primary_selection_text() {
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
     }
 
-    /// viewController.ts dispatchMouse: on Linux a middle press places the caret
-    /// instead of starting column selection when selectionClipboard is enabled.
-    pub(super) fn begin_primary_paste(&mut self, line: usize, visible: f32, origin: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        if !self.active_editor_option(&SELECTION_CLIPBOARD) {
-            return false;
-        }
-        self.click_text(line, visible, gpui::Modifiers::default(), false, 1, cx);
-        let Some(editor) = self.editors.active() else { return false };
-        self.selection_clipboard.press = Some(Press { group: self.editors.id, model: editor.model_id, caret: editor.selection().head, origin });
+    /// The enabled middle button follows the same selection and multi-cursor
+    /// rules as a left press. Only an unmodified single click may paste.
+    pub(super) fn begin_primary_paste(&mut self, position: Position, visible: f32, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+        self.dispatch_mouse(position, visible, event.modifiers, event.modifiers.shift, event.click_count, true, cx);
+        let Some(editor) = self.editors.active() else { return };
+        self.selection_clipboard.press = Some(Press {
+            group: self.editors.id, model: editor.model_id, caret: editor.selection().head,
+            origin: event.position, dragged: false, plain_click: event.click_count == 1 && event.modifiers == gpui::Modifiers::default(),
+        });
+    }
+
+    /// Stay in selection mode even when the pointer returns to the press location.
+    pub(super) fn primary_drag(&mut self, position: Point<Pixels>) -> bool {
+        let Some(press) = self.selection_clipboard.press.as_mut() else { return false };
+        press.moved(position);
         true
     }
 
@@ -72,27 +96,54 @@ impl Workbench {
         }
     }
 
-    pub(super) fn finish_primary_paste(&mut self, line: usize, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
-        let Some(press) = self.selection_clipboard.press.take() else { return };
-        let delta = event.position - press.origin;
-        if press.group != self.editors.id || press.caret.line != line || !self.row_line_active(press.model, line)
-            || !self.editors.active().is_some_and(|editor| editor.selection().is_empty() && editor.selection().head == press.caret)
-            || delta.x.abs() > px(4.) || delta.y.abs() > px(4.) || !self.editor_focus.is_focused(window)
-            || !self.active_editor_option(&SELECTION_CLIPBOARD)
-        {
+    pub(super) fn finish_primary_paste(&mut self, line: usize, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut press) = self.selection_clipboard.press.take() else { return };
+        press.moved(event.position);
+        if press.group != self.editors.id || !self.row_line_active(press.model, line) || !self.editor_focus.is_focused(window) {
             return;
         }
-        self.paste_primary_selection(cx);
+        self.end_text_selection(cx);
+        if press.plain_click && !press.dragged && press.caret.line == line && self.active_editor_option(&SELECTION_CLIPBOARD)
+            && self.editors.active().is_some_and(|editor| editor.selection().is_empty() && editor.selection().head == press.caret)
+        {
+            drop(self.paste_primary_selection(window, cx));
+        }
     }
 
-    /// PasteSelectionClipboardAction sends plain text to Handler.Paste. In particular,
-    /// an Explorer file list or line-copy metadata on CLIPBOARD must not affect it.
-    pub(super) fn paste_primary_selection(&mut self, cx: &mut Context<Self>) {
+    /// An explicit command may target a writable active editor with focus in
+    /// the Explorer. A mouse paste additionally checks text focus on release.
+    pub(super) fn paste_primary_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.editors.active().is_none() || self.edit_blocked(true, cx) {
-            return;
+            return Outcome::done();
         }
-        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
-            drop(self.default_paste(&text, &Value::Null, cx));
-        }
+        let editor = self.editors.active().unwrap();
+        let target = (self.editors.id, editor.model_id, editor.text_model().version_id);
+        let selections = editor.selections.clone();
+        let focus = window.focused(cx);
+        let read = cx.read_primary_text_async();
+        let (done, pending) = oneshot::channel();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let Some(text) = read.await else {
+                let _ = done.send(Ok(Value::Null));
+                return;
+            };
+            let outcome = workbench.update_in(cx, |workbench, window, cx| {
+                let Some(editor) = workbench.editors.active() else { return Outcome::done() };
+                let current = (workbench.editors.id, editor.model_id, editor.text_model().version_id);
+                if current != target || editor.selections != selections
+                    || !window.is_window_active() || window.focused(cx) != focus || workbench.edit_blocked(true, cx)
+                {
+                    return Outcome::done();
+                }
+                workbench.default_paste(&text, &Value::Null, cx)
+            });
+            let result = match outcome {
+                Ok(Outcome::Ready(result)) => result,
+                Ok(Outcome::Pending(reply)) => reply.await.unwrap_or(Ok(Value::Null)),
+                Err(_) => Ok(Value::Null),
+            };
+            let _ = done.send(result);
+        }).detach();
+        Outcome::Pending(pending)
     }
 }

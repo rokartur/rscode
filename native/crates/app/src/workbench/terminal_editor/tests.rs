@@ -323,6 +323,9 @@ fn paste_workbench<'a>(cx: &'a mut TestAppContext, name: &str, settings: &str) -
         let id = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Editor, PASTE_PROCESS.with(|process| process.clone()), window, cx);
         workbench.open_terminal_editor(id, super::EditorTarget::SameGroup, window, cx);
     });
+    // A pending PRIMARY paste checks that its target window is still active.
+    #[cfg(target_os = "linux")]
+    cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     (workbench, cx, dir)
 }
