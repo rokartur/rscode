@@ -291,11 +291,15 @@ function languageName(locale) {
 	}
 }
 
-// Default locale first. `pl` also matches `pl-PL` or `pl_PL` (and the other way round) when no exact name exists.
+// Prefer the exact folder name, then the same locale with different casing or separators, then its language.
 function withDefaultFirst(locales, displayLocale) {
-	const language = locale => locale.split(/[-_]/)[0].toLowerCase();
+	const normalize = locale => locale.replaceAll('_', '-').toLowerCase();
+	const preferred = normalize(displayLocale);
+	const language = preferred.split('-')[0];
 	const sorted = [...locales].sort();
-	const defaultLocale = sorted.find(locale => locale === displayLocale) ?? sorted.find(locale => language(locale) === language(displayLocale));
+	const defaultLocale = sorted.find(locale => locale === displayLocale)
+		?? sorted.find(locale => normalize(locale) === preferred)
+		?? sorted.find(locale => locale.split(/[-_]/)[0].toLowerCase() === language);
 	return defaultLocale ? [defaultLocale, ...sorted.filter(locale => locale !== defaultLocale)] : sorted;
 }
 

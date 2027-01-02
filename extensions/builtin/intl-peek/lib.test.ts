@@ -134,6 +134,12 @@ test('a plural form a language does not use is not missing in it', () => {
 	expect(keysFor('not a tag', known)).toEqual(known);
 });
 
+test('the matching region wins before falling back to another locale of the same language', () => {
+	expect(withDefaultFirst(['pt_BR', 'pt_PT', 'en'], 'pt-PT')).toEqual(['pt_PT', 'en', 'pt_BR']);
+	expect(withDefaultFirst(['en-GB', 'en-US'], 'en_us')).toEqual(['en-US', 'en-GB']);
+	expect(withDefaultFirst(['pt-PT', 'pt_PT'], 'pt_PT')).toEqual(['pt_PT', 'pt-PT']);
+});
+
 test('the default locale goes first, matched by name, then by language', () => {
 	expect(withDefaultFirst(['pl', 'en', 'de'], 'pl')).toEqual(['pl', 'de', 'en']);
 	expect(withDefaultFirst(['pl_PL', 'en_US'], 'pl')).toEqual(['pl_PL', 'en_US']);
