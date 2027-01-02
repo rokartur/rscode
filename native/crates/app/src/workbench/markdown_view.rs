@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{prelude::FluentBuilder as _, AnyElement, BorderStyle, ClickEvent, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
+use pulldown_cmark::Alignment;
 use serde_json::Value;
 
 use super::Workbench;
@@ -55,6 +56,84 @@ impl MarkdownStyle<'_> {
             _ => self.link_foreground,
         }
     }
+}
+
+/// A `<table>` with the browser's styles, as VS Code gives it none of its own: no borders, 1px of padding around each
+/// cell, 2px between them, and the header centered. A table wider than its place shrinks its columns down to their longest
+/// word.
+pub(super) fn markdown_table(id: &str, alignments: &[Alignment], rows: &[Vec<Inline>], font_size: f32, text_system: &gpui::TextSystem, mut cell: impl FnMut(usize, usize, &Inline) -> AnyElement) -> Div {
+    let widths = table_columns(rows, font_size, text_system);
+    let total: f32 = widths.iter().map(|(_, width)| width).sum();
+    let id = |part: String| gpui::SharedString::from(format!("{id}-table{part}"));
+    let mut table = div().id(id(String::new())).role(gpui::Role::Table).debug_selector(|| "markdown-table".into()).flex().flex_col().gap(px(2.)).w(px(total)).max_w_full();
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut line = div().id(id(format!("-{row_index}"))).role(gpui::Role::Row).flex();
+        for (column, inline) in row.iter().enumerate() {
+            let (word, width) = widths[column];
+            // Every row has the same basis and minimum for a column, so its cells shrink alike.
+            let content = div().flex_shrink(1.).flex_basis(px(width)).min_w(px(word)).p(px(1.)).pr(px(3.));
+            let content = content.id(id(format!("-{row_index}-{column}"))).role(if row_index == 0 { gpui::Role::ColumnHeader } else { gpui::Role::Cell }).aria_label(inline.text.clone());
+            let content = content.debug_selector(move || format!("markdown-cell-{row_index}-{column}"));
+            let alignment = match alignments[column] {
+                Alignment::None if row_index == 0 => Alignment::Center,
+                alignment => alignment,
+            };
+            let drawn = cell(row_index, column, inline);
+            // `markdown_inline` draws a text with icons or boxes as a row of its own, which the text's alignment does not move.
+            let flows = !inline.icons.is_empty() || !html_boxes(inline).is_empty();
+            line = line.child(match alignment {
+                Alignment::Center if flows => content.flex().justify_center().child(div().min_w_0().child(drawn)),
+                Alignment::Right if flows => content.flex().justify_end().child(div().min_w_0().child(drawn)),
+                Alignment::Center => content.text_center().child(drawn),
+                Alignment::Right => content.text_right().child(drawn),
+                Alignment::None | Alignment::Left => content.child(drawn),
+            });
+        }
+        table = table.child(line);
+    }
+    div().child(table)
+}
+
+/// The width of each column of a table with its longest word alone on a line, and with no line wrapped.
+pub(super) fn table_columns(rows: &[Vec<Inline>], font_size: f32, text_system: &gpui::TextSystem) -> Vec<(f32, f32)> {
+    let mut columns: Vec<(f32, f32)> = Vec::new();
+    for row in rows {
+        columns.resize(columns.len().max(row.len()), (0., 0.));
+        for (column, cell) in columns.iter_mut().zip(row) {
+            let (word, width) = text_widths(cell, font_size, text_system);
+            *column = (column.0.max(word), column.1.max(width));
+        }
+    }
+    // The padding, the space between the cells, and a pixel for the kerning that the advances leave out.
+    columns.into_iter().map(|(word, width)| (word + 5., width + 5.)).collect()
+}
+
+/// The widest word and the whole of a text, by the advances of its chars in the fonts `markdown_text` draws them in.
+fn text_widths(inline: &Inline, font_size: f32, text_system: &gpui::TextSystem) -> (f32, f32) {
+    let icons = 16. * inline.icons.len() as f32;
+    let (mut word, mut widest, mut width) = (0_f32, if inline.icons.is_empty() { 0_f32 } else { 16. }, icons);
+    let mut measure = |text: &str, code: bool, bold: bool| {
+        let mut font = gpui::font(if code { EDITOR_FONT } else { UI_FONT });
+        if bold {
+            font.weight = FontWeight::BOLD;
+        }
+        let font = text_system.resolve_font(&font);
+        for char in text.chars() {
+            // A char the font lacks comes from another one: most such scripts and emoji are about as wide as high.
+            let advance: f32 = text_system.advance(font, px(font_size), char).map_or(font_size, |size| size.width.into());
+            width += advance;
+            word = if char.is_whitespace() { 0. } else { word + advance };
+            widest = widest.max(word);
+        }
+    };
+    let mut offset = 0;
+    for span in &inline.spans {
+        measure(&inline.text[offset..span.range.start], false, false);
+        measure(&inline.text[span.range.clone()], span.code, span.bold);
+        offset = span.range.end;
+    }
+    measure(&inline.text[offset..], false, false);
+    (widest, width)
 }
 
 /// The selectable markdown's texts in the window's `TextSelection`.
@@ -127,6 +206,7 @@ impl Workbench {
                 color.a *= 0.5;
                 div().mb(px(-4.)).mx(px(-8.)).h(px(1.)).bg(color)
             }
+            Block::Table { alignments, rows } => markdown_table(id, alignments, rows, style.font_size, &cx.text_system().clone(), |row, column, cell| self.markdown_inline(&format!("{id}-{row}-{column}"), cell, style, cx)).line_height(px(style.line_height)),
         }
     }
 
@@ -634,4 +714,42 @@ fn inline_slice(inline: &Inline, range: Range<usize>) -> Inline {
         }
     }
     Inline { text: inline.text[range].to_owned(), spans, icons: Vec::new(), icon_links: Vec::new(), labels: inline.labels }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Render, TestAppContext, point, size};
+
+    use super::*;
+
+    struct Table(Rc<Vec<Vec<Inline>>>);
+
+    impl Render for Table {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let alignments = [Alignment::None, Alignment::Left];
+            markdown_table("test", &alignments, &self.0, 12., &cx.text_system().clone(), |_, _, inline| div().child(inline.text.clone()).into_any_element())
+        }
+    }
+
+    /// The browser's auto layout: a wide table takes the room from its long column, and a column of one word keeps it.
+    #[gpui::test]
+    fn a_narrow_table_keeps_the_longest_word_of_each_column(cx: &mut TestAppContext) {
+        let source = format!("| Value | Meaning |\n|---|:--|\n| basic | {} |\n| off | no |", "checks it all ".repeat(40));
+        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: &source, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
+        let Some(Block::Table { rows, .. }) = blocks.into_iter().next() else { panic!("one table") };
+        let rows = Rc::new(rows);
+        let (view, cx) = cx.add_window_view(|_, _| Table(rows.clone()));
+        cx.simulate_resize(size(px(300.), px(600.)));
+        cx.run_until_parked();
+        let (word, width) = cx.update(|window, _| table_columns(&rows, 12., window.text_system())[0]);
+        assert_eq!(word, width, "one word a cell");
+        let cell = |row: usize, column: usize, cx: &mut gpui::VisualTestContext| cx.debug_bounds(format!("markdown-cell-{row}-{column}").leak()).unwrap();
+        for row in 0..3 {
+            assert!((f32::from(cell(row, 0, cx).size.width) - width).abs() < 1., "row {row}");
+            assert_eq!(cell(row, 1, cx).left(), cell(0, 1, cx).left(), "the columns stay aligned");
+        }
+        assert!(cell(1, 1, cx).right() <= px(301.));
+        assert_eq!(cell(0, 0, cx).origin, point(px(0.), px(0.)));
+        drop(view);
+    }
 }
