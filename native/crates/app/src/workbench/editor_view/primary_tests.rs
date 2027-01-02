@@ -49,6 +49,52 @@ fn primary_action_uses_the_active_editor_and_discards_a_late_result(cx: &mut Tes
 }
 
 #[gpui::test]
+fn primary_paste_cancels_when_the_caret_moves_away_and_back(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("primary-return", cx);
+    let path = dir.join("text.txt");
+    std::fs::write(&path, "ab").unwrap();
+    workbench.update_in(cx, |w, window, cx| {
+        w.open_file(path, true, window, cx);
+        cx.write_to_primary(ClipboardItem::new_string("X".into()));
+        // The reply cannot run until this update yields.
+        drop(w.execute_command(PASTE, vec![], window, cx));
+        drop(w.execute_command("cursorRight", vec![], window, cx));
+        assert_eq!(w.editors.active().unwrap().selection().head, Position::new(0, 1));
+        drop(w.execute_command("cursorLeft", vec![], window, cx));
+        assert_eq!(w.editors.active().unwrap().selection().head, Position::new(0, 0));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| assert_eq!(w.editors.active().unwrap().document().lines, ["ab"]));
+    workbench.update_in(cx, |w, window, cx| drop(w.execute_command(PASTE, vec![], window, cx)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| assert_eq!(w.editors.active().unwrap().document().lines, ["Xab"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn primary_paste_survives_an_unchanged_caret_and_moves_in_another_split(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("primary-other-caret", cx);
+    let path = dir.join("text.txt");
+    std::fs::write(&path, "ab").unwrap();
+    workbench.update_in(cx, |w, window, cx| {
+        w.open_file(path, true, window, cx);
+        let other = w.editors.id;
+        drop(w.execute_command("workbench.action.splitEditor", vec![], window, cx));
+        assert_ne!(w.editors.id, other);
+        cx.write_to_primary(ClipboardItem::new_string("X".into()));
+        drop(w.execute_command(PASTE, vec![], window, cx));
+        w.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(0, 0))]);
+        w.with_group(other, |w| {
+            w.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(0, 1))]);
+            w.primary_selection_changed("api", cx);
+        });
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| assert_eq!(w.editors.active().unwrap().document().lines, ["Xab"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn primary_keyboard_publication_waits_for_the_last_change_and_survives_collapse(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("primary-keyboard", cx);
     let path = dir.join("text.txt");

@@ -218,6 +218,10 @@ impl OpenEditor {
         self.validate_auto_closed();
         if self.selections != previous {
             self.cursor_changed = true;
+            #[cfg(target_os = "linux")]
+            {
+                self.selection_generation = self.selection_generation.wrapping_add(1);
+            }
             self.record_cursor_state(previous);
         }
         self.unfold_at_hidden_cursors();
