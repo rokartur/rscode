@@ -567,7 +567,7 @@ impl Workbench {
     /// The box `window` leaves out of its WebView2 children for the hover it shows, known once the hover is laid out.
     #[cfg(windows)]
     pub(super) fn hover_cutouts(&self, window: &Window) -> Option<&super::webview_panels::SharedCutouts> {
-        self.hovers.shown.as_ref().filter(|_| self.auxiliary_part_of_window(window) == self.auxiliary_windows.active()).map(|shown| &shown.cutouts)
+        self.hovers.shown.as_ref().filter(|_| self.shows_overlays(window)).map(|shown| &shown.cutouts)
     }
 
     /// hoverService.ts `showManagedHover` (`list.showHover`): the target's hover at once, placed by its bounds.

@@ -647,8 +647,7 @@ impl Workbench {
             if pages.is_empty() {
                 return None;
             }
-            let quick_input = self.quick_inputs.current().map(|_| &self.quick_inputs.cutouts);
-            let overlays: Vec<_> = self.context_menu.as_ref().map(|menu| &menu.cutouts).into_iter().chain(quick_input).chain(self.dialogs.first().map(|dialog| &dialog.cutouts)).cloned().collect();
+            let overlays = self.overlay_cutouts(window);
             let tooltip = self.hover_cutouts(window).cloned();
             let paint = move |_, _, window: &mut Window, cx: &mut App| {
                 let id = window.window_handle().window_id();
@@ -675,6 +674,17 @@ impl Workbench {
             };
             Some(canvas(|_, _, _| (), paint).absolute().size_0().into_any_element())
         }
+    }
+
+    /// The boxes of the menu, quick input and dialog that `window` shows. Right after the overlays moved to another
+    /// window, they still name the one that laid them out last, which draws them no more.
+    #[cfg(windows)]
+    fn overlay_cutouts(&self, window: &Window) -> Vec<SharedCutouts> {
+        if !self.shows_overlays(window) {
+            return Vec::new();
+        }
+        let quick_input = self.quick_inputs.current().map(|_| &self.quick_inputs.cutouts);
+        self.context_menu.as_ref().map(|menu| &menu.cutouts).into_iter().chain(quick_input).chain(self.dialogs.first().map(|dialog| &dialog.cutouts)).cloned().collect()
     }
 
     /// Whether an overlay is open that takes the keyboard, and the presses beside it, from every webview.
@@ -3975,6 +3985,37 @@ mod tests {
                 assert_eq!(got_focus.get(), None);
             }
         });
+    }
+
+    /// A dialog moves to the window that becomes active. The one it left could redraw first, and cut the dialog's old box
+    /// out of its webviews with nothing to draw there.
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_window_cuts_out_only_the_overlays_it_shows(cx: &mut gpui::TestAppContext) {
+        use super::super::dialog_view::{CustomDialog, DialogButton};
+        let (workbench, cx) = menu_window(cx);
+        let (main, auxiliary, _) = add_auxiliary_menu_window(&workbench, cx);
+        let dialog = CustomDialog { icon: "warning", message: "Move?".into(), detail: None, details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons: vec![DialogButton { label: "OK".into(), detail: None }], cancel: Some(0) };
+        let _answer = workbench.update(cx, |workbench, cx| workbench.show_custom_dialog(dialog, cx));
+        cx.run_until_parked();
+        let boxes = |window: gpui::AnyWindowHandle, cx: &mut gpui::VisualTestContext| {
+            window.update(cx, |_, window, cx| {
+                let id = window.window_handle().window_id();
+                workbench.read(cx).overlay_cutouts(window).iter().map(|overlay| overlay.borrow().for_window(id).len()).sum::<usize>()
+            }).unwrap()
+        };
+        assert_eq!((boxes(main, cx), boxes(auxiliary, cx)), (1, 0));
+        // No window draws before the update ends: this is the main window's next frame.
+        main.update(cx, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                let part = workbench.auxiliary_windows.part_ids().next();
+                workbench.window_activated(part, cx);
+                assert_eq!(workbench.dialogs[0].cutouts.borrow().window(), Some(main.window_id()), "the editor window has yet to draw the dialog");
+                assert!(workbench.overlay_cutouts(window).is_empty());
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!((boxes(main, cx), boxes(auxiliary, cx)), (0, 1));
     }
 
     #[cfg(target_os = "windows")]

@@ -521,6 +521,12 @@ impl Workbench {
         self.auxiliary_windows.part_of_window(window.window_handle())
     }
 
+    /// The overlays show in the active window of the workbench (`window_overlays`).
+    #[cfg(windows)]
+    pub(super) fn shows_overlays(&self, window: &Window) -> bool {
+        self.auxiliary_part_of_window(window) == self.auxiliary_windows.active()
+    }
+
     /// A part's most recently active group.
     pub(super) fn part_active_group(&self, part: u32) -> Option<u32> {
         self.editors.group_ids_mru().into_iter().find(|group| self.part_of_group(*group) == Some(part))
