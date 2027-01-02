@@ -2,6 +2,8 @@
 //! breakpointEditorContribution.ts, the call stack line decorations of callStackEditorContribution.ts, and the
 //! breakpoint widget (breakpointWidget.ts) that edits a condition, hit count or log message in a zone below the line.
 
+use std::rc::Rc;
+
 use gpui::{AnyElement, ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -268,14 +270,13 @@ impl Workbench {
     }
 
     /// The glyph margin of one line: its breakpoint, the stack frame arrow, or the hint under the pointer.
-    pub(super) fn breakpoint_glyph_margin(&self, editor: &OpenEditor, index: usize, width: f32, line_height: f32, icon: Option<Div>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn breakpoint_glyph_margin(&self, editor: &OpenEditor, (uri, uri_string): (Rc<Value>, Rc<String>), index: usize, metrics: super::editor_view::EditorMetrics, icon: Option<Div>, cx: &mut Context<Self>) -> AnyElement {
         let line = index as u32 + 1;
-        let uri_string = editor.document().uri_string();
         let model = &self.debug.model;
         let debug_active = matches!(self.debug.state(), crate::debug::session::State::Running | crate::debug::session::State::Stopped);
         let dirty = editor.is_dirty();
         let breakpoint = model.breakpoints_in(&uri_string).find(|breakpoint| breakpoint.line_number() == line);
-        let mut cell = div().id(("glyph-margin", index)).relative().w(px(width)).h(px(line_height)).flex_none().flex().items_center().justify_center();
+        let mut cell = div().id(("glyph-margin", index)).relative().w(px(metrics.glyph_margin_width())).h(px(metrics.line_height)).flex_none().flex().items_center().justify_center();
         let frame = self.stack_frame_glyph(editor, line);
         let mut dot = None;
         match (breakpoint, frame) {
@@ -290,7 +291,7 @@ impl Workbench {
             // breakpointEditorContribution.ts `onMouseMove`: the hint only where breakpoints can be set.
             // shortcut: one lane, where glyphMargin.ts puts an extension's icon (center) and a breakpoint (right) side by
             // side: a breakpoint, a stack frame or a test covers the icon, and the icon the hint; add lanes when both matter.
-            (None, None) if icon.is_none() && self.debug_view_hint_line() == Some((uri_string.clone(), index)) && self.can_set_breakpoints_in(editor) => {
+            (None, None) if icon.is_none() && self.debug_view.hint.as_ref().is_some_and(|(resource, row)| *row == index && resource == uri_string.as_ref()) && self.can_set_breakpoints_in(editor) => {
                 cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(0.4).child(self.breakpoint_icon("debug-hint", 16.)));
             }
             (None, None) => {
@@ -305,14 +306,13 @@ impl Workbench {
         if let Some(color) = dot {
             cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().child(self.icon("debug-stackframe-dot", 16., 16., self.color(color))));
         }
-        let uri = editor.document().uri();
-        let hover_uri = uri_string.clone();
+        let hover_uri = uri_string;
         cell.cursor_pointer()
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 let hint = &mut workbench.debug_view.hint;
                 match hovered {
-                    true => *hint = Some((hover_uri.clone(), index)),
-                    false if hint.as_ref() == Some(&(hover_uri.clone(), index)) => *hint = None,
+                    true => *hint = Some(((*hover_uri).clone(), index)),
+                    false if hint.as_ref().is_some_and(|(resource, row)| *row == index && resource == hover_uri.as_ref()) => *hint = None,
                     false => return,
                 }
                 cx.notify();
@@ -331,10 +331,6 @@ impl Workbench {
                 workbench.show_line_number_context_menu(index, event.position, false, window, cx);
             }))
             .into_any_element()
-    }
-
-    fn debug_view_hint_line(&self) -> Option<(String, usize)> {
-        self.debug_view.hint.clone()
     }
 
     /// callStackEditorContribution.ts: the top frame of each stopped thread in this file, and the focused frame.
@@ -800,6 +796,85 @@ mod tests {
         let language = workbench.editors.active().unwrap().document().language_id.clone();
         let description = json!({ "contributes": { "breakpoints": [{ "language": language }] } });
         workbench.extensions.push(exthost::scan::ScannedExtension { id: "a.node".into(), location: "/node".into(), description: description.into() });
+    }
+
+    /// breakpointEditorContribution.ts: moving across glyph rows retargets the hint, and clicks toggle the
+    /// breakpoint for the displayed resource and 1-based line, not a neighbor or another resource.
+    #[gpui::test]
+    fn breakpoint_glyph_margin_tracks_resource_and_row(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, VisualTestContext, point, px};
+
+        let (workbench, cx, _host) = workbench_with_tests("breakpoint-glyph-margin", &[], cx);
+        let (model_id, metrics, top, uri, other_uri) = workbench.update_in(cx, |workbench, window, cx| {
+            add_debugger(workbench);
+            let editor = workbench.editors.active().unwrap();
+            let uri = editor.document().uri_string();
+            let mut other = editor.document().uri();
+            other["path"] = json!(format!("{}.other.js", other["path"].as_str().unwrap()));
+            let other_uri = crate::debug::uri_string(&other);
+            let metrics = workbench.editor_metrics(editor, window);
+            let top = editor.line_top(0, workbench.editors.viewport) - editor.scroll.top;
+            let model_id = editor.model_id;
+            workbench.debug.model.add_breakpoints(&other, vec![BreakpointData::at(2)]);
+            workbench.debug_view.hint = Some((other_uri.clone(), 1));
+            cx.notify();
+            (model_id, metrics, top, uri, other_uri)
+        });
+        cx.run_until_parked();
+        let area = cx.debug_bounds(format!("text-area-{model_id}").leak()).unwrap();
+        assert!(metrics.glyph_margin_width() > 0.);
+        let gutter = |row: usize| area.origin + point(px(metrics.glyph_margin_width() / 2.), px(top + (row as f32 + 0.5) * metrics.line_height));
+        let text = area.origin + point(px(metrics.content_left() + 10.), px(top + 0.5 * metrics.line_height));
+        let glyph_at = |cx: &mut VisualTestContext, row| {
+            cx.debug_bounds("codicon-circle-filled").is_some_and(|bounds| {
+                let offset = bounds.center() - gutter(row);
+                f32::from(offset.x).abs() <= 1. && f32::from(offset.y).abs() <= 1.
+            })
+        };
+        let hint = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.debug_view.hint.clone());
+        let lines = |cx: &mut VisualTestContext, resource: &str| workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints_in(resource).map(|breakpoint| breakpoint.line_number()).collect::<Vec<_>>());
+
+        assert!(!glyph_at(cx, 1), "neither a hint nor a breakpoint from another resource is painted");
+        cx.simulate_mouse_move(gutter(0), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hint(cx), Some((uri.clone(), 0)));
+        assert!(glyph_at(cx, 0));
+
+        // A leave callback from this row must not clear a newer hint for another resource.
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_view.hint = Some((other_uri.clone(), 0));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(text, None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hint(cx), Some((other_uri.clone(), 0)));
+        cx.simulate_mouse_move(gutter(0), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hint(cx), Some((uri.clone(), 0)));
+        cx.simulate_mouse_move(gutter(1), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hint(cx), Some((uri.clone(), 1)));
+        assert!(glyph_at(cx, 1) && !glyph_at(cx, 0));
+        cx.simulate_mouse_move(text, None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hint(cx), None);
+        assert!(!glyph_at(cx, 1));
+
+        cx.simulate_mouse_move(gutter(1), None, Modifiers::none());
+        cx.simulate_click(gutter(1), Modifiers::none());
+        cx.simulate_mouse_move(text, None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(lines(cx, &uri), [2]);
+        assert_eq!(lines(cx, &other_uri), [2]);
+        assert!(glyph_at(cx, 1), "a real breakpoint stays after hover leaves");
+        cx.simulate_mouse_move(gutter(1), None, Modifiers::none());
+        cx.simulate_click(gutter(1), Modifiers::none());
+        cx.simulate_mouse_move(text, None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(lines(cx, &uri).is_empty());
+        assert_eq!(lines(cx, &other_uri), [2]);
+        assert!(!glyph_at(cx, 1));
     }
 
     fn line_menu(workbench: &gpui::Entity<Workbench>, line: usize, cx: &mut gpui::VisualTestContext) -> Vec<crate::menus::MenuAction> {

@@ -50,6 +50,10 @@ struct Fixture {
 /// A folder of 800 files and a 20000-line TypeScript file, opened with the built-in extensions, as `code <folder>`,
 /// `user_settings` the user's settings.json.
 fn fixture(name: &str, user_settings: &str) -> Fixture {
+    workspace_fixture(name, user_settings, 20000, |folder| Workspace::folder(folder.to_owned()))
+}
+
+fn workspace_fixture(name: &str, user_settings: &str, lines: usize, workspace: impl FnOnce(&Path) -> Workspace) -> Fixture {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
@@ -63,16 +67,17 @@ fn fixture(name: &str, user_settings: &str) -> Fixture {
     for index in 0..800 {
         std::fs::write(folder.join(format!("file{index:03}.ts")), "").unwrap();
     }
-    let source: String = (0..20000).map(|line| format!("export function f{line}(value: number): string {{ return `${{value + {line}}}`; }}\n")).collect();
+    let source: String = (0..lines).map(|line| format!("export function f{line}(value: number): string {{ return `${{value + {line}}}`; }}\n")).collect();
     std::fs::write(folder.join("large.ts"), source).unwrap();
-    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&described), dir.join("User"), Some(Workspace::folder(folder.clone())))));
+    let workspace = workspace(&folder);
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&described), dir.join("User"), Some(workspace.clone()))));
     let languages = Languages::new(&extensions);
     let mut cx = HeadlessAppContext::new(Arc::new(gpui::NoopTextSystem));
     let user = UserExtensions::new(dir.join("extensions"), "1.147.0");
     let window = cx
         .open_window(size(px(1440.), px(900.)), |_, cx| {
             cx.new(|cx| {
-                let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), languages, settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+                let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace.clone()), languages, settings, HostSync::new(std::sync::mpsc::channel().0), cx);
                 workbench.skip_dialogs = true;
                 workbench.load_keybindings(crate::keybindings::default_keybindings(&extensions), dir.join("User/keybindings.json"));
                 workbench.host.set_running_extensions(&extensions);
@@ -93,11 +98,15 @@ impl Fixture {
     }
 
     fn frame(&mut self, scroll: Option<Point<Pixels>>) -> f64 {
+        self.scroll_frame(scroll.map(|position| (position, ScrollDelta::Pixels(point(px(0.), px(-30.))))))
+    }
+
+    fn scroll_frame(&mut self, scroll: Option<(Point<Pixels>, ScrollDelta)>) -> f64 {
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
                 let start = Instant::now();
-                if let Some(position) = scroll {
-                    let event = ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
+                if let Some((position, delta)) = scroll {
+                    let event = ScrollEvent { position, delta, modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
                     window.dispatch_event(event.to_platform_input(), cx);
                 }
                 window.draw(cx).clear(cx);
@@ -177,6 +186,42 @@ fn extensions_scroll_frame_time() {
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.extensions_viewlet.panes[0].scroll.0.borrow().base_handle.bounds().center()).unwrap();
     fixture.measure("Extensions @builtin", position, 1000., |workbench| f32::from(-workbench.extensions_viewlet.panes[0].scroll.0.borrow().base_handle.offset().y));
+}
+
+/// rscode#1233: repeated physical wheel reversals in a short file, without the minimap.
+#[test]
+#[ignore]
+fn multi_root_wheel_scroll_frame_time() {
+    let mut fixture = workspace_fixture("wheel", r#"{"editor.minimap.enabled": false}"#, 200, |folder| {
+        let dir = folder.parent().unwrap();
+        let mut folders = vec![json!({"path": "folder"})];
+        for index in 1..8 {
+            let name = format!("root{index}");
+            std::fs::create_dir(dir.join(&name)).unwrap();
+            folders.push(json!({"path": name}));
+        }
+        let file = dir.join("eight.code-workspace");
+        std::fs::write(&file, json!({"folders": folders}).to_string()).unwrap();
+        Workspace::open(file)
+    });
+    let file = fixture.dir.join("folder/large.ts");
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    fixture.frame(None);
+    let mut times = Vec::with_capacity(FRAMES);
+    for pass in 0..FRAMES / 15 {
+        let down = pass % 2 == 0;
+        let delta = ScrollDelta::Lines(point(0., if down { -3. } else { 3. }));
+        for _ in 0..15 {
+            times.push(fixture.scroll_frame(Some((point(px(900.), px(500.)), delta))));
+        }
+        let top = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.editors.active().unwrap().scroll.top).unwrap();
+        assert!(if down { top > 2000. } else { top == 0. }, "pass {pass}, scroll top {top}");
+    }
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+    check_scroll_frame_times("First 10 passes", &mut times[..150]);
+    check_scroll_frame_times("Last 10 passes", &mut times[FRAMES - 150..]);
+    check_scroll_frame_times("Editor, 8 roots, 200 lines, wheel", &mut times);
 }
 
 #[test]

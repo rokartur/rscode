@@ -49,6 +49,8 @@ pub struct Theme {
     token_rules: Vec<Value>,
     /// The TextMate theme of the token colors (`ColorThemeData.tokenColors`).
     pub tokens: textmate::Theme,
+    pub(crate) token_palette: Vec<Option<gpui::Hsla>>,
+    pub(crate) bracket_palette: Vec<gpui::Hsla>,
     /// The theme file's `semanticTokenColors` and `semanticHighlighting`, before the settings' customizations.
     semantic_rules: Vec<SemanticTokenRule>,
     file_semantic_highlighting: bool,
@@ -156,6 +158,8 @@ impl ColorThemeEntry {
             custom_colors: HashMap::new(),
             token_rules: token_colors,
             tokens: textmate::Theme::new(&[]),
+            token_palette: Vec::new(),
+            bracket_palette: Vec::new(),
             semantic_rules,
             file_semantic_highlighting,
             semantic,
@@ -166,7 +170,7 @@ impl ColorThemeEntry {
             modern_ui: true,
         };
         theme.glass_window = theme.glass_for(&theme.custom_colors);
-        theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
+        theme.set_token_theme(crate::syntax::token_theme(&theme, &theme.token_rules));
         theme.set_semantic_customizations(&Value::Null, &Value::Null);
         Ok(theme)
     }
@@ -432,6 +436,7 @@ impl Theme {
     /// `window.glass.opacity`: scales the alpha of every color a glass theme paints, 1 keeps the theme's own alphas.
     pub fn set_glass_opacity(&mut self, opacity: f32) {
         self.glass_opacity = opacity;
+        self.bracket_palette = crate::syntax::bracket_colors(self);
     }
 
     /// `make_opaque(color, background)` composites a translucent color the way the CSS would; a glass theme keeps the
@@ -717,7 +722,13 @@ impl Theme {
         for customizations in [Some(token_colors.clone()), self.theme_specific(token_colors)].into_iter().flatten() {
             custom_token_rules(&customizations, &mut rules);
         }
-        self.tokens = crate::syntax::token_theme(self, &rules);
+        self.set_token_theme(crate::syntax::token_theme(self, &rules));
+    }
+
+    fn set_token_theme(&mut self, tokens: textmate::Theme) {
+        self.token_palette = tokens.color_map().iter().map(|hex| Rgba::try_from(hex.as_str()).ok().map(Into::into)).collect();
+        self.tokens = tokens;
+        self.bracket_palette = crate::syntax::bracket_colors(self);
     }
 
     /// The theme's `custom_colors` for a `workbench.colorCustomizations` value: the settings' colors, then those of
@@ -2452,6 +2463,7 @@ mod tests {
         let mut theme = builtin_theme("Dark Modern");
         let colors = serde_json::json!({
             "editor.background": "#102030",
+            "editorBracketHighlight.foreground1": "#123456",
             "statusBar.background": "default",
             "[Dark*]": { "editor.background": "#405060" },
             "[Light Modern][*Modern]": { "tab.activeForeground": "#abc" },
@@ -2468,6 +2480,9 @@ mod tests {
         // "default": the registry's statusBar.background, not Dark Modern's #181818.
         assert_eq!(theme.color("statusBar.background").map(hex).as_deref(), Some("#007accff"));
         let color = |theme: &Theme, names: &[&str]| theme.tokens.color_map()[theme.tokens.style(&textmate::ScopeStack::from_names(names)).foreground].clone();
+        assert_eq!(theme.bracket_palette[0], gpui::Hsla::from(gpui::rgb(0x123456)));
+        let comment = theme.tokens.style(&textmate::ScopeStack::from_names(&["source.ts", "comment.block"]));
+        assert_eq!(theme.token_palette[comment.foreground], Some(gpui::rgb(0x111111).into()));
         assert_eq!(color(&theme, &["source.ts", "comment.block"]), "#111111");
         assert_eq!(color(&theme, &["source.ts", "comment.line"]), "#222222");
         assert_eq!(color(&theme, &["source.ts", "string.quoted"]), "#333333");

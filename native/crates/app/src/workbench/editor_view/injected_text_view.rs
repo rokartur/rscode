@@ -281,6 +281,11 @@ pub(super) fn shape_line(
 
 /// The drawn line of `text` in its `drawn_spans`; `runs` are by bytes of `expand_tabs(text)`.
 pub(super) fn line_text_pieces(runs: Vec<(Range<usize>, HighlightStyle)>, text: &str, layout: &LineLayout, tab_size: usize, char_width: f32) -> Vec<Div> {
+    // Without injected or hidden text the runs already index the single expanded span.
+    if layout.hidden().is_empty() && layout.injection_x().next().is_none() {
+        let (rendered, runs) = plain_line(runs, text, tab_size);
+        return vec![div().absolute().top_0().left(px(layout.char_x(0) * char_width)).whitespace_nowrap().child(StyledText::new(rendered).with_highlights(runs))];
+    }
     let (rendered, bytes, runs) = drawn_line(runs, text, layout, tab_size);
     let byte = |column: usize| bytes[column.min(bytes.len() - 1)];
     let mut pieces = Vec::new();
@@ -293,6 +298,15 @@ pub(super) fn line_text_pieces(runs: Vec<(Range<usize>, HighlightStyle)>, text: 
         }
     }
     pieces
+}
+
+/// The single expanded span when there is no injected or hidden text.
+#[inline]
+fn plain_line(runs: Vec<(Range<usize>, HighlightStyle)>, text: &str, tab_size: usize) -> (String, impl Iterator<Item = (Range<usize>, HighlightStyle)> + use<>) {
+    let rendered = expand_tabs(text, tab_size);
+    let len = rendered.len();
+    let runs = runs.into_iter().filter(move |(range, _)| range.start < len && range.end > 0).map(move |(range, style)| (range.start..range.end.min(len), style));
+    (rendered, runs)
 }
 
 /// The char columns drawn in one piece each: the line cut at the injected texts' columns and around the hidden
@@ -364,6 +378,38 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_line_text_pieces_match_drawn_line() {
+        let color = Some(gpui::rgb(0x123456).into());
+        let bold = HighlightStyle { color, font_weight: Some(gpui::FontWeight::BOLD), ..Default::default() };
+        let decorated = HighlightStyle {
+            font_style: Some(gpui::FontStyle::Italic),
+            underline: Some(gpui::UnderlineStyle { thickness: px(1.), color, wavy: true }),
+            strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color }),
+            ..Default::default()
+        };
+        for (text, expanded, runs, expected) in [
+            ("abc def", "abc def", vec![(1..3, bold), (4..7, decorated)], vec![(1..3, bold), (4..7, decorated)]),
+            ("é\t中x", "é   中x", vec![(0..2, bold), (3..4, decorated), (5..8, bold), (8..20, decorated), (21..25, bold)], vec![(0..2, bold), (3..4, decorated), (5..8, bold), (8..9, decorated)]),
+            ("", "", vec![(0..3, bold)], vec![]),
+            ("plain", "plain", vec![], vec![]),
+        ] {
+            let layout = LineLayout::new(text, 4, []);
+            assert!(layout.hidden().is_empty() && layout.injection_x().next().is_none());
+            assert_eq!(drawn_spans(&layout), [0..usize::MAX]);
+
+            // On a plain line the general path produces one piece, with runs relative to byte 0.
+            let (general_text, _, general_runs) = drawn_line(runs.clone(), text, &layout, 4);
+            let general_runs: Vec<_> = general_runs.into_iter().filter(|(range, _)| range.end > 0 && range.start < general_text.len()).collect();
+            let (fast_text, fast_runs) = plain_line(runs, text, 4);
+            let fast_runs: Vec<_> = fast_runs.collect();
+            assert_eq!(fast_text, expanded);
+            assert_eq!(fast_text, general_text);
+            assert_eq!(fast_runs, expected);
+            assert_eq!(fast_runs, general_runs);
+        }
+    }
 
     #[test]
     fn a_tab_after_injected_chars_draws_to_their_tab_stop() {

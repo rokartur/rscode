@@ -269,13 +269,13 @@ impl Tokenization {
         // colorizedBracketPairsDecorationProvider.ts: with colorization off there are no bracket decorations.
         if !colorization.enabled {
             self.tokenize_for_view(lines, index);
-            return token_highlights(&theme.tokens, &self.lines.borrow().tokens[index], &ExpandedOffsets::new(&lines[index], tab_size));
+            return token_highlights(theme, &self.lines.borrow().tokens[index], &ExpandedOffsets::new(&lines[index], tab_size));
         }
         let brackets = self.colored_brackets(theme, languages, lines, index, colorization);
         self.tokenize_for_view(lines, index);
         let tokenized = self.lines.borrow();
         let expanded = ExpandedOffsets::new(&lines[index], tab_size);
-        let highlights = token_highlights(&theme.tokens, &tokenized.tokens[index], &expanded);
+        let highlights = token_highlights(theme, &tokenized.tokens[index], &expanded);
         let colored: Vec<_> = brackets.into_iter().map(|(range, color)| (expanded.at(range.start)..expanded.at(range.end), color)).collect();
         overlay_colors(highlights, &colored)
     }
@@ -288,7 +288,7 @@ impl Tokenization {
             return Vec::new();
         }
         let brackets = self.brackets(theme, languages, lines);
-        let colors = bracket_colors(theme);
+        let colors = &theme.bracket_palette;
         let unexpected = theme.color("editorBracketHighlight.unexpectedBracket.foreground").map(Hsla::from);
         brackets
             .line(index)
@@ -307,7 +307,7 @@ impl Tokenization {
             return Vec::new();
         }
         self.tokenize_to(lines, index);
-        token_highlights(&theme.tokens, &self.lines.borrow().tokens[index], &ExpandedOffsets::new(&lines[index], tab_size))
+        token_highlights(theme, &self.lines.borrow().tokens[index], &ExpandedOffsets::new(&lines[index], tab_size))
     }
 
     /// The minimap's view of line `index` (`getMinimapLinesRenderingData`): each token's end byte offset with
@@ -916,13 +916,16 @@ impl Default for BracketPairColorization {
 }
 
 /// The non-transparent `editorBracketHighlight.foreground1..6`, the colors levels cycle through.
-fn bracket_colors(theme: &Theme) -> Vec<Hsla> {
+pub(crate) fn bracket_colors(theme: &Theme) -> Vec<Hsla> {
     (1..=6).filter_map(|n| theme.color(&format!("editorBracketHighlight.foreground{n}"))).filter(|color| color.a > 0.).map(Into::into).collect()
 }
 
 /// The bracket colors over the token styles: a bracket keeps its token's font style.
 pub(crate) fn overlay_colors(highlights: Vec<(Range<usize>, HighlightStyle)>, colors: &[(Range<usize>, Hsla)]) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut result = Vec::new();
+    if colors.is_empty() {
+        return highlights;
+    }
+    let mut result = Vec::with_capacity(highlights.len());
     for (range, style) in highlights {
         let mut start = range.start;
         for (bracket, color) in colors.iter().filter(|(bracket, _)| bracket.start < range.end && bracket.end > range.start) {
@@ -948,23 +951,22 @@ pub(crate) fn overlay_colors(highlights: Vec<(Range<usize>, HighlightStyle)>, co
 
 /// The `.mtk*` styles of a line's tokens (`generateTokensCSSForColorMap`) over its tab-expanded text:
 /// token backgrounds are not drawn, as in the editor.
-fn token_highlights(theme: &textmate::Theme, tokens: &[Token], expanded: &ExpandedOffsets) -> Vec<(Range<usize>, HighlightStyle)> {
+fn token_highlights(theme: &Theme, tokens: &[Token], expanded: &ExpandedOffsets) -> Vec<(Range<usize>, HighlightStyle)> {
     let len = expanded.text.len();
-    let color_map = theme.color_map();
     tokens
         .iter()
         .filter(|token| token.start < token.end.min(len))
         .map(|token| {
-            let style = theme.style(&token.scopes);
+            let style = theme.tokens.style(&token.scopes);
             let range = expanded.at(token.start)..expanded.at(token.end.min(len));
-            let color = color_map.get(style.foreground).and_then(|hex| Rgba::try_from(hex.as_str()).ok());
+            let color = theme.token_palette.get(style.foreground).copied().flatten();
             let font_style = style.font_style.max(0);
             let highlight = HighlightStyle {
-                color: color.map(Into::into),
+                color,
                 font_style: (font_style & textmate::ITALIC != 0).then_some(FontStyle::Italic),
                 font_weight: (font_style & textmate::BOLD != 0).then_some(FontWeight::BOLD),
-                underline: (font_style & textmate::UNDERLINE != 0).then(|| UnderlineStyle { thickness: px(1.), color: color.map(Into::into), wavy: false }),
-                strikethrough: (font_style & textmate::STRIKETHROUGH != 0).then(|| StrikethroughStyle { thickness: px(1.), color: color.map(Into::into) }),
+                underline: (font_style & textmate::UNDERLINE != 0).then(|| UnderlineStyle { thickness: px(1.), color, wavy: false }),
+                strikethrough: (font_style & textmate::STRIKETHROUGH != 0).then(|| StrikethroughStyle { thickness: px(1.), color }),
                 ..Default::default()
             };
             (range, highlight)
@@ -1032,6 +1034,36 @@ mod tests {
             let batch = EditBatch::one(start, end_of(start, removed), end_of(start, inserted));
             self.accept_edits(&batch, &batch.line_changes(), [TextEdit { start_line, start_byte, removed, inserted }].into_iter());
         }
+    }
+
+    #[test]
+    fn overlay_colors_without_brackets_preserves_token_runs() {
+        let color = Some(gpui::rgb(0x123456).into());
+        let styled = HighlightStyle {
+            color,
+            font_style: Some(FontStyle::Italic),
+            font_weight: Some(FontWeight::BOLD),
+            underline: Some(UnderlineStyle { thickness: px(1.), color, wavy: false }),
+            strikethrough: Some(StrikethroughStyle { thickness: px(1.), color }),
+            ..Default::default()
+        };
+        let expected = vec![(0..3, styled), (5..8, HighlightStyle::default()), (8..10, styled)];
+        let highlights = expected.clone();
+        let buffer = highlights.as_ptr();
+        let unchanged = overlay_colors(highlights, &[]);
+        assert_eq!(unchanged, expected);
+        assert_eq!(unchanged.as_ptr(), buffer, "no bracket colors need no new runs");
+        assert!(overlay_colors(vec![], &[]).is_empty());
+
+        // A nonempty overlay still splits the run and recolors only the bracket and its decorations.
+        let bracket_color = gpui::rgb(0xaabbcc).into();
+        let recolored = HighlightStyle {
+            color: Some(bracket_color),
+            underline: styled.underline.map(|underline| UnderlineStyle { color: Some(bracket_color), ..underline }),
+            strikethrough: styled.strikethrough.map(|strikethrough| StrikethroughStyle { color: Some(bracket_color), ..strikethrough }),
+            ..styled
+        };
+        assert_eq!(overlay_colors(vec![(0..3, styled)], &[(1..2, bracket_color)]), [(0..1, styled), (1..2, recolored), (2..3, styled)]);
     }
 
     /// The default themes the colorize results hold, by file name (`getThemeName` in themes.test.contribution.ts).

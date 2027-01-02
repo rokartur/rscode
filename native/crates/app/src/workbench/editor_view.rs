@@ -2855,7 +2855,9 @@ impl Workbench {
         let edit_setting_line = settings_file.then(|| self.edit_setting_line(editor)).flatten();
         let fold_control_color = self.color("editorGutter.foldingControlForeground");
         let fold_background = self.color("editor.foldBackground");
-        let coverage = self.coverage_lines(&editor.document().uri(), editor.document().lines.len(), cx);
+        let uri = Rc::new(editor.document().uri());
+        let uri_string = Rc::new(editor.document().uri_string());
+        let coverage = self.coverage_lines(&uri, editor.document().lines.len(), cx);
         let fold_placeholder = self.color("editor.foldPlaceholderForeground");
         let rounded_selection = self.editor_option(editor, &ROUNDED_SELECTION);
         let rulers = self.ruler_columns(editor, char_width);
@@ -2896,6 +2898,7 @@ impl Workbench {
         let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
             editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
         });
+        let has_markers = !editor.text_model().markers.is_empty();
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
@@ -2923,8 +2926,23 @@ impl Workbench {
                         .when_some(colors.line_background, |line, background| line.bg(background))
                         .when_some(colors.line_border, |line, border| line.border(px(line_border_width)).border_color(border))
                 };
-                // The text scrolls left under the fixed margin and current line border.
-                let mut content = div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left - shift));
+                // A stationary, unclipped row needs no separate scrolling layer.
+                let clip = self.wrapped_segment_bounds(segment, scroll_left, char_width);
+                let viewport = div()
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .overflow_hidden()
+                    .text_color(colors.text)
+                    .children(self.stack_frame_line(editor, index))
+                    .when(has_cursor && highlight_content, |content| content.child(current_line("content").inset_0()));
+                let mut outer = None;
+                let mut content = if clip.is_none() && scroll_left == 0. && shift == 0. {
+                    viewport
+                } else {
+                    outer = Some(viewport);
+                    div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left - shift))
+                };
                 // selections.ts: inner corner pieces of every selection go before the rest (issue #77777).
                 let mut inner_corners = Vec::new();
                 let mut pieces = Vec::new();
@@ -2982,7 +3000,6 @@ impl Workbench {
                 content = content.children(inner_corners).children(pieces);
                 // view.ts: the rulers are over the selection and the current line, under the text. The ones a wrapped line
                 // clips away are drawn beside its text.
-                let clip = self.wrapped_segment_bounds(segment, scroll_left, char_width);
                 let ruler = |index: usize, left: f32, part: &'static str| ruler_line(left, rulers[index].1).debug_selector(move || format!("ruler-{model_id}-{index}-{part}-{view_line}"));
                 let (in_text, beside_text): (Vec<usize>, Vec<usize>) = (0..rulers.len()).partition(|&index| {
                     let x = rulers[index].0 - scroll_left;
@@ -3042,7 +3059,9 @@ impl Workbench {
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
-                content = content.children(self.text_decoration_boxes(editor, &decorations, index, scroll_left, &layout, char_width));
+                if !decorations.is_empty() {
+                    content = content.children(self.text_decoration_boxes(editor, &decorations, index, scroll_left, &layout, char_width));
+                }
                 content = content.children(self.coverage_inline_boxes(editor, index, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
@@ -3104,7 +3123,9 @@ impl Workbench {
                 }
                 content = content.children(self.unicode_highlight_boxes(editor, index, unicode.as_ref(), char_width));
                 content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
-                content = content.children(self.marker_line_decorations(editor, index, char_width, &layout));
+                if has_markers {
+                    content = content.children(self.marker_line_decorations(editor, index, char_width, &layout));
+                }
                 content = content.children(find_matches);
                 content = content.children(self.linked_editing_empty_boxes(editor, index, |column| layout.x(column) * char_width));
                 content = content.children(self.comment_range_highlights(editor, index, char_width, window));
@@ -3140,22 +3161,22 @@ impl Workbench {
                     highlights = crate::syntax::overlay_colors(highlights, &colored);
                 }
                 let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, index, tab_size));
-                let highlights = gpui::combine_highlights(highlights, self.link_styles(editor, index, tab_size));
-                let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
-                let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, &decorations, index, tab_size));
-                let runs = gpui::combine_highlights(highlights, find_colors);
-                let runs = gpui::combine_highlights(runs, self.search_editor_text_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(runs, self.code_action_text_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(runs, self.marker_text_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
+                let highlights = overlay_line_styles(highlights, self.link_styles(editor, index, tab_size));
+                let highlights = overlay_line_styles(highlights, self.linked_editing_styles(editor, index, tab_size));
+                let highlights = text_decorations::overlay_text_decoration_styles(highlights, &self.text_decoration_styles(editor, &decorations, index, tab_size));
+                let runs = overlay_line_styles(highlights, find_colors);
+                let runs = overlay_line_styles(runs, self.search_editor_text_styles(editor, index, tab_size));
+                let runs = overlay_line_styles(runs, self.code_action_text_styles(editor, index, tab_size));
+                let runs = if has_markers { overlay_line_styles(runs, self.marker_text_styles(editor, index, tab_size)) } else { runs };
+                let runs = overlay_line_styles(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;
                 match line_overflow(text, self.stop_rendering_line_after) {
-                    None => content = content.children(injected_text_view::line_text_pieces(runs.collect(), text, &layout, tab_size, char_width)),
+                    None => content = content.children(injected_text_view::line_text_pieces(runs, text, &layout, tab_size, char_width)),
                     Some((limit, byte, label)) => {
                         // viewLineRenderer.ts: the first `stopRenderingLineAfter` chars, then the .mtkoverflow "Show more" span.
                         let rendered = expand_tabs(&text[..byte], tab_size);
                         let len = rendered.len();
-                        let runs: Vec<_> = runs.filter(|(range, _)| range.start < len).map(|(range, style)| (range.start..range.end.min(len), style)).collect();
+                        let runs: Vec<_> = runs.into_iter().filter(|(range, _)| range.start < len).map(|(range, style)| (range.start..range.end.min(len), style)).collect();
                         content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(rendered).with_highlights(runs)));
                         let foreground = self.theme.color("button.foreground").unwrap_or(colors.text);
                         let span = div()
@@ -3241,15 +3262,10 @@ impl Workbench {
                     let x = layout_x_at(workbench, x);
                     workbench.editors.active().map_or(x, |editor| editor.line_layout(index).mouse_visible(x))
                 };
-                let content = div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .overflow_hidden()
-                    .text_color(colors.text)
-                    .children(self.stack_frame_line(editor, index))
-                    .when(has_cursor && highlight_content, |content| content.child(current_line("content").inset_0()))
-                    .child(self.wrapped_segment_clip(content, clip, shift, scroll_left))
+                let content = match outer {
+                    Some(viewport) => viewport.child(self.wrapped_segment_clip(content, clip, shift, scroll_left)),
+                    None => content,
+                }
                     .children(self.word_wrap_indicator(editor, segment, scroll_left, char_width))
                     .children(rulers_beside)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -3373,7 +3389,7 @@ impl Workbench {
                             .relative()
                             .flex_none()
                             .on_mouse_move(cx.listener(|workbench, _: &MouseMoveEvent, _, _| workbench.debug_hover_glyph_margin_moved()))
-                            .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, gutter_icon, cx))
+                            .child(self.breakpoint_glyph_margin(editor, (uri.clone(), uri_string.clone()), index, metrics, gutter_icon, cx))
                             // An icon set on the light bulb's line after it showed: the next update hides the light bulb.
                             .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).filter(|_| !has_gutter_icon).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
                             .children(self.edit_setting_glyph(editor, index, metrics.glyph_margin_width(), metrics.line_height, edit_setting_line, cx)),
@@ -4231,6 +4247,15 @@ fn cursor_shape(style: &str, x: f32, line_height: f32, char_under: impl FnOnce()
     CursorShape { left: x, top, width, height, under: (style == "block").then_some(under), outline: style == "block-outline" }
 }
 
+/// viewLineRenderer.ts skips inline decorations when there are none. GPUI otherwise sorts
+/// and rebuilds the line even for an empty overlay. Keep its normalization for overlapping runs.
+fn overlay_line_styles(base: Vec<(Range<usize>, gpui::HighlightStyle)>, overlay: Vec<(Range<usize>, gpui::HighlightStyle)>) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+    if overlay.is_empty() && base.iter().all(|(range, _)| !range.is_empty()) && base.is_sorted_by(|a, b| a.0.end <= b.0.start) {
+        return base;
+    }
+    gpui::combine_highlights(base, overlay).collect()
+}
+
 /// rulers.css `.view-ruler`: a 1px line at the left of its column.
 fn ruler_line(x: f32, color: Rgba) -> Div {
     div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(color)
@@ -4268,7 +4293,7 @@ fn line_number_label(render: LineNumbers, line: usize, cursor_line: usize, line_
 
 impl EditorMetrics {
     /// One glyph lane as wide as a line is high (editorOptions.ts layout), none with `glyphMargin: false`.
-    fn glyph_margin_width(&self) -> f32 {
+    pub(super) fn glyph_margin_width(&self) -> f32 {
         if self.glyph_margin { self.line_height } else { 0. }
     }
 
@@ -4729,6 +4754,20 @@ mod tests {
     use Corner::{Extern, Flat, Intern};
 
     #[test]
+    fn empty_overlays_reuse_only_ordered_disjoint_line_styles() {
+        let style = gpui::HighlightStyle { font_weight: Some(gpui::FontWeight::BOLD), ..Default::default() };
+        let base = vec![(0..2, style), (2..5, style)];
+        let buffer = base.as_ptr();
+        let reused = super::overlay_line_styles(base, vec![]);
+        assert_eq!(reused.as_ptr(), buffer);
+        let overlay = vec![(1..4, gpui::HighlightStyle { font_style: Some(gpui::FontStyle::Italic), ..Default::default() })];
+        for (base, extra) in [(reused, overlay), (vec![(2..5, style), (0..3, style), (5..5, style)], vec![])] {
+            let expected: Vec<_> = gpui::combine_highlights(base.clone(), extra.clone()).collect();
+            assert_eq!(super::overlay_line_styles(base, extra), expected);
+        }
+    }
+
+    #[test]
     fn line_numbers_render_as_line_numbers_ts() {
         let labels = |render, cursor_line| (0..12).map(|line| line_number_label(render, line, cursor_line, 12).unwrap_or_default()).collect::<Vec<_>>().join(" ");
         assert_eq!(labels(LineNumbers::On, 2), "1 2 3 4 5 6 7 8 9 10 11 12");
@@ -4782,6 +4821,51 @@ mod tests {
         let settings = Arc::new(Mutex::new(settings));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
         (dir, workbench, cx)
+    }
+
+    /// A row without a wrap or horizontal offset still clips its text layer to the row viewport.
+    #[gpui::test]
+    fn stationary_editor_row_keeps_its_viewport_clip(cx: &mut TestAppContext) {
+        use crate::editor::{Position, Selection};
+        use gpui::{Bounds, Hsla, point, px};
+
+        let settings = json!({ "editor.wordWrap": "off", "editor.minimap.enabled": false, "editor.rulers": [4], "editor.roundedSelection": false }).to_string();
+        let (dir, workbench, cx) = workbench_in("stationary-row-clip", &settings, cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, format!("{}\nnext row", "x".repeat(256))).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(file, true, window, cx);
+            // Keep the head at column 1 so revealing the selection does not scroll to its far end.
+            workbench.editors.active_mut().unwrap().set_selections(vec![Selection { anchor: Position::new(0, 256), head: Position::new(0, 0) }]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (model_id, metrics, scale, colors) = workbench.update_in(cx, |workbench, window, _| {
+            let editor = workbench.editors.active().unwrap();
+            let metrics = workbench.editor_metrics(editor, window);
+            let segment = editor.segment(0);
+            assert_eq!(editor.scroll.left, 0.);
+            assert_eq!(segment.start_x(&editor.line_layout(0)) - segment.indent as f32, 0.);
+            assert!(workbench.wrapped_segment_bounds(segment, editor.scroll.left, metrics.char_width).is_none());
+            let colors: [Hsla; 2] = [workbench.color("editor.selectionBackground").into(), workbench.color("editor.inactiveSelectionBackground").into()];
+            (editor.model_id, metrics, window.scale_factor(), colors)
+        });
+        let area = cx.debug_bounds(format!("text-area-{model_id}").leak()).unwrap();
+        let ruler = cx.debug_bounds(format!("ruler-{model_id}-0-line-0").leak()).expect("the ruler draws in the stationary row");
+        let left = area.left() + px(metrics.content_left());
+        assert!((f32::from(ruler.left() - left) - 4. * metrics.char_width).abs() <= 1., "the ruler stays at its column");
+        assert!(256. * metrics.char_width > f32::from(area.right() - left), "the selection overflows the viewport");
+        let viewport = Bounds::from_corners(point(left, ruler.top()), point(area.right(), ruler.bottom())).scale(scale);
+        let sample = point(left + px(2.), ruler.center().y).scale(scale);
+        let selection = cx.read_rendered_frame(|scene, _| scene.quads.iter().find(|quad| {
+            quad.background.as_solid().is_some_and(|color| colors.contains(&color)) && quad.bounds.contains(&sample) && quad.content_mask.bounds.contains(&sample)
+        }).copied()).expect("the selection paints inside the row");
+        let clip = selection.content_mask.bounds;
+        let visible = selection.bounds.intersect(&clip);
+        for (actual, expected) in [(clip.left(), viewport.left()), (clip.top(), viewport.top()), (clip.right(), viewport.right()), (clip.bottom(), viewport.bottom()), (visible.left(), viewport.left()), (visible.right(), viewport.right())] {
+            assert!((actual.0 - expected.0).abs() <= 1., "the selection stays in its row: {selection:?}, viewport {viewport:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// dnd.ts _onEditorMouseDrop: releasing over text moves the selection in the editor that owns the drag.
