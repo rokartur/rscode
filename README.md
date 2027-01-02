@@ -68,7 +68,7 @@ Each part counts once, even when several issues describe its gaps.
 - `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
 - `mainthread/MainThreadBulkEdits` · 1 gap · [#1729](https://github.com/rokartur/rscode/issues/1729)
 - `mainthread/MainThreadTextEditors` · 1 gap · [#601](https://github.com/rokartur/rscode/issues/601)
-- `mainthread/MainThreadTreeViews` · 1 gap · [#241](https://github.com/rokartur/rscode/issues/241)
+- `mainthread/MainThreadTreeViews` · 1 gap
 - `platform/dialogs` · 1 gap · [#394](https://github.com/rokartur/rscode/issues/394)
 - `platform/environment` · 1 gap · [#352](https://github.com/rokartur/rscode/issues/352)
 - `platform/files` · 1 gap · [#301](https://github.com/rokartur/rscode/issues/301)
