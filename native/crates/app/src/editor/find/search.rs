@@ -216,6 +216,16 @@ fn find_matches_in_line(data: &SearchData, text: &str, line: usize, delta: usize
     }
 }
 
+/// The first match in `text` at or after byte offset `start`, with its byte range and captured groups.
+/// This searches an already-joined multiline text so callers can reuse it for many matches in one file.
+pub fn find_first_match_bytes(text: &str, params: &SearchParams, start: usize, capture_matches: bool) -> Option<(Range<usize>, Vec<String>)> {
+    let data = params.parse_search_request()?;
+    let mut searcher = Searcher::new(&data, start);
+    let region = searcher.next(text)?;
+    let (start, end) = region.pos(0).expect("group 0 of a match");
+    Some((start..end, if capture_matches { captured(text, &region) } else { Vec::new() }))
+}
+
 /// `TextModelSearch.findNextMatch`: the first match at or after `start`, wrapping around the end.
 pub fn find_next_match(lines: &[String], params: &SearchParams, start: Position, capture_matches: bool) -> Option<FindMatch> {
     let data = params.parse_search_request()?;

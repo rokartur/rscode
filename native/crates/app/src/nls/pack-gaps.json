@@ -315,6 +315,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Pokud chcete změnit nastavení rozložení, nejdříve přepněte na pojmenované rozložení."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Nahrazení v hledání selhalo: {0}",
+			"replaceSkipped": "Nahrazení v hledání přeskočilo {0} shod, které nebylo možné bezpečně použít."
 		}
 	},
 	"de": {
@@ -633,6 +637,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Wechseln Sie zuerst zu einem benannten Layout, um Layouteinstellungen zu ändern."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Suchen und Ersetzen fehlgeschlagen: {0}",
+			"replaceSkipped": "Suchen und Ersetzen hat {0} Treffer übersprungen, die nicht sicher angewendet werden konnten."
 		}
 	},
 	"es": {
@@ -951,6 +959,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Cambie primero a un diseño con nombre para modificar la configuración del diseño."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Error al reemplazar en la búsqueda: {0}",
+			"replaceSkipped": "La búsqueda omitió {0} coincidencias que no se pudieron aplicar de forma segura."
 		}
 	},
 	"fr": {
@@ -1269,6 +1281,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Basculez d’abord vers une disposition nommée pour modifier les paramètres de disposition."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Échec du remplacement dans la recherche : {0}",
+			"replaceSkipped": "La recherche a ignoré {0} correspondance(s) qui n’ont pas pu être appliquée(s) en toute sécurité."
 		}
 	},
 	"it": {
@@ -1587,6 +1603,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Passare prima a un layout denominato per modificare le impostazioni del layout."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Sostituzione nella ricerca non riuscita: {0}",
+			"replaceSkipped": "La ricerca ha ignorato {0} corrispondenze che non è stato possibile applicare in modo sicuro."
 		}
 	},
 	"ja": {
@@ -1905,6 +1925,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "レイアウトの設定を変更するには、まず名前付きレイアウトに切り替えてください。"
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "検索での置換に失敗しました: {0}",
+			"replaceSkipped": "安全に適用できなかった {0} 件の一致を検索置換でスキップしました。"
 		}
 	},
 	"ko": {
@@ -2223,6 +2247,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "레이아웃 설정을 변경하려면 먼저 명명된 레이아웃으로 전환하세요."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "검색 바꾸기 실패: {0}",
+			"replaceSkipped": "안전하게 적용할 수 없는 일치 항목 {0}개를 검색 바꾸기에서 건너뛰었습니다."
 		}
 	},
 	"pl": {
@@ -2541,6 +2569,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Najpierw przełącz na nazwany układ, aby zmienić ustawienia układu."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Zamiana w wyszukiwaniu nie powiodła się: {0}",
+			"replaceSkipped": "Wyszukiwanie pominęło {0} dopasowań, których nie można było bezpiecznie zastosować."
 		}
 	},
 	"pt-br": {
@@ -2859,6 +2891,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Alterne primeiro para um layout nomeado para alterar as configurações de layout."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Falha ao substituir na pesquisa: {0}",
+			"replaceSkipped": "A pesquisa ignorou {0} correspondência(s) que não puderam ser aplicadas com segurança."
 		}
 	},
 	"ru": {
@@ -3177,6 +3213,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Чтобы изменить параметры макета, сначала переключитесь на именованный макет."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Не удалось заменить при поиске: {0}",
+			"replaceSkipped": "При поиске пропущено совпадений, которые не удалось безопасно применить: {0}."
 		}
 	},
 	"tr": {
@@ -3495,6 +3535,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "Düzen ayarlarını değiştirmek için önce adlandırılmış bir düzene geçin."
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Aramada değiştirme başarısız oldu: {0}",
+			"replaceSkipped": "Arama, güvenle uygulanamayan {0} eşleşmeyi atladı."
 		}
 	},
 	"zh-cn": {
@@ -3813,6 +3857,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "请先切换到命名布局，再更改布局设置。"
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "搜索替换失败：{0}",
+			"replaceSkipped": "搜索替换跳过了 {0} 个无法安全应用到的匹配项。"
 		}
 	},
 	"zh-tw": {
@@ -4131,6 +4179,10 @@
 		},
 		"vs/workbench/services/preferences/browser/preferencesService": {
 			"switchToNamedLayoutFirst": "請先切換至具名版面配置，再變更版面配置設定。"
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "搜尋取代失敗：{0}",
+			"replaceSkipped": "搜尋取代略過了 {0} 個無法安全套用的相符項目。"
 		}
 	}
 }

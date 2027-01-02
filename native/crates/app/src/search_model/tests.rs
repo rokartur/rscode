@@ -617,6 +617,41 @@ fn a_typed_search_takes_the_files_of_the_last_one_only_while_nothing_changed() {
 }
 
 #[test]
+fn a_cut_match_replacement_uses_the_match_text_before_the_line_end() {
+    let text = format!("{}tail", "x".repeat(20_000));
+    let found = Match::new(vec![text[..250].to_string()], one_line(0, 0, 20_000), one_line(0, 0, 20_000));
+    assert!(found.preview_was_cut());
+    let pattern = pattern("$'", "x+", true);
+    assert_eq!(found.replace_string_from_source(&pattern, false, std::slice::from_ref(&text)), Some(String::new()));
+}
+
+#[test]
+fn a_cut_match_replacement_falls_back_to_the_line_for_a_lookahead() {
+    let preview = Match::new(vec!["foo".to_string()], one_line(0, 0, 4), one_line(1, 0, 3));
+    assert!(preview.preview_was_cut());
+    let pattern = pattern("X", "foo(?=bar)", true);
+    let lines = vec!["unused".to_string(), "foobar".to_string()];
+    assert_eq!(preview.replace_string_from_source(&pattern, false, &lines), Some("X".to_string()));
+}
+
+#[test]
+fn a_cut_match_replacement_rejects_columns_past_the_source_line() {
+    let found = Match::new(vec!["start".to_string()], one_line(0, 5, 20_005), one_line(0, 5, 20_005));
+    assert!(found.preview_was_cut());
+    let pattern = pattern("y", "(?<=start)x+|$", true);
+    assert_eq!(found.replace_string_from_source(&pattern, false, &["z".to_string()]), None);
+}
+
+#[test]
+fn a_cut_match_replacement_rematches_on_the_full_line_for_a_lookbehind() {
+    let line = format!("start{}end", "x".repeat(20_000));
+    let found = Match::new(vec![line[..100].to_string()], one_line(0, 5, 20_005), one_line(0, 5, 20_005));
+    assert!(found.preview_was_cut());
+    let pattern = pattern("<$0>", "(?<=start)x+", true);
+    assert_eq!(found.replace_string_from_source(&pattern, false, std::slice::from_ref(&line)), Some(format!("<{}>", "x".repeat(20_000))));
+}
+
+#[test]
 fn localized_search_messages_preserve_patterns_and_replacements() {
     {
         let _pack = crate::nls::test_pack::set(json!({

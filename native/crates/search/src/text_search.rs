@@ -32,6 +32,8 @@ pub enum TextSearchResult {
 pub struct RangeLocation {
     pub source: SearchRange,
     pub preview: SearchRange,
+    /// The preview cut this match before its source end (`previewOptions.charsPerLine`).
+    pub preview_cut: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -850,6 +852,7 @@ fn text_search_match(text: &str, ranges: &[SearchRange], preview: PreviewOptions
             locations.push(RangeLocation {
                 source: *range,
                 preview: SearchRange { start_line: 0, start_column: column(range.start_column), end_line: 0, end_column: column(range.end_column) },
+                preview_cut: range.end_column > preview_end,
             });
         }
         return (result, locations);
@@ -860,6 +863,7 @@ fn text_search_match(text: &str, ranges: &[SearchRange], preview: PreviewOptions
         .map(|range| RangeLocation {
             source: *range,
             preview: SearchRange { start_line: range.start_line - first, start_column: range.start_column, end_line: range.end_line - first, end_column: range.end_column },
+            preview_cut: false,
         })
         .collect();
     (text.to_string(), locations)
@@ -944,7 +948,7 @@ fn frontend_result(result: &TextSearchResult) -> Value {
     match result {
         TextSearchResult::Match { preview_text, ranges, .. } => json!({
             "previewText": preview_text,
-            "rangeLocations": ranges.iter().map(|location| json!({ "preview": range(&location.preview), "source": range(&location.source) })).collect::<Vec<_>>(),
+            "rangeLocations": ranges.iter().map(|location| json!({ "preview": range(&location.preview), "source": range(&location.source), "previewCut": location.preview_cut })).collect::<Vec<_>>(),
         }),
         TextSearchResult::Context { text, line_number, .. } => json!({ "text": text, "lineNumber": line_number }),
     }
@@ -1053,7 +1057,7 @@ mod tests {
         TextSearchResult::Match {
             relative_path: path.into(),
             preview_text: text.into(),
-            ranges: ranges.iter().map(|(preview, source)| RangeLocation { preview: *preview, source: *source }).collect(),
+            ranges: ranges.iter().map(|(preview, source)| RangeLocation { preview: *preview, source: *source, preview_cut: false }).collect(),
         }
     }
 
@@ -1475,7 +1479,19 @@ mod tests {
     fn text_search_match_one_line_of_multiline_match() {
         let (preview, locations) = text_search_match("foo bar\nfoo bar", &[range(5, 4, 6, 3)], PreviewOptions { match_lines: 1, chars_per_line: 10000 });
         assert_eq!(preview, "foo bar\nfoo bar");
-        assert_eq!(locations, [RangeLocation { source: range(5, 4, 6, 3), preview: range(0, 4, 1, 3) }]);
+        assert_eq!(locations, [RangeLocation { source: range(5, 4, 6, 3), preview: range(0, 4, 1, 3), preview_cut: false }]);
+    }
+
+    #[test]
+    fn text_search_match_marks_each_truncated_match() {
+        let text = format!("{} sep {}", "x".repeat(20_000), "x".repeat(20_000));
+        let text = format!("{} end", text);
+        let ranges = [range(0, 0, 0, 20_000), range(0, 20_005, 0, 40_005)];
+        let (_, locations) = text_search_match(&text, &ranges, PreviewOptions { match_lines: 1, chars_per_line: 10_000 });
+        assert!(locations[0].preview_cut);
+        assert!(locations[1].preview_cut);
+        let (_, short) = text_search_match("foo bar baz", &[range(0, 0, 0, 3), range(0, 4, 0, 7)], PreviewOptions { match_lines: 1, chars_per_line: 10_000 });
+        assert!(short.iter().all(|location| !location.preview_cut));
     }
 
     #[test]

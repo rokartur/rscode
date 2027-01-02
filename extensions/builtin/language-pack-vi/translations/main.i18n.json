@@ -8908,6 +8908,10 @@
 			"saveWorkspaceMessage": "Bạn có muốn lưu cấu hình không gian làm việc thành tệp không?",
 			"workspaceOpenedDetail": "Không gian làm việc đã mở trong cửa sổ khác. Hãy đóng cửa sổ đó rồi thử lại.",
 			"workspaceOpenedMessage": "Không thể lưu không gian làm việc '{0}'"
+		},
+		"rscode/workbench/search": {
+			"replaceFailed": "Thay thế khi tìm kiếm thất bại: {0}",
+			"replaceSkipped": "Tìm kiếm và thay thế đã bỏ qua {0} kết quả trùng khớp không thể áp dụng an toàn."
 		}
 	}
 }

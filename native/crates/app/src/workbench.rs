@@ -1562,6 +1562,7 @@ impl Workbench {
         self.init_notebook_variables_view(None, cx);
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
+        self.prune_replace_preview_sources();
         self.drop_closed_extension_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
