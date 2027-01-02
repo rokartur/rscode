@@ -643,7 +643,8 @@ impl Workbench {
         let (reply, receiver) = oneshot::channel();
         drop(self.with_task_trust(window, cx, move |workbench, window, cx| {
             let mode = workbench.setting("task.saveBeforeRun");
-            let dirty = || workbench.editors.group_ids_mru().into_iter().any(|group| workbench.group_editors(group).iter().any(|editor| workbench.editor_shows_dirty(editor)));
+            // `isDirty`, which a tab about to be auto saved does not show.
+            let dirty = || workbench.editors.group_ids_mru().into_iter().any(|group| workbench.group_editors(group).iter().any(|editor| workbench.editor_shows_dirty(editor) || workbench.editors.editor_model(editor).is_dirty()));
             if mode == "never" || !dirty() {
                 workbench.run_trusted_task(task, requested, reply, window, cx);
                 return Outcome::done();
@@ -2038,6 +2039,11 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(started(cx), (vec![json!("exit 1")], "xxa".into()), "saved, then the task as it is now");
+
+        set("files.autoSave", "afterDelay", cx);
+        workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("files.autoSaveDelay", Some(&json!(1000)), config::service::Target::User, None, &[]).unwrap());
+        run(cx);
+        assert_eq!(started(cx), (vec![json!("exit 1")], "xxxa".into()), "saved before the auto save");
         let _ = std::fs::remove_dir_all(dir);
     }
 
