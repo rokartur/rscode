@@ -333,7 +333,14 @@ fn the_context_menu_selects_the_row_and_runs_its_items_with_keys_and_clicks(cx: 
     cx.simulate_mouse_down(file_row, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(file_row, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(menu_titles(&workbench, cx), ["Open to the Side", "Open With...", "Reveal in Finder", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]);
+    let expected = if cfg!(target_os = "windows") {
+        ["Open to the Side", "Open With...", "Reveal in File Explorer", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]
+    } else if cfg!(target_os = "macos") {
+        ["Open to the Side", "Open With...", "Reveal in Finder", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]
+    } else {
+        ["Open to the Side", "Open Containing Folder", "Open With...", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]
+    };
+    assert_eq!(menu_titles(&workbench, cx), expected);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().selected.clone()), [dir.join("a.txt")]);
 
     // The pointer focuses the item under it; Down goes on from there and skips the separator; Enter runs it.
@@ -358,7 +365,8 @@ fn the_context_menu_selects_the_row_and_runs_its_items_with_keys_and_clicks(cx: 
     cx.simulate_mouse_down(empty, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
     // As the reference's (port/fixtures/ui-pair/m12/workspace-folders.json), less the commands the port lacks; imageCarousel.contribution.ts adds Open in Images Preview (navigation, order 25).
-    let below = ["New File...", "New Folder...", "Reveal in Finder", "Open in Images Preview", "Open in Integrated Terminal", "---", "Add Folder to Workspace...", "Open Folder Settings", "Remove Folder from Workspace", "---", "Find in Folder...", "---", "Open Timeline", "---", "(Paste)", "---", "Copy Path", "Copy Relative Path"];
+    let reveal = if cfg!(target_os = "windows") { "Reveal in File Explorer" } else if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Open Containing Folder" };
+    let below = ["New File...", "New Folder...", reveal, "Open in Images Preview", "Open in Integrated Terminal", "---", "Add Folder to Workspace...", "Open Folder Settings", "Remove Folder from Workspace", "---", "Find in Folder...", "---", "Open Timeline", "---", "(Paste)", "---", "Copy Path", "Copy Relative Path"];
     assert_eq!(menu_titles(&workbench, cx), below);
     // The menu takes the focus and `.context-view-block` the pane's hover: the title actions hide.
     assert!(workbench.update_in(cx, |workbench, window, _| !workbench.explorer_title_actions_shown(window)));
@@ -675,7 +683,14 @@ fn extension_items_follow_the_right_clicked_rows_resource(cx: &mut TestAppContex
     let file_row = point(px(120.), px(129.));
     cx.simulate_mouse_down(file_row, MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(menu_titles(&workbench, cx), ["Open Text Preview", "Open to the Side", "Open With...", "Reveal in Finder", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]);
+    let expected = if cfg!(target_os = "windows") {
+        ["Open Text Preview", "Open to the Side", "Open With...", "Reveal in File Explorer", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]
+    } else if cfg!(target_os = "macos") {
+        ["Open Text Preview", "Open to the Side", "Open With...", "Reveal in Finder", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]
+    } else {
+        ["Open Text Preview", "Open to the Side", "Open Containing Folder", "Open With...", "Open in Integrated Terminal", "---", "Select for Compare", "---", "Open Timeline", "---", "Cut", "Copy", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete"]
+    };
+    assert_eq!(menu_titles(&workbench, cx), expected);
     // markdown.showPreview opens only a `vscode.Uri`, which the host revives from `$mid` 1.
     let resource = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().unwrap().args[0].clone());
     assert_eq!(resource["$mid"], 1);
