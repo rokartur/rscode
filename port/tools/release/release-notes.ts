@@ -5,7 +5,7 @@ const template = readFileSync(join(import.meta.dir, '../../../.github/RELEASE_TE
 const metrics = benchmarkRows(template).slice(2).map(row => row[0]);
 
 function benchmarkRows(notes: string) {
-	const table = notes.split('## Benchmark\n')[1]?.split('</details>')[0] ?? '';
+	const table = notes.split(/## Benchmark\r?\n/)[1]?.split('</details>')[0] ?? '';
 	return table.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').slice(1, -1).map(cell => cell.trim()));
 }
 
