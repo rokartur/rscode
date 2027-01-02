@@ -1788,8 +1788,11 @@ mod tests {
             for (id, root) in (0..).zip(roots) {
                 watcher.watch(id, root, true, &["never".to_owned()]).unwrap();
             }
-            // FSEvents still reports the folders made above.
-            while batches.recv_timeout(Duration::from_millis(300)).is_ok() {}
+            // Wait for a later event on the same stream so FSEvents can deliver the folders made above.
+            let ready = folder.join("ready");
+            std::fs::create_dir(&ready).unwrap();
+            let setup = changes_until(&batches, &ready, || {});
+            assert!(setup.iter().any(|change| change.path == ready), "{setup:?}");
             std::fs::remove_file(&link).unwrap();
             let removed = changes_until(&batches, &link, || {});
             let written = target.join("sub/a.txt");
