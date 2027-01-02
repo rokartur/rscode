@@ -34,21 +34,61 @@ pub(super) const WEBVIEW_INPUT: &str = "workbench.editors.webviewInput";
 /// mainThreadWebviewPanels.ts `WebviewViewTypeTransformer`: the editor's view type is the extension's with this prefix.
 const VIEW_TYPE_PREFIX: &str = "mainThreadWebview-";
 
-/// GPUI paints menus over its own views. WebView2 cuts their rectangles out of its child window.
-const HIDE_PANEL_UNDER_MENU: bool = !webview::DRAWN_BY_GPUI && !cfg!(target_os = "windows");
+/// GPUI paints menus, quick inputs and dialogs over its own views. WebView2 has their boxes cut out of its child window
+/// (`Workbench::cut_overlays_out_of_webviews`).
+const HIDE_PANEL_UNDER_OVERLAY: bool = !webview::DRAWN_BY_GPUI && !cfg!(target_os = "windows");
+
+/// Where an overlay was laid out last, in the window that drew it.
+#[cfg(windows)]
+#[derive(Default)]
+pub(super) struct OverlayCutouts(Option<(gpui::WindowId, Vec<webview::Cutout>)>);
+
+#[cfg(windows)]
+pub(super) type SharedCutouts = Rc<std::cell::RefCell<OverlayCutouts>>;
+
+#[cfg(windows)]
+impl OverlayCutouts {
+    pub(super) fn new(window: &Window, radius: Pixels, boxes: impl Iterator<Item = Bounds<Pixels>>) -> Self {
+        Self(Some((window.window_handle().window_id(), boxes.map(|bounds| webview::Cutout { bounds, radius }).collect())))
+    }
+
+    pub(super) fn for_window(&self, window: gpui::WindowId) -> &[webview::Cutout] {
+        self.0.as_ref().filter(|(owner, _)| *owner == window).map_or(&[], |(_, cutouts)| cutouts)
+    }
+
+    #[cfg(test)]
+    pub(super) fn window(&self) -> Option<gpui::WindowId> {
+        self.0.as_ref().map(|(owner, _)| *owner)
+    }
+}
+
+/// Fills an overlay, its `border` included, and records the box for `Workbench::cut_overlays_out_of_webviews`.
+#[cfg(windows)]
+pub(super) fn cutout_tracker(cutouts: &SharedCutouts, radius: f32, border: f32) -> impl IntoElement + use<> {
+    let cutouts = cutouts.clone();
+    canvas(move |bounds, window, _| drop(cutouts.replace(OverlayCutouts::new(window, gpui::px(radius), std::iter::once(bounds)))), |_, _, _, _| {})
+        .absolute()
+        .inset(gpui::px(-border))
+}
 
 /// A click can focus WebView2 a frame before the host page's 250 ms focus poll.
 /// Only its own GPUI window can consume GotFocus or give the keyboard back.
-fn sync_panel_keyboard(page: &Webview, window: &mut Window, cx: &mut gpui::App, gpui_focused: &mut bool, menu_open: bool) {
+/// An overlay cut out of the page takes the keyboard from it, also a dialog that focuses nothing in GPUI.
+fn sync_panel_keyboard(page: &Webview, window: &mut Window, cx: &mut gpui::App, gpui_focused: &mut bool, overlay_open: bool) {
     #[cfg(target_os = "windows")]
     if !page.view().belongs_to(window) {
         return;
     }
-    if page.take_native_focus(window) && *gpui_focused && !menu_open && page.has_keyboard() {
+    // The press that is moving the keyboard came after GPUI's focus. The page's report blurs GPUI.
+    #[cfg(target_os = "windows")]
+    if !overlay_open && page.view().gaining_focus() {
+        return;
+    }
+    if page.take_native_focus(window) && *gpui_focused && !overlay_open && page.has_keyboard() {
         window.blur(cx);
         *gpui_focused = window.focused(cx).is_some();
     }
-    if *gpui_focused {
+    if *gpui_focused || (cfg!(target_os = "windows") && overlay_open) {
         page.release_keyboard();
     }
 }
@@ -477,6 +517,8 @@ impl Workbench {
         let auxiliary = self.auxiliary_part_of_window(window).is_some();
         #[cfg(target_os = "windows")]
         let mut focused = auxiliary && window.focused(cx).is_some();
+        #[cfg(target_os = "windows")]
+        let overlay_open = self.webview_overlay_open();
         #[cfg(windows)]
         let mut retired = Vec::new();
         for panel in self.webview_panels.panels.iter_mut().filter(|panel| panel.covers(shown)) {
@@ -490,7 +532,7 @@ impl Workbench {
             claimed &= webview.reattach(window, cx);
             #[cfg(target_os = "windows")]
             if auxiliary {
-                sync_panel_keyboard(webview, window, cx, &mut focused, self.context_menu.is_some());
+                sync_panel_keyboard(webview, window, cx, &mut focused, overlay_open);
             }
         }
         #[cfg(windows)]
@@ -539,8 +581,6 @@ impl Workbench {
         let view = view.or_else(|| panel.filter(|panel| !panel.covered && panel.webview.is_none()).map(|panel| {
             panel.recorded.get_or_init(|| webview::Placement::recorded(&self.notifications.overlay)).clone()
         }));
-        #[cfg(target_os = "windows")]
-        let cutouts = self.context_menu.as_ref().map(|menu| menu.cutouts.clone());
         let placed = panel.map(|panel| panel.bounds.clone());
         #[cfg(windows)]
         let focus = self.webview_panels.window_focus.as_ref().and_then(|request| {
@@ -573,31 +613,14 @@ impl Workbench {
                     },
                     #[cfg(target_os = "windows")]
                     move |_, view, window, cx| {
-                        if let Some(view) = view.as_ref().and_then(|placement| placement.page()) {
-                            let menus = cutouts.as_ref().map(|bounds| bounds.borrow());
-                            view.clip_menus(window, menus.as_deref().map_or(&[][..], |menu| menu.for_window(window.window_handle().window_id())));
-                            drop(menus);
-                            view.restore_pending_focus(window, cx);
-                            if let Some(request) = focus && window.is_window_active() && window.is_visible() {
-                                window.defer(cx, move |window, cx| {
-                                    if let Some(request) = request.upgrade() {
-                                        let _ = request.workbench.update(cx, |workbench, cx| workbench.finish_window_focus(window, cx));
-                                    }
-                                });
-                            }
-                            if view.retry_menu_clip() {
-                                super::part_view::redraw_after_frame(window, cx);
-                            } else if view.schedule_menu_retry() {
-                                let target = window.current_view();
-                                let host = Rc::downgrade(view);
-                                let timer = cx.background_executor().timer(std::time::Duration::from_millis(150));
-                                cx.spawn(async move |cx| {
-                                    timer.await;
-                                    if host.upgrade().is_some_and(|host| host.take_menu_retry()) {
-                                        cx.update(|cx| cx.notify(target));
-                                    }
-                                }).detach();
-                            }
+                        if view.as_ref().and_then(|placement| placement.page()).is_some()
+                            && let Some(request) = focus && window.is_window_active() && window.is_visible()
+                        {
+                            window.defer(cx, move |window, cx| {
+                                if let Some(request) = request.upgrade() {
+                                    let _ = request.workbench.update(cx, |workbench, cx| workbench.finish_window_focus(window, cx));
+                                }
+                            });
                         }
                     },
                     #[cfg(not(target_os = "windows"))]
@@ -609,17 +632,65 @@ impl Workbench {
             .children(element.map(|element| div().key_context("Webview").absolute().top_0().left_0().size_full().child(element)))
     }
 
+    /// Cuts the open context menu, quick input and dialog of `window` out of its panels' WebView2 children, which Windows
+    /// draws above GPUI, and gives GPUI the presses beside them. It belongs in the root of each window and paints once all
+    /// of it is laid out, so a part view that keeps its last frame is cut as well.
+    pub(super) fn cut_overlays_out_of_webviews(&self, window: &Window) -> Option<gpui::AnyElement> {
+        #[cfg(not(windows))]
+        {
+            let _ = window;
+            None
+        }
+        #[cfg(windows)]
+        {
+            let pages: Vec<_> = self.webview_panels.panels.iter().filter_map(|panel| panel.webview.as_ref()).map(Webview::view).filter(|page| page.belongs_to(window)).collect();
+            if pages.is_empty() {
+                return None;
+            }
+            let quick_input = self.quick_inputs.current().map(|_| &self.quick_inputs.cutouts);
+            let overlays: Vec<_> = self.context_menu.as_ref().map(|menu| &menu.cutouts).into_iter().chain(quick_input).chain(self.dialogs.first().map(|dialog| &dialog.cutouts)).cloned().collect();
+            // A tooltip of the overlay itself, which would otherwise hide the panels it reaches (`update_webview_panels`).
+            let tooltip = self.drawn_hover_bounds().filter(|_| self.auxiliary_windows.main_window == Some(window.window_handle()));
+            let paint = move |_, _, window: &mut Window, cx: &mut App| {
+                let id = window.window_handle().window_id();
+                let mut cutouts: Vec<_> = overlays.iter().flat_map(|overlay| overlay.borrow().for_window(id).to_vec()).collect();
+                if !cutouts.is_empty() {
+                    cutouts.extend(tooltip.map(|bounds| webview::Cutout { bounds, radius: gpui::px(super::hover::RADIUS) }));
+                }
+                for page in &pages {
+                    page.clip_overlays(window, &cutouts);
+                    page.restore_pending_focus(window, cx);
+                    if page.retry_menu_clip() {
+                        super::part_view::redraw_after_frame(window, cx);
+                    } else if page.schedule_menu_retry() {
+                        let target = window.current_view();
+                        let host = Rc::downgrade(page);
+                        let timer = cx.background_executor().timer(std::time::Duration::from_millis(150));
+                        cx.spawn(async move |cx| {
+                            timer.await;
+                            if host.upgrade().is_some_and(|host| host.take_menu_retry()) {
+                                cx.update(|cx| cx.notify(target));
+                            }
+                        }).detach();
+                    }
+                }
+            };
+            Some(canvas(|_, _, _| (), paint).absolute().size_0().into_any_element())
+        }
+    }
+
+    /// Whether an overlay is open that takes the keyboard, and the presses beside it, from every webview.
+    fn webview_overlay_open(&self) -> bool {
+        self.context_menu.is_some() || self.quick_inputs.current().is_some() || !self.dialogs.is_empty()
+    }
+
     /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
-    /// Windows panels clip around menus in webview_body. Other native surfaces keep the
+    /// Windows cuts them out of its panels (`cut_overlays_out_of_webviews`). Other native surfaces keep the
     /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe. Where GPUI draws the
     /// views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), so the webview stays: hiding
     /// it there blanked its area, white in a light theme, for as long as a context menu showed.
     pub(super) fn webview_covered(&self) -> bool {
-        self.keybindings_editor.open || self.webview_covered_by_overlay(true)
-    }
-
-    fn webview_covered_by_overlay(&self, include_menu: bool) -> bool {
-        !webview::DRAWN_BY_GPUI && (self.quick_inputs.current().is_some() || !self.dialogs.is_empty() || (include_menu && self.context_menu.is_some()))
+        self.keybindings_editor.open || (!webview::DRAWN_BY_GPUI && self.webview_overlay_open())
     }
 
     /// Keep a webview for each visible panel, including the active tab of an unfocused group. Hide or release
@@ -630,12 +701,15 @@ impl Workbench {
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
         // An editor window's menu uses that window's coordinates. WebView2 clips only in the owning window.
-        let covered = self.webview_covered_by_overlay(self.auxiliary_windows.active().is_some() && HIDE_PANEL_UNDER_MENU);
+        let overlay_open = self.webview_overlay_open();
+        let covered = HIDE_PANEL_UNDER_OVERLAY
+            && (self.quick_inputs.current().is_some() || !self.dialogs.is_empty() || (self.context_menu.is_some() && self.auxiliary_windows.active().is_some()));
         // shortcut: an overlay without a cutout hides the native webviews it overlaps.
         let boxes: Vec<_> = match self.auxiliary_windows.active() {
             None if !webview::DRAWN_BY_GPUI => {
-                let mut boxes = if HIDE_PANEL_UNDER_MENU { self.context_menu_bounds(window) } else { Vec::new() };
-                boxes.extend(self.drawn_hover_bounds());
+                let mut boxes = if HIDE_PANEL_UNDER_OVERLAY { self.context_menu_bounds(window) } else { Vec::new() };
+                // A tooltip of an overlay that Windows cuts out of the panels is cut out with it.
+                boxes.extend(self.drawn_hover_bounds().filter(|_| HIDE_PANEL_UNDER_OVERLAY || !overlay_open));
                 boxes
             }
             _ => Vec::new(),
@@ -651,7 +725,7 @@ impl Workbench {
         };
         // The webview whose menu this is hides under it even where the menu is not over it: the right click's `did-focus`
         // comes late and is ignored, so a press in it reaches the menu's block, which closes the menu.
-        let its_menu = self.context_menu.as_ref().and_then(|menu| menu.webview_panel.as_ref()).filter(|_| HIDE_PANEL_UNDER_MENU);
+        let its_menu = self.context_menu.as_ref().and_then(|menu| menu.webview_panel.as_ref()).filter(|_| HIDE_PANEL_UNDER_OVERLAY);
         let mut gpui_focused = window.focused(cx).is_some();
         let mut created = Vec::new();
         let mut revived = Vec::new();
@@ -685,7 +759,7 @@ impl Workbench {
                 (Some(webview), true) => {
                     #[cfg(target_os = "macos")]
                     webview.show_page();
-                    sync_panel_keyboard(webview, window, cx, &mut gpui_focused, self.context_menu.is_some());
+                    sync_panel_keyboard(webview, window, cx, &mut gpui_focused, overlay_open);
                 }
                 (Some(webview), false) if panel.retain_context_when_hidden => webview.hide(),
                 (Some(_), false) => panel.webview = None,
@@ -926,7 +1000,7 @@ impl Workbench {
             {
                 let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.handle == event.id) else { return };
                 if !panel.webview.as_ref().is_some_and(|page| source.matches(&page.instance()))
-                    || (event.channel == "did-keydown" && (panel.covered || self.context_menu.is_some() || self.webview_panel_window(panel) != Some(window.window_handle())))
+                    || (event.channel == "did-keydown" && (panel.covered || self.webview_overlay_open() || self.webview_panel_window(panel) != Some(window.window_handle())))
                 {
                     return;
                 }
@@ -967,7 +1041,7 @@ impl Workbench {
             #[cfg(target_os = "windows")]
             if let Some(page) = &panel.webview {
                 let view = page.view();
-                if !view.belongs_to(window) || (event.channel == "did-focus" && self.context_menu.is_some()) {
+                if !view.belongs_to(window) || (event.channel == "did-focus" && self.webview_overlay_open()) {
                     return;
                 }
                 let gpui_focused = window.focused(cx).is_some();
@@ -1117,7 +1191,7 @@ impl Workbench {
                 }
                 // A late hide still clears the widget state. Only the active editor that took the keyboard
                 // in show_find may move focus, even if a hidden panel retained its webview.
-                if panel.covered || !window.is_window_active() || self.context_menu.is_some() {
+                if panel.covered || !window.is_window_active() || self.webview_overlay_open() {
                     return;
                 }
                 let Some(panel) = self.active_webview_panel_mut().filter(|panel| panel.handle == event.id) else { return };
@@ -1534,7 +1608,7 @@ impl Workbench {
         self.update_webview_panels(window, cx);
         // A menubar command can focus a panel before the first paint after dismissal.
         #[cfg(target_os = "windows")]
-        if self.context_menu.is_none() && let Some(webview) = self.webview_panels.panels.iter().find(|panel| panel.handle == handle).and_then(|panel| panel.webview.as_ref())
+        if !self.webview_overlay_open() && let Some(webview) = self.webview_panels.panels.iter().find(|panel| panel.handle == handle).and_then(|panel| panel.webview.as_ref())
             && !self.prepare_panel_focus(webview, window, false) {
             if webview.view().belongs_to(window) {
                 window.blur(cx);
@@ -1912,7 +1986,7 @@ impl Workbench {
     pub(super) fn finish_webview_menu(&self, owner: &WebviewMenuOwner, window: &Window, return_focus: bool) {
         let Some((panel, current)) = self.webview_menu_target(owner, window) else { return };
         let Some(webview) = panel.webview.as_ref().filter(|webview| owner.owns(webview)) else { return };
-        if !return_focus || !current || panel.covered {
+        if !return_focus || !current || panel.covered || self.webview_overlay_open() {
             webview.view().clear_menu_after_dismissal();
         } else if self.prepare_panel_focus(webview, window, true) {
             webview.take_keyboard();
@@ -2686,7 +2760,8 @@ mod tests {
     }
 
     /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135). Where GPUI
-    /// draws the views, the dialog draws over them instead and they stay (`over_webviews`).
+    /// draws the views, the dialog draws over them instead and they stay (`over_webviews`). On Windows they stay too, with
+    /// the dialog's box cut out of them.
     #[gpui::test]
     fn a_custom_dialog_covers_the_webviews(cx: &mut gpui::TestAppContext) {
         use super::super::dialog_view::{CustomDialog, DialogButton};
@@ -2706,10 +2781,68 @@ mod tests {
 
         let dialog = CustomDialog { icon: "warning", message: "Trust?".into(), detail: None, details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons: vec![DialogButton { label: "OK".into(), detail: None }], cancel: Some(0) };
         let _answer = workbench.update(cx, |workbench, cx| workbench.show_custom_dialog(dialog, cx));
-        assert_eq!(covered(cx), !webview::DRAWN_BY_GPUI);
+        assert_eq!(covered(cx), cfg!(target_os = "macos"));
 
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
         assert!(!covered(cx));
+    }
+
+    /// The Command Palette or a custom dialog blanked every webview on Windows. Each takes its own box and the keyboard.
+    #[cfg(windows)]
+    #[gpui::test]
+    fn the_quick_input_and_a_dialog_take_only_their_box_from_a_webview(cx: &mut gpui::TestAppContext) {
+        use super::super::dialog_view::{CustomDialog, DialogButton};
+        use super::super::hover::{HoverContent, HoverOptions};
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let window = cx.update(|window, _| window.window_handle().window_id());
+        let keyboard = Rc::new(Cell::new(true));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
+            drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx));
+            workbench.webview_panels.panels[0].webview = Some(Webview::for_focus_test("h1", Rc::default(), keyboard.clone()));
+            window.blur(cx);
+        });
+        cx.run_until_parked();
+        let placed = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].bounds.get());
+        assert!(keyboard.get() && !placed.is_empty());
+        // The webview stays, without the keyboard, and the cutout is the overlay's border box: no shadow, no gap.
+        let check = |cutouts: &SharedCutouts, selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            let drawn = cx.debug_bounds(selector).expect("the overlay is drawn");
+            assert!(drawn.intersects(&placed), "{selector} {drawn:?} reaches over the webview {placed:?}");
+            let cutouts = cutouts.borrow();
+            let [cutout] = cutouts.for_window(window) else { panic!("one box for {selector}") };
+            assert_eq!(cutout.bounds, drawn, "{selector}");
+            assert!(cutout.radius > gpui::px(0.));
+            assert!(!keyboard.get(), "{selector} has the keyboard");
+            workbench.read_with(cx, |workbench, _| assert!(!workbench.webview_panels.panels[0].covered, "{selector}"));
+        };
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let quick_input = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.cutouts.clone());
+        check(&quick_input, "quick-input-widget", cx);
+        // A tooltip of the quick input over the webview leaves it too.
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_managed_hover("quick-input-tooltip", HoverContent::Text("Configure Keybinding".into()), HoverOptions::mouse(), Bounds::new(placed.center(), gpui::size(gpui::px(20.), gpui::px(20.))), window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert!(workbench.drawn_hover_bounds().is_some_and(|tooltip| tooltip.intersects(&placed))));
+        check(&quick_input, "quick-input-widget", cx);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx)));
+        cx.run_until_parked();
+
+        // A dialog without inputs moves no GPUI focus.
+        keyboard.set(true);
+        let dialog = CustomDialog { icon: "warning", message: "Trust?".into(), detail: None, details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons: vec![DialogButton { label: "OK".into(), detail: None }], cancel: Some(0) };
+        let _answer = workbench.update(cx, |workbench, cx| workbench.show_custom_dialog(dialog, cx));
+        cx.run_until_parked();
+        let cutouts = workbench.read_with(cx, |workbench, _| workbench.dialogs[0].cutouts.clone());
+        check(&cutouts, "custom-dialog", cx);
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+        keyboard.set(true);
+        cx.run_until_parked();
+        assert!(keyboard.get(), "a closed overlay leaves the keyboard alone");
     }
 
     /// A status bar entry's tooltip that opens over a webview view showed behind its native view: the webview hides
@@ -3830,6 +3963,25 @@ mod tests {
                 assert!(workbench.editor_focus.is_focused(window) && !keyboard.get());
                 assert_eq!(got_focus.get(), None);
             }
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn a_render_before_the_keyboard_arrives_keeps_a_native_press(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = menu_window(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let keyboard = Rc::new(Cell::new(false));
+            let page = Webview::for_focus_test("h1", Default::default(), keyboard.clone());
+            window.focus(&workbench.editor_focus, cx);
+            page.view().press_for_test(window);
+            workbench.webview_panel_mut("h1").unwrap().webview = Some(page);
+            workbench.update_webview_panels(window, cx);
+            assert!(workbench.editor_focus.is_focused(window));
+            keyboard.set(true);
+            let event = page_report(workbench.webview_panel_mut("h1").unwrap(), "did-context-menu");
+            workbench.handle_webview_event(event, window, cx);
+            assert!(workbench.context_menu.is_some() && keyboard.get());
         });
     }
 

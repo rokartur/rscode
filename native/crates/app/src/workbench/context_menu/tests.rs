@@ -87,7 +87,7 @@ fn submenus_open_beside_their_item() {
 
 #[cfg(target_os = "windows")]
 #[gpui::test]
-fn webview_cutout_follows_alt_title_and_shadow(cx: &mut TestAppContext) {
+fn webview_cutout_follows_alt_title_and_leaves_out_the_shadow(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -104,12 +104,12 @@ fn webview_cutout_follows_alt_title_and_shadow(cx: &mut TestAppContext) {
     let cutout = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().unwrap();
         let cutouts = menu.cutouts.borrow();
-        let owner = cutouts.window.unwrap();
+        let owner = cutouts.window().unwrap();
         assert!(cutouts.for_window(gpui::WindowId::from(owner.as_u64() ^ 1)).is_empty());
-        let bounds = cutouts.for_window(owner);
-        assert_eq!(bounds.len(), 1);
-        assert_eq!(bounds[0].origin, menu.levels[0].origin - point(px(18.), px(18.)));
-        bounds[0]
+        let [cutout] = cutouts.for_window(owner) else { panic!("one menu level") };
+        assert_eq!(cutout.bounds.origin, menu.levels[0].origin);
+        assert_eq!(cutout.radius, px(8.));
+        cutout.bounds
     });
     let normal = cutout(cx);
     workbench.update_in(cx, |workbench, _, cx| {

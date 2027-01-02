@@ -32,7 +32,7 @@ test.skipIf(!existsSync(vscodeSrc))('WebView2 sends the document generation of t
 	const listeners: (() => void)[] = [];
 	const events: string[][] = [];
 	const bind = runInNewContext(`(data) => { ${listener} }`, {
-		contentWindow: { addEventListener: (_: string, handler: (e: unknown) => void) => listeners.push(() => handler({ preventDefault() {}, target: null })) },
+		contentWindow: { addEventListener: (_: string, handler: (e: unknown) => void) => listeners.push(() => handler({ preventDefault() {}, target: null })), getSelection: () => null },
 		hostMessaging: { postMessage: (channel: string, data: { documentGeneration: string }) => events.push([channel, data.documentGeneration]) },
 	});
 	bind({ documentGeneration: '42' });
@@ -40,6 +40,48 @@ test.skipIf(!existsSync(vscodeSrc))('WebView2 sends the document generation of t
 	listeners[0]();
 	listeners[1]();
 	expect(events).toEqual([['did-context-menu', '42'], ['did-context-menu', '43']]);
+});
+
+test.skipIf(!existsSync(vscodeSrc))('a menu command acts on what was selected when the menu opened', () => {
+	const script = patchedScript();
+	const from = (start: string, end: string) => script.slice(script.indexOf(start), script.indexOf(end, script.indexOf(start)));
+	const listeners: Record<string, (e: unknown) => void> = {};
+	const range = (text: string) => ({ text, collapsed: !text, startContainer: {} as object, cloneRange() { return this; } });
+	let selected = range('');
+	const copied: string[] = [];
+	const selection = { get isCollapsed() { return selected.collapsed; }, getRangeAt: () => selected, removeAllRanges() {}, addRange: (added: typeof selected) => { selected = added; } };
+	const document = { body: {}, activeElement: { tagName: 'BODY' }, hasFocus: () => true, getSelection: () => selection, execCommand: () => copied.push(selected.text) };
+	const contentWindow = { document, getSelection: () => selection, addEventListener: (type: string, handler: (e: unknown) => void) => { listeners[type] = handler; } };
+	let copy = () => {};
+	runInNewContext(`
+		${from('let menuSelection;', '\n')}
+		const lastFocusedElements = new WeakMap();
+		${from("for (const type of ['mousedown', 'keydown'])", "contentWindow.addEventListener('dragenter'")}
+		${from("hostMessaging.onMessage('execCommand'", '/** @type {string | undefined} */')}
+	`, {
+		contentWindow, data: {}, getActiveFrame: () => ({ contentDocument: document, contentWindow }), assertIsDefined: (value: unknown) => value,
+		hostMessaging: { postMessage() {}, onMessage: (_: string, handler: (e: unknown, data: string) => void) => { copy = () => handler(undefined, 'copy'); } },
+	});
+	const select = (text: string) => { selected = range(text); selected.startContainer = { ownerDocument: document }; };
+	const openMenu = () => listeners.contextmenu({ preventDefault() {}, target: null });
+
+	select('word');
+	openMenu();
+	// The content focused its input when the window got the keyboard back.
+	select('');
+	copy();
+	select('later');
+	copy();
+	openMenu();
+	listeners.keydown({});
+	select('typed');
+	copy();
+	document.activeElement.tagName = 'TEXTAREA';
+	select('around');
+	openMenu();
+	select('inside');
+	copy();
+	expect(copied).toEqual(['word', 'later', 'typed', 'inside']);
 });
 
 // Use the patched registration, local dispatch and RPC entry points with a recording proxy.

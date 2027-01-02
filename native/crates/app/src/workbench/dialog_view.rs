@@ -114,6 +114,8 @@ pub(super) struct ShownDialog {
     pub(super) inputs: Vec<ShownInput>,
     /// The window whose focus the inputs take, and the element that has it back when the dialog closes.
     window: Option<(AnyWindowHandle, Option<FocusHandle>)>,
+    #[cfg(windows)]
+    pub(super) cutouts: super::webview_panels::SharedCutouts,
 }
 
 pub(super) struct ShownInput {
@@ -142,7 +144,10 @@ impl Workbench {
         let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
         let mac = crate::keybindings::OS == crate::keybindings::Os::Macintosh;
         let mnemonics = dialog.buttons.iter().map(|button| parse_button_mnemonic(&button.label, mac)).collect();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None });
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, mnemonics, show_mnemonics: false, focused: 0, reply, inputs, window: None,
+            #[cfg(windows)]
+            cutouts: Default::default(),
+        });
         cx.notify();
         receiver
     }
@@ -400,6 +405,9 @@ impl Workbench {
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
             .child(self.frosted_glass_fill("editorWidget.background", radius))
             .child(dialog_box);
+        // The backdrop around the dialog dims GPUI's own layer only: a webview beside the dialog keeps its colors.
+        #[cfg(windows)]
+        let dialog_shadow = dialog_shadow.child(super::webview_panels::cutout_tracker(&shown.cutouts, radius, 0.));
         Some(
             div()
                 .id("dialog-modal-block")

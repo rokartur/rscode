@@ -63,20 +63,6 @@ impl MenuLevel {
 /// An `Action`'s `run`: what a menu item does in place of running its command.
 pub(super) type ItemRun = std::rc::Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
-#[cfg(target_os = "windows")]
-#[derive(Default)]
-pub(super) struct MenuCutouts {
-    window: Option<gpui::WindowId>,
-    bounds: Vec<Bounds<Pixels>>,
-}
-
-#[cfg(target_os = "windows")]
-impl MenuCutouts {
-    pub(super) fn for_window(&self, window: gpui::WindowId) -> &[Bounds<Pixels>] {
-        if self.window == Some(window) { &self.bounds } else { &[] }
-    }
-}
-
 /// A menu action can supply extra arguments from the current selection when it runs, including from a submenu.
 #[derive(Clone)]
 pub(super) struct MenuItemArgs {
@@ -96,9 +82,9 @@ pub struct ContextMenu {
     viewport: Size<Pixels>,
     /// The root menu and its open submenus; keys go to the last.
     pub(super) levels: Vec<MenuLevel>,
-    /// Prepaint measures every open level before WebView2 panels paint, including wider Alt titles.
+    /// Prepaint measures every open level before the webviews are cut, including wider Alt titles.
     #[cfg(target_os = "windows")]
-    pub(super) cutouts: std::rc::Rc<std::cell::RefCell<MenuCutouts>>,
+    pub(super) cutouts: super::webview_panels::SharedCutouts,
     /// Each command's keybinding label, looked up when the menu showed.
     pub(super) keybindings: HashMap<String, String>,
     /// The pending submenu show or hide.
@@ -636,17 +622,10 @@ impl Workbench {
         #[cfg(target_os = "windows")]
         let overlay = {
             let cutouts = menu.cutouts.clone();
-            let shadow = !self.theme.kind.is_high_contrast();
-            overlay.on_children_prepainted(move |mut bounds, window, _| {
-                // The first child blocks outside clicks. Only the menu levels cut through WebView2.
-                bounds.remove(0);
-                if shadow {
-                    for rect in &mut bounds {
-                        // Window::paint_drop_shadows reserves three blur radii for the tail.
-                        *rect = rect.dilate(px(SHADOW_BLUR * 3.));
-                    }
-                }
-                cutouts.replace(MenuCutouts { window: Some(window.window_handle().window_id()), bounds });
+            overlay.on_children_prepainted(move |bounds, window, _| {
+                // The first child blocks outside clicks. Only the menu levels cut through WebView2. Their shadow does not:
+                // it is translucent, and through a hole it would lie on GPUI's background instead of the page.
+                cutouts.replace(super::webview_panels::OverlayCutouts::new(window, px(RADIUS), bounds.into_iter().skip(1)));
             })
         };
         Some(overlay.into_any_element())

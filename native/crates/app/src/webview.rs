@@ -35,7 +35,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::Native;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::MenuPaste;
+pub(crate) use windows::{Cutout, MenuPaste};
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
 #[cfg(target_os = "linux")]

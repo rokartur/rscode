@@ -64,6 +64,7 @@ Some tests are `#[ignore]` because they need something a normal run does not hav
 
 - A real extension host: `live_host` in `app/src/host_sync.rs`.
 - A release build and a quiet machine: the performance gates in `app/src/syntax.rs` and `app/src/workbench/scroll_frame_time.rs`.
+- The WebView2 runtime and real time: `native_input_tests` in `app/src/webview/windows.rs`. Only a real WebView2 shows in which order its focus events and the keyboard arrive.
 - Signed packages: the update tests in `app/src/update/install/tests.rs`, fed by `port/tools/release/update-check`.
 
 A test with `#[ignore = "test.skip upstream"]` mirrors a test that upstream skips.
