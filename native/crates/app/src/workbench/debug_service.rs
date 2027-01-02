@@ -819,7 +819,11 @@ impl Workbench {
 
     /// replModel.ts `appendToRepl`: text joins the last unfinished line; a repeated line counts up.
     pub(crate) fn append_to_repl(&mut self, session_id: &str, text: &str, severity: Severity, source: Option<(String, u32)>, cx: &mut Context<Self>) {
-        crate::debug::session::append_output(&mut self.debug.repl, session_id, text, severity, source);
+        let collapse = self.setting("debug.console.collapseIdenticalLines") == true;
+        let elements = self.debug.repl.len();
+        if crate::debug::session::append_output(&mut self.debug.repl, session_id, text, severity, source, collapse) {
+            self.debug_console.forget_rows_from(elements - 1);
+        }
         self.limit_repl(session_id);
         cx.notify();
     }
@@ -1543,6 +1547,9 @@ impl Workbench {
             }
             if self.setting("debug.openExplorerOnEnd") == true {
                 self.side_bar_view = super::search_view::SideBarView::Explorer;
+            }
+            if self.setting("debug.console.closeOnEnd") == true && self.debug_console_visible() {
+                self.close_debug_console(cx);
             }
         }
         self.store_debug_model();

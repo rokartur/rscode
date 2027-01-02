@@ -305,6 +305,8 @@ impl Workbench {
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
             ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
+            // repl.ts creates its tree with `horizontalScrolling: !wordWrap`.
+            ListId::Scrollable("repl-tree") => self.setting("debug.console.wordWrap") == json!(false),
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }
     }

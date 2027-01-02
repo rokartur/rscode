@@ -286,6 +286,12 @@ pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'sta
     family
 }
 
+/// The test text system has no families of its own.
+#[cfg(test)]
+pub(in crate::workbench) fn install_test_family(family: &'static str) {
+    RESOLVED.lock().unwrap().insert(family.to_owned(), family);
+}
+
 /// `resolve_family`'s list as the editor draws it: the fallbacks the terminal passes to GPUI, leaked once per distinct
 /// `editor.fontFamily` value like `intern` does the family names (rscode#1422).
 pub(in crate::workbench) fn resolve_editor_fallbacks(list: &str, window: &Window) -> EditorFallbacks {

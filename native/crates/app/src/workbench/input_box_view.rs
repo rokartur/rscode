@@ -1070,9 +1070,13 @@ impl Workbench {
         let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
-        // The distance between the lines of a value that holds several: the SCM input editor's `lineHeight`, else the
-        // find widget's textarea's 19px.
-        let multiline_height = px(if id == InputId::ScmInput { self.scm_input_line_height() } else { 19. });
+        // The distance between the lines of a value that holds several: the SCM or Debug Console input editor's
+        // `lineHeight`, else the find widget's textarea's 19px.
+        let multiline_height = px(match id {
+            InputId::ScmInput => self.scm_input_line_height(),
+            InputId::DebugConsole => self.debug_console_line_height(),
+            _ => 19.,
+        });
         // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
         // padding whatever the field's height, and stay there when a line is added.
         let top_aligned = id == InputId::ScmInput;

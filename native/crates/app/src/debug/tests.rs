@@ -193,3 +193,24 @@ fn dtos_carry_zero_based_lines() {
     assert_eq!(dtos[0], json!({ "type": "source", "id": "a", "enabled": true, "condition": "x", "uri": normalize_uri(&file("/w/app.js")), "line": 2, "character": 0 }));
     assert_eq!(dtos[1], json!({ "type": "function", "id": "f", "enabled": false, "condition": "c", "hitCondition": "h", "logMessage": "l", "functionName": "func" }));
 }
+
+/// replModel.ts `appendOutputToRepl` with and without `debug.console.collapseIdenticalLines`.
+#[test]
+fn identical_output_lines_collapse_when_asked_to() {
+    let shown = |texts: &[&str], collapse: bool| {
+        let mut repl = Vec::new();
+        for text in texts {
+            session::append_output(&mut repl, "s", text, session::Severity::Info, None, collapse);
+        }
+        let shown = repl.into_iter().map(|element| match element {
+            session::ReplElement::Output { value, count, .. } => (value, count),
+            element => panic!("{element:?}"),
+        });
+        shown.collect::<Vec<_>>()
+    };
+    let lines = |lines: &[(&str, u32)]| lines.iter().map(|(value, count)| (value.to_string(), *count)).collect::<Vec<_>>();
+    assert_eq!(shown(&["a\na\nb", "\nb\n"], true), lines(&[("a\n", 2), ("b\n", 2)]));
+    assert_eq!(shown(&["a\n", "a", "\n"], true), lines(&[("a\n", 2)]));
+    assert_eq!(shown(&["a\na\n", "a\na\n"], false), lines(&[("a\na\n", 1), ("a\na\n", 1)]));
+    assert_eq!(shown(&["a", "\na\n"], false), lines(&[("a\na\n", 1)]));
+}

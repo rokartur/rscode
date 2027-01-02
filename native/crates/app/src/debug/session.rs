@@ -419,26 +419,39 @@ pub fn output_severity(category: Option<&str>) -> Severity {
 }
 
 /// replModel.ts `appendToRepl` of text: it continues the last output element while that one has no line end and
-/// the same severity and source; a repeat of the last whole line counts up instead (`ReplOutputElement.count`).
-pub fn append_output(repl: &mut Vec<ReplElement>, session_id: &str, text: &str, severity: Severity, source: Option<(String, u32)>) {
+/// the same severity and source. With `collapse` each line is an element, and a repeat of the last one counts up
+/// instead (`ReplOutputElement.count`). True when the last element was replaced.
+pub fn append_output(repl: &mut Vec<ReplElement>, session_id: &str, text: &str, severity: Severity, source: Option<(String, u32)>, collapse: bool) -> bool {
     if text.is_empty() {
-        return;
+        return false;
     }
-    if let Some(ReplElement::Output { value, severity: last_severity, source: last_source, count, session_id: last_session }) = repl.last_mut()
+    let mut replaced = false;
+    let mut text = std::borrow::Cow::Borrowed(text);
+    if let Some(ReplElement::Output { value, severity: last_severity, source: last_source, session_id: last_session, .. }) = repl.last_mut()
         && *last_severity == severity
         && *last_source == source
         && last_session == session_id
+        && !value.ends_with('\n')
     {
-        if !value.ends_with('\n') {
-            value.push_str(text);
-            return;
+        value.push_str(&text);
+        if !collapse || !value.contains('\n') {
+            return false;
         }
-        if value == text {
-            *count += 1;
-            return;
+        text = std::mem::take(value).into();
+        repl.pop();
+        replaced = true;
+    }
+    if !collapse {
+        repl.push(ReplElement::Output { session_id: session_id.to_owned(), value: text.into_owned(), severity, source, count: 1 });
+        return false;
+    }
+    for line in text.split_inclusive('\n') {
+        match repl.last_mut() {
+            Some(ReplElement::Output { value, severity: last_severity, source: last_source, count, session_id: last_session }) if value == line && *last_severity == severity && *last_source == source && last_session == session_id => *count += 1,
+            _ => repl.push(ReplElement::Output { session_id: session_id.to_owned(), value: line.to_owned(), severity, source: source.clone(), count: 1 }),
         }
     }
-    repl.push(ReplElement::Output { session_id: session_id.to_owned(), value: text.to_owned(), severity, source, count: 1 });
+    replaced
 }
 
 /// debugUtils.ts `convertToDAPaths(message, true)`: the source paths of requests become `UriComponents`.
