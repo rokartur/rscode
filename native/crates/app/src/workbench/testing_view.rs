@@ -258,7 +258,8 @@ impl Workbench {
     /// The tests of the file that have no ancestor in it: what Run Tests in Current File runs.
     fn top_tests_in_file(&self, path: &str) -> Vec<String> {
         let collection = &self.testing.collection;
-        let in_file: HashSet<&str> = collection.items.values().filter(|item| item.path().as_deref() == Some(path)).map(|item| item.id.as_str()).collect();
+        let key = crate::testing::file_key(path);
+        let in_file: HashSet<&str> = collection.items.values().filter(|item| item.is_in_file(&key)).map(|item| item.id.as_str()).collect();
         let mut ids: Vec<String> = in_file.iter().filter(|id| crate::testing::parent_id(id).is_none_or(|parent| !in_file.contains(parent))).map(|id| id.to_string()).collect();
         ids.sort();
         ids
@@ -779,8 +780,7 @@ impl Workbench {
         if self.setting("testing.gutterEnabled") == false || editor.document().scheme != "file" || self.call_stack_frame(editor).is_some() {
             return None;
         }
-        let path = editor.document().path.to_string_lossy().into_owned();
-        let tests = self.tests_at_line(&path, line);
+        let tests = self.tests_at_line(&editor.document().path.to_string_lossy(), line);
         if tests.is_empty() {
             return None;
         }

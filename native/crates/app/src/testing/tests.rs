@@ -21,6 +21,27 @@ fn diffs_build_the_tree_and_remove_subtrees() {
     assert_eq!(collection.tests_in_file(&crate::uri::fs_path("file", "", "/w/a.test.js")).map(BTreeSet::len), Some(2));
 }
 
+#[test]
+fn a_file_has_its_tests_whatever_the_case_of_its_drive_letter() {
+    // An editor holds the path its folder was opened with, `C:\w`; an item's uri went through `toString`, which writes
+    // the drive letter in lower case.
+    let mut collection = TestCollection::default();
+    let item = json!({ "extId": "ctrl", "label": "t", "tags": [], "uri": { "scheme": "file", "path": "/c:/w/a.test.js" }, "range": { "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": 2 } });
+    collection.apply(&[json!({ "op": 0, "item": { "expand": 0, "item": item } })]);
+    let opened = if cfg!(windows) { r"C:\w\a.test.js" } else { "C:/w/a.test.js" };
+    // Names that differ by case alone are one file where the disk says so: everywhere but on Linux.
+    assert_eq!(collection.tests_in_file(opened).map(BTreeSet::len), (!cfg!(target_os = "linux")).then_some(1));
+    collection.apply(&[json!({ "op": 3, "itemId": "ctrl" })]);
+    assert_eq!(collection.tests_in_file(opened), None);
+}
+
+#[test]
+fn the_key_of_a_file_folds_what_its_disk_does_not_tell_apart() {
+    assert_eq!(file_key_on(r"C:\W\src/A.test.js", true, true), r"c:\w\src\a.test.js");
+    assert_eq!(file_key_on("/W/A.test.js", false, true), "/w/a.test.js");
+    assert_eq!(file_key_on("/W/A.test.js", false, false), "/W/A.test.js");
+}
+
 /// `tests_in_file` against the scan of every test it replaced, over random diffs: tests added twice, moved to another
 /// file or line, left without a range or a `file` uri, and removed with the tests under them.
 #[test]

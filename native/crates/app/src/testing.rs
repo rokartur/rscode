@@ -133,9 +133,14 @@ impl TestItem {
         self.item["range"]["startLineNumber"].as_u64().map(|line| line as u32)
     }
 
+    /// Whether the item's uri is the file of `key`, a `file_key`.
+    pub fn is_in_file(&self, key: &str) -> bool {
+        self.path().is_some_and(|path| file_key(&path) == key)
+    }
+
     fn place(&self) -> Option<TestPlace> {
         let line = self.start_line()?;
-        Some((self.path()?, (line, self.id.clone())))
+        Some((file_key(&self.path()?), (line, self.id.clone())))
     }
 
     fn sort_text(&self) -> Option<&str> {
@@ -183,8 +188,21 @@ fn sort_within_groups<K: Eq + Hash>(order: &mut [usize], group_of: impl Fn(usize
     }
 }
 
-/// A test's file, and its 1-based start line and id there.
+/// The `file_key` of a test's file, and its 1-based start line and id there.
 type TestPlace = (String, (u32, String));
+
+/// One spelling of a file's path, for the tests of a file. An item's path comes from its uri, whose drive letter is in
+/// lower case (`c:\w\a.js`), and an editor's from the folder as it was opened (`C:\w\a.js`). Upstream keys
+/// `testsByUrl` by the uri's `toString`, which writes the drive letter in lower case, and `testsInFile` compares with
+/// `extUri`, which ignores the case of a path where the disk does: everywhere but on Linux (`PathCaseSensitive`).
+pub fn file_key(path: &str) -> String {
+    file_key_on(path, cfg!(windows), !cfg!(target_os = "linux"))
+}
+
+fn file_key_on(path: &str, windows: bool, ignore_case: bool) -> String {
+    let characters = path.chars().map(|character| if windows && character == '/' { '\\' } else { character });
+    if ignore_case { characters.flat_map(char::to_lowercase).collect() } else { characters.collect() }
+}
 
 /// The items every controller published, by id, with each one's children (mainThreadTestCollection.ts).
 #[derive(Default)]
@@ -297,7 +315,11 @@ impl TestCollection {
 
     /// The tests of a file whose range is known, by 1-based start line, then id; none for a file without one.
     pub fn tests_in_file(&self, path: &str) -> Option<&BTreeSet<(u32, String)>> {
-        self.by_file.get(path)
+        // An editor asks for each line of its gutter: a window that knows no test builds no key.
+        if self.by_file.is_empty() {
+            return None;
+        }
+        self.by_file.get(&file_key(path))
     }
 }
 
