@@ -17,6 +17,10 @@ fn a_thread_is_its_editor_s_whatever_the_case_of_the_drive_letter() {
     assert!(!same_resource(&file("/C:/w/a.ts"), &file("/c:/w/A.ts")));
     assert!(!same_resource(&file("/C:/w/a.ts"), &file("/d:/w/a.ts")));
     assert!(!same_resource(&file("/c:/w/a.ts"), &json!({ "scheme": "git", "path": "/c:/w/a.ts" })));
+
+    let https = |path: &str| json!({ "scheme": "https", "path": path });
+    assert!(same_resource(&https("/C:/w/a.ts"), &https("/C:/w/a.ts")));
+    assert!(!same_resource(&https("/C:/w/a.ts"), &https("/c:/w/a.ts")));
 }
 
 /// commentThreadWidget.ts sets `commentController` from the registered controller id, even after a features update.
