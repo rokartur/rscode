@@ -126,7 +126,8 @@ impl Workbench {
             return Outcome::done();
         }
         let editor = self.editors.active().unwrap();
-        let target = (self.editors.id, editor.model_id, editor.text_model().version_id, editor.selection_generation);
+        // A peek keeps its editor id across files. Each model it shows gets a fresh peek_preview.
+        let target = (self.editors.id, editor.model_id, editor.peek_preview, editor.text_model().version_id, editor.selection_generation);
         let selections = editor.selections.clone();
         let focus = window.focused(cx);
         let read = cx.read_primary_text_async();
@@ -138,7 +139,7 @@ impl Workbench {
             };
             let outcome = workbench.update_in(cx, |workbench, window, cx| {
                 let Some(editor) = workbench.editors.active() else { return Outcome::done() };
-                let current = (workbench.editors.id, editor.model_id, editor.text_model().version_id, editor.selection_generation);
+                let current = (workbench.editors.id, editor.model_id, editor.peek_preview, editor.text_model().version_id, editor.selection_generation);
                 if current != target || editor.selections != selections
                     || !window.is_window_active() || window.focused(cx) != focus || workbench.edit_blocked(true, cx)
                 {

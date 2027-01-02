@@ -72,6 +72,37 @@ fn primary_paste_cancels_when_the_caret_moves_away_and_back(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn primary_paste_cancels_when_the_peek_changes_files(cx: &mut TestAppContext) {
+    use crate::editor::PeekOwner;
+
+    let (dir, workbench, cx) = workbench_in("primary-peek", cx);
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&a, "first").unwrap();
+    std::fs::write(&b, "second").unwrap();
+    workbench.update_in(cx, |w, window, cx| {
+        w.open_file(b.clone(), true, window, cx);
+        w.open_file(a.clone(), true, window, cx);
+        let id = w.editors.show_in_peek_editor(PeekOwner::References, "file", &a, || unreachable!()).editor.model_id;
+        w.focus_code_editor(id, window, cx);
+        assert_eq!(w.editors.active().unwrap().model_id, id);
+        cx.write_to_primary(ClipboardItem::new_string("X".into()));
+        drop(w.execute_command(PASTE, vec![], window, cx));
+        // Same focused editor, version and initial caret, but a different preview before the reply.
+        w.editors.show_in_peek_editor(PeekOwner::References, "file", &b, || unreachable!());
+        assert_eq!(w.editors.active().unwrap().model_id, id);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |w, window, cx| {
+        assert_eq!(w.editors.pane_editor().unwrap().document().lines, ["first"]);
+        assert_eq!(w.editors.active().unwrap().document().lines, ["second"]);
+        drop(w.execute_command(PASTE, vec![], window, cx));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| assert_eq!(w.editors.active().unwrap().document().lines, ["Xsecond"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn primary_paste_survives_an_unchanged_caret_and_moves_in_another_split(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("primary-other-caret", cx);
     let path = dir.join("text.txt");
