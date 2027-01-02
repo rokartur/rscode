@@ -921,6 +921,59 @@ fn kernel_source_actions_run_from_the_kernel_picker(cx: &mut TestAppContext) {
     assert_eq!(running(cx), Vec::<String>::new());
 }
 
+/// mainThreadNotebookKernels.ts `$addKernelSourceActionProvider`: an open picker takes the provider's actions once it
+/// registers, a picked one runs its command with the notebook, and the kernel it answers is bound (rscode#1530).
+#[gpui::test]
+fn a_kernel_source_provider_selects_a_kernel(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    workbench.update(cx, |workbench, _| {
+        let ran = ran.clone();
+        workbench.commands.register("jupyter.pick", move |_, args, _, _| {
+            ran.borrow_mut().push(args);
+            crate::commands::Outcome::Ready(Ok(json!(if ran.borrow().len() == 1 { "" } else { "python3" })))
+        });
+    });
+    let request = |method: &str, args: serde_json::Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_notebook_request("MainThreadNotebookKernels", method, args.as_array().unwrap(), window, cx)));
+        cx.run_until_parked();
+    };
+    let rows = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        for message in receiver.try_iter().filter(|message| message.method == "$provideKernelSourceActions") {
+            assert_eq!(message.args, [json!(7)]);
+            let actions = json!([{ "label": "Python Environments...", "documentation": "jupyter.docs", "command": { "id": "jupyter.pick", "title": "" } }, { "label": "no command" }]);
+            let _ = message.reply.unwrap().send(Ok(actions));
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.quick_inputs.current().unwrap();
+            (input.order.iter().map(|row| input.rows[*row].item.label.clone()).collect::<Vec<_>>(), input.busy)
+        })
+    };
+    let kernel = json!({ "id": "ms-toolsai.jupyter/python3", "extensionId": { "value": "ms-toolsai.jupyter" }, "notebookType": "jupyter-notebook", "label": "Python 3", "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] });
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    assert!(!rows(cx).0.contains(&"Python Environments...".to_owned()));
+    request("$addKernel", json!([1, kernel]), cx);
+    request("$addKernelSourceActionProvider", json!([8, null, "interactive"]), cx);
+    request("$addKernelSourceActionProvider", json!([7, 7, "jupyter-notebook"]), cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    assert_eq!(rows(cx), (vec!["Python Environments...".to_owned()], false), "Jupyter's own kernels come from its actions");
+
+    cx.simulate_keystrokes("enter");
+    let uri = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].uri.clone());
+    assert_eq!(rows(cx).0, ["Python Environments..."], "no kernel: back to the picker");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(*ran.borrow(), [vec![json!({ "uri": uri, "$mid": 14 })], vec![json!({ "uri": uri, "$mid": 14 })]]);
+    let bound = workbench.read_with(cx, |workbench, _| {
+        let model = &workbench.host.notebooks.models[0];
+        workbench.host.notebooks.kernels.matching(&model.view_type, &model.uri_string()).1.map(|kernel| kernel.id.clone())
+    });
+    assert_eq!(bound.as_deref(), Some("ms-toolsai.jupyter/python3"));
+}
+
 /// notebookKernelQuickPickStrategy.ts `KernelPickerMRUStrategy`: with no kernel the sources picker recommends
 /// extensions; with kernels it groups them by extension; a picked kernel is bound and then listed as selected above
 /// Select Another Kernel...

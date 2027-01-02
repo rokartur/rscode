@@ -97,7 +97,13 @@ impl Workbench {
                 self.editors_changed(cx);
                 Outcome::done()
             }
-            ("MainThreadNotebookKernels", method) => self.handle_kernel_request(method, args, cx),
+            ("MainThreadNotebookKernels", method) => {
+                let outcome = self.handle_kernel_request(method, args, cx);
+                if matches!(method, "$addKernel" | "$removeKernel" | "$addKernelSourceActionProvider" | "$removeKernelSourceActionProvider" | "$emitNotebookKernelSourceActionsChangeEvent") {
+                    self.kernel_sources_changed(window, cx);
+                }
+                outcome
+            }
             ("MainThreadNotebookRenderers", "$postMessage") => {
                 let editor_id = arg(0).as_str().map(str::to_owned);
                 let message = json!({ "__vscode_notebook_message": true, "type": "customRendererMessage", "rendererId": arg(1), "message": arg(2) });
@@ -1257,6 +1263,14 @@ impl Workbench {
             }
             "$updateKernel" => {
                 self.host.notebooks.kernels.update(handle, arg(1));
+                Outcome::done()
+            }
+            "$addKernelSourceActionProvider" => {
+                self.host.notebooks.kernels.source_providers.push((handle, arg(2).as_str().unwrap_or_default().to_owned()));
+                Outcome::done()
+            }
+            "$removeKernelSourceActionProvider" => {
+                self.host.notebooks.kernels.source_providers.retain(|(provider, _)| *provider != handle);
                 Outcome::done()
             }
             "$receiveVariable" => {

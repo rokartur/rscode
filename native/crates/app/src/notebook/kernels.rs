@@ -66,6 +66,9 @@ pub struct Kernels {
     /// `variableRequestMap`: the variables `$receiveVariable` brought per running `$provideVariables` request id.
     pub variable_requests: HashMap<String, Vec<Value>>,
     pub variable_request_index: u64,
+    /// `_kernelSourceActionProviders`: each `registerKernelSourceActionProvider` handle and its notebook type, in
+    /// the order they came.
+    pub source_providers: Vec<(u64, String)>,
 }
 
 fn binding_key(view_type: &str, notebook: &str) -> String {
