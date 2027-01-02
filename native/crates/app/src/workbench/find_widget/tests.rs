@@ -263,6 +263,26 @@ fn open_find<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::E
     (workbench, cx, dir)
 }
 
+/// findController.ts `matchFindAction`: only explicit navigation closes a focused Find input.
+#[gpui::test]
+fn close_on_result_returns_focus_to_the_editor_after_a_match(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open_find(cx, "find-close-on-result", "the cat\nanother cat");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("editor.find.closeOnResult", Some(&serde_json::json!(true))).unwrap();
+        workbench.execute_command("actions.find", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("cat");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.find.controller.state.is_revealed));
+    cx.simulate_keystrokes("enter");
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.editors.active().unwrap().selection().head.line, 1);
+        assert!(!workbench.find.controller.state.is_revealed);
+        assert!(workbench.editor_focus.is_focused(window));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// findWidget.ts: Ctrl+Enter breaks the find input's line (`_onFindInputKeyDown`), the input and the widget grow
 /// (`flexibleHeight`, `_getHeight`), and Up in a multi-line input moves its caret, not through the history.
 #[gpui::test]
