@@ -747,9 +747,10 @@ pub fn is_rtl_char(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
 }
 
-/// Whether `line` uses shaped cluster layout: non-ASCII LTR scripts only (RTL lines stay on logical columns until BiDi layout is supported).
+/// Whether `line` uses shaped cluster layout: non-ASCII LTR scripts, and every LTR line in a proportional font (RTL
+/// lines stay on logical columns until BiDi layout is supported).
 pub fn needs_shaping_text(line: &str) -> bool {
-    !is_basic_ascii_line(line) && !line.chars().any(is_rtl_char)
+    !(monospace_font() && is_basic_ascii_line(line)) && !line.chars().any(is_rtl_char)
 }
 
 /// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
@@ -783,6 +784,20 @@ thread_local! {
     /// it; two cells before. One value serves every editor: the font of the editor measured last (`EditorMetrics::measure`),
     /// which differs only where a `[lang]` block sets another `editor.fontFamily`.
     static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
+}
+
+thread_local! {
+    /// `FontInfo.isMonospace` of the editor font measured last, as `FULL_WIDTH_COLUMNS`: a printable ASCII char is one
+    /// column wide.
+    static MONOSPACE_FONT: Cell<bool> = const { Cell::new(true) };
+}
+
+pub fn monospace_font() -> bool {
+    MONOSPACE_FONT.get()
+}
+
+pub fn set_monospace_font(monospace: bool) {
+    MONOSPACE_FONT.set(monospace);
 }
 
 pub fn full_width_columns() -> f32 {

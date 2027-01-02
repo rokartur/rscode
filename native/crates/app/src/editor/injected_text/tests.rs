@@ -319,6 +319,22 @@ fn open_editor_shaped_line_cache_aligns_columns_and_vertical_cursor_moves() {
     assert!(editor.needs_shaping(0));
 }
 
+/// fontMeasurements.ts `isMonospace`: in a proportional font an ASCII line is laid out by its glyphs as well, so the
+/// caret sits at the drawn text (rscode#1599).
+#[test]
+fn a_proportional_font_shapes_ascii_lines() {
+    let editor = crate::editor::edit::tests::editor("iiiW", "\n");
+    editor.set_shaped_context(7, None);
+    assert!(!editor.needs_shaping(0));
+    crate::editor::set_monospace_font(false);
+    assert!(editor.needs_shaping(0));
+    editor.store_shaped_line(0, Rc::from([0., 0.5, 1., 1.5, 3.]));
+    assert!(!editor.needs_shaping(0));
+    crate::editor::set_monospace_font(true);
+    assert_eq!((editor.column_x_of(0, 3), editor.column_x_of(0, 4)), (1.5, 3.));
+    assert_eq!((editor.column_at_x(0, 1.4), editor.column_at_x(0, 2.4)), (3, 4));
+}
+
 #[test]
 fn injection_inside_a_combining_cluster_only_takes_clicks_within_its_bounds() {
     let layout = LineLayout::with_text_x("a\u{301}", 4, Some(Rc::from([0., 1., 1.])), [(1, 2., "in")]);

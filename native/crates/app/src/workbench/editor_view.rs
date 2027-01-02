@@ -4295,6 +4295,8 @@ impl EditorMetrics {
             let run = gpui::TextRun { len: text.len(), font: text_font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
             f32::from(text_system.shape_line(text.into(), px(font_size), &[run], None).width)
         };
+        // fontMeasurements.ts `_actualReadFontInfo`: the chars its monospace test compares, here with `x`.
+        crate::editor::set_monospace_font("n 0123456789|/-_ilm%".chars().all(|c| (advance(c) - advance('x')).abs() <= 0.005));
         // fontMeasurements.ts measures U+FF4D for `typicalFullwidthCharacterWidth`.
         crate::editor::set_full_width_columns(shaped("\u{ff4d}") / advance('x'));
         // U+2705 stands in for every emoji, as the emoji font the fallback picks is monospaced; a decoration's
