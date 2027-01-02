@@ -9,39 +9,64 @@ use serde_json::{Map, Value};
 
 use crate::filters::{FuzzyScoreOptions, Matches, create_matches, fuzzy_score, matches_fuzzy};
 use crate::markers::{ERROR, INFO, Marker, WARNING};
+use crate::uri::Uri;
 
 static SOURCE_FILTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(!)?@source:("[^"]*"|[^\s,]+)(\s*)"#).unwrap());
 
-/// The `files.exclude` expressions of the "Hide Excluded Files" filter: per workspace folder, or global without one.
+/// The `files.exclude` expressions of the "Hide Excluded Files" filter: per workspace folder, under the path of its
+/// URI, or global without one.
 #[derive(Clone, PartialEq)]
 pub enum FilesExclude {
-    ByRoot(Vec<(String, Map<String, Value>)>),
+    ByRoot(Vec<(Uri, Map<String, Value>)>),
     Global(Map<String, Value>),
 }
 
-/// `ResourceGlobMatcher`: the expression of the folder containing the path, else the global one on the whole path.
+/// `ResourceGlobMatcher`: the expression of the folder containing the resource, else the global one on the whole path.
 pub struct ResourceGlobMatcher {
     global: ExcludeExpression,
-    by_root: Vec<(String, ExcludeExpression)>,
+    by_root: Vec<(Uri, ExcludeExpression)>,
 }
 
 impl ResourceGlobMatcher {
-    fn new(global: &Map<String, Value>, by_root: &[(String, Map<String, Value>)]) -> ResourceGlobMatcher {
+    fn new(global: &Map<String, Value>, by_root: &[(Uri, Map<String, Value>)]) -> ResourceGlobMatcher {
         let parse = |expression| parse_exclude_expression(expression, Options::default());
-        ResourceGlobMatcher { global: parse(global), by_root: by_root.iter().map(|(root, expression)| (root.trim_end_matches('/').to_owned(), parse(expression))).collect() }
+        let root = |root: &Uri| Uri { path: root.path.trim_end_matches('/').to_owned(), ..root.clone() };
+        ResourceGlobMatcher { global: parse(global), by_root: by_root.iter().map(|(folder, expression)| (root(folder), parse(expression))).collect() }
     }
 
-    /// `matches(resource)` for the resource's path: the longest root containing it (`TernarySearchTree.findSubstr`).
-    pub fn matches(&self, path: &str) -> bool {
-        let root = self.by_root.iter().filter(|(root, _)| path.strip_prefix(root.as_str()).is_some_and(|rest| rest.starts_with('/'))).max_by_key(|(root, _)| root.len());
-        if let Some((root, expression)) = root {
-            let relative = &path[root.len() + 1..];
-            if !relative.is_empty() && expression.matches(relative, None, None).is_some() {
-                return true;
-            }
-        }
-        self.global.matches(path, None, None).is_some()
+    /// `matches(resource)`: the deepest root containing the resource (`TernarySearchTree.findSubstr`). The roots are
+    /// ranked by their names, not their bytes: two cases of a letter may differ in bytes.
+    pub fn matches(&self, resource: &Uri) -> bool {
+        // `uriIdentityService.extUri.ignorePathCasing`: the disk provider is `PathCaseSensitive` on Linux alone.
+        let ignore_case = !cfg!(target_os = "linux");
+        let root = self.by_root.iter().filter_map(|(root, expression)| Some((below(resource, root, ignore_case)?, root.path.split('/').count(), expression))).max_by_key(|(_, depth, _)| *depth);
+        let excluded = root.is_some_and(|(relative, _, expression)| !relative.is_empty() && expression.matches(relative, None, None).is_some());
+        excluded || self.global.matches(&resource.path, None, None).is_some()
     }
+}
+
+/// What follows `root` in the path of `resource`, as `TernarySearchTree.forUris` walks two URIs: the scheme and the
+/// authority whatever their case, then the path name by name. With `ignore_case` names that differ by case alone are
+/// one: a folder opened as `C:\w` has the path `/C:/w`, and a resource whose URI went through `toString` the path
+/// `/c:/w/a.ts`.
+fn below<'a>(resource: &'a Uri, root: &Uri, ignore_case: bool) -> Option<&'a str> {
+    if !resource.scheme.eq_ignore_ascii_case(&root.scheme) || !resource.authority.eq_ignore_ascii_case(&root.authority) {
+        return None;
+    }
+    let mut rest = resource.path.as_str();
+    for name in root.path.split('/') {
+        let (head, tail) = rest.split_once('/')?;
+        if head != name && !(ignore_case && differ_by_case_alone(head, name)) {
+            return None;
+        }
+        rest = tail;
+    }
+    Some(rest)
+}
+
+/// ASCII first, then the lower-case letters one by one: the view asks for each resource in view, so no string is built.
+fn differ_by_case_alone(head: &str, name: &str) -> bool {
+    head.eq_ignore_ascii_case(name) || (!(head.is_ascii() && name.is_ascii()) && head.chars().flat_map(char::to_lowercase).eq(name.chars().flat_map(char::to_lowercase)))
 }
 
 pub struct FilterOptions {
@@ -163,11 +188,11 @@ pub struct Highlights {
 }
 
 /// `filterResourceMarkers`: globs first, then the text on the file name; else the markers decide.
-pub fn filter_resource(options: &FilterOptions, path: &str, basename: &str) -> (Visibility, Highlights) {
-    if options.excludes.matches(path) {
+pub fn filter_resource(options: &FilterOptions, resource: &Uri, basename: &str) -> (Visibility, Highlights) {
+    if options.excludes.matches(resource) {
         return (Visibility::Hidden, Highlights::default());
     }
-    if options.includes.matches(path) {
+    if options.includes.matches(resource) {
         return (Visibility::Visible, Highlights::default());
     }
     if !options.text.is_empty() && !options.negate {

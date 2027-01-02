@@ -16,6 +16,7 @@ use crate::filters::{Matches, matches_fuzzy};
 use crate::markers::{ERROR, INFO, Marker, WARNING};
 use crate::markers_filter::{FilterOptions, marker_code, matches_fuzzy2};
 use crate::split_view::{SashState, SplitView, View};
+use crate::uri::Uri;
 
 /// `MarkersTableVirtualDelegate.HEADER_ROW_HEIGHT` and `ROW_HEIGHT`.
 const HEADER_HEIGHT: f32 = 24.;
@@ -43,14 +44,14 @@ pub struct TableItem {
 
 /// `MarkersTable.reset`: globs, severity, source and text filters on each marker; a negated text keeps the markers
 /// it does not match. Sorted by severity, resource, then range.
-pub fn table_items(resources: &[ResourceMarkers], options: &FilterOptions, path_of: impl Fn(&str) -> String, file_label: impl Fn(&str) -> String) -> Vec<TableItem> {
+pub fn table_items(resources: &[ResourceMarkers], options: &FilterOptions, uri_of: impl Fn(&str) -> Uri, file_label: impl Fn(&str) -> String) -> Vec<TableItem> {
     let mut items = Vec::new();
     for resource in resources {
-        let path = path_of(&resource.resource);
-        if options.excludes.matches(&path) {
+        let uri = uri_of(&resource.resource);
+        if options.excludes.matches(&uri) {
             continue;
         }
-        let included = options.includes.matches(&path);
+        let included = options.includes.matches(&uri);
         let file: Rc<str> = file_label(&resource.resource).into();
         for marker in &resource.markers {
             let item = |source, code, message, file_matches| TableItem { marker: marker.clone(), file: file.clone(), source, code, message, file_matches };
@@ -286,9 +287,9 @@ mod tests {
 
     fn rows(markers: &[Arc<Marker>], filter: &str) -> Vec<(String, usize)> {
         let options = FilterOptions::new(filter, FilesExclude::ByRoot(Vec::new()), true, true, true);
-        let path = |resource: &str| resource.trim_start_matches("file://").to_owned();
+        let uri = |resource: &str| Uri::parse(resource).unwrap();
         let file = |resource: &str| resource.rsplit('/').next().unwrap().to_owned();
-        table_items(&resource_markers(markers.to_vec()), &options, path, file).iter().map(|item| (item.file.to_string(), item.marker.start_line)).collect()
+        table_items(&resource_markers(markers.to_vec()), &options, uri, file).iter().map(|item| (item.file.to_string(), item.marker.start_line)).collect()
     }
 
     #[test]
