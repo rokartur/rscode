@@ -988,12 +988,24 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let rows: Vec<Value> = serde_json::from_str(default_table(os)).expect("the bundled default keybindings are JSON");
     let mut items = Vec::new();
     let mut weighted = Vec::new();
+    let mut shift_insert_bound = false;
     for row in &rows {
         // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.
         if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
             continue;
         }
         let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
+        // Port feature: Windows' Shift+Insert pastes into the terminal, as Ctrl+V does. Upstream leaves it to the
+        // browser's native paste into xterm.js's hidden textarea (xterm.js `Keyboard` sends nothing for Shift+Insert),
+        // which a native port does not have. It goes before Ctrl+V so Ctrl+V stays the command's primary keybinding.
+        if os == Os::Windows && row["command"].as_str() == Some("workbench.action.terminal.paste") && row["key"].as_str() == Some("ctrl+v") {
+            let rule = serde_json::json!({
+                "command": "workbench.action.terminal.paste",
+                "when": "terminalFocus && terminalHasBeenCreated || terminalFocus && terminalProcessSupported",
+            });
+            items.push(rule_item(&rule, "shift+insert", true).expect("a rule with a command"));
+            shift_insert_bound = true;
+        }
         match row.get("weight").and_then(Value::as_u64) {
             None => items.push(item),
             Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
@@ -1003,6 +1015,7 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let key = if os == Os::Macintosh { "shift+alt+cmd+c" } else { "ctrl+shift+alt+c" };
     let rule = serde_json::json!({ "command": crate::editor::BLOCK_COMMENT_LINES, "when": "editorTextFocus && !editorReadonly" });
     items.push(rule_item(&rule, key, true).expect("a rule with a command"));
+    assert!(os != Os::Windows || shift_insert_bound, "default-win.json binds workbench.action.terminal.paste to ctrl+v");
     (items, weighted)
 }
 

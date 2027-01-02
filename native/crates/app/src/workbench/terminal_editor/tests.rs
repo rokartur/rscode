@@ -269,6 +269,39 @@ fn shift_insert_pastes_the_selection_clipboard(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Windows' Shift+Insert pastes the clipboard into the terminal as Ctrl+V does, through terminalClipboard.ts
+/// `shouldPasteTerminalText`: a trailing newline is dropped, more lines ask first. Upstream leaves Shift+Insert to the
+/// browser's native paste into xterm.js's hidden textarea; the port binds it to the terminal paste command instead.
+/// Loads the Windows table on every host, so the test runs in the Linux and macOS CI too.
+#[gpui::test]
+fn shift_insert_pastes_the_clipboard(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "shift-insert-paste", "");
+    workbench.update(cx, |workbench, _| {
+        let app_root = workbench.app_root.clone();
+        let bindings = crate::keybindings::default_keybindings_in(crate::keybindings::Os::Windows, &[]);
+        workbench.load_keybindings(bindings, app_root.join("keybindings-unused.json"));
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(pasted(), "copied");
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("rm -rf ~\n".into()));
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(pasted(), "rm -rf ~", "the trailing newline is not pasted");
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(dialog_messages(&workbench, cx), ["Are you sure you want to paste 2 lines of text into the terminal?"]);
+    assert_eq!(pasted(), "", "nothing is pasted before the answer");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "ab", "Paste as one line");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminal.clipboard.contribution.ts `_paste`: `this._ctx.instance.focus()`, so Paste Selection run from elsewhere
 /// leaves the focus in the terminal it pastes into.
 #[cfg(target_os = "linux")]

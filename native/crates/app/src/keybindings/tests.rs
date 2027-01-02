@@ -555,6 +555,15 @@ fn windows_default_table_binds_ctrl_keys() {
     assert_eq!(command(&editor, "ctrl+c"), "editor.action.clipboardCopyAction");
     assert_eq!(command(&editor, "ctrl+right"), "cursorWordEndRight");
     assert_eq!(command(&editor, "ctrl+y"), "redo");
+    // Shift+Insert pastes the clipboard into the terminal on Windows, as Ctrl+V does, without displacing Ctrl+V as
+    // the paste command's primary keybinding (the terminal context menu and command palette show it).
+    let terminal = context(&[("terminalFocus", json!(true)), ("terminalHasBeenCreated", json!(true))]);
+    assert_eq!(command(&terminal, "shift+insert"), "workbench.action.terminal.paste");
+    let supported = context(&[("terminalFocus", json!(true)), ("terminalProcessSupported", json!(true))]);
+    assert_eq!(command(&supported, "shift+insert"), "workbench.action.terminal.paste");
+    assert_eq!(command(&editor, "shift+insert"), "editor.action.clipboardPasteAction");
+    let primary = resolver.lookup_primary_keybinding("workbench.action.terminal.paste", &terminal).expect("the terminal binds paste");
+    assert_eq!(primary.keybinding, vec![chord("ctrl+v")]);
     assert_ne!(command(&context(&[]), "shift+win+p"), "workbench.action.showCommands");
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
 }
