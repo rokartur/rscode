@@ -1514,8 +1514,10 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set_primary(item);
-            let Some(serial) = state.serial_tracker.selection_serial() else {
+            let state = &mut *state;
+            let Some(serial) =
+                require_selection_serial(&state.serial_tracker, || state.clipboard.set_primary(item))
+            else {
                 log::warn!(
                     "Skipping Wayland primary selection ownership request because no keyboard or pointer press serial has been received"
                 );
@@ -1559,8 +1561,11 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            let has_text = state.clipboard.set(item, formats);
-            let Some(serial) = state.serial_tracker.selection_serial() else {
+            let state = &mut *state;
+            let mut has_text = false;
+            let Some(serial) = require_selection_serial(&state.serial_tracker, || {
+                has_text = state.clipboard.set(item, formats);
+            }) else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
                 );
@@ -3609,11 +3614,34 @@ impl Dispatch<XdgDialogV1, ()> for WaylandClientStatePtr {
     }
 }
 
+/// Applies a local clipboard/primary-selection state update only when a Wayland selection serial is available.
+fn require_selection_serial(
+    serial_tracker: &SerialTracker,
+    apply: impl FnOnce(),
+) -> Option<crate::linux::wayland::serial::SelectionSerial> {
+    let serial = serial_tracker.selection_serial()?;
+    apply();
+    Some(serial)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, fs::OpenOptions, io::Write as _};
 
     use super::*;
+
+    #[test]
+    fn require_selection_serial_leaves_clipboard_unchanged_without_serial() {
+        let mut tracker = SerialTracker::new();
+        let mut stored = "existing";
+        assert!(require_selection_serial(&tracker, || stored = "overwritten").is_none());
+        assert_eq!(stored, "existing");
+
+        tracker.update(SerialKind::KeyPress, 42);
+        let serial = require_selection_serial(&tracker, || stored = "updated");
+        assert_eq!(serial.map(|s| s.as_raw()), Some(42));
+        assert_eq!(stored, "updated");
+    }
 
     #[test]
     fn keyboard_enter_marks_only_the_next_modifiers_as_a_focus_snapshot() {

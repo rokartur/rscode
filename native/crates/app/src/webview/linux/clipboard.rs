@@ -1,74 +1,224 @@
-//! The views' clipboard when GTK runs on Wayland: GPUI's clipboard, carried into GTK's before a paste and out of it
-//! after the page copies.
+//! The views' clipboard when GTK runs on Wayland: GPUI's clipboard, carried straight into the page on paste and out of
+//! the page on copy without going through GTK's Wayland clipboard.
 //!
 //! GTK's Wayland connection is not GPUI's, and none of its surfaces ever has the keyboard (the views are offscreen
-//! windows). A compositor offers the selection only to the client with the keyboard focus (`wl_data_device.selection`,
-//! Weston's `weston_seat_send_selection`), so GTK never sees what another program copied: WebKit's Paste pasted
-//! nothing. And it takes `wl_data_device.set_selection` only with the serial of a recent input event of that client,
-//! which GTK's connection never receives (Weston's `weston_seat_set_selection` drops a serial older than the current
-//! selection's): WebKit's Copy reached GTK's own clipboard and no other program. GTK keeps that clipboard in the process
-//! all the same, and serves WebKit's Paste from it, so the views keep GTK's CLIPBOARD filled with GPUI's (`Mirror`),
-//! which has the keyboard, right before each paste (`paste`), and hand GPUI what WebKit copies there (`Holder`).
-//! Other compositors (Hyprland) do take GTK's `set_selection`, whatever its serial: whatever GTK's CLIPBOARD is given
-//! replaces the desktop's selection there, so it is never given contents without targets, which would empty the
-//! clipboard of every program (rscode#1528).
-//! On X11 GTK's connection reads and owns the X selection as any client does, and none of this runs (`bridged`).
+//! windows). A compositor offers the selection only to the client with the keyboard focus (`wl_data_device.selection`),
+//! and takes `wl_data_device.set_selection` only with the serial of a recent input event of that client: Mutter, KWin
+//! and wlroots compositors immediately answer a stale serial with `wl_data_source.cancelled`, which makes GTK clear its
+//! own `GtkClipboard`, while Hyprland takes GTK's selection directly (rscode#1528). As a result, neither putting GPUI's
+//! clipboard into GTK's before Paste nor reading GTK's after WebKit's Copy works reliably across compositors (rscode#1332).
+//!
+//! Instead, when GDK runs on Wayland (`bridged`):
+//! - Paste reads GPUI's clipboard in `sync` and dispatches a DOM `ClipboardEvent('paste')` directly into the focused
+//!   element of the content frame (`paste_script`), falling back to `execCommand('insertText')` when the page leaves it.
+//! - Copy and Cut are captured in an isolated script world (`CLIPBOARD_WORLD`) by `CLIPBOARD_ISOLATED_SCRIPT` (trusted
+//!   `copy`/`cut` events, plus `navigator.clipboard.writeText`/`write` relayed from `CLIPBOARD_PAGE_SCRIPT` while
+//!   `navigator.userActivation.isActive` holds) and sent over `CLIPBOARD_HANDLER` to `record_copy`, which `sync` writes
+//!   into GPUI's clipboard (whose Wayland connection has the keyboard).
+//! On X11 GTK's connection reads and owns the X selection as any client does, and none of this runs.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use gpui::{App, ClipboardEntry, ClipboardItem, Image, ImageFormat};
-use gtk::gdk;
-use gtk::prelude::*;
+use gpui::{App, ClipboardEntry, ClipboardItem};
+use gtk::prelude::ObjectExt;
+use gtk::{gdk, gio, glib};
+use webkit2gtk::WebViewExt;
 
 use super::{Offscreen, pump};
 
+/// The script message handler a Wayland webview's isolated world posts copied text to (`CLIPBOARD_ISOLATED_SCRIPT`),
+/// and the isolated world both live in so page scripts cannot reach the handler directly.
+pub(super) const CLIPBOARD_HANDLER: &str = "rscodeClipboard";
+pub(super) const CLIPBOARD_WORLD: &str = "rscode-clipboard";
+
+/// Isolated-world script that captures text copied or cut in a Wayland webview (WebKit's Copy/Cut editing commands,
+/// `execCommand('copy')`, and `navigator.clipboard.writeText`/`write` relayed from `CLIPBOARD_PAGE_SCRIPT`) and sends
+/// it to `CLIPBOARD_HANDLER` so GPUI can publish it on the Wayland clipboard.
+///
+/// Only trusted `copy`/`cut` events (`e.isTrusted`) and user-activated `writeText`/`write` relays
+/// (`navigator.userActivation.isActive`) are accepted. Re-adds listeners on child iframe `load` because
+/// `document.open` drops earlier window listeners on `active-frame` while keeping properties on the window.
+pub(super) const CLIPBOARD_ISOLATED_SCRIPT: &str = r#"(() => {
+  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.rscodeClipboard;
+  if (!handler) return;
+  const send = text => {
+    if (typeof text === 'string') {
+      handler.postMessage(text);
+    }
+  };
+  const selectedText = w => {
+    let el = w.document.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && typeof el.selectionStart === 'number'))) {
+      const s = el.selectionStart, e = el.selectionEnd;
+      if (s !== null && e !== null && e > s) return el.value.slice(s, e);
+    }
+    const sel = (el && el.getRootNode && el.getRootNode().getSelection ? el.getRootNode().getSelection() : null) || w.getSelection();
+    return sel ? sel.toString() : '';
+  };
+  const patch = w => {
+    if (!w) return;
+    const state = w.__rscodeCbState ??= { current: null };
+    const onData = w.__rscodeCbData ??= e => {
+      if (state.current && typeof e.detail === 'string') {
+        state.current.custom = e.detail;
+      }
+    };
+    const onClear = w.__rscodeCbClear ??= () => {
+      if (state.current) {
+        state.current.custom = null;
+      }
+    };
+    const onWrite = w.__rscodeCbWrite ??= e => {
+      const ua = w.navigator && w.navigator.userActivation;
+      if (ua && ua.isActive && typeof e.detail === 'string') {
+        send(e.detail);
+      }
+    };
+    const onCopy = w.__rscodeCbCopy ??= e => {
+      if (!e.isTrusted) return;
+      const fallback = selectedText(w);
+      const entry = { custom: null };
+      state.current = entry;
+      w.setTimeout(() => {
+        if (state.current === entry) state.current = null;
+        if (e.defaultPrevented) {
+          if (entry.custom !== null) send(entry.custom);
+        } else if (fallback.length > 0) {
+          send(fallback);
+        }
+      }, 0);
+    };
+    w.addEventListener('__rscode_cb_data', onData, false);
+    w.addEventListener('__rscode_cb_clear', onClear, false);
+    w.addEventListener('__rscode_cb_write', onWrite, false);
+    w.addEventListener('copy', onCopy, true);
+    w.addEventListener('cut', onCopy, true);
+    const onLoad = w.__rscodeCbLoad ??= e => {
+      const frame = e.target;
+      if (frame instanceof w.HTMLIFrameElement && frame.contentDocument) {
+        patch(frame.contentWindow);
+      }
+    };
+    w.document.addEventListener('load', onLoad, true);
+  };
+  patch(window);
+})();"#;
+
+/// Page-world helper that relays `DataTransfer.prototype.setData('text/plain', ...)` and
+/// `navigator.clipboard.writeText`/`write` to the isolated world (`CLIPBOARD_ISOLATED_SCRIPT`), which enforces
+/// `isTrusted` and `userActivation.isActive` before forwarding to GPUI.
+pub(super) const CLIPBOARD_PAGE_SCRIPT: &str = r#"(() => {
+  const patch = w => {
+    if (!w) return;
+    const onLoad = w.__rscodeCbPageLoad ??= e => {
+      const frame = e.target;
+      if (frame instanceof w.HTMLIFrameElement && frame.contentDocument) {
+        patch(frame.contentWindow);
+      }
+    };
+    w.document.addEventListener('load', onLoad, true);
+    const pageState = w.__rscodeCbPageState ??= { active: null };
+    const trackCopy = w.__rscodeCbPageCopy ??= e => {
+      if (!e.isTrusted) return;
+      pageState.active = e.clipboardData;
+      w.setTimeout(() => {
+        if (pageState.active === e.clipboardData) pageState.active = null;
+      }, 0);
+    };
+    w.addEventListener('copy', trackCopy, true);
+    w.addEventListener('cut', trackCopy, true);
+    if (w.__rscodeCbPagePatched) return;
+    w.__rscodeCbPagePatched = true;
+    const isPlainText = type => {
+      const norm = String(type).trim().toLowerCase().split(';')[0].trim();
+      return norm === 'text/plain' || norm === 'text';
+    };
+    const origSetData = w.DataTransfer && w.DataTransfer.prototype.setData;
+    if (origSetData) {
+      w.DataTransfer.prototype.setData = function(type, data) {
+        if (this === pageState.active && isPlainText(type)) {
+          w.dispatchEvent(new w.CustomEvent('__rscode_cb_data', { detail: String(data) }));
+        }
+        return origSetData.apply(this, arguments);
+      };
+    }
+    const origClearData = w.DataTransfer && w.DataTransfer.prototype.clearData;
+    if (origClearData) {
+      w.DataTransfer.prototype.clearData = function(type) {
+        if (this === pageState.active && (type === undefined || isPlainText(type))) {
+          w.dispatchEvent(new w.CustomEvent('__rscode_cb_clear'));
+        }
+        return origClearData.apply(this, arguments);
+      };
+    }
+    const cb = w.navigator && w.navigator.clipboard;
+    const seqState = w.__rscodeCbSeq ??= { next: 0, sent: 0 };
+    const isActive = () => !!(w.navigator && w.navigator.userActivation && w.navigator.userActivation.isActive);
+    if (cb && typeof cb.writeText === 'function') {
+      const orig = cb.writeText.bind(cb);
+      cb.writeText = text => {
+        if (!isActive()) return orig(text);
+        const seq = ++seqState.next;
+        seqState.sent = seq;
+        w.dispatchEvent(new w.CustomEvent('__rscode_cb_write', { detail: String(text) }));
+        return Promise.resolve(orig(text)).catch(() => {});
+      };
+    }
+    if (cb && typeof cb.write === 'function') {
+      const orig = cb.write.bind(cb);
+      cb.write = items => {
+        if (!isActive()) return orig(items);
+        const seq = ++seqState.next;
+        for (const item of items || []) {
+          if (item && item.types && item.types.includes('text/plain')) {
+            item.getType('text/plain').then(blob => blob.text()).then(text => {
+              if (seq > seqState.sent) {
+                seqState.sent = seq;
+                w.dispatchEvent(new w.CustomEvent('__rscode_cb_write', { detail: String(text) }));
+              }
+            }).catch(() => {});
+            break;
+          }
+        }
+        return Promise.resolve(orig(items)).catch(() => {});
+      };
+    }
+  };
+  patch(window);
+})();"#;
+
 thread_local! {
-    /// What the next `sync` does: the views to paste into, and the text WebKit copied, once read.
+    /// What the next `sync` does: the views to paste into, and the newest text a page copied.
     static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
-    /// Set while `Mirror::set` replaces GTK's contents, whose previous `Mirror` GTK drops then: no copy of the page's.
-    static REPLACING: Cell<bool> = const { Cell::new(false) };
     /// `bridged`, once GTK has a display.
     static BRIDGED: Cell<Option<bool>> = const { Cell::new(None) };
-    /// Whose contents GTK's CLIPBOARD had at the last `sync`.
-    static HOLDER: Cell<Holder> = const { Cell::new(Holder::Nobody) };
 }
 
 #[derive(Default)]
 struct Pending {
-    pastes: Vec<Weak<Offscreen>>,
-    /// What the page copied: its text, else its image.
-    copied: Option<ClipboardItem>,
+    pastes: Vec<PendingPaste>,
+    copied: Option<String>,
 }
 
-/// Whose contents GTK's CLIPBOARD has, of this process's: GDK forgets them when another program takes the selection
-/// (`wl_data_source.cancelled`), and GTK never reads that program's.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Holder {
-    /// None of the process's: nothing was copied here yet, or another program has the selection. Also the page's when
-    /// they gave nothing to read, so that the next look reads them again: GTK does not tell when the page replaces its
-    /// own contents.
-    Nobody,
-    Mirror,
-    /// The page's, already read.
-    Page,
+/// A queued Wayland paste bound to the exact committed document (`generation` and `uri`) that requested it.
+struct PendingPaste {
+    view: Weak<Offscreen>,
+    generation: u64,
+    uri: Option<String>,
+    copied: Option<String>,
 }
 
-impl Holder {
-    /// The holder once GDK says whether the process owns the CLIPBOARD, and whether the page copied since the last look.
-    /// A `Mirror` that was replaced or cancelled left `Nobody` (`Mirror`'s drop), so only the page can own it then.
-    fn look(self, owned: bool) -> (Self, bool) {
-        match (self, owned) {
-            (_, false) => (Holder::Nobody, false),
-            (Holder::Nobody, true) => (Holder::Page, true),
-            (holder, true) => (holder, false),
-        }
-    }
+/// Pure predicate deciding whether a queued paste still targets the same committed document.
+fn should_deliver_paste(committed: bool, current_generation: u64, current_uri: Option<&str>, queued_generation: u64, queued_uri: Option<&str>) -> bool {
+    committed && current_generation == queued_generation && current_uri == queued_uri
+}
 
-    /// The holder after reading what the page copied, which gave a text or an image or not.
-    fn read(gave: bool) -> Self {
-        if gave { Holder::Page } else { Holder::Nobody }
-    }
+/// Resolves what a queued Wayland paste delivers: text copied in the same `sync` cycle (before the compositor echoes
+/// `wl_data_device.selection` back to GPUI), else GPUI's current clipboard offer.
+fn paste_offer(same_run_copy: Option<&str>, read_gpui: impl FnOnce() -> Option<Offer>) -> Option<Offer> {
+    same_run_copy.map(|text| Offer::Text(text.to_owned())).or_else(read_gpui)
 }
 
 /// Whether GTK's clipboard is apart from GPUI's: GDK on Wayland (`gdk::Display`'s type), whatever GPUI runs on.
@@ -88,74 +238,127 @@ fn is_wayland(display_type: &str) -> bool {
     display_type == "GdkWaylandDisplay"
 }
 
-/// Pastes GPUI's clipboard into `view` (`Offscreen::paste_from_gtk`) at the next `sync`, which has the `App`.
-pub(super) fn paste(view: &Rc<Offscreen>) {
-    PENDING.with(|pending| pending.borrow_mut().pastes.push(Rc::downgrade(view)));
+/// Queues `text` copied in a Wayland webview for `sync` to write to GPUI's clipboard.
+pub(super) fn record_copy(text: String) {
+    PENDING.with(|pending| pending.borrow_mut().copied = Some(text));
     pump::nudge_pump();
 }
 
-fn gtk_clipboard() -> gtk::Clipboard {
-    gtk::Clipboard::get(&gdk::Atom::intern("CLIPBOARD"))
+/// Pastes GPUI's clipboard into `view` at the next `sync`, which has the `App`, bound to `view`'s current document.
+pub(super) fn paste(view: &Rc<Offscreen>) {
+    if !view.committed.get() {
+        return;
+    }
+    PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        let copied = pending.copied.clone();
+        pending.pastes.push(PendingPaste {
+            view: Rc::downgrade(view),
+            generation: view.document_generation.get(),
+            uri: view.web.uri().map(|uri| uri.to_string()),
+            copied,
+        });
+    });
+    pump::nudge_pump();
 }
 
-/// Run by `pump_gtk` after GTK's events, with the `App`: hands GPUI what the page copied, and fills GTK's CLIPBOARD
-/// with GPUI's before each pending paste. GTK sends no `owner-change` for its own process's change on Wayland, so each
-/// run looks whether the page took the CLIPBOARD (`Holder::look`), which asks GDK's own record and no compositor.
+/// Drops any queued pastes targeting `view` (e.g. when its inner document is being replaced).
+pub(super) fn cancel_pastes(view: &Rc<Offscreen>) {
+    PENDING.with(|pending| {
+        pending.borrow_mut().pastes.retain(|queued| queued.view.upgrade().is_none_or(|queued_view| !Rc::ptr_eq(&queued_view, view)));
+    });
+}
+
+/// Run by `pump_gtk` after GTK's events, with the `App`: hands GPUI the text a page copied, and pastes GPUI's
+/// clipboard directly into each waiting view whose committed document has not changed since queueing.
 pub(super) fn sync(cx: &mut App) {
-    let (holder, page_copied) = HOLDER.get().look(gdk::selection_owner_get(&gdk::Atom::intern("CLIPBOARD")).is_some());
-    HOLDER.set(holder);
-    if page_copied {
-        read_page_copy();
-    }
     let (pastes, copied) = PENDING.with(|pending| {
         let mut pending = pending.borrow_mut();
         (std::mem::take(&mut pending.pastes), pending.copied.take())
     });
-    let mirrored = copied.is_some_and(|item| {
-        // GPUI offers other programs no image.
-        if item.text().is_some() {
-            cx.write_to_clipboard(item.clone());
+    if let Some(text) = &copied {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    }
+    for queued in pastes {
+        let Some(view) = queued.view.upgrade() else { continue };
+        if !should_deliver_paste(view.committed.get(), view.document_generation.get(), view.web.uri().as_deref(), queued.generation, queued.uri.as_deref()) {
+            continue;
         }
-        // In place of the page's contents, so that its next copy is seen and GPUI can read this one.
-        Mirror::set(item, cx)
-    });
-    for view in pastes {
-        let Some(view) = view.upgrade() else { continue };
-        // GPUI still reads the offer from before a copy of this run. Without a text or an image to paste, GTK's CLIPBOARD
-        // may still have an earlier paste's or another page's.
-        if mirrored || cx.read_from_clipboard().is_some_and(|item| Mirror::set(item, cx)) {
-            view.paste_from_gtk();
-            pump::nudge_pump();
-        }
+        let script = match paste_offer(queued.copied.as_deref().or(copied.as_deref()), || cx.read_from_clipboard().as_ref().and_then(Offer::of)) {
+            None => continue,
+            Some(Offer::Text(text)) => paste_script(None, Some(&text), queued.uri.as_deref()),
+            Some(Offer::Image { mime, bytes }) => paste_script(Some((mime, &bytes)), None, queued.uri.as_deref()),
+        };
+        view.web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
+        pump::nudge_pump();
     }
 }
 
-/// Reads what the page put in GTK's CLIPBOARD, its text, else its image, for `sync` to hand GPUI. The process's own
-/// contents answer at once, inside each request.
-fn read_page_copy() {
-    fn copied(item: Option<ClipboardItem>) {
-        HOLDER.set(Holder::read(item.is_some()));
-        if item.is_some() {
-            PENDING.with(|pending| pending.borrow_mut().copied = item);
-            pump::nudge_pump();
+/// The script, run in the host page, that dispatches a `ClipboardEvent('paste')` with an optional image `File` and
+/// optional `text/plain` at the focused element of the content frame (`active-frame`, following nested same-origin
+/// iframes and open shadow roots). Because a script-dispatched paste event has no browser default action, inserts
+/// `text` via `execCommand('insertText')` when the page does not cancel the event.
+pub(super) fn paste_script(image: Option<(&str, &[u8])>, text: Option<&str>, expected_uri: Option<&str>) -> String {
+    let uri_guard = match expected_uri {
+        Some(uri) => {
+            let uri = serde_json::to_string(uri).expect("a URI string serializes");
+            format!("  if (window.location.href !== {uri}) return;\n")
         }
-    }
-    gtk_clipboard().request_text(|clipboard, text| match page_text(text) {
-        Some(item) => copied(Some(item)),
-        None => clipboard.request_contents(&gdk::Atom::intern("image/png"), |_, selection| {
-            let png = selection.data();
-            copied((!png.is_empty()).then(|| ClipboardItem { entries: vec![ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, png))] }));
-        }),
-    });
+        None => String::new(),
+    };
+    let image_line = match image {
+        Some((mime, bytes)) => {
+            let encoded = glib::base64_encode(bytes);
+            let filename = match mime {
+                "image/png" => "image.png",
+                "image/jpeg" => "image.jpg",
+                "image/webp" => "image.webp",
+                "image/gif" => "image.gif",
+                "image/bmp" => "image.bmp",
+                _ => "image",
+            };
+            let mime = serde_json::to_string(mime).expect("a mime string serializes");
+            format!("  data.items.add(new w.File([Uint8Array.from(w.atob('{encoded}'), c => c.charCodeAt(0))], '{filename}', {{ type: {mime} }}));\n")
+        }
+        None => String::new(),
+    };
+    let text = text.map_or("null".to_owned(), |text| serde_json::to_string(text).expect("a string serializes"));
+    format!(
+        r#"(() => {{
+{uri_guard}  const hostFocused = document.activeElement;
+  const frame = document.getElementById('active-frame');
+  const useFrame = (!hostFocused || hostFocused === document.body || hostFocused.tagName === 'IFRAME') && frame && frame.contentWindow;
+  let w = useFrame ? frame.contentWindow : window;
+  let target = useFrame ? (w.document.activeElement || w.document.body) : (hostFocused || document.body);
+  while (target) {{
+    if (target.shadowRoot && target.shadowRoot.activeElement) {{
+      target = target.shadowRoot.activeElement;
+      continue;
+    }}
+    if (target.tagName === 'IFRAME' && target.contentWindow) {{
+      try {{
+        w = target.contentWindow;
+        target = w.document.activeElement || w.document.body;
+        continue;
+      }} catch {{
+        break;
+      }}
+    }}
+    break;
+  }}
+  if (!target) return;
+  const data = new w.DataTransfer();
+{image_line}  const text = {text};
+  if (text !== null) data.setData('text/plain', text);
+  const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
+  let focused = w.document.activeElement || w.document.body;
+  while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) focused = focused.shadowRoot.activeElement;
+  if (pasted && text !== null && focused === target) w.document.execCommand('insertText', false, text);
+}})()"#
+    )
 }
 
-/// An empty text (`navigator.clipboard.writeText('')`) makes no `Mirror`: held as the page's, it would hide the next copy.
-fn page_text(text: Option<&str>) -> Option<ClipboardItem> {
-    text.filter(|text| !text.is_empty()).map(|text| ClipboardItem::new_string(text.to_owned()))
-}
-
-/// What GTK's CLIPBOARD offers of GPUI's: its text, else its image in the image's own format. GPUI reads a Wayland
-/// selection's text before its image, so an offer of both is its text here. There is no offer of nothing (rscode#1528).
+/// What GPUI's clipboard offers a Wayland webview: its text, else its image in the image's own format, else nothing.
 #[derive(Debug, PartialEq)]
 enum Offer {
     Text(String),
@@ -172,67 +375,13 @@ impl Offer {
             _ => None,
         })
     }
-
-    /// The targets GTK offers for it: GTK's text targets (`gtk_target_list_add_text_targets`) or the image's MIME type.
-    fn targets(&self) -> Vec<&'static str> {
-        match self {
-            Offer::Text(_) => vec!["UTF8_STRING", "text/plain;charset=utf-8", "TEXT", "STRING", "COMPOUND_TEXT", "text/plain"],
-            Offer::Image { mime, .. } => vec![mime],
-        }
-    }
-}
-
-/// GTK's CLIPBOARD contents as `sync` sets them. GTK drops them when anything else in the process sets the CLIPBOARD,
-/// WebKit's Copy or a page's `execCommand('copy')` or `navigator.clipboard`, and when the compositor cancels them for
-/// another program's: the next `sync` tells the two apart (`Holder::look`).
-struct Mirror {
-    offer: Offer,
-}
-
-impl Mirror {
-    /// Gives GTK's CLIPBOARD the text or the image of `item`; false when it has neither or GTK refuses.
-    fn set(item: ClipboardItem, cx: &App) -> bool {
-        let Some(offer) = Offer::of(&item) else { return false };
-        // Where the compositor takes GTK's selection, GPUI is offered it too and reads `item` for this target: asking
-        // GTK would wait 4 s for this very thread to write it.
-        let mark = cx.mirror_clipboard(item);
-        let targets: Vec<gtk::TargetEntry> = offer.targets().into_iter().chain(mark.as_deref()).map(|target| gtk::TargetEntry::new(target, gtk::TargetFlags::empty(), 0)).collect();
-        let mirror = Mirror { offer };
-        REPLACING.set(true);
-        let set = gtk_clipboard().set_with_data(&targets, move |_, selection, _| mirror.serve(selection));
-        REPLACING.set(false);
-        if set {
-            HOLDER.set(Holder::Mirror);
-        } else {
-            eprintln!("[webview] GTK took no clipboard contents: the views' copies stay in GTK");
-        }
-        set
-    }
-
-    fn serve(&self, selection: &gtk::SelectionData) {
-        match &self.offer {
-            Offer::Text(text) => {
-                selection.set_text(text);
-            }
-            Offer::Image { mime, bytes } => selection.set(&gdk::Atom::intern(mime), 8, bytes),
-        }
-    }
-}
-
-impl Drop for Mirror {
-    fn drop(&mut self) {
-        if !REPLACING.get() {
-            HOLDER.set(Holder::Nobody);
-            pump::nudge_pump();
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
 
-    use super::{Holder, Offer, is_wayland, page_text};
+    use super::{CLIPBOARD_ISOLATED_SCRIPT, CLIPBOARD_PAGE_SCRIPT, Offer, is_wayland, paste_offer, paste_script, should_deliver_paste};
 
     #[test]
     fn only_gdks_wayland_display_has_a_clipboard_apart_from_gpuis() {
@@ -241,45 +390,62 @@ mod tests {
     }
 
     #[test]
-    fn gtk_offers_gpuis_text_else_its_image_in_its_own_format_else_nothing() {
+    fn gpui_clipboard_offers_text_else_image_else_nothing() {
+        assert_eq!(Offer::of(&ClipboardItem { entries: Vec::new() }), None);
         let text = ClipboardItem::new_string("a\nb".into());
         assert_eq!(Offer::of(&text), Some(Offer::Text("a\nb".into())));
-        assert!(Offer::of(&text).unwrap().targets().contains(&"UTF8_STRING"));
-        assert!(Offer::of(&text).unwrap().targets().contains(&"text/plain;charset=utf-8"));
         // WSLg's Weston offers a Windows image (CF_DIB) as image/bmp only.
         let image = ClipboardItem { entries: vec![ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, b"BM".to_vec()))] };
         assert_eq!(Offer::of(&image), Some(Offer::Image { mime: "image/bmp", bytes: b"BM".to_vec() }));
-        assert_eq!(Offer::of(&image).unwrap().targets(), vec!["image/bmp"]);
-        // Contents without targets would empty the desktop's clipboard (rscode#1528).
-        assert_eq!(Offer::of(&ClipboardItem { entries: Vec::new() }), None);
     }
 
     #[test]
-    fn another_programs_copy_is_no_copy_of_the_pages() {
-        // Before any copy, and after another program's cancelled the views' or the page's contents.
-        for holder in [Holder::Nobody, Holder::Mirror, Holder::Page] {
-            assert_eq!(holder.look(false), (Holder::Nobody, false));
-        }
+    fn paste_script_dispatches_paste_event_for_text_and_images() {
+        let text_only = paste_script(None, Some("hello\nworld"), Some("https://example.invalid/index.html"));
+        assert!(text_only.contains(r#"if (window.location.href !== "https://example.invalid/index.html") return;"#));
+        assert!(!text_only.contains("new w.File"));
+        assert!(text_only.contains(r#"const text = "hello\nworld";"#));
+        assert!(text_only.contains("data.setData('text/plain', text)"));
+        assert!(text_only.contains("execCommand('insertText', false, text)"));
+
+        let image_only = paste_script(Some(("image/png", b"PNG")), None, None);
+        assert!(!image_only.contains("window.location.href"));
+        assert!(image_only.contains("new w.File"));
+        assert!(image_only.contains("'image.png'"));
+        assert!(image_only.contains("const text = null;"));
     }
 
     #[test]
-    fn a_pages_copy_is_seen_once_and_the_views_own_contents_never() {
-        assert_eq!(Holder::Nobody.look(true), (Holder::Page, true));
-        assert_eq!(Holder::Page.look(true), (Holder::Page, false));
-        assert_eq!(Holder::Mirror.look(true), (Holder::Mirror, false));
+    fn clipboard_scripts_isolate_handler_and_gate_on_trust_and_activation() {
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("rscodeClipboard"));
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("e.isTrusted"));
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("userActivation"));
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("frame.contentDocument"));
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("addEventListener('copy', onCopy, true)"));
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("if (e.defaultPrevented)"));
+        assert!(CLIPBOARD_ISOLATED_SCRIPT.contains("entry.custom !== null"));
+        assert!(!CLIPBOARD_PAGE_SCRIPT.contains("rscodeClipboard"));
+        assert!(CLIPBOARD_PAGE_SCRIPT.contains("pageState.active = e.clipboardData;"));
+        assert!(CLIPBOARD_PAGE_SCRIPT.contains("this === pageState.active && isPlainText(type)"));
+        assert!(CLIPBOARD_PAGE_SCRIPT.contains("this === pageState.active && (type === undefined || isPlainText(type))"));
+        assert!(CLIPBOARD_PAGE_SCRIPT.contains("cb.writeText"));
+        assert!(CLIPBOARD_PAGE_SCRIPT.contains("frame.contentDocument"));
+        assert!(CLIPBOARD_PAGE_SCRIPT.contains("if (!isActive()) return orig(text);"));
     }
 
     #[test]
-    fn a_text_copied_after_an_empty_one_is_seen() {
-        let after_empty = Holder::read(page_text(Some("")).is_some());
-        assert_eq!(after_empty.look(true), (Holder::Page, true));
-        assert_eq!(page_text(Some("a")), Some(ClipboardItem::new_string("a".into())));
+    fn queued_paste_is_cancelled_on_navigation_or_content_change() {
+        let uri = Some("https://example.invalid/index.html");
+        assert!(should_deliver_paste(true, 3, uri, 3, uri), "unchanged committed document delivers paste");
+        assert!(!should_deliver_paste(false, 3, uri, 3, uri), "uncommitted document cancels paste");
+        assert!(!should_deliver_paste(true, 4, uri, 3, uri), "load start/commit or content replacement cancels paste");
+        assert!(!should_deliver_paste(true, 3, Some("https://other.invalid/"), 3, uri), "URI change cancels paste");
     }
 
     #[test]
-    fn a_text_copied_after_contents_without_text_or_image_is_seen() {
-        let (_, copied) = Holder::read(false).look(true);
-        assert!(copied);
-        assert_eq!(Holder::read(true).look(true), (Holder::Page, false));
+    fn same_run_copy_wins_over_stale_gpui_clipboard_on_paste() {
+        let stale = || Some(Offer::Text("stale".into()));
+        assert_eq!(paste_offer(Some("fresh"), stale), Some(Offer::Text("fresh".into())));
+        assert_eq!(paste_offer(None, stale), Some(Offer::Text("stale".into())));
     }
 }

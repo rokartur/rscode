@@ -454,6 +454,10 @@ pub struct Offscreen {
     pending_cursor: Cell<Option<CursorStyle>>,
     /// The keys typed since the last press until its page reports it (`PressOrder`).
     order: RefCell<press_order::PressOrder<Keystroke>>,
+    /// Whether the currently committed top-level document is the host page.
+    pub(super) committed: Rc<Cell<bool>>,
+    /// Monotonically incremented whenever the view navigates or its host page replaces inner content.
+    pub(super) document_generation: Rc<Cell<u64>>,
 }
 
 #[derive(Default)]
@@ -677,7 +681,7 @@ fn anchor_position(origin: gpui::Point<Pixels>, scale: f32) -> (i32, i32) {
 }
 
 impl Offscreen {
-    fn new(web: webkit2gtk::WebView) -> Rc<Self> {
+    fn new(web: webkit2gtk::WebView, committed: Rc<Cell<bool>>, document_generation: Rc<Cell<u64>>) -> Rc<Self> {
         let window = gtk::OffscreenWindow::new();
         // An alpha visual and no theme background let the editor show through the transparent page, as through
         // upstream's transparent iframe; without them GTK paints Adwaita's light gray behind the page.
@@ -686,7 +690,7 @@ impl Offscreen {
         }
         window.set_app_paintable(true);
         window.add(&web);
-        let view = Rc::new(Offscreen { web, window, state: RefCell::new(OffscreenState { zoom: 1., ..Default::default() }), pending_cursor: Cell::default(), order: RefCell::default() });
+        let view = Rc::new(Offscreen { web, window, state: RefCell::new(OffscreenState { zoom: 1., ..Default::default() }), pending_cursor: Cell::default(), order: RefCell::default(), committed, document_generation });
         view.follow_press_reports();
         let weak = Rc::downgrade(&view);
         view.web.connect_load_changed(move |_, event| {
@@ -1566,22 +1570,7 @@ fn lacks_image_paste(version: (u32, u32, u32)) -> bool {
 /// text; a script-made event has no default action, so the script inserts the text itself when the page left it (a
 /// LibreOffice Calc cell offers an image beside its text: a plain input still gets the text).
 fn paste_image_script(png: &[u8], text: Option<&str>) -> String {
-    let png = glib::base64_encode(png);
-    let text = text.map_or("null".to_owned(), |text| serde_json::to_string(text).expect("a string serializes"));
-    format!(
-        r#"(() => {{
-  const frame = document.getElementById('active-frame');
-  const w = frame ? frame.contentWindow : window;
-  let target = w.document.activeElement || w.document.body;
-  while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
-  const data = new w.DataTransfer();
-  data.items.add(new w.File([Uint8Array.from(w.atob('{png}'), c => c.charCodeAt(0))], 'image.png', {{ type: 'image/png' }}));
-  const text = {text};
-  if (text !== null) data.setData('text/plain', text);
-  const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
-  if (pasted && text !== null) w.document.execCommand('insertText', false, text);
-}})()"#
-    )
+    clipboard::paste_script(Some(("image/png", png)), text, None)
 }
 
 /// `gdk_keyval_from_name`, `None` for GDK_KEY_VoidSymbol.
@@ -1747,36 +1736,67 @@ impl Native {
         content.add_script(&UserScript::new(&script, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
         content.register_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
         content.add_script(&UserScript::for_world(press_order::PRESS_SCRIPT, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, press_order::PRESS_WORLD, &[], &[]));
+        let bridge_clipboard = clipboard::bridged();
+        if bridge_clipboard {
+            content.register_script_message_handler_in_world(clipboard::CLIPBOARD_HANDLER, clipboard::CLIPBOARD_WORLD);
+            content.add_script(&UserScript::for_world(
+                clipboard::CLIPBOARD_ISOLATED_SCRIPT,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                clipboard::CLIPBOARD_WORLD,
+                &[],
+                &[],
+            ));
+            content.add_script(&UserScript::new(clipboard::CLIPBOARD_PAGE_SCRIPT, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
+        }
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         // The URL of the committed page: `uri()` names a requested page from the start of its load, while the old document
         // still runs, so only `Committed` says which document is the one posting.
         let committed = Rc::new(Cell::new(false));
+        let document_generation = Rc::new(Cell::new(0u64));
         web.connect_load_changed({
             let resources = resources.clone();
             let committed = committed.clone();
+            let document_generation = document_generation.clone();
             move |web, event| {
+                if matches!(event, webkit2gtk::LoadEvent::Started | webkit2gtk::LoadEvent::Committed) {
+                    document_generation.set(document_generation.get().wrapping_add(1));
+                }
                 if event == webkit2gtk::LoadEvent::Committed {
                     committed.set(web.uri().is_some_and(|uri| is_host_page(&resources.host_url, &uri)));
                 }
             }
         });
-        content.connect_script_message_received(Some(MESSAGE_HANDLER), move |_, result| {
-            // shortcut: WebKitGTK gives no sender frame. The token checks the bridge, but the committed URI
-            // identifies only the top document. A live subframe rejection check is still needed.
-            if !committed.get() {
-                return;
-            }
-            let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
-            if let Some(message) = bridge_message(&text, &token) {
-                resources.receive(message);
+        content.connect_script_message_received(Some(MESSAGE_HANDLER), {
+            let committed = committed.clone();
+            move |_, result| {
+                // shortcut: WebKitGTK gives no sender frame. The token checks the bridge, but the committed URI
+                // identifies only the top document. A live subframe rejection check is still needed.
+                if !committed.get() {
+                    return;
+                }
+                let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
+                if let Some(message) = bridge_message(&text, &token) {
+                    resources.receive(message);
+                }
             }
         });
+        if bridge_clipboard {
+            let committed = committed.clone();
+            content.connect_script_message_received(Some(clipboard::CLIPBOARD_HANDLER), move |_, result| {
+                if !committed.get() {
+                    return;
+                }
+                let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
+                clipboard::record_copy(text);
+            });
+        }
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
         trust_then_load(&hosts, |host| context.allow_tls_certificate_for_host(&trusted, host), || load_with_http_rules(&web, &content, url));
         pump::nudge_pump();
-        Native { view: Offscreen::new(web), content, proxy, context, certificate: trusted }
+        Native { view: Offscreen::new(web, committed, document_generation), content, proxy, context, certificate: trusted }
     }
 
     /// Trusts the hosts of `roots` before the page can load from them, as the constructor does for the first roots.
@@ -1838,6 +1858,12 @@ impl Native {
     pub(super) fn evaluate(&self, script: &str) {
         self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
         pump::nudge_pump();
+    }
+
+    /// Invalidates queued Wayland pastes when the host page replaces the webview's inner content.
+    pub(super) fn invalidate_pending_paste(&self) {
+        self.view.document_generation.set(self.view.document_generation.get().wrapping_add(1));
+        clipboard::cancel_pastes(&self.view);
     }
 }
 
@@ -2476,7 +2502,7 @@ mod tests {
         if !in_gtk_child("a_touchpad_scroll_reaches_webkit_with_its_source_and_stop") {
             return;
         }
-        let view = super::Offscreen::new(webkit2gtk::WebView::new());
+        let view = super::Offscreen::new(webkit2gtk::WebView::new(), std::rc::Rc::new(std::cell::Cell::new(true)), std::rc::Rc::new(std::cell::Cell::new(0)));
         let events = Rc::new(RefCell::new(Vec::new()));
         let received = events.clone();
         view.web.connect_scroll_event(move |_, event| {
@@ -2530,7 +2556,7 @@ mod tests {
         }
         let renderer = Arc::new(Renderer::default());
         gpui::set_dynamic_texture_platform(renderer.clone());
-        let view = super::Offscreen::new(webkit2gtk::WebView::new());
+        let view = super::Offscreen::new(webkit2gtk::WebView::new(), std::rc::Rc::new(std::cell::Cell::new(true)), std::rc::Rc::new(std::cell::Cell::new(0)));
         let (_, cx) = cx.add_window_view(|_, _| TestPage(view.clone()));
         cx.update(|window, cx| drop(window.draw(cx)));
         let shown = view.state.borrow().shown;
@@ -2603,7 +2629,7 @@ mod tests {
                 div().size_full().child(page).child(deferred(menu).with_priority(2))
             }
         }
-        let view = super::Offscreen::new(webkit2gtk::WebView::new());
+        let view = super::Offscreen::new(webkit2gtk::WebView::new(), std::rc::Rc::new(std::cell::Cell::new(true)), std::rc::Rc::new(std::cell::Cell::new(0)));
         let target = view.web.window().unwrap();
         let (_, cx) = cx.add_window_view(|_, _| Page(view.clone()));
         cx.update(|window, cx| drop(window.draw(cx)));
@@ -2677,7 +2703,7 @@ mod tests {
         use gtk::gdk;
         use gtk::prelude::*;
 
-        let view = super::Offscreen::new(webkit2gtk::WebView::new());
+        let view = super::Offscreen::new(webkit2gtk::WebView::new(), std::rc::Rc::new(std::cell::Cell::new(true)), std::rc::Rc::new(std::cell::Cell::new(0)));
         let parent_window = gtk::Window::new(gtk::WindowType::Toplevel);
         parent_window.realize();
         let parent = parent_window.window().unwrap().downcast::<gdkx11::X11Window>().unwrap().xid();
@@ -2850,7 +2876,7 @@ mod tests {
         let script = super::paste_image_script(b"png", Some("a\"b"));
         assert!(script.contains(r#"const text = "a\"b";"#), "{script}");
         assert!(script.contains("data.setData('text/plain', text)"));
-        assert!(script.contains("if (pasted && text !== null) w.document.execCommand('insertText', false, text)"));
+        assert!(script.contains("if (pasted && text !== null && focused === target) w.document.execCommand('insertText', false, text)"));
         assert!(super::paste_image_script(b"png", None).contains("const text = null;"));
     }
 

@@ -616,6 +616,10 @@ impl Webview {
         if channel == "content" {
             self.native.cancel_open_panel();
         }
+        #[cfg(target_os = "linux")]
+        if channel == "content" {
+            self.native.invalidate_pending_paste();
+        }
         #[cfg(target_os = "macos")]
         if channel == "content"
             && let Some(generation) = self.native.replace_page()
@@ -645,7 +649,12 @@ impl Webview {
 
     /// The host page posted `webview-ready`: messages queued before go out now.
     pub fn did_become_ready(&mut self) {
-        for script in self.pending.take().unwrap_or_default() {
+        let pending = self.pending.take().unwrap_or_default();
+        if !pending.is_empty() {
+            #[cfg(target_os = "linux")]
+            self.native.invalidate_pending_paste();
+        }
+        for script in pending {
             self.native.evaluate(&script);
         }
     }
