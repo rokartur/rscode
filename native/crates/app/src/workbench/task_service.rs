@@ -635,10 +635,95 @@ impl Workbench {
     fn run_requested_task(&mut self, task: Task, requested: Option<RequestedExecution>, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
         let (reply, receiver) = oneshot::channel();
         drop(self.with_task_trust(window, cx, move |workbench, window, cx| {
-            workbench.run_trusted_task(task, requested, reply, window, cx);
+            workbench.save_before_run(task, requested, reply, window, cx);
             Outcome::done()
         }));
         receiver
+    }
+
+    /// terminalTaskSystem.ts `_executeTask` of a dependency: `_saveBeforeRun` came before the task that needs it.
+    fn run_dependency(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
+        let (reply, receiver) = oneshot::channel();
+        self.run_if_trusted(task, None, reply, window, cx);
+        receiver
+    }
+
+    /// `assertTaskWorkspaceTrust` right before a run that waited: the workspace may not be trusted any more.
+    fn run_if_trusted(&mut self, task: Task, requested: Option<RequestedExecution>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
+        drop(self.with_task_trust(window, cx, move |workbench, window, cx| {
+            workbench.run_trusted_task(task, requested, reply, window, cx);
+            Outcome::done()
+        }));
+    }
+
+    /// `_saveBeforeRun`, then the task: with `task.saveBeforeRun` `always` the dirty editors save first, with `prompt`
+    /// after a question, with `never` not at all. Untitled editors stay as they are. Without a dirty editor the task
+    /// runs at once.
+    fn save_before_run(&mut self, task: Task, requested: Option<RequestedExecution>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.setting("task.saveBeforeRun");
+        if mode == "never" || self.dirty_working_copy_count() == 0 {
+            return self.run_trusted_task(task, requested, reply, window, cx);
+        }
+        let answer = (mode == "prompt").then(|| {
+            let text = |key: &str, english: &'static str| crate::nls::localize_key(Some(&format!("vs/workbench/contrib/tasks/browser/abstractTaskService#{key}")), english).into_owned();
+            let detail = text("detail", "Do you want to save all editors before running the task?");
+            let buttons = [text("saveBeforeRun.save", "&&Save"), text("saveBeforeRun.dontSave", "Do&&n't Save")];
+            crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, gpui::PromptLevel::Info, &text("TaskSystem.saveBeforeRun.prompt.title", "Save all editors?"), Some(&detail), &[&buttons[0], &buttons[1]], None, cx)
+        });
+        let configured = self.configured_tasks();
+        let folders = self.workspace().map(|workspace| workspace.folders.clone());
+        cx.spawn_in(window, async move |workbench, cx| {
+            let mut task = task;
+            let save = match answer {
+                Some(answer) => matches!(answer.await, Ok((0, _))),
+                None => true,
+            };
+            if save {
+                let Ok(saves) = workbench.update(cx, |workbench, cx| workbench.save_all_editors(false, cx)) else { return };
+                join_all(saves).await;
+                // The save may have changed the task itself (`getTask`). One an extension runs stays as the extension made
+                // it, and so does one that tasks.json no longer has (`?? task`).
+                let saved = workbench.update(cx, |workbench, cx| {
+                    workbench.reload_changed_settings_files(cx);
+                    let saved = workbench.configured_tasks();
+                    // The trust is of the folders the window opened with: with others the task stays as it was picked.
+                    let trusted = !workbench.workspace_trust.enabled || workbench.workspace().map(|workspace| &workspace.folders) == folders.as_ref();
+                    let changed = requested.is_none() && trusted && saved != configured;
+                    changed.then(|| same_task(saved, &task)).flatten()
+                });
+                if let Ok(Some(saved)) = saved {
+                    // Only a configuration of a contributed type needs its provider.
+                    let resolved = match saved.configures {
+                        true => {
+                            let fetched = workbench.update(cx, |workbench, cx| workbench.fetch_tasks(saved.definition["type"].as_str().map(str::to_owned), cx));
+                            let tasks = match fetched {
+                                Ok(fetched) => fetched.await.unwrap_or_default(),
+                                Err(_) => Vec::new(),
+                            };
+                            same_task(tasks.into_iter().filter(|task| !task.configures).collect(), &saved)
+                        }
+                        false => Some(saved),
+                    };
+                    task = resolved.unwrap_or(task);
+                }
+            }
+            // `$terminateTask` came during the save: a run of the same task that started meanwhile is not the one to end.
+            if let Some(requested) = requested.as_ref().filter(|requested| requested.get().terminate) {
+                // It ends without a start. The host keeps an execution by its task's id, so with another run of the task
+                // the end is that one's to send. Without a start id: `$OnDidEndTask` drops an unknown start's.
+                let _ = workbench.update(cx, |workbench, _| {
+                    let is_active = workbench.tasks.active.iter().any(|active| active.task.id == task.id);
+                    let is_last = workbench.tasks.requested.get(&task.id).is_none_or(|last| Rc::ptr_eq(last, requested));
+                    if !is_active && is_last {
+                        workbench.host.send("ExtHostTask", "$OnDidEndTask", vec![json!({ "id": task.id, "task": task.to_dto() })]);
+                    }
+                });
+                let _ = reply.send(None);
+                return;
+            }
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.run_if_trusted(task, requested, reply, window, cx));
+        })
+        .detach();
     }
 
     fn run_trusted_task(&mut self, task: Task, requested: Option<RequestedExecution>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -669,7 +754,9 @@ impl Workbench {
                 }
             }
             let ok = run_dependencies(&workbench, cx, dependencies, task.depends_in_sequence).await;
-            if !ok {
+            // The workspace may not be trusted any more once they are done.
+            let trusted = workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()).unwrap_or_default();
+            if !ok || !trusted {
                 // `executeTask` resolves with no exit code when a dependency failed; `CustomExecutionFinished`.
                 if let Some(start_id) = start_id {
                     let execution = json!({ "id": task.id, "task": task.to_dto() });
@@ -1244,7 +1331,7 @@ fn start_id_argument(start_id: Option<&str>) -> Value {
 async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dependencies: Vec<Task>, in_sequence: bool) -> bool {
     if in_sequence {
         for task in dependencies {
-            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_dependency(task, window, cx)) else { return false };
             if ended.await.ok().flatten() != Some(0) {
                 return false;
             }
@@ -1253,10 +1340,17 @@ async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
     }
     let mut started = Vec::new();
     for task in dependencies {
-        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_dependency(task, window, cx)) else { return false };
         started.push(ended);
     }
     join_all(started).await.into_iter().all(|code| code.ok().flatten() == Some(0))
+}
+
+/// `like` in `tasks`: by its label and folder, and of several the one of the same file (its id), then of the same
+/// definition.
+fn same_task(tasks: Vec<Task>, like: &Task) -> Option<Task> {
+    let same = tasks.into_iter().filter(|task| task.label == like.label && task.workspace_folder == like.workspace_folder);
+    same.min_by_key(|task| (task.id != like.id, task.definition != like.definition))
 }
 
 /// `TaskSourceDTO.to`: the folder a provider's task names as its scope, else the first one.
@@ -1481,6 +1575,184 @@ mod tests {
             assert!(matches!(workbench.run_task_for_debug(other, window, cx), DebugTaskWait::Exit(_)));
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// abstractTaskService.ts `_saveBeforeRun`: `task.saveBeforeRun` saves the dirty editors before the task starts,
+    /// `always` by default; `prompt` asks first, and the task runs with either answer.
+    #[gpui::test]
+    fn a_task_saves_the_dirty_editors_before_it_runs(cx: &mut gpui::TestAppContext) {
+        for (index, (mode, button, saved)) in [("always", None, true), ("never", None, false), ("prompt", Some(0), true), ("prompt", Some(1), false)].into_iter().enumerate() {
+            let (workbench, host, dir, cx) = two_folders_configure_one_task(&format!("save-{index}"), cx);
+            let execution = json!({ "customExecution": "customExecution" });
+            let file = dir.join("a/main.cpp");
+            std::fs::write(&file, "old").unwrap();
+            workbench.update_in(cx, |workbench, window, cx| {
+                if mode != "always" {
+                    workbench.update_setting("task.saveBeforeRun", json!(mode));
+                }
+                workbench.open_file(file.clone(), true, window, cx);
+                workbench.editors.active_mut().unwrap().type_text("new ").unwrap();
+                drop(workbench.run_group_command("build", window, cx));
+            });
+            answer_tasks(&host, &[], &execution, cx);
+            let running = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.running_tasks().len());
+            if let Some(button) = button {
+                assert_eq!((running(cx), std::fs::read_to_string(&file).unwrap()), (0, "old".into()), "the question comes first");
+                workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+                answer_tasks(&host, &[], &execution, cx);
+            }
+            assert_eq!(running(cx), 1, "{mode} {button:?}: the task runs");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), if saved { "new old" } else { "old" }, "{mode} {button:?}");
+            assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dirty_working_copy_count()), u64::from(!saved));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// `_executeTask`: a tasks.json that the run saves gives the task, a configuration of a contributed type too. A
+    /// dependency does not start once the workspace is no longer trusted.
+    #[gpui::test]
+    fn a_task_runs_as_the_saved_tasks_json_has_it(cx: &mut gpui::TestAppContext) {
+        use crate::workspace_trust::{Startup, WorkspaceTrust};
+        let (workbench, host, dir, cx) = two_folders_configure_one_task("save-itself", cx);
+        let execution = json!({ "customExecution": "customExecution" });
+        let file = dir.join("c/.vscode/tasks.json");
+        let mut changed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        changed["tasks"][0]["presentation"] = json!({ "echo": false });
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(file.clone(), true, window, cx);
+            let editor = workbench.editors.active_mut().unwrap();
+            editor.select_all();
+            editor.type_text(&changed.to_string()).unwrap();
+            drop(workbench.run_group_command("build", window, cx));
+        });
+        answer_tasks(&host, &[], &execution, cx);
+        let running = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.running_tasks());
+        let tasks = running(cx);
+        assert_eq!((tasks.len(), tasks[0].label.as_str(), tasks[0].presentation["echo"].clone()), (1, "c: build", json!(false)));
+
+        let mut storage = storage::Storage::in_memory();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: Path::new("") };
+            workbench.workspace_trust = WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup);
+            drop(workbench.run_dependency(Task { label: "other".into(), id: "other".into(), ..tasks[0].clone() }, window, cx));
+        });
+        answer_tasks(&host, &[], &execution, cx);
+        assert_eq!(running(cx).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A saved workspace file with another folder leaves the task as it was picked, for the trust is of the folders before.
+    #[gpui::test]
+    fn a_task_stays_as_picked_when_the_save_adds_a_folder(cx: &mut gpui::TestAppContext) {
+        use crate::workspace_trust::{Startup, WorkspaceTrust};
+        for enabled in [true, false] {
+            let (workbench, host, dir, cx) = two_folders_configure_one_task(&format!("save-folders-{enabled}"), cx);
+            let execution = json!({ "customExecution": "customExecution" });
+            let file = dir.join("c/.vscode/tasks.json");
+            let mut changed: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            changed["tasks"][0]["presentation"] = json!({ "echo": false });
+            std::fs::create_dir_all(dir.join("d")).unwrap();
+            let folders = json!({ "folders": [{ "path": "a" }, { "path": "b" }, { "path": "c" }, { "path": "d" }] });
+            // The folder change restarts the file watcher, whose thread reports to the test scheduler.
+            cx.executor().allow_parking();
+            workbench.update_in(cx, |workbench, window, cx| {
+                let workspace = workbench.workspace().cloned();
+                // The lock of the storage ends with the block.
+                workbench.workspace_trust = {
+                    let startup = Startup { enabled, workspace: workspace.as_ref(), empty_window_trusted: false, workspace_storage: &mut workbench.workspace_storage.lock().unwrap(), user_data: Path::new("") };
+                    WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup)
+                };
+                workbench.workspace_trust.set_workspace_trust(true, &mut workbench.workspace_storage.lock().unwrap(), false).unwrap();
+                assert!(workbench.workspace_trust.is_trusted());
+                for (file, text) in [(file.clone(), changed.to_string()), (dir.join("test.code-workspace"), folders.to_string())] {
+                    workbench.open_file(file, true, window, cx);
+                    let editor = workbench.editors.active_mut().unwrap();
+                    editor.select_all();
+                    editor.type_text(&text).unwrap();
+                }
+                drop(workbench.run_group_command("build", window, cx));
+            });
+            answer_tasks(&host, &[], &execution, cx);
+            assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.len()), 4);
+            let tasks = workbench.read_with(cx, |workbench, _| workbench.running_tasks());
+            assert_eq!((tasks.len(), tasks[0].presentation["echo"] == false), (1, !enabled), "the saved task runs only without the trust check");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// An extension's run that is stopped while the editors save does not start, nor does it end the user's own run. The
+    /// host hears its end when there is no other.
+    #[gpui::test]
+    fn a_task_stopped_during_the_save_leaves_a_later_run(cx: &mut gpui::TestAppContext) {
+        for later_run in [true, false] {
+            let (workbench, host, dir, cx) = two_folders_configure_one_task(&format!("save-stopped-{later_run}"), cx);
+            let execution = json!({ "customExecution": "customExecution" });
+            let fetched = workbench.update(cx, |workbench, cx| workbench.fetch_tasks(None, cx));
+            answer_tasks(&host, &[], &execution, cx);
+            let task = futures::executor::block_on(fetched).unwrap().into_iter().find(|task| task.label == "c: build").unwrap();
+            let file = dir.join("a/main.cpp");
+            std::fs::write(&file, "old").unwrap();
+            let requested = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.update_setting("task.saveBeforeRun", json!("prompt"));
+                workbench.open_file(file.clone(), true, window, cx);
+                workbench.editors.active_mut().unwrap().type_text("new ").unwrap();
+                let requested = workbench.tasks.track_requested(&task.id);
+                drop(workbench.run_requested_task(task.clone(), Some(requested.clone()), window, cx));
+                if later_run {
+                    workbench.update_setting("task.saveBeforeRun", json!("never"));
+                    drop(workbench.run_task(task.clone(), window, cx));
+                }
+                requested
+            });
+            answer_tasks(&host, &[], &execution, cx);
+            let running = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.running_tasks().len());
+            assert_eq!(running(cx), usize::from(later_run), "the extension's run waits for the answer");
+            let terminate = ForwardedRequest { req: 1, proxy: "MainThreadTask", method: "$terminateTask".into(), args: vec![json!(task.id)] };
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_task_request(terminate, window, cx)));
+            workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+            cx.run_until_parked();
+            // One without a start id, not even a null one.
+            let ends: Vec<usize> = host.try_iter().filter(|message| message.method == "$OnDidEndTask").map(|message| message.args.len()).collect();
+            assert_eq!((running(cx), requested.get().terminal), (usize::from(later_run), None));
+            assert_eq!(ends, if later_run { vec![] } else { vec![1] });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A task does not start after its dependencies when the workspace is no longer trusted by then.
+    #[gpui::test]
+    fn a_task_checks_the_trust_again_after_its_dependencies(cx: &mut gpui::TestAppContext) {
+        use crate::workspace_trust::{Startup, WorkspaceTrust};
+        for trusted in [true, false] {
+            let (workbench, host, dir, cx) = two_folders_configure_one_task(&format!("trust-after-{trusted}"), cx);
+            let execution = json!({ "customExecution": "customExecution" });
+            let file = dir.join("c/.vscode/tasks.json");
+            let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let mut dependency = config["tasks"][0].clone();
+            dependency["label"] = json!("before");
+            dependency["group"] = Value::Null;
+            config["tasks"][0]["dependsOn"] = json!("before");
+            config["tasks"].as_array_mut().unwrap().push(dependency);
+            std::fs::write(&file, config.to_string()).unwrap();
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.reload_changed_settings_files(cx);
+                drop(workbench.run_group_command("build", window, cx));
+            });
+            answer_tasks(&host, &[], &execution, cx);
+            let running = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.running_tasks().into_iter().map(|task| task.label).collect::<Vec<_>>());
+            assert_eq!(running(cx), ["before"]);
+            workbench.update_in(cx, |workbench, window, cx| {
+                if !trusted {
+                    let mut storage = storage::Storage::in_memory();
+                    let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: Path::new("") };
+                    workbench.workspace_trust = WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup);
+                }
+                workbench.task_ended(0, Some(0), window, cx);
+            });
+            answer_tasks(&host, &[], &execution, cx);
+            assert_eq!(running(cx).contains(&"c: build".to_owned()), trusted);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// mainThreadTask.ts `$executeTask` and `$terminateTask`: an extension's run is of the folder its handle names, and
