@@ -896,6 +896,11 @@ impl Workbench {
             let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#id required"), "Extension id required.")) };
             match workbench.find_extension(id) {
                 Some(extension) => {
+                    // `sideByside`, beside the main part's group: the modal editor closes first.
+                    if args.get(4) == Some(&json!(true)) {
+                        workbench.close_modal_editor(window, cx);
+                        workbench.activate_column(&json!(super::webview_panels::SIDE_GROUP), None);
+                    }
                     workbench.open_extension_editor(extension, false, window, cx);
                     Outcome::done()
                 }
