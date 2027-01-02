@@ -12,6 +12,18 @@ test('the name typed where code reads the environment', () => {
 	expect(typedName('URL=http://${HO', true)).toBe('HO');
 });
 
+test('quoted Bun and Vite environment lookups complete keys that need brackets', () => {
+	for (const source of ['Bun.env', 'import.meta.env']) {
+		expect(typedName(source + '["', false)).toBe('');
+		expect(typedName(source + "[ 'APP-CO", false)).toBe('APP-CO');
+		expect(typedName(source + '[`APP.CO', false)).toBe('APP.CO');
+		expect(typedName(source + '[APP', false)).toBeUndefined();
+		for (const prefix of ['other', '$', 'π', '\u200c', '\u200d']) {
+			expect(typedName(prefix + source + "['APP", false)).toBeUndefined();
+		}
+	}
+});
+
 test('the variables of a .env file', () => {
 	const text = 'export API_KEY=abc\n# COMMENTED=1\nMULTI="line one\nFAKE=inside the quotes"\nempty=\nWITH.DOT=1 # note\n';
 	expect(variableNames(text)).toEqual(['API_KEY', 'MULTI', 'empty', 'WITH.DOT']);
