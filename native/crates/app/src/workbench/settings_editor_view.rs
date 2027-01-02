@@ -94,6 +94,8 @@ pub struct SettingsEditor {
     hovered: Option<usize>,
     /// The focused row's open enum dropdown and its highlighted option.
     dropdown: Option<usize>,
+    /// Whether the last press on a select found a dropdown open: that press closes it, and its click opens none.
+    dropdown_pressed_open: bool,
     pub search: InputBox,
     pub search_view: InputView,
     pub search_focus: FocusHandle,
@@ -140,6 +142,7 @@ impl SettingsEditor {
             focused: None,
             hovered: None,
             dropdown: None,
+            dropdown_pressed_open: false,
             search: InputBox::default(),
             search_view: InputView::default(),
             search_focus: cx.focus_handle(),
@@ -455,6 +458,13 @@ impl Workbench {
                 || editor.list.is_focused(window))
     }
 
+    /// selectBoxCustom.ts: the open list has the focus in a context view, outside the editor and the modal part, so
+    /// their keybindings (Escape closes the modal editor) do not see its keys. Read while rendering: no scroll position here.
+    pub(super) fn settings_dropdown_focused(&self, window: &Window) -> bool {
+        let editor = &self.settings_editor;
+        editor.open && editor.dropdown.is_some() && editor.control_focus.is_focused(window)
+    }
+
     /// The context keys of the Settings editor (`inSettingsEditor` and its widgets').
     pub(super) fn settings_editor_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if !self.settings_editor_focused(window) {
@@ -466,7 +476,7 @@ impl Workbench {
         let toc = editor.toc_focus.is_focused(window);
         let toc_row = editor.toc_focused.and_then(|index| editor.toc.get(index));
         context.insert("activeEditor".into(), json!("workbench.editor.settings2"));
-        context.insert("inSettingsEditor".into(), json!(true));
+        context.insert("inSettingsEditor".into(), json!(!self.settings_dropdown_focused(window)));
         context.insert("inSettingsSearch".into(), json!(search));
         if search {
             self.settings_suggest_context(context);
@@ -1339,6 +1349,7 @@ impl Workbench {
             }
             Row::Setting(setting, group) => self.setting_item(index, *setting, group, list_focused, window, cx),
         };
+        let control_focus = (self.settings_editor.focused == Some(index)).then(|| self.settings_editor.control_focus.clone());
         div()
             .id(("settings-tree-row", index))
             .w_full()
@@ -1358,7 +1369,7 @@ impl Workbench {
                     workbench.focus_settings_tree(Some(index), window, cx);
                 }
             }))
-            .child(div().w_full().max_w(px(1400.)).mx_auto().px(px(24.)).when(narrow, |row| row.pl(px(33.))).child(contents))
+            .child(div().w_full().max_w(px(1400.)).mx_auto().px(px(24.)).when(narrow, |row| row.pl(px(33.))).when_some(control_focus, |row, focus| row.track_focus(&focus)).child(contents))
             .into_any_element()
     }
 
@@ -1711,10 +1722,17 @@ impl Workbench {
             .child(self.icon("chevron-down", 16., 16., self.color("settings.dropdownForeground")))
             // Chromium's `select:disabled`.
             .when(disabled, |select| select.opacity(0.7))
-            .when(!disabled, |select| select.on_click(cx.listener(move |workbench, _, window, cx| {
+            // selectBoxCustom.ts: the select's `CLICK` hides the list when it shows. The press closes it before the click
+            // comes, so the press notes that it was open.
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, _, _| {
+                let editor = &mut workbench.settings_editor;
+                editor.dropdown_pressed_open = editor.dropdown.is_some();
+            }))
+            .when(!disabled, |select| select.on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                let closed = std::mem::take(&mut workbench.settings_editor.dropdown_pressed_open) && !event.is_keyboard();
                 let selected = workbench.selected_enum_option(index);
                 workbench.focus_setting_control(window, cx);
-                workbench.settings_editor.dropdown = Some(selected);
+                workbench.settings_editor.dropdown = (!closed).then_some(selected);
                 cx.notify();
             })));
         let Some(highlighted) = dropdown else { return select.into_any_element() };
@@ -1855,7 +1873,30 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// Keys on the focused control that no keybinding took: space toggles a checkbox, the dropdown moves and picks.
+    /// selectBoxCustom.ts `onSelectDropDownKeyDown`: the open list takes its keys before the keybindings, its row in view
+    /// or not. Tab picks as Enter does.
+    pub(super) fn settings_dropdown_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modifiers = &keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || !self.settings_dropdown_focused(window) {
+            return false;
+        }
+        let editor = &mut self.settings_editor;
+        let (Some(option), Some(index)) = (editor.dropdown, editor.focused_setting()) else { return false };
+        match keystroke.key.as_str() {
+            "enter" | "space" | "tab" => self.select_enum_option(index, option, window, cx),
+            "down" => {
+                let count = editor.model.settings[index].enum_values.as_ref().map_or(0, Vec::len);
+                editor.dropdown = Some((option + 1).min(count.saturating_sub(1)));
+            }
+            "up" => editor.dropdown = Some(option.saturating_sub(1)),
+            "escape" => editor.dropdown = None,
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// Keys on the focused control that no keybinding took: space toggles a checkbox and opens a select.
     fn setting_control_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &mut self.settings_editor;
         if !editor.control_focus.is_focused(window) {
@@ -1873,18 +1914,9 @@ impl Workbench {
                 cx.stop_propagation();
                 self.write_setting(index, Some(json!(!checked)), false, cx);
             }
-            ValueType::Enum => {
-                let count = editor.model.settings[index].enum_values.as_ref().map_or(0, Vec::len);
-                let dropdown = editor.dropdown;
+            ValueType::Enum if editor.dropdown.is_none() && matches!(key, "space" | "enter" | "down" | "up") => {
                 cx.stop_propagation();
-                match (dropdown, key) {
-                    (None, "space" | "enter" | "down" | "up") => self.settings_editor.dropdown = Some(self.selected_enum_option(index)),
-                    (Some(option), "enter" | "space") => self.select_enum_option(index, option, window, cx),
-                    (Some(option), "down") => self.settings_editor.dropdown = Some((option + 1).min(count.saturating_sub(1))),
-                    (Some(option), "up") => self.settings_editor.dropdown = Some(option.saturating_sub(1)),
-                    (Some(_), "escape") => self.settings_editor.dropdown = None,
-                    _ => {}
-                }
+                self.settings_editor.dropdown = Some(self.selected_enum_option(index));
                 cx.notify();
             }
             _ => {}
