@@ -11,6 +11,7 @@ use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::hover::HoverContent;
 
 const VIEW: &str = "test.tree";
 
@@ -543,6 +544,24 @@ fn a_resource_item_shows_its_file_decoration(cx: &mut TestAppContext) {
     assert_eq!(asked.iter().filter(|(method, _)| *method == "$provideDecorations").count(), 1);
     assert!(cx.debug_bounds("tree-badge-a").is_some(), "the badge follows the label");
     assert!(cx.debug_bounds("tree-badge-b").is_none());
+    workbench.read_with(cx, |workbench, _| {
+        let hover = |tooltip: Value| {
+            let mut decorated = item("a", None, 0);
+            decorated["resourceUri"] = json!({ "$mid": 1, "scheme": "file", "path": "/project/a.ts" });
+            decorated["tooltip"] = tooltip;
+            let tree = crate::custom_tree::CustomTree::default();
+            let item = crate::custom_tree::TreeItem::from_dto(decorated);
+            match workbench.tree_item_hover("decorations", &tree, &item, workbench.tree_item_decoration(&item).as_ref()) {
+                Some(HoverContent::Text(text)) => text,
+                Some(HoverContent::Markdown(markdown)) => markdown["value"].as_str().unwrap().to_owned(),
+                _ => String::new(),
+            }
+        };
+        assert!(hover(Value::Null).ends_with("a.ts \u{2022} Project"));
+        assert_eq!(hover(json!("Mine")), "Mine \u{2022} Project");
+        assert_eq!(hover(json!({ "value": "**Mine**" })), "**Mine** \u{2022} Project");
+        assert_eq!(hover(json!("")), "");
+    });
     let user = std::env::temp_dir().join(format!("rscode-tree-view-{}-decorations/User", std::process::id()));
     workbench.update(cx, |workbench, cx| {
         *workbench.settings.lock().unwrap() = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None);

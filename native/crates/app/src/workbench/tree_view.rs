@@ -839,12 +839,12 @@ impl Workbench {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
         };
-        let hover = self.tree_item_hover(id, tree, item);
+        let decoration = self.tree_item_decoration(item);
+        let hover = self.tree_item_hover(id, tree, item, decoration.as_ref());
         let checkbox = item.checked().map(|checked| self.tree_item_checkbox(id, &handle, checked, selected, cx));
         let label = self.tree_item_label(item);
         // `renderElement` passes `explorer.decorations` as the resource label's `fileDecorations`; the focused list's
         // selection foreground wins over the decoration's color.
-        let decoration = resource_path(&item.dto["resourceUri"]).filter(|_| item.dto["resourceUri"]["scheme"] == "file").and_then(|path| self.file_decoration(&path, item.is_folder()));
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("explorer.decorations.colors") != json!(false)).filter(|_| !(selected && focused));
         let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| self.setting("explorer.decorations.badges") != json!(false)).map(|badge| {
             let selector = format!("tree-badge-{handle}");
@@ -899,7 +899,7 @@ impl Workbench {
             .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
             .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).when_some(decoration_color, |label, color| label.text_color(color)).child(label))
-            .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
+            .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).when_some(decoration_color, |description, color| description.text_color(color)).child(description)))
             // iconlabel.css: the label container grows, so the badge sits at the row's end.
             .when(badge.is_some() && !has_description, |row| row.child(div().flex_1()))
             .children(badge)
@@ -1085,7 +1085,7 @@ impl Workbench {
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let Some(tree) = workbench.tree_views.trees.get(id) else { return };
                 let Some(item) = tree.items.get(&handle).filter(|item| item.resolved) else { return };
-                let content = workbench.tree_item_hover(id, tree, item);
+                let content = workbench.tree_item_hover(id, tree, item, workbench.tree_item_decoration(item).as_ref());
                 workbench.replace_shown_hover(&target, content, window);
                 cx.notify();
             });
@@ -1095,18 +1095,34 @@ impl Workbench {
 
     /// treeView.ts `getHover`: the tooltip, else the label unless the item has a resource; an item the host
     /// resolves and has not yet asks for its tooltip when the hover shows.
-    fn tree_item_hover(&self, id: &'static str, tree: &CustomTree, item: &TreeItem) -> Option<HoverContent> {
+    fn tree_item_hover(&self, id: &'static str, tree: &CustomTree, item: &TreeItem, decoration: Option<&crate::decorations::Decoration>) -> Option<HoverContent> {
         let tooltip = &item.dto["tooltip"];
         if tree.has_resolve && !item.resolved && !tooltip.is_string() {
             return Some(HoverContent::TreeItem { view: id, handle: item.handle.clone() });
         }
+        // labels.ts `ResourceLabelWidget.render`: the decoration's tooltip follows the title, the resource's path without one.
+        let decoration = decoration.and_then(|decoration| decoration.tooltip.as_deref());
+        let with_decoration = |title: &str| decoration.map_or_else(|| title.to_owned(), |decoration| format!("{title} \u{2022} {decoration}"));
         match tooltip {
             Value::Null if item.dto["resourceUri"].is_null() => Some(HoverContent::Text(item.label())),
-            Value::Null => None,
+            Value::Null => decoration.and(resource_path(&item.dto["resourceUri"])).map(|path| HoverContent::Text(with_decoration(&crate::quick_input::path_label(&path, None)))),
             Value::String(text) if text.is_empty() => None,
-            Value::String(text) => Some(HoverContent::Text(text.clone())),
-            markdown => Some(HoverContent::Markdown(markdown.clone())),
+            Value::String(text) => Some(HoverContent::Text(with_decoration(text))),
+            markdown => {
+                let mut markdown = markdown.clone();
+                if let Some(value) = markdown["value"].as_str().map(with_decoration) {
+                    markdown["value"] = value.into();
+                }
+                Some(HoverContent::Markdown(markdown))
+            }
         }
+    }
+
+    /// The decoration of a `file` resource item. A workspace root's own one is as the Explorer last found it: resolving the
+    /// root reads the disk, and every row asks on each draw.
+    fn tree_item_decoration(&self, item: &TreeItem) -> Option<crate::decorations::Decoration> {
+        let path = resource_path(&item.dto["resourceUri"]).filter(|_| item.dto["resourceUri"]["scheme"] == "file")?;
+        self.decorations.borrow_mut().decoration(&path.to_string_lossy(), item.is_folder())
     }
 
     /// checkbox.ts `TreeItemCheckbox`: a 15px toggle (`size: 15`) in views.css's checkbox box.

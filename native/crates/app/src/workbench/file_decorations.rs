@@ -34,17 +34,27 @@ impl Workbench {
     }
 
     /// `DecorationRequestsQueue`: the resources labels asked for since the last frame, one `$provideDecorations`
-    /// per provider. The answer redraws `view`, the one whose labels asked.
+    /// per provider. The answer redraws `view`, the one whose labels asked, and the views that drew labels whose request
+    /// was under way already.
     pub(super) fn send_decoration_requests(&mut self, view: EntityId, cx: &mut Context<Self>) {
-        let requests = self.decorations.borrow_mut().take_requests();
+        let mut decorations = self.decorations.borrow_mut();
+        if decorations.take_read_pending() {
+            decorations.waiting.insert(view);
+        }
+        let requests = decorations.take_requests();
+        drop(decorations);
         for (handle, requests) in requests {
             let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": crate::editor::uri_value("file", Path::new(path)) })).collect();
             let reply = self.host.call_cancellable("ExtHostDecorations", "$provideDecorations", vec![json!(handle), Value::Array(dtos)]);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(reply)) = reply.await else { return };
                 let _ = workbench.update(cx, |workbench, cx| {
-                    workbench.decorations.borrow_mut().answered(handle, &requests, &reply);
-                    App::notify(cx, view);
+                    let mut decorations = workbench.decorations.borrow_mut();
+                    decorations.answered(handle, &requests, &reply);
+                    let mut views = std::mem::take(&mut decorations.waiting);
+                    drop(decorations);
+                    views.insert(view);
+                    views.into_iter().for_each(|view| App::notify(cx, view));
                 });
             })
             .detach();
