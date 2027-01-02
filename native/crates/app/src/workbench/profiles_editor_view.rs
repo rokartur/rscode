@@ -15,6 +15,7 @@ use super::Workbench;
 use super::icon_select_box::IconTarget;
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::keybindings_editor_view::ModalHeader;
+use super::webview_panels::SIDE_GROUP;
 use crate::commands::Outcome;
 use crate::file_dialog::FileDialog;
 use crate::input_box::InputBox;
@@ -29,6 +30,8 @@ pub const NEW_WINDOW_PROFILE_SETTING: &str = "window.newWindowProfile";
 /// The sidebar's width, the reference's at 1024x768.
 const SIDEBAR_WIDTH: f32 = 268.;
 const ROW_HEIGHT: f32 = 22.;
+/// The hover group of a row of the Contents tree.
+const CONTENT_ROW: &str = "profile-content-row";
 /// `ProfileResourceType` in the Contents tree order, with their titles.
 const RESOURCES: [(&str, fn() -> String); 6] = [
     ("settings", || crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#settings"), "Settings").into_owned()),
@@ -1085,23 +1088,45 @@ impl Workbench {
                 let id = profile.id.clone();
                 self.radio(resource, &options, if use_default { 0 } else { 1 }, cx, move |workbench, index, window, cx| workbench.set_profile_use_default(&id, resource, index == 0, window, cx))
             });
-            let row = match radio {
-                Some(radio) => div().flex().items_center().child(label.flex_1()).child(div().flex_1().child(radio)).child(div().w(px(80.))).into_any_element(),
-                None => label.into_any_element(),
+            let file = match resource {
+                "settings" => Some(&profile.settings_resource),
+                "keybindings" => Some(&profile.keybindings_resource),
+                "tasks" => Some(&profile.tasks_resource),
+                "mcp" => Some(&profile.mcp_resource),
+                _ => None,
             };
+            let action = div().w(px(80.)).pr(px(10.)).flex().justify_end().children(file.map(|file| self.open_to_side_action(resource, "_workbench.open", vec![crate::editor::uri_value("file", file), json!([SIDE_GROUP, null])], cx)));
+            let row = div().group(CONTENT_ROW).flex().items_center().child(label.flex_1()).children(radio.map(|radio| div().flex_1().child(radio))).child(action);
             tree = tree.child(row);
             if !expanded.contains(resource) {
                 continue;
             }
-            let children: Vec<String> = match resource {
-                "snippets" => std::fs::read_dir(&profile.snippets_home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect(),
-                _ => self.profile_extensions(profile).iter().map(|extension| extension["displayName"].as_str().or(extension["identifier"]["id"].as_str()).unwrap_or_default().to_owned()).collect(),
+            let children: Vec<(String, &str, Vec<Value>)> = match resource {
+                "snippets" => std::fs::read_dir(&profile.snippets_home).into_iter().flatten().flatten().map(|entry| (entry.file_name().to_string_lossy().into_owned(), "_workbench.open", vec![crate::editor::uri_value("file", &entry.path()), json!([SIDE_GROUP, null])])).collect(),
+                _ => self.profile_extensions(profile).iter().map(|extension| {
+                    let id = &extension["identifier"]["id"];
+                    (extension["displayName"].as_str().or(id.as_str()).unwrap_or_default().to_owned(), "extension.open", vec![id.clone(), Value::Null, json!(true), Value::Null, json!(true)])
+                }).collect(),
             };
-            for child in children {
-                tree = tree.child(div().h(px(22.)).flex().items_center().pl(px(46.)).child(child));
+            for (child, command, args) in children {
+                let action = self.open_to_side_action(&child, command, args, cx);
+                tree = tree.child(div().group(CONTENT_ROW).h(px(22.)).flex().items_center().pl(px(46.)).pr(px(10.)).child(div().flex_1().truncate().child(child)).child(action));
             }
         }
         tree
+    }
+
+    /// userDataProfilesEditorModel.ts `openAction`, in the `.profile-resource-actions-container` the hovered row shows.
+    fn open_to_side_action(&self, name: &str, command: &str, args: Vec<Value>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let title = crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditorModel#open"), "Open to the Side").into_owned();
+        let icon = crate::menus::CommandIcon::Codicon("go-to-file".into());
+        let selector = format!("profile-open-{name}");
+        self.command_button_with_icon(command, Some(&icon), title.clone(), args, self.color("icon.foreground"), cx)
+            .debug_selector(move || selector)
+            .role(gpui::Role::Button)
+            .aria_label(title)
+            .invisible()
+            .group_hover(CONTENT_ROW, |action| action.visible())
     }
 
     fn profile_row_container(&self, label: String, value: impl IntoElement) -> impl IntoElement {
