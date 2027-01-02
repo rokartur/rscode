@@ -62,6 +62,16 @@ fn terminals_move_between_the_editor_area_and_the_panel(cx: &mut TestAppContext)
         assert!(workbench.terminal_view.groups.is_empty());
         assert_eq!(workbench.host.terminal_tabs.len(), 1);
 
+        // terminalTabbedView.ts _handleContainerDrop: a tab dragged back keeps its session.
+        let tab = workbench.dragged_tab(workbench.editors.id, 0, cx);
+        assert!(tab.is_terminal_from(cx.entity_id()));
+        workbench.drop_terminal_tab_on_panel(&tab, window, cx);
+        workbench.drop_terminal_tab_on_panel(&tab, window, cx);
+        assert_eq!(workbench.terminal_view.group_instances(), vec![vec![id]]);
+        assert!(workbench.terminal_view.instance(id).is_some());
+        assert!(workbench.terminal_view.editor_instances.is_empty());
+        workbench.execute_command("workbench.action.terminal.moveToEditor", Vec::new(), window, cx);
+
         workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx);
     });
     cx.run_until_parked();
