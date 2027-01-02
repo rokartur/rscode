@@ -26,8 +26,8 @@ impl Workbench {
     pub(super) fn register_workbench_actions(&mut self) {
         // fileCommands.ts: the editor an Open Editors row or a tab passes, else the active one.
         self.commands.register("workbench.action.files.save", |workbench, args, _, cx| {
-            let saves = workbench.context_editor(&args).map(|index| workbench.save_editor(index, cx));
-            when_saved(saves.into_iter().collect(), |_| Value::Null, cx)
+            let saves = workbench.context_editors(&args).into_iter().map(|index| workbench.save_editor(index, cx)).collect();
+            when_saved(saves, |_| Value::Null, cx)
         });
         // `saveAll` in fileCommands.ts (Alt+Cmd+S), the next in openEditorsView.ts, `saveFiles` in fileCommands.ts.
         for id in ["saveAll", "workbench.action.files.saveAll", "workbench.action.files.saveFiles"] {
@@ -42,9 +42,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.files.revert", |workbench, args, _, cx| {
-            if let Some(index) = workbench.context_editor(&args) {
-                workbench.revert_and_close_untitled(vec![index], cx);
-            }
+            workbench.revert_and_close_untitled(workbench.context_editors(&args), cx);
             Outcome::done()
         });
         self.commands.register("_workbench.open", |workbench, args, window, cx| match &args[..] {
@@ -119,9 +117,12 @@ impl Workbench {
         self.commands.register("workbench.action.closeActiveEditor", |workbench, args, window, cx| workbench.close_editor_handler(false, args, window, cx));
         self.commands.register("workbench.action.closeActivePinnedEditor", |workbench, args, window, cx| workbench.close_editor_handler(true, args, window, cx));
         self.commands.register("workbench.action.closeOtherEditors", |workbench, args, window, cx| {
-            let Some(index) = workbench.context_editor(&args) else { return Outcome::done() };
-            workbench.editors.pin(index);
-            let others = workbench.non_sticky_editors().into_iter().filter(|other| *other != index).collect();
+            let kept = workbench.context_editors(&args);
+            if kept.is_empty() {
+                return Outcome::done();
+            }
+            kept.iter().for_each(|index| workbench.editors.pin(*index));
+            let others = workbench.non_sticky_editors().into_iter().filter(|other| !kept.contains(other)).collect();
             workbench.close_editors(others, window, cx)
         });
         self.commands.register("workbench.action.closeEditorsToTheRight", |workbench, args, window, cx| {
@@ -148,24 +149,15 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.pinEditor", |workbench, args, _, cx| {
-            if let Some(index) = workbench.context_editor(&args) {
-                workbench.editors.stick(index);
-                workbench.editors_changed(cx);
-            }
+            workbench.change_context_tabs(&args, |editors, index| _ = editors.stick(index), cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.unpinEditor", |workbench, args, _, cx| {
-            if let Some(index) = workbench.context_editor(&args) {
-                workbench.editors.unstick(index);
-                workbench.editors_changed(cx);
-            }
+            workbench.change_context_tabs(&args, |editors, index| _ = editors.unstick(index), cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.keepEditor", |workbench, args, _, cx| {
-            if let Some(index) = workbench.context_editor(&args) {
-                workbench.editors.pin(index);
-                workbench.editors_changed(cx);
-            }
+            workbench.change_context_tabs(&args, |editors, index| editors.pin(index), cx);
             Outcome::done()
         });
     }
@@ -237,6 +229,15 @@ impl Workbench {
         (self.editors.sticky_count()..self.editors.editors.len()).collect()
     }
 
+    /// Runs `change` on each editor of the command's context; a change may move the tabs.
+    fn change_context_tabs(&mut self, args: &[Value], change: impl Fn(&mut crate::editor::EditorGroup, usize), cx: &mut Context<Self>) {
+        for id in self.context_tabs(args) {
+            let index = self.editors.editors.iter().position(|editor| editor.model_id == id).expect("a tab of the group");
+            change(&mut self.editors, index);
+        }
+        self.editors_changed(cx);
+    }
+
     /// editorCommands.ts `closeEditorHandler`: from a keybinding or a menu without context, a sticky active editor
     /// stays (`workbench.editor.preventPinnedEditorClose` `keyboard` or `keyboardAndMouse`) and the most recent
     /// non-sticky editor of its group, else of any group, opens instead.
@@ -254,11 +255,8 @@ impl Workbench {
                 return Outcome::done();
             }
         }
-        let Some(index) = self.context_editor(&args) else { return Outcome::done() };
-        if keep_sticky && self.editors.editors[index].sticky {
-            return Outcome::done();
-        }
-        self.close_editors(vec![index], window, cx)
+        let closing = self.context_editors(&args).into_iter().filter(|index| !(keep_sticky && self.editors.editors[*index].sticky)).collect();
+        self.close_editors(closing, window, cx)
     }
 
     /// editorActions.ts `CloseAllEditorsAction`: every group closes its editors, the active one last.

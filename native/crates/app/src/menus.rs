@@ -817,6 +817,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EditorTitleContext, None, "workbench.action.pinEditor", "Pin", "3_preview", 20., Some("!activeEditorIsPinned"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.unpinEditor", "Unpin", "3_preview", 20., Some("activeEditorIsPinned"), None),
     // fileActions.contribution.ts and electron-browser/fileActions.contribution.ts `appendEditorTitleContextMenuItem`.
+    (MenuId::EditorTitleContext, None, "compareSelected", "Compare Selected", "1_compare", 30., Some("resource && twoEditorsSelectedInGroup && SelectedEditorsInGroupFileOrUntitledResourceContextKey"), None),
     (MenuId::EditorTitleContext, None, "copyFilePath", "Copy Path", "1_cutcopypaste", 0., Some("isFileSystemResource"), None),
     (MenuId::EditorTitleContext, None, "copyRelativeFilePath", "Copy Relative Path", "1_cutcopypaste", 0., Some("isFileSystemResource"), None),
     (MenuId::EditorTitleContext, None, "revealFileInOS", "Reveal in Finder", "2_files", 0., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), Some("!multipleEditorsSelectedInGroup")),

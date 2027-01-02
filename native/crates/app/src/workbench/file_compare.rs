@@ -49,7 +49,9 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("compareSelected", |workbench, args, window, cx| {
-            if let [original, modified] = workbench.multi_selected_resources(&args, window).as_slice() {
+            if let Some([original, modified]) = args.first().and_then(|resource| workbench.selected_tab_resources(resource)).as_deref() {
+                workbench.compare_resources(original.clone(), modified.clone(), None, window, cx);
+            } else if let [original, modified] = workbench.multi_selected_resources(&args, window).as_slice() {
                 workbench.compare_resources(file_side(original.clone()), file_side(modified.clone()), None, window, cx);
             }
             Outcome::done()

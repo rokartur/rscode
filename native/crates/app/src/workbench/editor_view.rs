@@ -103,6 +103,8 @@ struct EditorTabs {
     style: TabStyle,
     height: f32,
     active: usize,
+    /// The model ids of the selected tabs, when there are several.
+    selected: Vec<u32>,
     count: usize,
     sizing: TabSizing,
     sticky_count: usize,
@@ -690,6 +692,7 @@ impl Workbench {
         EditorTabs {
             style, height, sizing, sticky_count, sticky_width, split, colors, strokes, background, strip_border,
             active: self.editors.active_index().expect("only a group with editors has a tab strip"),
+            selected: Some(self.selected_tabs(self.editors.id)).filter(|selected| selected.len() > 1).unwrap_or_default(),
             count: self.editors.editors.len(),
             contrast: if style == TabStyle::Classic { self.theme.color("contrastActiveBorder") } else { None },
             wrap: (boolean("config.workbench.editor.wrapTabs") == Some(true)).then(|| self.tab_wrap(self.editors.id)),
@@ -837,6 +840,7 @@ impl Workbench {
         let editor = &self.editors.editors[index];
         let model_id = editor.model_id;
         let active = index == tabs.active;
+        let selected = tabs.selected.contains(&model_id);
         let classic = tabs.classic();
         let upper = matches!(row, TabRow::Upper { .. });
         let wrapped = matches!(row, TabRow::Upper { wrapped: true, .. } | TabRow::Main { wrapped: true, .. });
@@ -868,7 +872,9 @@ impl Workbench {
         let after_last_pinned = !editor.sticky && index > 0 && index == tabs.sticky_count && tabs.split == 0;
         let last_pinned_border = strokes.last_pinned_border.filter(|_| after_last_pinned);
         let or_foreground = |color: Option<Rgba>| color.unwrap_or_else(|| self.color("foreground"));
-        let action_foreground = or_foreground(if active { colors.active_foreground } else { colors.inactive_foreground });
+        // multieditortabscontrol.css `.editor-group-container.active … .tab.selected:not(.active)`.
+        let selected_foreground = self.theme.color("tab.selectedForeground").filter(|_| selected && !active && !self.editor_groups.drawing_inactive);
+        let action_foreground = or_foreground(if active { colors.active_foreground } else { selected_foreground.or(colors.inactive_foreground) });
         // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in the hover foreground.
         let hover_foreground = if classic { colors.hover_foreground.unwrap_or(action_foreground) } else { or_foreground(colors.hover_foreground) };
         let tab_group = gpui::SharedString::from(format!("tab-{index}"));
@@ -976,9 +982,10 @@ impl Workbench {
             .when(sticky, |close| close.child(self.hover_target(("tab-unpin-hover", index), super::hover::HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorActions#unpinEditor"), "Unpin Editor").into_owned()), super::hover::HoverOptions::managed())))
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 cx.stop_propagation();
+                let context = vec![json!({ "editorIndex": index })];
                 match sticky {
-                    true => drop(workbench.execute_command("workbench.action.unpinEditor", vec![json!({ "editorIndex": index })], window, cx)),
-                    false => drop(workbench.close_editors(vec![index], window, cx)),
+                    true => drop(workbench.execute_command("workbench.action.unpinEditor", context, window, cx)),
+                    false => drop(workbench.close_editors(workbench.context_editors(&context), window, cx)),
                 }
             }));
         // Each tab's ActionBar is a tab stop of the active group, its action shown while focused.
@@ -1000,7 +1007,7 @@ impl Workbench {
         let tab = div()
             .id(("tab", index))
             .debug_selector(move || format!("editor-tab-{index}"))
-            .when(window.is_a11y_active(), |tab| tab.role(gpui::Role::Tab).aria_label(self.editor_name(editor)).aria_selected(active))
+            .when(window.is_a11y_active(), |tab| tab.role(gpui::Role::Tab).aria_label(self.editor_name(editor)).aria_selected(active || selected))
             .relative()
             .h_full()
             .flex_none()
@@ -1009,8 +1016,8 @@ impl Workbench {
             // GPUI lays text out before group hitboxes exist, so the label's hover color is the tab's own hover style.
             .when(!active && decoration_color.is_none() && !orphaned, |tab| tab.hover(move |tab| tab.text_color(hover_foreground)))
             .when(classic, |tab| tab.child(self.classic_tab_fill(tabs, index, row, dirty, tab_group.clone(), window)))
-            .when(!active && !upper && tabs.connected(), |tab| tab.child(self.inactive_tab_hover_fill(tabs, last_pinned_border, tab_group.clone())))
-            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(tabs, active, last_pinned_border, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
+            .when(!active && !upper && tabs.connected(), |tab| tab.child(self.inactive_tab_hover_fill(tabs, selected, last_pinned_border, tab_group.clone())))
+            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(tabs, active, selected, last_pinned_border, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
             .when(!classic && self.shows_tab_divider(tabs, index, row), |tab| {
                 // A pill's divider centers on its content box, inside the border-block.
                 let divider = self.tab_divider().when_some(pill_top, |divider, top| divider.top(px(top + (content_height - 16.) / 2.)).mt_0());
@@ -1036,8 +1043,9 @@ impl Workbench {
                     return workbench.focus_group(workbench.editors.id, window, cx);
                 }
                 let Some(index) = workbench.tab_index(model_id) else { return };
-                workbench.editors.activate(index);
-                if event.click_count() == 2 {
+                let (range, toggle) = (event.modifiers().shift, event.modifiers().secondary(cx));
+                workbench.select_tab(index, range, toggle);
+                if event.click_count() == 2 && !range && !toggle {
                     // multiEditorTabsControl.ts: the tab stops its double click, which the tabs container takes for a new editor.
                     cx.stop_propagation();
                     // multiEditorTabsControl.ts: a double click pins a preview editor; on a pinned one it toggles the
@@ -1065,7 +1073,7 @@ impl Workbench {
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
                 let Some(index) = workbench.tab_index(model_id) else { return };
                 if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
-                    drop(workbench.close_editors(vec![index], window, cx));
+                    drop(workbench.close_editors(workbench.context_editors(&[json!({ "editorIndex": index })]), window, cx));
                 }
             }))
             .child(self.tab_hover(index))
@@ -1176,7 +1184,7 @@ impl Workbench {
             )
             // connectedEditorTabs.css `.tab-connected-edge`: a customized top accent is the cap's top border and the
             // stroke under it; over the part's corner piece too.
-            .when_some(strokes.custom_active_border_top, |tab, color| {
+            .when_some(strokes.custom_active_border_top.or_else(|| self.theme.color("tab.selectedBorderTop").filter(|_| selected)), |tab, color| {
                 let accent = div().absolute().top(px(fill_top)).h(px(fill_height)).left(px(if part_corner { 0. } else { fill_left })).right(px(clip.right)).border_t(px(2.)).border_color(color).rounded_tr(radius);
                 tab.child(match (part_corner, rounded_left) {
                     (true, _) => accent.rounded_tl(content_radius),
@@ -1206,7 +1214,9 @@ impl Workbench {
         let wrapped = matches!(row, TabRow::Upper { wrapped: true, .. } | TabRow::Main { wrapped: true, .. });
         let pinned_bar = index < tabs.split;
         let side = tabs.right_border(index, row);
-        let background = if active { tabs.colors.active_background } else { tabs.colors.inactive_background };
+        let selected = tabs.selected.contains(&self.editors.editors[index].model_id);
+        let selected_background = self.theme.color("tab.selectedBackground").filter(|_| selected && !self.editor_groups.drawing_inactive);
+        let background = if active { tabs.colors.active_background } else { selected_background.or(tabs.colors.inactive_background) };
         let hover = tabs.colors.hover_background;
         let mut fill = div()
             .absolute()
@@ -1240,7 +1250,7 @@ impl Workbench {
         } else {
             None
         };
-        let top = modified.or(tabs.strokes.active_border_top.filter(|_| active));
+        let top = modified.or(tabs.strokes.active_border_top.filter(|_| active)).or_else(|| self.theme.color("tab.selectedBorderTop").filter(|_| selected));
         if let Some(color) = top.filter(|_| !focused) {
             fill = fill.child(indicator().top_0().h(px(if modified.is_some() { 2. } else { 1. })).bg(color));
         }
@@ -1270,7 +1280,7 @@ impl Workbench {
     /// connectedEditorTabs.css: an inactive tab's `.tab-fill` is inset 2px at the sides and reaches 1px below the tab, in
     /// the explicit inactive color, else the strip's; hovered, the explicit hover color, else `color-mix(foreground 6%,
     /// strip background)`.
-    fn inactive_tab_hover_fill(&self, tabs: &EditorTabs, last_pinned_border: Option<Rgba>, tab_group: gpui::SharedString) -> Div {
+    fn inactive_tab_hover_fill(&self, tabs: &EditorTabs, selected: bool, last_pinned_border: Option<Rgba>, tab_group: gpui::SharedString) -> Div {
         let colors = tabs.colors;
         let hover = colors.hover_background.unwrap_or_else(|| crate::theme::color_mix(self.color("foreground"), 0.06, tabs.background));
         div()
@@ -1283,13 +1293,14 @@ impl Workbench {
             .rounded(px(4.))
             .when_some(colors.inactive_background, |fill, background| fill.bg(background))
             .group_hover(tab_group, move |fill| fill.bg(hover))
+            .when(selected, |fill| fill.child(self.selected_tab_fill(true)))
     }
 
     /// modernUI tabs.css `.tab-fill`: a 24px pill inset 2px at the sides, `top` below the tab's top, in the group's
     /// tab colors; high contrast strokes it instead, dashed while an inactive tab is hovered.
     /// Without high contrast it is outlined in the tab border, the active one with a top and a bottom stroke inset by its
     /// radius, a hovered inactive one with the hover border along its bottom.
-    fn pill_tab_fill(&self, tabs: &EditorTabs, active: bool, last_pinned_border: Option<Rgba>, top: f32, tab_group: gpui::SharedString) -> Div {
+    fn pill_tab_fill(&self, tabs: &EditorTabs, active: bool, selected: bool, last_pinned_border: Option<Rgba>, top: f32, tab_group: gpui::SharedString) -> Div {
         let (colors, strokes) = (tabs.colors, tabs.strokes);
         let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(tabs.content_height())).rounded(px(4.)).children(last_pinned_border.map(last_pinned_line));
         if self.theme.kind.is_high_contrast() {
@@ -1314,6 +1325,18 @@ impl Workbench {
             // one border color per box. Upgrade when the two borders are both customized and must match pixel for pixel.
             .when(!active, |fill| fill.children(strokes.hover_border.map(|color| stroke(color).left(px(4.)).right(px(4.)).bottom_0().invisible().group_hover(tab_group.clone(), |line| line.visible()))))
             .group_hover(tab_group, move |fill| fill.bg(hover))
+            .when(selected && !active, |fill| fill.child(self.selected_tab_fill(false)))
+            .when_some(strokes.active_border_top.or_else(|| self.theme.color("tab.selectedBorderTop")).filter(|_| selected && active), |fill, color| fill.border_1().border_color(color))
+    }
+
+    /// modernUI tabs.css `.tab.selected:not(.active) > .tab-fill`: the selected background under a stroke in
+    /// `tab.selectedBorderTop`, over the tab's own fill. connectedEditorTabs.css `.multi-selected` keeps the stroke's top
+    /// edge alone, on a fill rounded at the top like the active tab's cap.
+    fn selected_tab_fill(&self, connected: bool) -> Div {
+        let fill = div().debug_selector(|| "selected-tab".into()).absolute().inset_0();
+        let fill = if connected { fill.rounded_t(px(7.)) } else { fill.rounded(px(4.)) };
+        fill.when_some(self.theme.color("tab.selectedBackground"), |fill, color| fill.bg(color))
+            .when_some(self.theme.color("tab.selectedBorderTop"), |fill, color| if connected { fill.border_t_1() } else { fill.border_1() }.border_color(color))
     }
 
     /// tabs.css `.tab:hover > .tab-actions` and `.tab-actions:focus-within`: a pill's 24px action column in the opaque

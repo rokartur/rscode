@@ -237,7 +237,6 @@ impl Workbench {
             ("activeEditorIsLastInGroup", json!(index == editors.len() - 1)),
             ("activeEditorCannotClose", json!(false)),
             ("groupEditorsCount", json!(editors.len())),
-            ("multipleEditorsSelectedInGroup", json!(false)),
             ("editorTabsVisible", json!(true)),
             ("config.workbench.editor.enablePreview", self.setting("workbench.editor.enablePreview")),
         ];

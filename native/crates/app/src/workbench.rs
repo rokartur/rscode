@@ -237,6 +237,7 @@ mod language_detection;
 pub mod snippet_actions;
 mod emmet;
 mod tab_completion;
+mod tab_selection;
 mod open_editors_view;
 mod outline_actions;
 mod inlay_hints_accessibility;
