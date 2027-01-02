@@ -66,6 +66,8 @@ const result = await Bun.build({
 	target: 'node',
 	format: 'esm',
 	packages: 'external',
+	// Names stay: a stack trace in a log names its functions.
+	minify: { whitespace: true, syntax: true },
 	outdir: 'out-exthost',
 	plugins: [{
 		name: 'unc-guarded-fs',

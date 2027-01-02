@@ -107,6 +107,31 @@ export function fetchedBuiltins(target: string): string[] {
 	return names.map(name => join(fetched, name));
 }
 
+// What a package carries and never loads, by its path in the package (`typescript/lib/_tsc.js`). Upstream drops the same
+// files from the modules it ships (build/.moduleignore, and the maps in gulpfile.vscode.ts); the port also ships the
+// dependencies of the built-ins, which upstream bundles, so the packages of those have rules here too.
+const unloadedPackageFiles = [
+	/\.(map|tsbuildinfo)$/,
+	// Types and sources. tsserver reads the standard library's declarations.
+	/^(?!typescript\/lib\/lib(\.[^/]+)?\.d\.ts$).*\.[cm]?ts$/,
+	/(^|\/)(README|CHANGELOG|History|CODE_OF_CONDUCT|SUPPORT|CONTRIBUTING)\.(md|markdown)$/i,
+	// The command line compiler: the package is there for tsserver.
+	/^typescript\/lib\/_?tsc\.js$/,
+	// What node-gyp builds the native modules from; rebuildNativeModule takes it from the source tree.
+	/^node-addon-api(\/|$)/,
+	/^(@vscode\/(spdlog|fs-copyfile)|kerberos)\/(binding\.gyp$|(deps|src)(\/|$)|build\/(?!Release($|\/[^/]+\.node$)))/,
+	// The workbench draws the SVGs of src/icons (codicons.rs), not the font and its preview.
+	/^@vscode\/codicons\/(dist(\/|$)|preview\.png$)/,
+	// markdown-language-features requires lib/ and has its own style sheet.
+	/^highlight\.js\/(es|scss|styles)(\/|$)/,
+];
+
+/** Whether the file or folder `source` of an npm package ships; anything outside a node_modules folder does. */
+export function shipsPackageFile(source: string): boolean {
+	const path = source.replaceAll('\\', '/').split('/node_modules/').slice(1).at(-1);
+	return path === undefined || !unloadedPackageFiles.some(unloaded => unloaded.test(path));
+}
+
 /** Package folders (real paths) each built-in extension and each of its packageDirs resolves through its dependencies, the inert ones left out. */
 export function shippedPackages(extensionDirs: string[]): Set<string> {
 	const packages = new Set<string>();

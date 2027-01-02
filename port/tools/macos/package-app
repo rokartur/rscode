@@ -59,6 +59,8 @@ async function prepare() {
 	mkdirSync(app, { recursive: true });
 
 	cpSync(arch === hostArch ? 'native/target/release/rscode' : `native/target/${rustTarget}/release/rscode`, join(contents, 'MacOS/rscode'));
+	// The debug map names object files of the build machine; the symbols for backtraces stay, as in package-linux.
+	await Bun.$`strip -S ${join(contents, 'MacOS/rscode')}`;
 	// bun lives in Resources, not MacOS: LaunchServices registers every Mach-O in Contents/MacOS as the
 	// bundle's executable and gives the extension host a second app registration and a bouncing Dock icon.
 	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'Resources/bun'));

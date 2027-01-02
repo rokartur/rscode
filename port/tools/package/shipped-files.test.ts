@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { distributionBuiltins, fetchedBuiltinNames, ownBuiltins, shipsFetchedFile } from './shipped-files.ts';
+import { distributionBuiltins, fetchedBuiltinNames, ownBuiltins, shipsFetchedFile, shipsPackageFile } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
@@ -19,6 +19,24 @@ test("a package ships js-debug's Windows module of its own target only", () => {
 	expect([shipsFetchedFile(module('x64'), 'win32-x64'), shipsFetchedFile(module('arm64'), 'win32-x64')]).toEqual([true, false]);
 	expect([shipsFetchedFile(module('x64'), 'linux-x64'), shipsFetchedFile(module('arm64'), 'darwin-arm64')]).toEqual([false, false]);
 	expect([shipsFetchedFile('js-debug/src/extension.js', 'linux-x64'), shipsFetchedFile('js-debug/src/extension.js.map', 'linux-x64')]).toEqual([true, false]);
+});
+
+test('a package leaves out the npm files that never load', () => {
+	const ships = (path: string) => shipsPackageFile(`/upstream/node_modules/.pnpm/entry@1.0.0/node_modules/${path}`);
+	expect([
+		'typescript/lib/typescript.js', 'typescript/lib/tsserver.js', 'typescript/lib/lib.d.ts', 'typescript/lib/lib.dom.d.ts', 'typescript/lib/lib.es2015.core.d.ts',
+		'@vscode/spdlog/build/Release/spdlog.node', 'kerberos/build/Release/kerberos.node', 'kerberos/lib/index.js', '@vscode/fs-copyfile/build/Release/vscode_fs.node',
+		'@vscode/codicons/src/icons/gear.svg', '@vscode/codicons/src/template/mapping.json', 'highlight.js/lib/core.js', 'markdown-it/dist/index.cjs.js', 'zod/LICENSE',
+	].filter(path => !ships(path))).toEqual([]);
+	expect([
+		'typescript/lib/_tsc.js', 'typescript/lib/tsc.js', 'typescript/lib/typescript.d.ts', 'zod/src/v4/core/api.ts', 'zod/index.d.cts', 'markdown-it/dist/markdown-it.js.map', 'zod/README.md',
+		'node-addon-api/napi.h', '@vscode/spdlog/deps/spdlog/README.md', '@vscode/spdlog/src/main.cc', 'kerberos/binding.gyp', 'kerberos/build/Makefile', 'kerberos/build/Release/obj.target/kerberos.o',
+		'@vscode/codicons/dist/codicon.html', 'highlight.js/es/core.js', 'highlight.js/styles/base16/3024.css',
+	].filter(ships)).toEqual([]);
+	// The folders above them, a Windows path, and a file of no package.
+	expect(['kerberos/build', 'kerberos/build/Release', 'typescript/lib'].map(ships)).toEqual([true, true, true]);
+	expect(shipsPackageFile('C:\\upstream\\node_modules\\typescript\\lib\\_tsc.js')).toBe(false);
+	expect(shipsPackageFile('/upstream/extensions/git/src/git.ts')).toBe(true);
 });
 
 test('every extension names its author by GitHub login', () => {
