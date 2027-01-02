@@ -17,6 +17,7 @@ pub enum EnablementState {
     DisabledByInvalidExtension,
     DisabledByExtensionDependency,
     DisabledByVirtualWorkspace,
+    DisabledByTrustRequirement,
     DisabledGlobally,
     DisabledWorkspace,
     EnabledGlobally,
@@ -58,6 +59,34 @@ pub struct EnablementInput<'a> {
     pub is_valid: bool,
     /// `getExtensionVirtualWorkspaceSupportType`.
     pub virtual_workspace_support: VirtualWorkspaceSupport,
+    /// `_isDisabledByWorkspaceTrust`: the window is untrusted and the extension does not support that.
+    pub disabled_by_trust: bool,
+}
+
+/// extensionManagementUtil.ts `getExtensionDependencies`: the installed dependencies of `extensions[index]`, and theirs.
+fn all_dependencies(extensions: &[EnablementInput], index: usize) -> Vec<usize> {
+    let of = |index: usize| {
+        let ids = extensions[index].manifest["extensionDependencies"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        ids.filter_map(|id| extensions.iter().position(|extension| extension.identifier.id.eq_ignore_ascii_case(id)))
+    };
+    let mut found: Vec<usize> = Vec::new();
+    let mut pending: Vec<usize> = of(index).collect();
+    while let Some(dependency) = pending.pop() {
+        if !found.contains(&dependency) {
+            found.push(dependency);
+            pending.extend(of(dependency));
+        }
+    }
+    found
+}
+
+/// What `Enablement::set_enablement` did.
+#[derive(PartialEq, Eq, Debug, Default)]
+pub struct EnablementChange {
+    /// The indexes whose stored user state changed.
+    pub stored: Vec<usize>,
+    /// An extension waits for the window's trust, which the caller asks for; nothing is stored for it.
+    pub needs_trust: bool,
 }
 
 /// `ExtensionVirtualWorkspaceSupportType`.
@@ -111,7 +140,7 @@ impl Enablement<'_> {
         identifiers(self.profile, DISABLED_EXTENSIONS_STORAGE_PATH).iter().any(|e| e.same(identifier))
     }
 
-    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist, trust,
+    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist,
     /// extension kind and sessions window states the port has no source for.
     pub fn state(&self, extensions: &[EnablementInput], index: usize) -> EnablementState {
         self.compute(extensions, index, &mut Vec::new())
@@ -130,7 +159,11 @@ impl Enablement<'_> {
         if self.virtual_workspace && extension.virtual_workspace_support == VirtualWorkspaceSupport::Unsupported {
             return EnablementState::DisabledByVirtualWorkspace;
         }
-        if enabled && self.disabled_by_dependency(extensions, index, visiting) {
+        if enabled && extension.disabled_by_trust {
+            return EnablementState::DisabledByTrustRequirement;
+        }
+        // abstractExtensionService.ts `filterEnabledExtensions` runs an extension under development whatever its dependencies.
+        if enabled && !extension.enabled_in_env && self.disabled_by_dependency(extensions, index, visiting) {
             return EnablementState::DisabledByExtensionDependency;
         }
         if !enabled && extension.enabled_in_env {
@@ -149,6 +182,20 @@ impl Enablement<'_> {
         });
         visiting.pop();
         disabled
+    }
+
+    /// `setEnablement`'s test for asking for trust: the extension, or every disabled dependency of it, only waits for that.
+    fn waits_for_trust(&self, extensions: &[EnablementInput], index: usize) -> bool {
+        match self.state(extensions, index) {
+            EnablementState::DisabledByTrustRequirement => true,
+            EnablementState::DisabledByExtensionDependency => {
+                all_dependencies(extensions, index).into_iter().all(|other| {
+                    let state = self.state(extensions, other);
+                    state.is_enabled() || state == EnablementState::DisabledByTrustRequirement
+                })
+            }
+            _ => false,
+        }
     }
 
     /// `throwErrorIfCannotChangeEnablement`: the reason `extensions[index]` cannot be enabled or disabled.
@@ -179,8 +226,8 @@ impl Enablement<'_> {
     }
 
     /// `setEnablement` for one extension and the disabled dependencies and pack members an enable takes along
-    /// (`getExtensionsToEnableRecursively`). Answers the indexes whose user state changed.
-    pub fn set_enablement(&mut self, extensions: &[EnablementInput], index: usize, new_state: EnablementState) -> Result<Vec<usize>, String> {
+    /// (`getExtensionsToEnableRecursively`).
+    pub fn set_enablement(&mut self, extensions: &[EnablementInput], index: usize, new_state: EnablementState) -> Result<EnablementChange, String> {
         let workspace = matches!(new_state, EnablementState::DisabledWorkspace | EnablementState::EnabledWorkspace);
         let mut targets = vec![index];
         if new_state.is_enabled() {
@@ -190,11 +237,23 @@ impl Enablement<'_> {
             if workspace && self.workspace.is_none() {
                 return Err(localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionEnablementService#noWorkspace"), "No workspace.").into_owned());
             }
+            // `throwErrorIfCannotChangeWorkspaceEnablement` does not look at the dependencies.
+            if workspace && matches!(self.state(extensions, target), EnablementState::DisabledByTrustRequirement | EnablementState::DisabledByExtensionDependency) {
+                continue;
+            }
             if let Some(error) = self.cannot_change(extensions, target) {
                 return Err(error);
             }
         }
-        Ok(targets.into_iter().filter(|&target| self.set_user_state(&extensions[target].identifier, new_state)).collect())
+        let mut change = EnablementChange::default();
+        for target in targets {
+            if self.waits_for_trust(extensions, target) {
+                change.needs_trust = true;
+            } else if self.set_user_state(&extensions[target].identifier, new_state) {
+                change.stored.push(target);
+            }
+        }
+        Ok(change)
     }
 
     fn add_to_enable_recursively(&self, extensions: &[EnablementInput], targets: &mut Vec<usize>) {

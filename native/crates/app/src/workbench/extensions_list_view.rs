@@ -532,6 +532,10 @@ impl Workbench {
                 }
                 vec![ButtonSpec { label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableGloballyAction"), "Enable").into_owned(), prominent: false, command: "extensions.enableGlobally", args: vec![id], source: None, dropdown }]
             }
+            // `EnableForWorkspaceAction` shows for it, and asks for workspace trust.
+            EnablementState::DisabledByTrustRequirement if has_workspace => {
+                vec![ButtonSpec { label: localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#enableForWorkspaceAction"), "Enable (Workspace)").into_owned(), prominent: false, command: "extensions.enableForWorkspace", args: vec![id], source: None, dropdown: Vec::new() }]
+            }
             EnablementState::EnabledGlobally | EnablementState::EnabledWorkspace if !extension.is_language_pack() => {
                 let mut dropdown = Vec::new();
                 if has_workspace {

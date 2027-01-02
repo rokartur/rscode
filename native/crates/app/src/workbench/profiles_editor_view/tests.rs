@@ -91,3 +91,24 @@ fn exporting_a_profile_with_the_user_extensions_read_does_not_lock_twice(cx: &mu
         .unwrap();
     assert_eq!(template["name"], "Exported");
 }
+
+/// extensionsResource.ts `getLocalExtensions` lists the built-ins the user disabled (`getDisabledExtensions`), not those
+/// Restricted Mode blocks: they would stay disabled in the profile made from the template.
+#[gpui::test]
+fn exporting_a_profile_in_restricted_mode_leaves_out_the_built_ins_it_blocks(cx: &mut TestAppContext) {
+    let data = profiles_service("export-restricted", cx);
+    let window = cx.update(|cx| open_window(WindowRequest::default(), cx));
+    let ids = window
+        .update(cx, |workbench, _, _| {
+            workbench.extensions_viewlet.user = Some(exthost::extension_management::UserExtensions::new(data.join("extensions"), "1.0.0"));
+            let builtin = |id: &str| exthost::scan::ScannedExtension { id: id.into(), location: std::path::Path::new("/builtin").join(id), description: json!({ "main": "./main.js", "isBuiltin": true }).into() };
+            workbench.extensions_viewlet.installed = vec![builtin("pub.blocked"), builtin("pub.disabled")];
+            let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: &data };
+            workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup);
+            workbench.profile_storage.lock().unwrap().set(crate::extension_enablement::DISABLED_EXTENSIONS_STORAGE_PATH, r#"[{"id":"pub.disabled"}]"#.to_owned());
+            let profile = workbench.user_data_profiles.state.as_ref().unwrap().current.clone();
+            workbench.profile_extensions(&profile).iter().map(|extension| extension["identifier"]["id"].clone()).collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(ids, ["pub.disabled"]);
+}

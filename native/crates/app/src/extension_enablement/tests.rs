@@ -6,7 +6,11 @@ use storage::Storage;
 use super::*;
 
 fn input<'a>(id: &str, manifest: &'a Value) -> EnablementInput<'a> {
-    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, virtual_workspace_support: VirtualWorkspaceSupport::Supported }
+    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, virtual_workspace_support: VirtualWorkspaceSupport::Supported, disabled_by_trust: false }
+}
+
+fn stored(indexes: &[usize]) -> Result<EnablementChange, String> {
+    Ok(EnablementChange { stored: indexes.to_vec(), needs_trust: false })
 }
 
 struct Fixture {
@@ -33,8 +37,8 @@ fn disable_an_extension_globally_then_again() {
     let mut fixture = Fixture::new();
     let manifest = json!({});
     let extensions = [input("pub.a", &manifest)];
-    assert_eq!(fixture.enablement().set_enablement(&extensions, 0, EnablementState::DisabledGlobally), Ok(vec![0]));
-    assert_eq!(fixture.enablement().set_enablement(&extensions, 0, EnablementState::DisabledGlobally), Ok(vec![]));
+    assert_eq!(fixture.enablement().set_enablement(&extensions, 0, EnablementState::DisabledGlobally), stored(&[0]));
+    assert_eq!(fixture.enablement().set_enablement(&extensions, 0, EnablementState::DisabledGlobally), stored(&[]));
     assert_eq!(fixture.enablement().state(&extensions, 0), EnablementState::DisabledGlobally);
     assert_eq!(fixture.profile.get(DISABLED_EXTENSIONS_STORAGE_PATH), Some(r#"[{"id":"pub.a"}]"#));
 }
@@ -87,7 +91,7 @@ fn enabling_takes_dependencies_and_pack_members_along() {
         let mut enablement = fixture.enablement();
         enablement.set_user_state(&id("pub.b"), EnablementState::DisabledGlobally);
         enablement.set_user_state(&id("pub.a"), EnablementState::DisabledGlobally);
-        assert_eq!(enablement.set_enablement(&extensions, 0, EnablementState::EnabledGlobally), Ok(vec![0, 1]));
+        assert_eq!(enablement.set_enablement(&extensions, 0, EnablementState::EnabledGlobally), stored(&[0, 1]));
         assert_eq!(enablement.state(&extensions, 1), EnablementState::EnabledGlobally);
     }
 }
@@ -138,6 +142,52 @@ fn an_extension_without_virtual_workspace_support_is_disabled_in_a_virtual_works
     assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledByVirtualWorkspace);
     assert_eq!(enablement.state(&extensions, 1), EnablementState::DisabledByExtensionDependency);
     assert_eq!(enablement.cannot_change(&extensions, 0), Some("Cannot change enablement of Git extension because it does not support virtual workspaces".into()));
+}
+
+/// extensionEnablementService.test.ts "test extension is disabled by workspace trust" and "test extension without support
+/// for untrusted workspaces can be enabled": enabling it asks for trust and stores nothing.
+#[test]
+fn an_extension_an_untrusted_window_disables_waits_for_trust() {
+    let mut fixture = Fixture::new();
+    let (blocked, dependent) = (json!({}), json!({ "extensionDependencies": ["pub.a"] }));
+    let mut extensions = [input("pub.a", &blocked), input("pub.b", &dependent)];
+    extensions[0].disabled_by_trust = true;
+    let mut enablement = fixture.enablement();
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledByTrustRequirement);
+    assert_eq!(enablement.state(&extensions, 1), EnablementState::DisabledByExtensionDependency);
+    assert_eq!(enablement.cannot_change(&extensions, 0), None);
+    let asks = Ok(EnablementChange { stored: Vec::new(), needs_trust: true });
+    assert_eq!(enablement.set_enablement(&extensions, 0, EnablementState::EnabledWorkspace), asks);
+    assert_eq!(enablement.set_enablement(&extensions, 1, EnablementState::EnabledWorkspace), asks, "its disabled dependency only waits for trust");
+    assert_eq!(enablement.user_state(&id("pub.a")), EnablementState::EnabledGlobally);
+    // The user's own choice wins, and enabling it again is stored.
+    enablement.set_user_state(&id("pub.a"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.set_enablement(&extensions, 0, EnablementState::EnabledGlobally), stored(&[0]));
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledByTrustRequirement);
+}
+
+/// `throwErrorIfCannotChangeWorkspaceEnablement` does not look at the dependencies: enabling for the workspace also works
+/// when the dependency that waits for trust is not a direct one.
+#[test]
+fn enabling_for_the_workspace_asks_for_trust_through_a_dependency_chain() {
+    let mut fixture = Fixture::new();
+    let (blocked, middle, top) = (json!({}), json!({ "extensionDependencies": ["pub.a"] }), json!({ "extensionDependencies": ["pub.b"] }));
+    let mut extensions = [input("pub.a", &blocked), input("pub.b", &middle), input("pub.c", &top)];
+    extensions[0].disabled_by_trust = true;
+    let change = fixture.enablement().set_enablement(&extensions, 2, EnablementState::EnabledWorkspace);
+    assert_eq!(change, Ok(EnablementChange { stored: vec![2], needs_trust: true }));
+}
+
+#[test]
+fn trust_is_not_asked_for_when_a_dependency_of_a_dependency_is_disabled() {
+    let mut fixture = Fixture::new();
+    let (bottom, blocked, top) = (json!({}), json!({ "extensionDependencies": ["pub.a"] }), json!({ "extensionDependencies": ["pub.b"] }));
+    let mut extensions = [input("pub.a", &bottom), input("pub.b", &blocked), input("pub.c", &top)];
+    extensions[1].disabled_by_trust = true;
+    let mut enablement = fixture.enablement();
+    enablement.set_user_state(&id("pub.a"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.set_enablement(&extensions, 2, EnablementState::DisabledWorkspace), stored(&[2]));
 }
 
 #[test]

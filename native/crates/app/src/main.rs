@@ -842,7 +842,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), None)
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), None, None)
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     if extensions.len() != installed.len() {
@@ -872,27 +872,24 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         user_data: &user_data,
     });
     let virtual_workspace = workspace.as_ref().filter(|workspace| workspace.is_virtual()).map(|_| setting("extensions.supportVirtualWorkspaces").unwrap_or_default());
-    if !workspace_trust.is_trusted() {
-        let configured = setting("extensions.supportUntrustedWorkspaces").unwrap_or_default();
-        let count = extensions.len();
-        extensions.retain(|extension| !workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
-        if extensions.len() != count {
-            exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
-            settings = load_settings(&extensions);
-        }
-        settings.update_workspace_trust(false);
-    }
-    // extensionEnablementService.ts `_isDisabledByVirtualWorkspace`, read once the settings hold the user's value.
-    if let Some(configured) = &virtual_workspace {
+    let trusted = workspace_trust.is_trusted();
+    let restricted = (!trusted).then(|| workspace_trust::RestrictedMode { workspace: workspace.as_ref(), configured: setting("extensions.supportUntrustedWorkspaces").unwrap_or_default() });
+    // extensionEnablementService.ts `_isDisabledByVirtualWorkspace` and `_isDisabledByWorkspaceTrust`, read once the
+    // settings hold the user's values.
+    if virtual_workspace.is_some() || restricted.is_some() {
         let disabled = {
             let mut profile = storage.profile.lock().unwrap();
-            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), Some(configured))
+            let mut workspace_storage = storage.workspace.lock().unwrap();
+            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &disabled_in_env, disable_all_in_env, &developed, bisect.as_ref(), virtual_workspace.as_ref(), restricted.as_ref())
         };
         if !disabled.is_empty() {
             extensions.retain(|extension| !disabled.contains(&extension.id));
             exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
             settings = load_settings(&extensions);
         }
+    }
+    if !trusted {
+        settings.update_workspace_trust(false);
     }
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,

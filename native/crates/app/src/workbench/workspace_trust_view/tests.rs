@@ -10,6 +10,7 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use crate::commands::Outcome;
+use crate::extension_enablement::EnablementState;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -101,6 +102,51 @@ fn granting_workspace_trust_notifies_the_host_before_delta_extensions_adds_untru
     let delta_at = sent.iter().position(|message| matches!(&message.extensions, Some((Job::Delta(to_add, to_remove), _)) if to_add.iter().any(|ext| ext.id == "vscode.git") && to_remove.is_empty())).expect("$deltaExtensions adding vscode.git");
     assert!(grant_at < delta_at, "$onDidGrantWorkspaceTrust ({grant_at}) must precede $deltaExtensions ({delta_at})");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#1304: an extension Restricted Mode blocks counts as disabled, so it offers no restart, no other enablement
+/// change starts it, and enabling it asks for trust.
+#[gpui::test]
+fn restricted_mode_keeps_a_blocked_extension_disabled(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, messages) = std::sync::mpsc::channel();
+    let extension = |id: &str, description: Value| ScannedExtension { id: id.into(), location: PathBuf::from("/extensions").join(id), description: description.into() };
+    let blocked = extension("pub.blocked", json!({ "main": "./extension.js" }));
+    let safe = extension("pub.safe", json!({ "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": true } } }));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+        workbench.extensions_viewlet.builtins = vec![blocked, safe];
+        workbench.rescan_installed_extensions();
+        workbench.workspace_trust = trust_on(&workbench, Arc::new(Mutex::new(storage::Storage::in_memory())), None);
+        workbench.extensions = workbench.extensions_to_run();
+        workbench
+    });
+    let states = |workbench: &gpui::Entity<Workbench>, cx: &gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| workbench.local_extensions().into_iter().map(|extension| (extension.enablement, extension.restart_required)).collect::<Vec<_>>())
+    };
+    assert_eq!(states(&workbench, cx), [(EnablementState::DisabledByTrustRequirement, false), (EnablementState::EnabledGlobally, false)]);
+
+    while messages.try_recv().is_ok() {}
+    let run = |command: &str, args: Vec<Value>, cx: &mut gpui::VisualTestContext| {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, args, window, cx)));
+        cx.run_until_parked();
+    };
+    let requests = |cx: &gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace_trust.requests.len());
+    run("workbench.extensions.action.disableAll", Vec::new(), cx);
+    let deltas: Vec<(Vec<String>, Vec<String>)> = messages
+        .try_iter()
+        .filter_map(|message| match message.extensions {
+            Some((Job::Delta(to_add, to_remove), _)) => Some((to_add.into_iter().map(|extension| extension.id).collect(), to_remove)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, [(Vec::new(), vec!["pub.safe".to_owned()])], "the blocked extension does not start");
+    assert_eq!(requests(cx), 0, "Disable All passes over the blocked extension");
+
+    run("extensions.enableGlobally", vec![json!("pub.blocked")], cx);
+    assert_eq!(requests(cx), 1, "enabling it asks for workspace trust");
+    assert_eq!(states(&workbench, cx)[0].0, EnablementState::DisabledByTrustRequirement);
 }
 
 /// A window on `folder` with workspace trust on and one stored entry, the shared storage and what the host is sent.
