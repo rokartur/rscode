@@ -721,6 +721,37 @@ fn typing_draws_the_editor_part_and_the_status_bar_alone(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// searchView.ts `onSearchResultsChanged` and `onVisibilityChanged`: a hidden Search view picks up changes
+/// when shown again. Editing a file with matches need not redraw the Explorer in its place.
+#[gpui::test]
+fn typing_with_hidden_search_results_draws_only_the_editor_and_status_bar(cx: &mut TestAppContext) {
+    if under_the_retention_check() {
+        return;
+    }
+    let (dir, workbench, cx) = editing("hidden-search", 20, cx);
+    type_text(&workbench, "a", cx);
+    command(&workbench, "workbench.action.findInFiles", vec![serde_json::json!({ "query": "line", "triggerSearch": true, "onlyOpenEditors": true })], cx);
+    let matches = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.search.result.count());
+    assert_eq!(matches(cx), 20);
+    let edit = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+        cx.run_until_parked();
+        draw(cx);
+        parts_drawn_by(&workbench, cx, |cx| type_text(&workbench, "line", cx))
+    };
+    command(&workbench, "workbench.view.explorer", vec![], cx);
+    let drawn = edit(cx);
+    assert_eq!(matches(cx), 21);
+    assert_eq!(drawn, vec![CachedPart::Grid(Part::Editor), CachedPart::StatusBar]);
+    assert_retained("hidden Search", cx);
+    command(&workbench, "workbench.view.search", vec![], cx);
+    assert_eq!(matches(cx), 21);
+    assert!(edit(cx).contains(&CachedPart::Grid(Part::SideBar)));
+    assert_eq!(matches(cx), 22);
+    assert_retained("visible Search", cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// codeEditorWidget.ts `onDidChangeCursorPosition`: a caret move draws the editor part and the status bar's
 /// position again, nothing else.
 #[gpui::test]
