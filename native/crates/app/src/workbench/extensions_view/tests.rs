@@ -15,12 +15,70 @@ fn default_views_depend_on_installed_extensions() {
     assert_eq!(titles("@sort:updateDate", true), ["Installed"]);
 }
 
+#[gpui::test]
+fn installed_groups_survive_refresh(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_stores("installed-groups", json!([]), cx);
+    workbench.update(cx, |wb, _| {
+        for (name, categories) in [("plain", json!([])), ("multi", json!(["Programming Languages", "Themes"])), ("lang", json!(["Programming Languages"]))] {
+            wb.extensions_viewlet.builtins.push(ScannedExtension {
+                id: format!("pub.{name}"), location: fixture.dir.join(name),
+                description: json!({"name": name, "publisher": "pub", "version": "1.0.0", "categories": categories}).into(),
+            });
+        }
+        wb.rescan_installed_extensions();
+    });
+    search(&workbench, cx, "@installed");
+    workbench.update_in(cx, |wb, window, cx| {
+        drop(wb.execute_command("workbench.views.extensions.searchInstalled.focus", Vec::new(), window, cx));
+        assert!(wb.extensions_viewlet.list_focus.is_focused(window));
+        assert_eq!(wb.extensions_viewlet.focused, Some((0, 0)));
+        wb.layout_extensions_panes(600., cx);
+        wb.set_pane_expanded(PaneContainer::Extensions, 1, false, cx);
+        drop(wb.execute_command("workbench.views.extensions.installedThemes.focus", Vec::new(), window, cx));
+        assert!(wb.view_pane_expanded(PaneContainer::Extensions, "workbench.views.extensions.installedThemes"));
+        assert_eq!(wb.extensions_viewlet.focused, Some((1, 0)));
+    });
+    for refresh in [false, true] {
+        workbench.update(cx, |wb, cx| {
+            if refresh {
+                wb.refresh_extensions_views(cx);
+            }
+            let panes = &wb.extensions_viewlet.panes;
+            assert_eq!(panes.len(), 3);
+            for (pane, id) in panes.iter().zip(["pub.plain", "pub.multi", "pub.lang"]) {
+                assert_eq!(pane.extensions.len(), 1);
+                assert_eq!(pane.extensions[0].identifier().id, id);
+            }
+        });
+    }
+    workbench.update(cx, |wb, cx| {
+        let theme = wb.extensions_viewlet.builtins.iter_mut().find(|ext| ext.id == "pub.multi").unwrap();
+        Arc::make_mut(&mut theme.description)["categories"] = json!([]);
+        wb.refresh_extensions_views(cx);
+        let (pane, row) = wb.extensions_viewlet.focused.unwrap();
+        assert_eq!(wb.extensions_viewlet.selected, Some((pane, row)));
+        assert_eq!(pane, 0);
+        assert_eq!(wb.extensions_viewlet.panes[pane].extensions[row].identifier().id, "pub.multi");
+    });
+    workbench.update_in(cx, |wb, window, cx| {
+        wb.extensions_viewlet.focused = Some((0, 1));
+        wb.extensions_viewlet.selected = Some((0, 1));
+        wb.extensions_viewlet.search_focus.clone().focus(window, cx);
+        drop(wb.execute_command("workbench.views.extensions.installedFeatures.focus", Vec::new(), window, cx));
+        assert_eq!(wb.extensions_viewlet.focused, Some((0, 1)));
+        assert_eq!(wb.extensions_viewlet.selected, Some((0, 1)));
+    });
+}
+
 #[test]
 fn searches_pick_their_views() {
     assert_eq!(titles("yaml", true), ["Marketplace"]);
     assert_eq!(titles("@popular", true), ["Marketplace"]);
     assert_eq!(titles("category:themes", true), ["Marketplace"]);
-    assert_eq!(titles("@installed", true), ["Installed"]);
+    assert_eq!(titles("@installed", true), ["Features", "Themes", "Programming Languages"]);
+    assert_eq!(installed_group(&[]), "workbench.views.extensions.installedFeatures");
+    assert_eq!(installed_group(&["Other".into(), "themes".into()]), "workbench.views.extensions.installedThemes");
+    assert_eq!(installed_group(&["Programming Languages".into()]), "workbench.views.extensions.installedLanguages");
     assert_eq!(titles("@installed yaml", true), ["Installed"]);
     assert_eq!(titles("@enabled", true), ["Enabled"]);
     assert_eq!(titles("@disabled", true), ["Disabled"]);

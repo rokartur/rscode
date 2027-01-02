@@ -122,12 +122,15 @@ impl ViewDescriptor {
 }
 
 /// The ids of every view `visible_views` can show.
-pub const VIEW_IDS: [&str; 21] = [
+pub const VIEW_IDS: [&str; 24] = [
     "workbench.views.extensions.installed",
     "workbench.views.extensions.popular",
     "extensions.recommendedList",
     "workbench.views.extensions.marketplace",
     "workbench.views.extensions.searchInstalled",
+    "workbench.views.extensions.installedFeatures",
+    "workbench.views.extensions.installedThemes",
+    "workbench.views.extensions.installedLanguages",
     "workbench.views.extensions.searchOutdated",
     "workbench.views.extensions.searchRecentlyUpdated",
     "workbench.views.extensions.searchEnabled",
@@ -168,7 +171,11 @@ pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool, virt
     if marketplace {
         views.push(ViewDescriptor::new("workbench.views.extensions.marketplace", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#marketPlace"), "Marketplace"), ViewKind::Search));
     }
-    if model::is_installed_extensions_query(value) || model::is_search_installed_extensions_query(value) {
+    if value.trim().eq_ignore_ascii_case("@installed") {
+        views.push(ViewDescriptor::new("workbench.views.extensions.installedFeatures", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtinFeatureExtensions"), "Features"), ViewKind::Installed));
+        views.push(ViewDescriptor::new("workbench.views.extensions.installedThemes", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtInThemesExtensions"), "Themes"), ViewKind::Installed));
+        views.push(ViewDescriptor::new("workbench.views.extensions.installedLanguages", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#builtinProgrammingLanguageExtensions"), "Programming Languages"), ViewKind::Installed));
+    } else if model::is_installed_extensions_query(value) || model::is_search_installed_extensions_query(value) {
         views.push(ViewDescriptor::new("workbench.views.extensions.searchInstalled", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#installed"), "Installed"), ViewKind::Search));
     }
     let updates = model::is_search_extension_updates_query(value);
@@ -213,6 +220,17 @@ pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool, virt
         views.push(ViewDescriptor::new("workbench.views.extensions.restartRequired", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsViewlet#restart required"), "Restart Required"), ViewKind::Search));
     }
     views
+}
+
+// Give multi-category extensions one home and keep unknown and unclassified entries visible.
+fn installed_group(categories: &[String]) -> &'static str {
+    if categories.iter().any(|category| category.eq_ignore_ascii_case("Themes")) {
+        "workbench.views.extensions.installedThemes"
+    } else if categories.iter().any(|category| category.eq_ignore_ascii_case("Programming Languages")) {
+        "workbench.views.extensions.installedLanguages"
+    } else {
+        "workbench.views.extensions.installedFeatures"
+    }
 }
 
 /// Whether a part of `row` shows in a list `height` tall scrolled to `top`.
@@ -1171,8 +1189,10 @@ impl Workbench {
                 errors_height: Rc::default(),
             })
             .collect();
-        for index in 0..self.extensions_viewlet.panes.len() {
-            self.load_pane(index, cx);
+        if !self.load_installed_groups(true, cx) {
+            for index in 0..self.extensions_viewlet.panes.len() {
+                self.load_pane(index, cx);
+            }
         }
         self.update_extensions_progress(cx);
         cx.notify();
@@ -1194,6 +1214,10 @@ impl Workbench {
 
     /// `extensions.stores` changed: every view loads again from the stores now enabled.
     pub(super) fn reload_extensions_panes(&mut self, cx: &mut Context<Self>) {
+        if self.load_installed_groups(true, cx) {
+            cx.notify();
+            return;
+        }
         for index in 0..self.extensions_viewlet.panes.len() {
             let pane = &mut self.extensions_viewlet.panes[index];
             pane.extensions.clear();
@@ -1215,6 +1239,37 @@ impl Workbench {
             query.store = store.id.clone();
         }
         query
+    }
+
+    fn load_installed_groups(&mut self, shown: bool, cx: &mut Context<Self>) -> bool {
+        if !self.extensions_viewlet.panes.first().is_some_and(|pane| pane.descriptor.id == "workbench.views.extensions.installedFeatures") {
+            return false;
+        }
+        let local = self.local_extensions();
+        let panes = &mut self.extensions_viewlet.panes;
+        let at = |(pane, row): (usize, usize)| panes.get(pane)?.extensions.get(row)?.local.as_ref().map(|local| local.id.clone());
+        let focused = self.extensions_viewlet.focused.and_then(at);
+        let selected = self.extensions_viewlet.selected.and_then(at);
+        for pane in panes.iter_mut() {
+            pane.extensions.clear();
+        }
+        for extension in model::filter_local(&local, &Query::parse("@installed"), None, 0, None) {
+            let group = installed_group(&extension.categories());
+            let pane = panes.iter_mut().find(|pane| pane.descriptor.id == group).expect("all installed groups are visible");
+            pane.extensions.push(extension.clone());
+        }
+        let locate = |id: String| panes.iter().enumerate().find_map(|(index, pane)| {
+            pane.extensions.iter().position(|ext| ext.local.as_ref().is_some_and(|local| local.id.eq_ignore_ascii_case(&id))).map(|row| (index, row))
+        });
+        self.extensions_viewlet.focused = focused.and_then(locate);
+        self.extensions_viewlet.selected = selected.and_then(locate);
+        for index in 0..panes.len() {
+            let pane = &mut self.extensions_viewlet.panes[index];
+            pane.total = pane.extensions.len();
+            pane.message = pane.empty_message();
+            self.extensions_pane_updated(index, shown, cx);
+        }
+        true
     }
 
     /// `ExtensionsListView.show(query)`: local queries filter the installed extensions, the others ask the gallery.
@@ -1646,6 +1701,11 @@ impl Workbench {
     /// their results with the new installed state (`onDidChangeModel`).
     pub(super) fn refresh_extensions_views(&mut self, cx: &mut Context<Self>) {
         self.rescan_installed_extensions();
+        if self.load_installed_groups(false, cx) {
+            self.refresh_extension_editors();
+            cx.notify();
+            return;
+        }
         let local = self.local_extensions();
         let virtual_workspace = self.virtual_workspace_configuration();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);

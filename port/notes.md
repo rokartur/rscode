@@ -734,6 +734,8 @@ Scope (milestone 13): diagnostics, hover, completion, go to definition and peek,
 - `terminal.integrated.smoothScrolling` (rscode#99). As in `xtermTerminal.ts::_updateSmoothScrolling`, only physical wheel input animates, over 125 ms. GPUI reports wheel notches as line deltas and trackpad input as pixels. A new notch extends the pending target and restarts the editor's `SmoothScroll` from the displayed row (`scrollable.ts::SmoothScrollingOperation.combine`). xterm.js eases pixels and rounds to rows in `Viewport.ts::_handleScroll`. The port eases in rows and rounds each frame because Ghostty scrolls by whole lines, so rounding can move a row change by a frame.
 ## Milestone 18: extensions, install, update, gallery
 
+- Installed categories (rscode#1311). VS Code 1.151.0 `extensionsViewlet.ts` lists all installed extensions in one pane. For plain `@installed`, RSCode partitions that sorted list once, giving Themes priority over Programming Languages and placing everything else under Features. Further filters keep a single pane.
+
 - Extension editor copy scope (rscode#1307): the native selection covers the extension name, publisher, description, Installation/Marketplace row labels and values, and the missing README/Changelog text. Unlike the blanket `user-select: text` in `extensionEditor.css`, selection does not extend to install/rating counts, badges, section titles, category chips, resource links, or interactive controls. The README and Changelog webviews keep their own selection; their highlight is tracked by #1273.
 
 Scope (milestone 18): extension management on disk with VSIX install and uninstall, add and remove in the running host; then the Open VSX gallery, the Extensions view, recommendations and language packs.
