@@ -749,8 +749,8 @@ pub fn is_rtl_char(c: char) -> bool {
 
 /// Whether `line` uses shaped cluster layout: non-ASCII LTR scripts, and every LTR line in a proportional font (RTL
 /// lines stay on logical columns until BiDi layout is supported).
-pub fn needs_shaping_text(line: &str) -> bool {
-    !(monospace_font() && is_basic_ascii_line(line)) && !line.chars().any(is_rtl_char)
+pub fn needs_shaping_text(line: &str, proportional: bool) -> bool {
+    (proportional || !is_basic_ascii_line(line)) && !line.chars().any(is_rtl_char)
 }
 
 /// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
@@ -786,25 +786,11 @@ thread_local! {
     static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
 }
 
-thread_local! {
-    /// `FontInfo.isMonospace` of the editor font measured last, as `FULL_WIDTH_COLUMNS`: a printable ASCII char is one
-    /// column wide.
-    static MONOSPACE_FONT: Cell<bool> = const { Cell::new(true) };
-}
-
 /// fontMeasurements.ts `_actualReadFontInfo`: whether the chars its monospace test compares are as wide as `x`, by the
 /// font's `advance` of each. One the font has no glyph for comes from a fallback font, which can have another width.
 pub fn is_monospace(advance: impl Fn(char) -> Option<f32>) -> bool {
     let Some(x) = advance('x') else { return false };
     "n 0123456789|/-_ilm%".chars().all(|c| advance(c).is_some_and(|width| (width - x).abs() <= 0.005))
-}
-
-pub fn monospace_font() -> bool {
-    MONOSPACE_FONT.get()
-}
-
-pub fn set_monospace_font(monospace: bool) {
-    MONOSPACE_FONT.set(monospace);
 }
 
 pub fn full_width_columns() -> f32 {

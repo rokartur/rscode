@@ -169,6 +169,8 @@ struct ShapedLineEntry {
 pub struct ShapedLineCache {
     active_font_key: u64,
     active_stop_after: Option<usize>,
+    /// The editor's font is proportional, so its ASCII lines have no fixed columns either.
+    proportional: bool,
     entries: HashMap<usize, ShapedLineEntry>,
     long_layouts: HashMap<usize, (LayoutKey, LineLayout)>,
 }
@@ -637,11 +639,16 @@ impl OpenEditor {
         self.shaped_lines.borrow_mut().set_context(font_key, stop_after);
     }
 
+    /// Of this editor's own font: another editor may have another one in the same frame.
+    pub fn set_proportional_font(&self, proportional: bool) {
+        self.shaped_lines.borrow_mut().proportional = proportional;
+    }
+
     pub fn needs_shaping(&self, line: usize) -> bool {
         if self.cached_text_x(line).is_some() {
             return false;
         }
-        self.document().lines.get(line).is_some_and(|text| super::needs_shaping_text(text))
+        self.document().lines.get(line).is_some_and(|text| super::needs_shaping_text(text, self.shaped_lines.borrow().proportional))
     }
 
     pub fn store_shaped_line(&self, line: usize, text_x: Rc<[f32]>) {
