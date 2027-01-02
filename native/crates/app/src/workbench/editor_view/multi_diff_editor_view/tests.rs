@@ -170,22 +170,69 @@ fn line_2() -> Value {
     json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 1 })
 }
 
-/// Lets the diff of file `index` take longer than the second the editor waits for its diffs, and that second pass.
-fn hold_the_diff(workbench: &gpui::Entity<Workbench>, index: usize, cx: &mut VisualTestContext) -> (super::DiffOwner, diff::DiffOptions) {
+fn pause_diff(workbench: &gpui::Entity<Workbench>, index: usize, cx: &mut VisualTestContext) -> (super::DiffOwner, diff::DiffOptions) {
     let pending = |workbench: &Workbench| workbench.editors.active_multi_diff().is_some_and(|input| input.files.iter().all(|file| file.pending_diff.is_some()));
     while !workbench.read_with(cx, |workbench, _| pending(workbench)) {
         assert!(cx.executor().tick(), "the diffs start at once");
     }
-    let held = workbench.update(cx, |workbench, _| {
+    workbench.update(cx, |workbench, _| {
         let id = workbench.editors.active_tab().unwrap().model_id;
         let file = &mut workbench.active_multi_diff_mut().unwrap().files[index];
         let pending = file.pending_diff.as_mut().unwrap();
         pending._task = gpui::Task::ready(());
         (super::DiffOwner { id, key: pending.key.clone(), original: file.original.clone(), modified: file.modified.clone() }, pending.options)
-    });
+    })
+}
+
+/// Lets the diff of file `index` take longer than the second the editor waits for its diffs, and that second pass.
+fn hold_the_diff(workbench: &gpui::Entity<Workbench>, index: usize, cx: &mut VisualTestContext) -> (super::DiffOwner, diff::DiffOptions) {
+    let held = pause_diff(workbench, index, cx);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     held
+}
+
+/// multiDiffEditorInput.ts `waitForDiffOr1s`: the hidden list needs one layout for the whole batch.
+#[gpui::test]
+fn opening_a_multi_diff_defers_layout_until_the_last_diff(cx: &mut TestAppContext) {
+    check_opening_layout("multi-diff-batch", false, cx);
+}
+
+#[gpui::test]
+fn opening_a_multi_diff_lays_out_ready_files_on_timeout(cx: &mut TestAppContext) {
+    check_opening_layout("multi-diff-timeout", true, cx);
+}
+
+fn check_opening_layout(name: &str, timed_out: bool, cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in(name, cx);
+    std::fs::write(dir.join("d.txt"), "alpha\nBETA").unwrap();
+    workbench.update(cx, |w, _| w.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    open_revealing_the_second_file(&dir, &workbench, if timed_out { Value::Null } else { line_2() }, cx);
+    let (owner, options) = pause_diff(&workbench, 0, cx);
+    workbench.update(cx, |w, cx| {
+        let id = owner.id;
+        w.diff_computed(owner, crate::diff_editor::ComputedDiff::of("one\ntwo\nthree\nfour", "one\nTWO\nthree\ninserted\nfour", (1, 1), options, 4), cx);
+        let input = w.editors.active_multi_diff().unwrap();
+        assert!(input.opening.as_ref().unwrap().waiting && input.files[0].diff.is_some());
+        assert!(input.files[0].placed_zones.0.is_empty(), "the hidden list laid out the insertion early");
+        if timed_out {
+            // Check the timeout before a later Workbench::render can lay out the list itself.
+            w.reveal_opened_multi_diff(id, true, cx);
+            let input = w.editors.active_multi_diff().unwrap();
+            assert!(input.files[1].pending_diff.is_some());
+            assert!(input.opening.is_none());
+            assert!(!input.files[0].placed_zones.0.is_empty(), "the timeout must lay out the first file's insertion");
+        }
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| {
+        let input = w.editors.active_multi_diff().unwrap();
+        assert!(!input.files[0].placed_zones.0.is_empty());
+        assert!(input.opening.is_none());
+        // Both reveals activate the second file and leave its caret in place.
+        assert_eq!(input.cursor, Some((1, 1)));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorWidgetImpl.ts `reveal` waits for a diff only to show a range.
