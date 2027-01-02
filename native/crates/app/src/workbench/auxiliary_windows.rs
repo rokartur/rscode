@@ -587,6 +587,7 @@ impl Workbench {
             .children(super::title_bar_style::resize_edges(window))
             .children(overlays)
             .children(self.cut_overlays_out_of_webviews(window))
+            .child(self.hover_exit_listener(cx))
             .child(self.cross_window_drag(cx))
             .into_any_element()
     }

@@ -419,8 +419,8 @@ impl Host {
         unsafe { GetParent(self.hwnd) }.ok()
     }
 
-    /// WebView2 floats above GPUI. Let GPUI draw an open menu, quick input or dialog only through its
-    /// own box and receive outside clicks to dismiss it, leaving the rest of each panel visible.
+    /// WebView2 floats above GPUI. Let GPUI draw an open menu, quick input, dialog or tooltip only through its
+    /// own box, leaving the rest of each panel visible. All but a tooltip also receive outside clicks, to dismiss them.
     pub(crate) fn clip_overlays(&self, window: &Window, overlays: &[Cutout]) {
         #[cfg(test)]
         if self.hwnd.is_invalid() {
@@ -437,13 +437,14 @@ impl Host {
             return;
         }
         let Some(frame) = self.frame.get() else { return };
-        let open = !overlays.is_empty() && self.parent_window() == Some(parent);
+        let overlays = if self.parent_window() == Some(parent) { overlays } else { &[] };
+        let blocks = overlays.iter().any(|overlay| overlay.blocks_input);
         let holes = overlays.iter().filter_map(|overlay| {
             let radius = (f32::from(overlay.radius) * scale).round() as i32;
             Hole::over(frame, physical_at_scale(scale, overlay.bounds), radius)
         });
         let was_hidden = self.menu_clip.hidden.get();
-        self.menu_clip.update(open, frame, holes, |enabled| {
+        self.menu_clip.update(blocks, frame, holes, |enabled| {
             if self.closed.get() {
                 return;
             }
@@ -1453,7 +1454,7 @@ impl ClipView {
     }
 }
 
-/// The clip of an open menu, quick input or dialog.
+/// The clip of an open menu, quick input, dialog or tooltip.
 /// Input follows the overlay even when Windows rejects a region change. Cache only the region
 /// Windows accepted so a later paint can retry, including after dismissal.
 #[derive(Default)]
@@ -1530,11 +1531,12 @@ impl MenuClip {
         true
     }
 
-    fn update(&self, open: bool, frame: RECT, holes: impl Iterator<Item = Hole>, enable: impl FnOnce(bool), apply: impl FnOnce(&[Hole]) -> bool) {
-        if open {
+    /// `blocks`: an overlay takes the page's input, wherever it lies.
+    fn update(&self, blocks: bool, frame: RECT, holes: impl Iterator<Item = Hole>, enable: impl FnOnce(bool), apply: impl FnOnce(&[Hole]) -> bool) {
+        if blocks {
             self.cancel_focus();
         }
-        let next = open.then(|| (frame, holes.collect::<Vec<_>>())).filter(|(_, holes)| !holes.is_empty());
+        let next = Some((frame, holes.collect::<Vec<_>>())).filter(|(_, holes)| !holes.is_empty());
         let changed = *self.region.borrow() != next;
         let failed = changed && !with_notification(next.as_ref().map_or(&[], |(_, holes)| holes.as_slice()), self.notification.get(), apply);
         // A failed clear still leaves a native hole. Do not expose it or accept input through it.
@@ -1544,7 +1546,7 @@ impl MenuClip {
             self.failures.set(0);
         }
         self.failures.set(if failed { self.failures.get().saturating_add(1) } else { 0 });
-        let blocked = open || failed;
+        let blocked = blocks || failed;
         if self.blocked.replace(blocked) != blocked {
             enable(!blocked);
         }
@@ -1560,6 +1562,8 @@ impl MenuClip {
 pub(crate) struct Cutout {
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) radius: Pixels,
+    /// The overlay takes the keyboard and the presses beside it from the page. A tooltip does not.
+    pub(crate) blocks_input: bool,
 }
 
 /// What a region leaves out, in the child's physical pixels, with corners of `radius`.
@@ -1707,7 +1711,7 @@ mod tests {
     }
 
     fn square(bounds: Bounds<Pixels>) -> Cutout {
-        Cutout { bounds, radius: px(0.) }
+        Cutout { bounds, radius: px(0.), blocks_input: true }
     }
 
     #[gpui::test]
@@ -1959,9 +1963,46 @@ mod tests {
 
     #[test]
     fn a_menu_outside_the_host_window_cannot_block_input_or_cut_a_hole() {
-        let clip = MenuClip::default();
-        let frame = RECT { right: 100, bottom: 200, ..RECT::default() };
-        clip.update(false, frame, [frame.into()].into_iter(), |_| panic!("unexpected input change"), |_| panic!("unexpected region change"));
+        let fixture = fixture();
+        let other = self::fixture();
+        let host = Host::new(fixture.parent);
+        host.move_to(RECT { right: 100, bottom: 200, ..RECT::default() });
+        host.clip_overlays_for_hwnd(other.parent, 1., &[square(Bounds::new(point(px(10.), px(10.)), size(px(30.), px(30.))))]);
+        assert!(!host.menu_clip.blocked.get() && host.menu_clip.region.borrow().is_none());
+        // SAFETY: the fixture owns the child and the region on this thread.
+        unsafe {
+            assert!(IsWindowEnabled(host.hwnd).as_bool());
+            assert_eq!(GetWindowRgn(host.hwnd, fixture.region), RGN_ERROR);
+        }
+    }
+
+    /// A tooltip over a chat cuts its box out and leaves the page its input and the keyboard.
+    #[test]
+    fn a_tooltip_cuts_its_box_out_and_leaves_the_page_its_input() {
+        let fixture = fixture();
+        let host = Host::new(fixture.parent);
+        host.move_to(RECT { left: 40, top: 20, right: 240, bottom: 220 });
+        let menu = square(Bounds::new(point(px(140.), px(140.)), size(px(40.), px(40.))));
+        let tooltip = Cutout { blocks_input: false, ..square(Bounds::new(point(px(60.), px(60.)), size(px(60.), px(30.)))) };
+        // SAFETY: the fixture owns the child and the region receiving the copy on this thread.
+        let check = |enabled: bool, menu_cut: bool| unsafe {
+            assert_eq!(IsWindowEnabled(host.hwnd).as_bool(), enabled);
+            assert_eq!(GetWindowRgn(host.hwnd, fixture.region), COMPLEXREGION);
+            assert!(!PtInRegion(fixture.region, 20, 40).as_bool() && PtInRegion(fixture.region, 19, 40).as_bool());
+            assert_eq!(PtInRegion(fixture.region, 120, 130).as_bool(), !menu_cut);
+        };
+        let generation = host.input_generation();
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[tooltip]);
+        check(true, false);
+        assert_eq!(host.input_generation(), generation, "a key on its way from the page still counts");
+        // A menu that opens beside the tooltip takes the input, and gives it back when only the tooltip is left.
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[menu, tooltip]);
+        check(false, true);
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[tooltip]);
+        check(true, false);
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[]);
+        // SAFETY: as above.
+        unsafe { assert_eq!(GetWindowRgn(host.hwnd, fixture.region), RGN_ERROR) };
     }
 
     #[test]
@@ -2184,8 +2225,8 @@ mod tests {
         let host = Host::new(fixture.parent);
         host.move_to(RECT { left: 40, top: 20, right: 240, bottom: 220 });
         // At 2x scale the first covers (20, 40)..(80, 100) in the child, with corners of 16. The second starts left of it.
-        let inside = Cutout { bounds: Bounds::new(point(px(30.), px(30.)), size(px(30.), px(30.))), radius: px(8.) };
-        let across = Cutout { bounds: Bounds::new(point(px(0.), px(70.)), size(px(40.), px(30.))), radius: px(8.) };
+        let inside = Cutout { bounds: Bounds::new(point(px(30.), px(30.)), size(px(30.), px(30.))), radius: px(8.), blocks_input: true };
+        let across = Cutout { bounds: Bounds::new(point(px(0.), px(70.)), size(px(40.), px(30.))), radius: px(8.), blocks_input: true };
         host.clip_overlays_for_hwnd(fixture.parent, 2., &[inside, across]);
         // SAFETY: the fixture owns the child and the region receiving the copy on this thread.
         let shows_page = |x, y| unsafe {
@@ -2523,7 +2564,7 @@ api.postMessage({ loaded: true });
         pump(Duration::from_millis(500), cx);
 
         let mut failures = Vec::new();
-        let menu = Cutout { bounds: Bounds::new(point(px(50.), px(50.)), size(px(100.), px(100.))), radius: px(8.) };
+        let menu = Cutout { bounds: Bounds::new(point(px(50.), px(50.)), size(px(100.), px(100.))), radius: px(8.), blocks_input: true };
         for round in 0..8 {
             let index = round % 2;
             right_click(&pages[index], cx);

@@ -34,8 +34,8 @@ pub(super) const WEBVIEW_INPUT: &str = "workbench.editors.webviewInput";
 /// mainThreadWebviewPanels.ts `WebviewViewTypeTransformer`: the editor's view type is the extension's with this prefix.
 const VIEW_TYPE_PREFIX: &str = "mainThreadWebview-";
 
-/// GPUI paints menus, quick inputs and dialogs over its own views. WebView2 has their boxes cut out of its child window
-/// (`Workbench::cut_overlays_out_of_webviews`).
+/// GPUI paints menus, quick inputs, dialogs and tooltips over its own views. WebView2 has their boxes cut out of its
+/// child window (`Workbench::cut_overlays_out_of_webviews`).
 const HIDE_PANEL_UNDER_OVERLAY: bool = !webview::DRAWN_BY_GPUI && !cfg!(target_os = "windows");
 
 /// Where an overlay was laid out last, in the window that drew it.
@@ -49,7 +49,7 @@ pub(super) type SharedCutouts = Rc<std::cell::RefCell<OverlayCutouts>>;
 #[cfg(windows)]
 impl OverlayCutouts {
     pub(super) fn new(window: &Window, radius: Pixels, boxes: impl Iterator<Item = Bounds<Pixels>>) -> Self {
-        Self(Some((window.window_handle().window_id(), boxes.map(|bounds| webview::Cutout { bounds, radius }).collect())))
+        Self(Some((window.window_handle().window_id(), boxes.map(|bounds| webview::Cutout { bounds, radius, blocks_input: true }).collect())))
     }
 
     pub(super) fn for_window(&self, window: gpui::WindowId) -> &[webview::Cutout] {
@@ -632,9 +632,9 @@ impl Workbench {
             .children(element.map(|element| div().key_context("Webview").absolute().top_0().left_0().size_full().child(element)))
     }
 
-    /// Cuts the open context menu, quick input and dialog of `window` out of its panels' WebView2 children, which Windows
-    /// draws above GPUI, and gives GPUI the presses beside them. It belongs in the root of each window and paints once all
-    /// of it is laid out, so a part view that keeps its last frame is cut as well.
+    /// Cuts the open context menu, quick input, dialog and tooltip of `window` out of its panels' WebView2 children, which
+    /// Windows draws above GPUI, and gives GPUI the presses beside them, except beside a tooltip alone. It belongs in the
+    /// root of each window and paints once all of it is laid out, so a part view that keeps its last frame is cut as well.
     pub(super) fn cut_overlays_out_of_webviews(&self, window: &Window) -> Option<gpui::AnyElement> {
         #[cfg(not(windows))]
         {
@@ -649,14 +649,12 @@ impl Workbench {
             }
             let quick_input = self.quick_inputs.current().map(|_| &self.quick_inputs.cutouts);
             let overlays: Vec<_> = self.context_menu.as_ref().map(|menu| &menu.cutouts).into_iter().chain(quick_input).chain(self.dialogs.first().map(|dialog| &dialog.cutouts)).cloned().collect();
-            // A tooltip of the overlay itself, which would otherwise hide the panels it reaches (`update_webview_panels`).
-            let tooltip = self.drawn_hover_bounds().filter(|_| self.auxiliary_windows.main_window == Some(window.window_handle()));
+            let tooltip = self.hover_cutouts(window).cloned();
             let paint = move |_, _, window: &mut Window, cx: &mut App| {
                 let id = window.window_handle().window_id();
                 let mut cutouts: Vec<_> = overlays.iter().flat_map(|overlay| overlay.borrow().for_window(id).to_vec()).collect();
-                if !cutouts.is_empty() {
-                    cutouts.extend(tooltip.map(|bounds| webview::Cutout { bounds, radius: gpui::px(super::hover::RADIUS) }));
-                }
+                // The page keeps its input beside a tooltip.
+                cutouts.extend(tooltip.iter().flat_map(|tooltip| tooltip.borrow().for_window(id).to_vec()).map(|cutout| webview::Cutout { blocks_input: false, ..cutout }));
                 for page in &pages {
                     page.clip_overlays(window, &cutouts);
                     page.restore_pending_focus(window, cx);
@@ -704,12 +702,11 @@ impl Workbench {
         let overlay_open = self.webview_overlay_open();
         let covered = HIDE_PANEL_UNDER_OVERLAY
             && (self.quick_inputs.current().is_some() || !self.dialogs.is_empty() || (self.context_menu.is_some() && self.auxiliary_windows.active().is_some()));
-        // shortcut: an overlay without a cutout hides the native webviews it overlaps.
+        // shortcut: a menu or tooltip without a cutout hides the native webviews it overlaps.
         let boxes: Vec<_> = match self.auxiliary_windows.active() {
-            None if !webview::DRAWN_BY_GPUI => {
-                let mut boxes = if HIDE_PANEL_UNDER_OVERLAY { self.context_menu_bounds(window) } else { Vec::new() };
-                // A tooltip of an overlay that Windows cuts out of the panels is cut out with it.
-                boxes.extend(self.drawn_hover_bounds().filter(|_| HIDE_PANEL_UNDER_OVERLAY || !overlay_open));
+            None if HIDE_PANEL_UNDER_OVERLAY => {
+                let mut boxes = self.context_menu_bounds(window);
+                boxes.extend(self.drawn_hover_bounds());
                 boxes
             }
             _ => Vec::new(),
@@ -2847,6 +2844,8 @@ mod tests {
 
     /// A status bar entry's tooltip that opens over a webview view showed behind its native view: the webview hides
     /// while the hover covers it, and stays for a hover elsewhere. Where GPUI draws the views, the hover draws over them.
+    /// On Windows the webview stays too, with the keyboard, and the hover's box is cut out of it: an editor tab's tooltip
+    /// blanked the Claude Code chat under it.
     #[gpui::test]
     fn a_hover_over_a_webview_covers_it(cx: &mut gpui::TestAppContext) {
         use super::super::hover::{HoverContent, HoverOptions};
@@ -2877,13 +2876,25 @@ mod tests {
             covered(cx)
         };
         // An entry under the webview: its tooltip opens over it.
-        assert_eq!(hover_at(Bounds::new(point(placed.center().x, placed.bottom()), size(px(80.), px(22.))), cx), !webview::DRAWN_BY_GPUI);
+        assert_eq!(hover_at(Bounds::new(point(placed.center().x, placed.bottom()), size(px(80.), px(22.))), cx), HIDE_PANEL_UNDER_OVERLAY);
+        #[cfg(windows)]
+        {
+            let drawn = cx.debug_bounds("workbench-hover").expect("the hover is drawn");
+            assert!(drawn.intersects(&placed));
+            workbench.update_in(cx, |workbench, window, _| {
+                let cutouts = workbench.hover_cutouts(window).expect("the hover shows").borrow();
+                let [cutout] = cutouts.for_window(window.window_handle().window_id()) else { panic!("one box for the hover") };
+                assert!(cutout.bounds == drawn && cutout.radius > px(0.), "{cutout:?} {drawn:?}");
+            });
+        }
         // An entry left of the webview: the webview stays.
         assert!(!hover_at(Bounds::new(point(px(0.), placed.bottom()), size(px(20.), px(22.))), cx));
 
         workbench.update(cx, |workbench, cx| workbench.dismiss_hover(cx));
         workbench.update(cx, |workbench, _| assert!(!workbench.hovers.is_shown()));
         assert!(!covered(cx));
+        #[cfg(windows)]
+        workbench.update_in(cx, |workbench, window, _| assert!(workbench.hover_cutouts(window).is_none()));
     }
 
     /// The Help menu beside a webview editor blanked it. A menu leaves unrelated views alone.

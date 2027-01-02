@@ -349,6 +349,40 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     assert_eq!(shown(cx), None);
 }
 
+/// From a target straight into a webview the window gets no move, only the exit: WebView2 has the mouse then. The hover
+/// used to hide the webview, which gave the window its moves back.
+#[gpui::test]
+fn a_hover_hides_when_the_pointer_leaves_the_window_from_its_target(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-exit", cx);
+    let width = cx.update(|window, _| window.viewport_size().width);
+    let panel = point(title_bar_end(width) - px(49.), px(18.5));
+    let exit = |cx: &mut gpui::VisualTestContext| cx.simulate_event(gpui::MouseExitEvent { position: panel, pressed_button: None, modifiers: Modifiers::none() });
+
+    cx.simulate_mouse_move(panel, None, Modifiers::none());
+    wait(cx, 1500);
+    assert!(shown(&workbench, cx).is_some());
+    exit(cx);
+    wait(cx, 199);
+    assert!(shown(&workbench, cx).is_some(), "the mouse tracker's delay, as for a move");
+    wait(cx, 1);
+    assert_eq!(shown(&workbench, cx), None);
+
+    wait(cx, 200);
+    cx.simulate_mouse_move(panel + point(px(1.), px(0.)), None, Modifiers::none());
+    wait(cx, 1000);
+    exit(cx);
+    wait(cx, 1000);
+    assert_eq!(shown(&workbench, cx), None, "the exit cancels a pending hover");
+
+    // The pointer is on a target of another window by the time this one reports its exit.
+    cx.simulate_mouse_move(panel, None, Modifiers::none());
+    wait(cx, 1500);
+    workbench.update(cx, |workbench, _| workbench.hovers.pointer_window = None);
+    exit(cx);
+    wait(cx, 1000);
+    assert!(shown(&workbench, cx).is_some());
+}
+
 /// hoverService.ts `_createHover` with `persistence.sticky` (updateTitleBarEntry.ts' tooltip): the hover is locked and
 /// adds no key listeners, so neither a key nor Alt released away from it hides it, no other target's hover replaces
 /// it, and only a press outside it does.
