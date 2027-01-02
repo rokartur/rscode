@@ -180,3 +180,93 @@ fn primary_below_fold_pastes_on_visible_line(cx: &mut TestAppContext) {
 fn primary_below_truncated_line_pastes_after_its_last_character(cx: &mut TestAppContext) {
     paste_below_document(cx, "primary-long", &"x".repeat(10_001), false, 10_001);
 }
+
+/// A release outside a row has no paste target, but still finishes the selection.
+#[gpui::test]
+fn primary_middle_drag_publishes_on_release_outside_the_row(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("primary-drag-release", cx);
+    let path = dir.join("text.txt");
+    std::fs::write(&path, "alpha beta").unwrap();
+    workbench.update_in(cx, |w, window, cx| w.open_file(path, true, window, cx));
+    cx.run_until_parked();
+    let (origin, metrics) = workbench.update_in(cx, |w, window, _| {
+        (w.text_area_bounds.get().origin.map(px), w.editor_metrics(w.editors.active().unwrap(), window))
+    });
+    let row = origin + point(px(0.), px(metrics.line_height / 2.));
+    let at = |column: f32| row + point(px(metrics.content_left() + column * metrics.char_width), px(0.));
+    for release in [row + point(px(3.), px(0.)), row - point(px(10.), px(0.))] {
+        cx.update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("old".into())));
+        cx.simulate_mouse_down(at(1.), Middle, Modifiers::none());
+        cx.simulate_mouse_move(at(5.), Middle, Modifiers::none());
+        cx.simulate_mouse_up(release, Middle, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text())).as_deref(), Some("lpha"));
+        workbench.read_with(cx, |w, _| {
+            assert!(w.selecting_text.is_none());
+            assert_eq!(w.editors.active().unwrap().document().lines, ["alpha beta"]);
+        });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn check_side_after_group_switch(cx: &mut TestAppContext, command: &str) {
+    let (dir, workbench, cx) = workbench_in(command, cx);
+    for (name, text) in [("plain", "other"), ("left", "first"), ("right", "second"), ("base", "base"), ("result", "result")] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let uri = |name| crate::editor::uri_value("file", &dir.join(name));
+    let args = match command {
+        "_workbench.diff" => vec![uri("left"), uri("right"), json!("Diff")],
+        "_workbench.openMultiDiffEditor" => vec![json!({
+            "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/1..2" },
+            "resources": [{ "originalUri": uri("left"), "modifiedUri": uri("right") }],
+        })],
+        "_open.mergeEditor" => vec![json!({
+            "base": uri("base"), "input1": { "uri": uri("left") }, "input2": { "uri": uri("right") }, "output": uri("result"),
+        })],
+        _ => unreachable!(),
+    };
+    let other = workbench.update_in(cx, |w, window, cx| {
+        w.open_file(dir.join("plain"), true, window, cx);
+        let other = w.editors.id;
+        drop(w.execute_command("workbench.action.splitEditor", vec![], window, cx));
+        drop(w.execute_command(command, args, window, cx));
+        other
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |w, window, cx| {
+        assert_ne!(w.editors.id, other);
+        let side = w.editors.active_diff().and_then(|diff| diff.original_editor.as_ref())
+            .or_else(|| w.editors.active_multi_diff().and_then(|input| input.editors().next()))
+            .or_else(|| w.editors.active_merge().and_then(|merge| merge.input_editors[0].as_ref())).unwrap().model_id;
+        w.focus_code_editor(side, window, cx);
+        let editor = w.editors.active_mut().unwrap();
+        assert_eq!(editor.model_id, side);
+        editor.set_selections(vec![Selection::caret(Position::new(0, 0))]);
+        cx.write_to_primary(ClipboardItem::new_string("old".into()));
+        drop(w.execute_command("cursorEndSelect", vec![], window, cx));
+        assert_eq!(w.editors.active().unwrap().primary_selection_text().as_deref(), Some("first"));
+        w.focus_group(other, window, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(110));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text())).as_deref(), Some("first"));
+    workbench.read_with(cx, |w, _| assert_eq!(w.editors.id, other));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn primary_diff_side_survives_group_switch(cx: &mut TestAppContext) {
+    check_side_after_group_switch(cx, "_workbench.diff");
+}
+
+#[gpui::test]
+fn primary_multi_diff_side_survives_group_switch(cx: &mut TestAppContext) {
+    check_side_after_group_switch(cx, "_workbench.openMultiDiffEditor");
+}
+
+#[gpui::test]
+fn primary_merge_input_survives_group_switch(cx: &mut TestAppContext) {
+    check_side_after_group_switch(cx, "_open.mergeEditor");
+}

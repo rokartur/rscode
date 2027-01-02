@@ -55,7 +55,9 @@ impl Workbench {
                 let editor = if workbench.editors.id == group {
                     workbench.editors.editor_by_id(model)
                 } else {
-                    workbench.editors.group(group).and_then(|group| group.editors.iter().find(|editor| editor.model_id == model))
+                    workbench.editors.group(group).and_then(|group| {
+                        group.editors.iter().chain(workbench.editors.side_editors()).find(|editor| editor.model_id == model)
+                    })
                 };
                 if let Some(editor) = editor {
                     workbench.publish_primary_selection(editor, cx);

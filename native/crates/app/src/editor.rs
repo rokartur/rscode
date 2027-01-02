@@ -1537,10 +1537,15 @@ impl EditorGroup {
     /// The group's code editors: its tabs, its models without a tab (which the diff views draw by hand), its diff
     /// editors' side editors and its multi diff editors' file side editors.
     pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.editors.iter().chain(&self.models).chain(self.side_editors())
+    }
+
+    /// Side editors stay in the shared inputs when their group loses focus.
+    pub(crate) fn side_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
         let file_editors = self.multi_diffs.values().flat_map(MultiDiffInput::editors);
         let input_editors = self.merges.values().flat_map(|merge| &merge.input_editors).flatten();
-        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(input_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
+        side_editors.chain(file_editors).chain(input_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
     }
 
     pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
@@ -1699,8 +1704,7 @@ impl EditorGroup {
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
         // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
-        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(self.merges.values().flat_map(|merge| &merge.input_editors).flatten()).chain(self.peek_editors.iter().map(|peek| &peek.editor));
-        let diff_editors = side_editors.filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
+        let diff_editors = self.side_editors().filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
         }

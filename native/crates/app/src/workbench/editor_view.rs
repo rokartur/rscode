@@ -1881,8 +1881,8 @@ impl Workbench {
                 }
             }))
             .capture_any_mouse_up(cx.listener(|workbench, _, _, cx| workbench.middle_scroll_mouse_up(cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _, _, _| workbench.end_middle_press(group, model_id)))
-            .on_mouse_up_out(MouseButton::Middle, cx.listener(move |workbench, _, _, _| workbench.end_middle_press(group, model_id)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _, _, cx| workbench.end_middle_press(group, model_id, cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(move |workbench, _, _, cx| workbench.end_middle_press(group, model_id, cx)))
             .capture_key_down(cx.listener(|workbench, event: &gpui::KeyDownEvent, _, cx| {
                 workbench.definition_link_key_down(event.keystroke.modifiers, cx);
                 workbench.end_middle_scroll(cx);
@@ -3367,7 +3367,7 @@ impl Workbench {
                         if workbench.links_mouse_up(index, visible, event.modifiers, true, window, cx)
                             || (workbench.at_line_end(index, visible) && workbench.release_fold_click(index, false, event.modifiers, true, cx))
                         {
-                            workbench.end_middle_press(workbench.editors.id, model_id);
+                            workbench.end_middle_press(workbench.editors.id, model_id, cx);
                             return;
                         }
                         #[cfg(target_os = "linux")]
@@ -3803,11 +3803,11 @@ impl Workbench {
         }
     }
 
-    fn end_middle_press(&mut self, group: u32, model_id: u32) {
+    fn end_middle_press(&mut self, group: u32, model_id: u32, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
         self.cancel_primary_paste(group, model_id);
         if self.editors.id == group && self.row_editor_active(model_id) {
-            self.selecting_text = None;
+            self.end_text_selection(cx);
         }
     }
 
