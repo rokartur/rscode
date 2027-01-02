@@ -465,3 +465,35 @@ fn the_welcome_page_opened_over_a_modal_opens_in_the_main_part(cx: &mut TestAppC
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// modalEditorPart.ts: Tab and Shift+Tab stay in the modal editor.
+#[gpui::test]
+fn tab_cycles_in_the_modal_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "tab");
+    for command in ["workbench.action.openSettings2", "workbench.action.openGlobalKeybindings", "workbench.profiles.actions.manageProfiles"] {
+        run(&workbench, command, cx);
+        let focused = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                assert!(workbench.keybindings_editor.modal_block.contains_focused(window, cx), "{command}: the focus is in the modal editor");
+                window.focused(cx)
+            })
+        };
+        let start = focused(cx);
+        for keys in ["tab", "shift-tab"] {
+            let mut stops = 0;
+            loop {
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+                stops += 1;
+                if focused(cx) == start {
+                    break;
+                }
+                assert!(stops < 20, "{command}: {keys} comes back to the first control");
+            }
+            if command != "workbench.profiles.actions.manageProfiles" {
+                assert!(stops > 1, "{command}: {keys} moves the focus");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

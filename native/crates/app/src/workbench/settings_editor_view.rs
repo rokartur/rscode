@@ -142,7 +142,7 @@ impl SettingsEditor {
             dropdown: None,
             search: InputBox::default(),
             search_view: InputView::default(),
-            search_focus: cx.focus_handle(),
+            search_focus: cx.focus_handle().tab_stop(true),
             history: HistoryNavigator::new(Vec::new(), HISTORY_LIMIT),
             list: list_widget::ListEditor::new(cx),
             suggest: None,
@@ -150,8 +150,8 @@ impl SettingsEditor {
             value_view: InputView::default(),
             value_focus: cx.focus_handle(),
             control_focus: cx.focus_handle(),
-            tree_focus: cx.focus_handle(),
-            toc_focus: cx.focus_handle(),
+            tree_focus: cx.focus_handle().tab_stop(true),
+            toc_focus: cx.focus_handle().tab_stop(true),
             modal_focus: cx.focus_handle(),
             // settingsTree.ts rows have dynamic heights: listView.ts `probeDynamicHeight` reads their `offsetHeight`.
             tree: ListState::new(0, ListAlignment::Top, px(400.)).with_whole_pixel_item_heights(),
@@ -693,7 +693,7 @@ impl Workbench {
     }
 
     /// The pending typed value writes now (`pendingSettingUpdate` when the focus moves on).
-    fn settings_write_now(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn settings_write_now(&mut self, cx: &mut Context<Self>) {
         if self.settings_editor.writing.take().is_none() {
             return;
         }

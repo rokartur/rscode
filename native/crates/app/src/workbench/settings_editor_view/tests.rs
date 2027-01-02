@@ -462,6 +462,29 @@ fn clicking_a_text_setting_input_focuses_it_and_writes_typed_text(cx: &mut TestA
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.settings_editor.value_focus.is_focused(window)));
 }
 
+/// Tab out of a text setting writes the typed value at once: the next keys can drop or rebuild the input.
+#[gpui::test]
+fn tab_out_of_a_text_setting_writes_the_typed_text(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("editor.fontFamily");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    let input = cx.debug_bounds("setting-text-editor.fontFamily").expect("the fontFamily text input");
+    cx.simulate_click(input.center(), gpui::Modifiers::none());
+    cx.simulate_input("JetBrains Mono");
+    let typed = workbench.read_with(cx, |workbench, _| workbench.settings_editor.value.as_ref().expect("the input").1.value.clone());
+    cx.simulate_keystrokes("shift-tab");
+    let written = workbench.update_in(cx, |workbench, window, _| {
+        assert!(!workbench.settings_editor.value_focus.is_focused(window), "Shift+Tab leaves the input");
+        workbench.settings.lock().unwrap().get_value(Some("editor.fontFamily"), &Default::default())
+    });
+    assert_eq!(written, Some(json!(typed)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let shown = workbench.read_with(cx, |workbench, _| workbench.settings_editor.value.as_ref().map(|(_, input)| input.value.clone()));
+    assert_eq!(shown, Some(typed), "Enter edits the written value");
+}
+
 #[test]
 fn translated_filter_preserves_query_and_copied_setting_json() {
     let _pack = crate::nls::test_pack::set(serde_json::json!({

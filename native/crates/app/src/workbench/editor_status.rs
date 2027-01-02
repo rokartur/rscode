@@ -601,9 +601,26 @@ impl Workbench {
         } else if self.quick_inputs.focus.is_focused(window) {
             return false;
         }
-        match backwards {
+        let step = |window: &mut Window, cx: &mut Context<Self>| match backwards {
             true => window.focus_prev(cx),
             false => window.focus_next(cx),
+        };
+        // modalEditorPart.ts: Tab goes from the modal editor's last control to its first, and Shift+Tab back.
+        let modal = Some(self.keybindings_editor.modal_block.clone()).filter(|modal| modal.contains_focused(window, cx));
+        let start = window.focused(cx);
+        step(window, cx);
+        if let Some(modal) = modal {
+            let first = window.focused(cx);
+            while !modal.contains_focused(window, cx) {
+                step(window, cx);
+                if window.focused(cx) == first {
+                    // It has no tab stop.
+                    if let Some(start) = &start {
+                        window.focus(start, cx);
+                    }
+                    break;
+                }
+            }
         }
         if backwards && self.editor_focus.is_focused(window) && self.tab_in_content_hover(true, window, cx) {
             return true;
