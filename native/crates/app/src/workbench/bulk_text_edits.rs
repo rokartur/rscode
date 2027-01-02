@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use config::indentation::creation_options;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_bulk_edits::UndoStops;
 use gpui::Context;
@@ -276,6 +277,8 @@ impl Workbench {
             }
             let model = self.editors.model_mut(source_scheme, old).expect("model_paths_under");
             let mut document = model.document_mut();
+            // `editor.trimAutoWhitespace` of the new resource's folder.
+            document.trim_auto_whitespace = creation_options(&self.settings.lock().unwrap().configuration, &new, &document.language_id).trim_auto_whitespace;
             document.path = new;
             document.scheme = target_scheme.to_string();
         }

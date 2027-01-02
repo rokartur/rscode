@@ -411,6 +411,7 @@ impl Workbench {
     fn update_model_options(&mut self, before: Vec<CreationOptions>) {
         let after = self.model_creation_options();
         for ((model, old), new) in self.editors.all_editors_mut().zip(before).zip(after) {
+            model.document_mut().trim_auto_whitespace = new.trim_auto_whitespace;
             if old == new {
                 continue;
             }
