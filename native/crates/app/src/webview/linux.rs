@@ -44,6 +44,7 @@ use crate::theme::Theme;
 pub type View = Rc<Offscreen>;
 
 mod clipboard;
+mod primary;
 mod pump;
 
 thread_local! {
@@ -312,7 +313,10 @@ pub fn pump_gtk(cx: &mut App) {
             }
             cx.update(upload_painted);
             if clipboard::bridged() {
-                cx.update(clipboard::sync);
+                cx.update(|cx| {
+                    clipboard::sync(cx);
+                    primary::sync(cx);
+                });
             }
             pump.ran(&context, dispatched);
             pump.wait(cx.background_executor()).await;
@@ -1752,6 +1756,9 @@ impl Native {
         // The URL of the committed page: `uri()` names a requested page from the start of its load, while the old document
         // still runs, so only `Committed` says which document is the one posting.
         let committed = Rc::new(Cell::new(false));
+        if clipboard::bridged() {
+            primary::install(&content, &web, committed.clone());
+        }
         web.connect_load_changed({
             let resources = resources.clone();
             let committed = committed.clone();
@@ -1912,6 +1919,9 @@ impl Drop for Native {
     fn drop(&mut self) {
         self.content.unregister_script_message_handler(MESSAGE_HANDLER);
         self.content.unregister_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
+        if clipboard::bridged() {
+            primary::uninstall(&self.content);
+        }
         self.release_keyboard();
         self.proxy.stop();
         self.proxy.close();
@@ -2581,6 +2591,69 @@ mod tests {
         let status = std::process::Command::new(std::env::current_exe().unwrap()).args([path.as_str(), "--exact", "--test-threads=1", "--nocapture"]).env("RSCODE_GTK_TEST", "1").status().unwrap();
         assert!(status.success(), "{path} under GTK: {status}");
         false
+    }
+
+    /// Exercise the Wayland bridge explicitly under Xvfb. The test GPUI platform owns PRIMARY.
+    #[gpui::test]
+    fn primary_messages_cross_the_isolated_world_only_after_commit(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        use gpui::ClipboardItem;
+        use gtk::glib;
+        use webkit2gtk::{UserContentManager, UserContentManagerExt, WebContext, WebView, WebViewExt};
+
+        use super::{Offscreen, clipboard, primary};
+
+        if !in_gtk_child("primary_messages_cross_the_isolated_world_only_after_commit") {
+            return;
+        }
+        let content = UserContentManager::new();
+        let web = WebView::builder().web_context(&WebContext::new_ephemeral()).user_content_manager(&content).build();
+        let committed = Rc::new(Cell::new(false));
+        primary::install(&content, &web, committed.clone());
+        let view = Offscreen::new(web.clone());
+        let context = glib::MainContext::default();
+        let loaded = Rc::new(Cell::new(false));
+        web.connect_load_changed({
+            let loaded = loaded.clone();
+            move |_, event| {
+                if event == webkit2gtk::LoadEvent::Finished {
+                    loaded.set(true);
+                }
+            }
+        });
+        web.load_html("<textarea>selection</textarea>", None);
+        let timeout = Duration::from_secs(10);
+        context.block_on(glib::future_with_timeout(timeout, async {
+            while !loaded.get() {
+                glib::timeout_future(Duration::from_millis(5)).await;
+            }
+        })).unwrap();
+        let eval = |script: &str| {
+            let result = web.evaluate_javascript_future(script, Some(primary::WORLD), None);
+            context.block_on(glib::future_with_timeout(timeout, result)).unwrap().unwrap().to_string()
+        };
+        cx.update(|cx| cx.write_to_primary(ClipboardItem::new_string("old".into())));
+        eval("window.webkit.messageHandlers.rscodePrimary.postMessage('signored'); true");
+        cx.update(primary::sync);
+        assert_eq!(cx.update(|cx| cx.read_from_primary().unwrap().text()).as_deref(), Some("old"));
+
+        committed.set(true);
+        eval("window.webkit.messageHandlers.rscodePrimary.postMessage('sselected'); true");
+        assert_eq!(cx.update(|cx| cx.read_from_primary().unwrap().text()).as_deref(), Some("old"));
+        cx.update(primary::sync);
+        assert_eq!(cx.update(|cx| cx.read_from_primary().unwrap().text()).as_deref(), Some("selected"));
+
+        eval("window.rscodeDeliverPrimary = (id, text) => { window.reply = [id, text]; }; window.webkit.messageHandlers.rscodePrimary.postMessage('p42'); true");
+        cx.update(primary::sync);
+        cx.run_until_parked();
+        assert_eq!(eval("JSON.stringify(window.reply)"), r#"["42","selected"]"#);
+        eval("window.rscodeCancelPrimary = () => { window.cancelled = true; }; true");
+        clipboard::paste(&view);
+        assert_eq!(eval("String(window.cancelled)"), "true");
+        primary::uninstall(&content);
+        assert!(content.register_script_message_handler_in_world(primary::HANDLER, primary::WORLD));
+        content.unregister_script_message_handler_in_world(primary::HANDLER, primary::WORLD);
     }
 
     /// WebKit can change its cursor without changing a pixel. Only the webview's hitbox should get that cursor.

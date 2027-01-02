@@ -1183,14 +1183,19 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().read_clipboard_format(format)
     }
 
-    #[cfg(all(target_os = "linux", feature = "x11"))]
+    #[cfg(all(target_os = "linux", any(feature = "x11", feature = "wayland")))]
     fn read_selection_async(
         &self,
         primary: bool,
         fallback: Option<&'static str>,
     ) -> Option<Task<Option<gpui::ClipboardOffer>>> {
         match &*self.connection.borrow() {
+            #[cfg(feature = "x11")]
             DisplayConnection::X11(client) => Some(client.read_selection_async(primary, fallback)),
+            #[cfg(feature = "wayland")]
+            DisplayConnection::Wayland(client) if primary && fallback.is_none() => {
+                Some(client.read_primary_async())
+            }
             _ => None,
         }
     }

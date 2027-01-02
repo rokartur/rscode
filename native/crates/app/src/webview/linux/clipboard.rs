@@ -90,6 +90,7 @@ fn is_wayland(display_type: &str) -> bool {
 
 /// Pastes GPUI's clipboard into `view` (`Offscreen::paste_from_gtk`) at the next `sync`, which has the `App`.
 pub(super) fn paste(view: &Rc<Offscreen>) {
+    super::primary::cancel(&view.web);
     PENDING.with(|pending| pending.borrow_mut().pastes.push(Rc::downgrade(view)));
     pump::nudge_pump();
 }

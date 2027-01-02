@@ -742,6 +742,24 @@ impl Platform for TestPlatform {
         *self.current_clipboard_item.lock() = Some(item);
     }
 
+    #[cfg(target_os = "linux")]
+    fn read_selection_async(
+        &self,
+        primary: bool,
+        fallback: Option<&'static str>,
+    ) -> Option<crate::Task<Option<crate::ClipboardOffer>>> {
+        if !primary || fallback.is_some() {
+            return None;
+        }
+        let text = self
+            .read_from_primary()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        Some(crate::Task::ready(Some(
+            crate::ClipboardSelection::Text(text).into(),
+        )))
+    }
+
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn read_from_primary(&self) -> Option<ClipboardItem> {
         self.current_primary_item.lock().clone()
