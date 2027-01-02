@@ -11,6 +11,7 @@ use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::hover::HoverContent;
 
 const VIEW: &str = "test.tree";
 
@@ -524,6 +525,56 @@ fn a_resource_with_a_query_draws_its_files_icon(cx: &mut TestAppContext) {
     let cell = super::resource_path(&json!({ "scheme": "vscode-notebook-cell", "path": "/repo/src/section.ipynb", "query": query, "fragment": "W0sZmlsZQ" })).unwrap();
     assert_eq!(cell, Path::new("/repo/src/section.ipynb"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// treeView.ts `renderElement`: an item with a file `resourceUri` is a resource label with `explorer.decorations`, so a
+/// decoration provider's badge follows it; an item without a resource has none (rscode#241).
+#[gpui::test]
+fn a_resource_item_shows_its_file_decoration(cx: &mut TestAppContext) {
+    let mut decorated = item("a", None, 0);
+    decorated["resourceUri"] = json!({ "$mid": 1, "scheme": "file", "path": "/project/a.ts" });
+    let (workbench, cx, receiver) = shown_tree("decorations", json!({}), &[(Value::Null, json!([[0, decorated, item("b", None, 0)]]))], false, cx);
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadDecorations", method: "$registerDecorationProvider".into(), args: vec![json!(7), json!("Projects")] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(register, window, cx)));
+    let answer = |method: &str, args: &[Value]| match method {
+        "$provideDecorations" => args[1].as_array().unwrap().iter().filter(|request| request["uri"]["path"] == "/project/a.ts").map(|request| (request["id"].to_string(), json!([false, "Project", "PR", { "id": "list.warningForeground" }]))).collect(),
+        _ => Value::Null,
+    };
+    let asked = sent_with(&receiver, cx, answer);
+    assert_eq!(asked.iter().filter(|(method, _)| *method == "$provideDecorations").count(), 1);
+    assert!(cx.debug_bounds("tree-badge-a").is_some(), "the badge follows the label");
+    assert!(cx.debug_bounds("tree-badge-b").is_none());
+    workbench.read_with(cx, |workbench, _| {
+        let hover = |tooltip: Value| {
+            let mut decorated = item("a", None, 0);
+            decorated["resourceUri"] = json!({ "$mid": 1, "scheme": "file", "path": "/project/a.ts" });
+            decorated["tooltip"] = tooltip;
+            let tree = crate::custom_tree::CustomTree::default();
+            let item = crate::custom_tree::TreeItem::from_dto(decorated);
+            match workbench.tree_item_hover("decorations", &tree, &item, workbench.tree_item_decoration(&item).as_ref()) {
+                Some(HoverContent::Text(text)) => text,
+                Some(HoverContent::Markdown(markdown)) => markdown["value"].as_str().unwrap().to_owned(),
+                _ => String::new(),
+            }
+        };
+        assert!(hover(Value::Null).ends_with("a.ts \u{2022} Project"));
+        assert_eq!(hover(json!("Mine")), "Mine \u{2022} Project");
+        assert_eq!(hover(json!({ "value": "**Mine**" })), "**Mine** \u{2022} Project");
+        assert_eq!(hover(json!("")), "");
+        workbench.decorations.borrow_mut().set(7, "/project/a.ts", Some(crate::decorations::DecorationData { weight: 10, bubble: false, tooltip: Some("[x](command:y) $(bug)".into()), letter: None, color: None }));
+        let escaped = hover(json!({ "value": "Mine", "isTrusted": true, "supportThemeIcons": true }));
+        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: &escaped, is_trusted: &json!(true), support_theme_icons: true, support_html: true });
+        let [crate::markdown::Block::Paragraph(text)] = &blocks[..] else { panic!("one paragraph") };
+        assert!(text.spans.iter().all(|span| span.link.is_none()) && text.icons.is_empty(), "another extension's text adds no command link or icon: {escaped}");
+    });
+    let user = std::env::temp_dir().join(format!("rscode-tree-view-{}-decorations/User", std::process::id()));
+    workbench.update(cx, |workbench, cx| {
+        *workbench.settings.lock().unwrap() = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None);
+        workbench.settings.lock().unwrap().update_value("explorer.decorations.badges", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("tree-badge-a").is_none(), "explorer.decorations.badges");
 }
 
 /// treeView.ts `URI.revive(icon)`: a file icon URI is opened through its `fsPath`, other schemes keep their `path`.

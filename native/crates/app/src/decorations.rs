@@ -52,6 +52,10 @@ pub struct Decorations {
     cache: BTreeMap<String, HashMap<u64, Entry>>,
     /// Resources a label asked for that are not requested yet, per provider.
     wanted: HashSet<(u64, String)>,
+    /// A label read a resource whose request another view's label sent, since the last `take_read_pending`.
+    read_pending: bool,
+    /// The views of such labels: the next answer redraws them too.
+    pub waiting: HashSet<gpui::EntityId>,
     next_id: u64,
 }
 
@@ -105,8 +109,10 @@ impl Decorations {
     pub fn decoration(&mut self, path: &str, include_children: bool) -> Option<Decoration> {
         let entries = self.cache.get(&key(path));
         for &provider in &self.providers {
-            if provider != MARKERS_PROVIDER && !entries.is_some_and(|entries| entries.contains_key(&provider)) {
-                self.wanted.insert((provider, path.to_owned()));
+            match entries.and_then(|entries| entries.get(&provider)) {
+                Some(None) => self.read_pending = true,
+                None if provider != MARKERS_PROVIDER => _ = self.wanted.insert((provider, path.to_owned())),
+                _ => {}
             }
         }
         let mut data: Vec<(usize, &DecorationData)> = Vec::new();
@@ -153,6 +159,10 @@ impl Decorations {
             false => Some(letters.join(", ")).filter(|letter| !letter.is_empty()),
         };
         Some(Decoration { color, letter, tooltip, bubbled })
+    }
+
+    pub fn take_read_pending(&mut self) -> bool {
+        std::mem::take(&mut self.read_pending)
     }
 
     /// The requests to send, per provider: `[{ id, uri }]` with the ids' paths; their entries become pending.
@@ -209,6 +219,13 @@ mod tests {
         let mut decorations = Decorations::default();
         decorations.register(1);
         assert_eq!(decorations.decoration("/w/src/a.ts", false), None, "asked, not answered yet");
+        assert!(!decorations.take_read_pending(), "the view that asks gets the answer");
+        let requests = decorations.take_requests();
+        decorations.decoration("/w/src/a.ts", false);
+        assert!(decorations.take_read_pending() && !decorations.take_read_pending(), "another view waits for it");
+        decorations.forget(1, None);
+        drop(requests);
+        decorations.decoration("/w/src/a.ts", false);
         answer(&mut decorations, &[("/w/src/a.ts", json!([true, "Modified", "M", { "id": "gitDecoration.modifiedResourceForeground" }]))]);
         let file = decorations.decoration("/w/src/a.ts", false).unwrap();
         assert_eq!((file.letter.as_deref(), file.tooltip.as_deref(), file.color.as_deref()), (Some("M"), Some("Modified"), Some("gitDecoration.modifiedResourceForeground")));
