@@ -45,18 +45,23 @@
 			"zipNotOneApp": "File zip pembaruan tidak berisi tepat satu bundel aplikasi"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Tambahkan ke .gitignore",
 			"append": "Tambahkan",
 			"appendDetail": "Tambahkan ke file .gitignore yang ada",
 			"appended": "{0} ditambahkan ke .gitignore yang ada di root proyek",
 			"command": "Tambahkan Gitignore",
 			"created": "File .gitignore dibuat di root proyek berdasarkan {0}",
+			"dirty": "Simpan {0} sebelum menambahkan file.",
 			"downloadFailed": "Gagal mengunduh templat .gitignore dengan kode status {0}",
+			"invalidName": "Nama file ini tidak dapat dinyatakan dalam .gitignore",
 			"noFolder": "Tidak ada ruang kerja/direktori yang terbuka",
 			"notOnDisk": "{0} bukan folder di disk ini",
 			"overwrite": "Timpa",
 			"overwriteDetail": "Timpa file .gitignore yang ada",
+			"regularFile": ".gitignore harus berupa file biasa",
 			"selectTemplate": "Pilih templat .gitignore",
 			"symbolicLink": "{0} adalah tautan simbolis, yang tidak dibaca Git",
+			"unsafeTarget": "Penulisan ditolak karena .gitignore adalah tautan atau bukan file biasa",
 			"write": "menulis {0}"
 		},
 		"rscode/workbench/errors": {

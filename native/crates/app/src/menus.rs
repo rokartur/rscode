@@ -864,6 +864,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExplorerContext, None, "filesExplorer.paste", "Paste", "5_cutcopypaste", 20., Some("explorerResourceIsFolder"), Some("!explorerResourceReadonly && fileCopied")),
     (MenuId::ExplorerContext, None, "copyFilePath", "Copy Path", "6_copypath", 10., Some("isFileSystemResource"), None),
     (MenuId::ExplorerContext, None, "copyRelativeFilePath", "Copy Relative Path", "6_copypath", 20., Some("isFileSystemResource"), None),
+    (MenuId::ExplorerContext, None, "explorer.addToGitignore", "Add to .gitignore", "7_modification", 5., Some("explorerCanIgnore"), None),
     (MenuId::ExplorerContext, None, "renameFile", "Rename...", "7_modification", 10., Some("!explorerResourceIsRoot"), Some("!explorerResourceReadonly")),
     (MenuId::ExplorerContext, None, "moveFileToTrash", "Delete", "7_modification", 20., Some("!explorerResourceIsRoot && explorerResourceMoveableToTrash"), None),
     (MenuId::ExplorerContext, None, "deleteFile", "Delete Permanently", "7_modification", 20., Some("!explorerResourceIsRoot && !explorerResourceMoveableToTrash"), None),
@@ -1286,6 +1287,7 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
             // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
             // no scope for.
             let value = match (item.menu, title.as_str()) {
+                (MenuId::ExplorerContext, "Add to .gitignore") => crate::nls::localize_key(Some("rscode/workbench/addGitignore#addSelection"), title),
                 (MenuId::EditorContext, "Toggle Block Comment Around Lines") => crate::nls::localize_key(Some("rscode/editor/comment#blockCommentLines"), title),
                 (MenuId::MenubarAppearanceMenu, "Menu &&Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#miMenuBar"), title),
                 (MenuId::TitleBarContext | MenuId::TitleBarTitleContext, "Menu Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#miMenuBarNoMnemonic"), title),

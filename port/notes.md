@@ -1886,6 +1886,8 @@ Left as it is: upstream caches the extension scan on disk, but a scan of the 97 
 
 ## Add Gitignore
 
+The Explorer action (rscode#2002) writes anchored patterns to the nearest registered Git root. VS Code’s `extensions/git/src/repository.ts` uses a workspace edit. RSCode refuses unsaved ignore files in the active window and appends on a background thread.
+
 Decision (Artur, 2026-12-24): RSCode has the command of the extension codezombiech.gitignore 0.10.0 built in, which upstream does not have: Add Gitignore in the Command Palette writes a template of github.com/github/gitignore to a workspace folder (`app/src/workbench/add_gitignore.rs`). The picks, the messages and the list (the repository's root and `Global`) are the extension's. It keeps the extension's command id, so a user's keybinding stays valid, the palette shows one entry, and an installed extension's handler runs instead of this one. The language of `.gitignore` files needs nothing: upstream's git-base has it.
 
 - The extension asks GitHub's REST API for two folder lists and one file. That API has a rate limit, so the extension also needs a cache, the setting `gitignore.cacheExpirationInterval` and a GitHub sign-in. The port downloads the repository's archive, about 80 KB in one request outside that API, and has none of the three. gibo clones the repository (`utils/utils.go`) and JetBrains' idea-gitignore bundles it as a submodule: a clone leaves a folder to keep up to date, and a bundled copy ages with the release.

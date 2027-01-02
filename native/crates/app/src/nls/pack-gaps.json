@@ -38,18 +38,23 @@
 			"zipNotOneApp": "Soubor zip aktualizace neobsahuje přesně jednu sadu aplikace"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Přidat do .gitignore",
 			"append": "Připojit",
 			"appendDetail": "Připojit k existujícímu souboru .gitignore",
 			"appended": "Šablona {0} byla připojena k existujícímu souboru .gitignore v kořenu projektu",
 			"command": "Přidat Gitignore",
 			"created": "V kořenu projektu byl vytvořen soubor .gitignore podle šablony {0}",
+			"dirty": "Před přidáním souborů uložte soubor {0}.",
 			"downloadFailed": "Stažení šablon .gitignore selhalo se stavovým kódem {0}",
+			"invalidName": "Tento název souboru nelze zapsat do .gitignore",
 			"noFolder": "Není otevřený žádný pracovní prostor ani adresář",
 			"notOnDisk": "{0} není složka na tomto disku",
 			"overwrite": "Přepsat",
 			"overwriteDetail": "Přepsat existující soubor .gitignore",
+			"regularFile": "Očekával se běžný soubor .gitignore",
 			"selectTemplate": "Vyberte šablonu .gitignore",
 			"symbolicLink": "{0} je symbolický odkaz, který Git nečte",
+			"unsafeTarget": "Zápis byl odmítnut, protože .gitignore je odkaz nebo nejde o běžný soubor",
 			"write": "zápis {0}"
 		},
 		"rscode/workbench/errors": {
@@ -356,18 +361,23 @@
 			"zipNotOneApp": "Die ZIP-Datei des Updates enthält nicht genau ein App-Bundle"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Zu .gitignore hinzufügen",
 			"append": "Anfügen",
 			"appendDetail": "An die vorhandene .gitignore-Datei anfügen",
 			"appended": "{0} wurde an die vorhandene .gitignore-Datei im Projektstamm angefügt",
 			"command": "Gitignore hinzufügen",
 			"created": "Die .gitignore-Datei wurde im Projektstamm auf Grundlage von {0} erstellt",
+			"dirty": "Speichern Sie {0}, bevor Sie Dateien hinzufügen.",
 			"downloadFailed": "Fehler beim Herunterladen der .gitignore-Vorlagen, Statuscode {0}",
+			"invalidName": "Dieser Dateiname lässt sich in .gitignore nicht darstellen",
 			"noFolder": "Kein Arbeitsbereich oder Verzeichnis geöffnet",
 			"notOnDisk": "{0} ist kein Ordner auf diesem Datenträger",
 			"overwrite": "Überschreiben",
 			"overwriteDetail": "Vorhandene .gitignore-Datei überschreiben",
+			"regularFile": "Eine reguläre .gitignore-Datei wurde erwartet",
 			"selectTemplate": ".gitignore-Vorlage auswählen",
 			"symbolicLink": "{0} ist ein symbolischer Link, den Git nicht liest",
+			"unsafeTarget": "Schreiben abgelehnt, da .gitignore ein Link oder keine reguläre Datei ist",
 			"write": "Schreiben von {0}"
 		},
 		"rscode/workbench/errors": {
@@ -674,18 +684,23 @@
 			"zipNotOneApp": "El archivo zip de la actualización no contiene exactamente un paquete de aplicación"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Agregar a .gitignore",
 			"append": "Anexar",
 			"appendDetail": "Anexar al archivo .gitignore existente",
 			"appended": "Se anexó {0} al archivo .gitignore existente en la raíz del proyecto",
 			"command": "Agregar Gitignore",
 			"created": "Se creó el archivo .gitignore en la raíz del proyecto a partir de {0}",
+			"dirty": "Guarde {0} antes de agregar archivos.",
 			"downloadFailed": "No se pudieron descargar las plantillas de .gitignore; código de estado: {0}",
+			"invalidName": "No se puede representar este nombre de archivo en .gitignore",
 			"noFolder": "No hay ningún área de trabajo o directorio abierto",
 			"notOnDisk": "{0} no es una carpeta de este disco",
 			"overwrite": "Sobrescribir",
 			"overwriteDetail": "Sobrescribir el archivo .gitignore existente",
+			"regularFile": "Se esperaba un archivo .gitignore normal",
 			"selectTemplate": "Seleccione una plantilla de .gitignore",
 			"symbolicLink": "{0} es un vínculo simbólico, que Git no lee",
+			"unsafeTarget": "No se puede escribir en .gitignore porque es un enlace o no es un archivo normal",
 			"write": "escritura de {0}"
 		},
 		"rscode/workbench/errors": {
@@ -992,18 +1007,23 @@
 			"zipNotOneApp": "Le fichier zip de la mise à jour ne contient pas exactement un paquet d’application"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Ajouter à .gitignore",
 			"append": "Ajouter à la fin",
 			"appendDetail": "Ajouter à la fin du fichier .gitignore existant",
 			"appended": "{0} a été ajouté au fichier .gitignore existant à la racine du projet",
 			"command": "Ajouter un Gitignore",
 			"created": "Le fichier .gitignore a été créé à la racine du projet à partir de {0}",
+			"dirty": "Enregistrez {0} avant d’y ajouter des fichiers.",
 			"downloadFailed": "Échec du téléchargement des modèles .gitignore avec le code d’état {0}",
+			"invalidName": "Impossible de représenter ce nom de fichier dans .gitignore",
 			"noFolder": "Aucun espace de travail ou répertoire ouvert",
 			"notOnDisk": "{0} n’est pas un dossier de ce disque",
 			"overwrite": "Remplacer",
 			"overwriteDetail": "Remplacer le fichier .gitignore existant",
+			"regularFile": "Un fichier .gitignore ordinaire était attendu",
 			"selectTemplate": "Sélectionner un modèle .gitignore",
 			"symbolicLink": "{0} est un lien symbolique, que Git ne lit pas",
+			"unsafeTarget": "Écriture refusée car .gitignore est un lien ou n’est pas un fichier ordinaire",
 			"write": "écriture de {0}"
 		},
 		"rscode/workbench/errors": {
@@ -1310,18 +1330,23 @@
 			"zipNotOneApp": "Il file zip dell'aggiornamento non contiene esattamente un bundle di app"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Aggiungi a .gitignore",
 			"append": "Accoda",
 			"appendDetail": "Accoda al file .gitignore esistente",
 			"appended": "{0} accodato al file .gitignore esistente nella radice del progetto",
 			"command": "Aggiungi Gitignore",
 			"created": "File .gitignore creato nella radice del progetto in base a {0}",
+			"dirty": "Salvare {0} prima di aggiungere file.",
 			"downloadFailed": "Il download dei modelli .gitignore non è riuscito, codice di stato {0}",
+			"invalidName": "Impossibile rappresentare questo nome di file in .gitignore",
 			"noFolder": "Nessuna area di lavoro o directory aperta",
 			"notOnDisk": "{0} non è una cartella di questo disco",
 			"overwrite": "Sovrascrivi",
 			"overwriteDetail": "Sovrascrivi il file .gitignore esistente",
+			"regularFile": "Era previsto un file .gitignore normale",
 			"selectTemplate": "Selezionare un modello .gitignore",
 			"symbolicLink": "{0} è un collegamento simbolico, che Git non legge",
+			"unsafeTarget": "Scrittura rifiutata perché .gitignore è un collegamento o non è un file normale",
 			"write": "scrittura di {0}"
 		},
 		"rscode/workbench/errors": {
@@ -1628,18 +1653,23 @@
 			"zipNotOneApp": "更新プログラムの zip に含まれるアプリ バンドルが 1 つではありません"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": ".gitignore に追加",
 			"append": "追加",
 			"appendDetail": "既存の .gitignore ファイルに追加",
 			"appended": "プロジェクト ルートの既存の .gitignore に {0} を追加しました",
 			"command": "Gitignore の追加",
 			"created": "{0} に基づいてプロジェクト ルートに .gitignore ファイルを作成しました",
+			"dirty": "ファイルを追加する前に {0} を保存してください。",
 			"downloadFailed": ".gitignore テンプレートのダウンロードに失敗しました。状態コード: {0}",
+			"invalidName": "このファイル名は .gitignore で表現できません",
 			"noFolder": "ワークスペースまたはディレクトリが開かれていません",
 			"notOnDisk": "{0} はこのディスク上のフォルダーではありません",
 			"overwrite": "上書き",
 			"overwriteDetail": "既存の .gitignore ファイルを上書き",
+			"regularFile": ".gitignore は通常のファイルである必要があります",
 			"selectTemplate": ".gitignore テンプレートを選択",
 			"symbolicLink": "{0} はシンボリック リンクであり、Git では読み取られません",
+			"unsafeTarget": ".gitignore がリンクであるか、通常のファイルではないため、書き込みを拒否しました",
 			"write": "{0} の書き込み"
 		},
 		"rscode/workbench/errors": {
@@ -1946,18 +1976,23 @@
 			"zipNotOneApp": "업데이트 zip에 앱 번들이 정확히 하나 들어 있지 않습니다."
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": ".gitignore에 추가",
 			"append": "추가",
 			"appendDetail": "기존 .gitignore 파일에 추가",
 			"appended": "프로젝트 루트의 기존 .gitignore에 {0}을(를) 추가했습니다.",
 			"command": "Gitignore 추가",
 			"created": "{0}을(를) 기반으로 프로젝트 루트에 .gitignore 파일을 만들었습니다.",
+			"dirty": "파일을 추가하기 전에 {0}을(를) 저장하세요.",
 			"downloadFailed": ".gitignore 템플릿을 다운로드하지 못했습니다. 상태 코드: {0}",
+			"invalidName": "이 파일 이름은 .gitignore에 표현할 수 없습니다",
 			"noFolder": "열려 있는 작업 영역/디렉터리가 없습니다.",
 			"notOnDisk": "{0}은(는) 이 디스크의 폴더가 아닙니다.",
 			"overwrite": "덮어쓰기",
 			"overwriteDetail": "기존 .gitignore 파일 덮어쓰기",
+			"regularFile": ".gitignore는 일반 파일이어야 합니다",
 			"selectTemplate": ".gitignore 템플릿 선택",
 			"symbolicLink": "{0}은(는) Git이 읽지 않는 기호화된 링크입니다.",
+			"unsafeTarget": ".gitignore가 링크이거나 일반 파일이 아니므로 쓰기를 거부했습니다",
 			"write": "{0} 쓰기"
 		},
 		"rscode/workbench/errors": {
@@ -2264,18 +2299,23 @@
 			"zipNotOneApp": "Plik zip aktualizacji nie zawiera dokładnie jednego pakietu aplikacji"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Dodaj do .gitignore",
 			"append": "Dołącz",
 			"appendDetail": "Dołącz do istniejącego pliku .gitignore",
 			"appended": "Dołączono {0} do istniejącego pliku .gitignore w katalogu głównym projektu",
 			"command": "Dodaj Gitignore",
 			"created": "Utworzono plik .gitignore w katalogu głównym projektu na podstawie {0}",
+			"dirty": "Zapisz plik {0} przed dodaniem do niego plików.",
 			"downloadFailed": "Pobieranie szablonów .gitignore nie powiodło się, kod stanu: {0}",
+			"invalidName": "Nie można zapisać tej nazwy pliku w .gitignore",
 			"noFolder": "Nie otwarto żadnego obszaru roboczego ani katalogu",
 			"notOnDisk": "{0} nie jest folderem na tym dysku",
 			"overwrite": "Zastąp",
 			"overwriteDetail": "Zastąp istniejący plik .gitignore",
+			"regularFile": "Oczekiwano zwykłego pliku .gitignore",
 			"selectTemplate": "Wybierz szablon .gitignore",
 			"symbolicLink": "{0} jest linkiem symbolicznym, którego Git nie odczytuje",
+			"unsafeTarget": "Odmówiono zapisu, ponieważ .gitignore jest dowiązaniem lub nie jest zwykłym plikiem",
 			"write": "zapisywanie {0}"
 		},
 		"rscode/workbench/errors": {
@@ -2582,18 +2622,23 @@
 			"zipNotOneApp": "O arquivo zip da atualização não contém exatamente um pacote de aplicativo"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Adicionar ao .gitignore",
 			"append": "Acrescentar",
 			"appendDetail": "Acrescentar ao arquivo .gitignore existente",
 			"appended": "{0} foi acrescentado ao .gitignore existente na raiz do projeto",
 			"command": "Adicionar Gitignore",
 			"created": "O arquivo .gitignore foi criado na raiz do projeto com base em {0}",
+			"dirty": "Salve {0} antes de adicionar arquivos.",
 			"downloadFailed": "Falha ao baixar os modelos de .gitignore com o código de status {0}",
+			"invalidName": "Não é possível representar este nome de arquivo no .gitignore",
 			"noFolder": "Nenhum espaço de trabalho ou diretório aberto",
 			"notOnDisk": "{0} não é uma pasta neste disco",
 			"overwrite": "Substituir",
 			"overwriteDetail": "Substituir o arquivo .gitignore existente",
+			"regularFile": "Era esperado um arquivo .gitignore comum",
 			"selectTemplate": "Selecione um modelo de .gitignore",
 			"symbolicLink": "{0} é um link simbólico, que o Git não lê",
+			"unsafeTarget": "Gravação recusada porque .gitignore é um link ou não é um arquivo comum",
 			"write": "gravação de {0}"
 		},
 		"rscode/workbench/errors": {
@@ -2900,18 +2945,23 @@
 			"zipNotOneApp": "ZIP-файл обновления содержит не ровно один пакет приложения"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Добавить в .gitignore",
 			"append": "Дополнить",
 			"appendDetail": "Дополнить существующий файл .gitignore",
 			"appended": "{0} добавлено в существующий файл .gitignore в корне проекта",
 			"command": "Добавить Gitignore",
 			"created": "В корне проекта создан файл .gitignore на основе {0}",
+			"dirty": "Сохраните {0}, прежде чем добавлять в него файлы.",
 			"downloadFailed": "Не удалось скачать шаблоны .gitignore, код состояния: {0}",
+			"invalidName": "Это имя файла невозможно представить в .gitignore",
 			"noFolder": "Рабочая область или каталог не открыты",
 			"notOnDisk": "{0} не является папкой на этом диске",
 			"overwrite": "Перезаписать",
 			"overwriteDetail": "Перезаписать существующий файл .gitignore",
+			"regularFile": "Ожидался обычный файл .gitignore",
 			"selectTemplate": "Выберите шаблон .gitignore",
 			"symbolicLink": "{0} является символической ссылкой, которую Git не читает",
+			"unsafeTarget": "Запись отклонена, так как .gitignore является ссылкой или не является обычным файлом",
 			"write": "запись {0}"
 		},
 		"rscode/workbench/errors": {
@@ -3218,18 +3268,23 @@
 			"zipNotOneApp": "Güncelleştirme zip dosyası tam olarak bir uygulama paketi içermiyor"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": ".gitignore dosyasına ekle",
 			"append": "Sona Ekle",
 			"appendDetail": "Mevcut .gitignore dosyasının sonuna ekle",
 			"appended": "{0}, proje kökündeki mevcut .gitignore dosyasının sonuna eklendi",
 			"command": "Gitignore Ekle",
 			"created": "Proje kökünde {0} temel alınarak .gitignore dosyası oluşturuldu",
+			"dirty": "Dosya eklemeden önce {0} dosyasını kaydedin.",
 			"downloadFailed": ".gitignore şablonları indirilemedi, durum kodu: {0}",
+			"invalidName": "Bu dosya adı .gitignore içinde ifade edilemiyor",
 			"noFolder": "Açık çalışma alanı/dizin yok",
 			"notOnDisk": "{0} bu diskte bir klasör değil",
 			"overwrite": "Üzerine Yaz",
 			"overwriteDetail": "Mevcut .gitignore dosyasının üzerine yaz",
+			"regularFile": "Normal bir .gitignore dosyası bekleniyordu",
 			"selectTemplate": "Bir .gitignore şablonu seçin",
 			"symbolicLink": "{0}, Git'in okumadığı bir sembolik bağlantı",
+			"unsafeTarget": ".gitignore bir bağlantı olduğu veya normal bir dosya olmadığı için yazma işlemi reddedildi",
 			"write": "{0} yazılıyor"
 		},
 		"rscode/workbench/errors": {
@@ -3536,18 +3591,23 @@
 			"zipNotOneApp": "更新 zip 包含的应用程序包不是恰好一个"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "添加到 .gitignore",
 			"append": "追加",
 			"appendDetail": "追加到现有 .gitignore 文件",
 			"appended": "已将 {0} 追加到项目根目录中的现有 .gitignore",
 			"command": "添加 Gitignore",
 			"created": "已根据 {0} 在项目根目录中创建 .gitignore 文件",
+			"dirty": "请先保存 {0}，再向其中添加文件。",
 			"downloadFailed": "下载 .gitignore 模板失败，状态代码为 {0}",
+			"invalidName": "无法在 .gitignore 中表示此文件名",
 			"noFolder": "未打开工作区/目录",
 			"notOnDisk": "{0} 不是此磁盘上的文件夹",
 			"overwrite": "覆盖",
 			"overwriteDetail": "覆盖现有 .gitignore 文件",
+			"regularFile": ".gitignore 应为普通文件",
 			"selectTemplate": "选择 .gitignore 模板",
 			"symbolicLink": "{0} 是符号链接，Git 不会读取它",
+			"unsafeTarget": ".gitignore 是链接或不是普通文件，已拒绝写入",
 			"write": "写入 {0}"
 		},
 		"rscode/workbench/errors": {
@@ -3854,18 +3914,23 @@
 			"zipNotOneApp": "更新 zip 未剛好包含一個應用程式套件組合"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "新增至 .gitignore",
 			"append": "附加",
 			"appendDetail": "附加至現有的 .gitignore 檔案",
 			"appended": "已將 {0} 附加至專案根目錄中現有的 .gitignore",
 			"command": "新增 Gitignore",
 			"created": "已根據 {0} 在專案根目錄中建立 .gitignore 檔案",
+			"dirty": "請先儲存 {0}，再將檔案新增至其中。",
 			"downloadFailed": "下載 .gitignore 範本失敗，狀態碼為 {0}",
+			"invalidName": "無法在 .gitignore 中表示此檔案名稱",
 			"noFolder": "未開啟工作區/目錄",
 			"notOnDisk": "{0} 不是此磁碟上的資料夾",
 			"overwrite": "覆寫",
 			"overwriteDetail": "覆寫現有的 .gitignore 檔案",
+			"regularFile": ".gitignore 應為一般檔案",
 			"selectTemplate": "選取 .gitignore 範本",
 			"symbolicLink": "{0} 是符號連結，Git 不會讀取",
+			"unsafeTarget": ".gitignore 是連結或不是一般檔案，已拒絕寫入",
 			"write": "寫入 {0}"
 		},
 		"rscode/workbench/errors": {

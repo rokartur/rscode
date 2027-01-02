@@ -43,18 +43,23 @@
 			"zipNotOneApp": "Oppdateringens zip-fil inneholder ikke nøyaktig én programpakke"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Legg til i .gitignore",
 			"append": "Legg til på slutten",
 			"appendDetail": "Legg til på slutten av den eksisterende .gitignore-filen",
 			"appended": "La til {0} i den eksisterende .gitignore-filen i prosjektroten",
 			"command": "Legg til Gitignore",
 			"created": "Opprettet .gitignore-filen i prosjektroten basert på {0}",
+			"dirty": "Lagre {0} før du legger til filer.",
 			"downloadFailed": "Nedlasting av .gitignore-malene mislyktes med statuskode {0}",
+			"invalidName": "Dette filnavnet kan ikke uttrykkes i .gitignore",
 			"noFolder": "Ingen arbeidsområde/mappe er åpen",
 			"notOnDisk": "{0} er ikke en mappe på denne disken",
 			"overwrite": "Overskriv",
 			"overwriteDetail": "Overskriv den eksisterende .gitignore-filen",
+			"regularFile": "Forventet en vanlig .gitignore-fil",
 			"selectTemplate": "Velg en .gitignore-mal",
 			"symbolicLink": "{0} er en symbolsk lenke, som Git ikke leser",
+			"unsafeTarget": "Skriving avvist fordi .gitignore er en lenke eller ikke er en vanlig fil",
 			"write": "skriving av {0}"
 		},
 		"rscode/workbench/errors": {

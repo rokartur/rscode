@@ -1528,3 +1528,34 @@ fn a_middle_click_opens_the_file_pinned_and_keeps_the_focus(cx: &mut TestAppCont
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().selected.clone()), [dir.join("a.txt")]);
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "the Explorer keeps the focus");
 }
+
+#[gpui::test]
+fn explorer_ignores_the_clicked_file_once_in_the_registered_repository(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-ignore", cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        let args = [json!(0), json!(null), json!("git"), json!("Git"), exthost::scan::file_uri(&dir), json!(null), json!({"scheme": "vscode-scm", "path": "git/scm0/input"})];
+        drop(wb.handle_scm_request("$registerSourceControl", &args, window, cx));
+    });
+    let file = point(px(120.), px(129.));
+    cx.simulate_mouse_down(file, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(file, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(menu_titles(&workbench, cx).iter().any(|label| label == "Add to .gitignore"));
+    cx.simulate_keystrokes("escape");
+    for _ in 0..2 {
+        select(&workbench, &dir.join("a.txt"), cx);
+        run(&workbench, "explorer.addToGitignore", cx);
+        assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).unwrap(), "/a.txt\n");
+    }
+    let ignore = dir.join(".gitignore");
+    workbench.update_in(cx, |wb, window, cx| {
+        wb.open_file(ignore.clone(), true, window, cx);
+        drop(wb.execute_command("type", vec![json!({ "text": "# draft" })], window, cx));
+    });
+    cx.run_until_parked();
+    select(&workbench, &dir.join("sub"), cx);
+    run(&workbench, "explorer.addToGitignore", cx);
+    assert!(workbench.read_with(cx, |wb, _| wb.editors.model("file", &ignore).unwrap().is_dirty()));
+    assert_eq!(std::fs::read_to_string(ignore).unwrap(), "/a.txt\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}

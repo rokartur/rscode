@@ -1,8 +1,9 @@
 //! Add Gitignore, the command of the extension codezombiech.gitignore 0.10.0 (src/extension.ts): writes a template of
 //! github.com/github/gitignore to a workspace folder. How it differs is in port/notes.md, "Add Gitignore".
 
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use exthost::targz::Package;
@@ -14,6 +15,8 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+mod selection;
 
 /// The extension's id: its keybindings keep working, and when it is installed its handler runs instead.
 pub(crate) const ADD_GITIGNORE: &str = "gitignore.addgitignore";
@@ -28,7 +31,64 @@ struct Template {
 }
 
 impl Workbench {
+    pub(super) fn ignore_selection(&self) -> Option<BTreeMap<PathBuf, Vec<PathBuf>>> {
+        let tree = self.folder.as_ref()?;
+        let roots: Vec<PathBuf> = self.scm.model.providers.iter()
+            .filter(|provider| provider.id == "git" && provider.root_uri["scheme"] == "file" && provider.root_uri["path"].is_string())
+            .map(|provider| PathBuf::from(crate::uri::json_fs_path(&provider.root_uri)))
+            .filter(|path| path.is_absolute())
+            .collect();
+        let mut groups = BTreeMap::new();
+        for path in tree.context(true, true) {
+            if !tree.is_local(&path) {
+                return None;
+            }
+            let root = selection::root_for(&roots, &path)?;
+            groups.entry(root.to_owned()).or_insert_with(Vec::new).push(path);
+        }
+        (!groups.is_empty()).then_some(groups)
+    }
+
     pub(super) fn register_add_gitignore_command(&mut self) {
+        self.commands.register("explorer.addToGitignore", |workbench, _, window, cx| {
+            let Some(groups) = workbench.ignore_selection() else { return Outcome::done() };
+            for root in groups.keys() {
+                let file = root.join(".gitignore");
+                if workbench.editors.all_editors().any(|editor| {
+                    let doc = editor.document();
+                    matches!(doc.scheme.as_str(), "file" | "untitled" | files::user_data::SCHEME) && files::paths_equal(&doc.path, &file) && editor.is_dirty()
+                }) {
+                    let message = crate::nls::localize_args("rscode/workbench/addGitignore#dirty", "Save {0} before adding files to it.", &[&file.to_string_lossy()]);
+                    workbench.notify_error(message.clone());
+                    cx.notify();
+                    return Outcome::error(message);
+                }
+            }
+            let (finished, receiver) = oneshot::channel();
+            let write = cx.background_executor().spawn(async move {
+                groups.into_iter().map(|(root, paths)| {
+                    let result = selection::append(&root, &paths);
+                    (root, result)
+                }).collect::<Vec<_>>()
+            });
+            cx.spawn_in(window, async move |workbench, cx| {
+                let results = write.await;
+                let _ = workbench.update_in(cx, |workbench, window, cx| {
+                    for (root, result) in results {
+                        match result {
+                            Ok(()) => drop(workbench.execute_command("git.refresh", vec![exthost::scan::file_uri(&root)], window, cx)),
+                            Err(error) => workbench.notify_error(format!("{}: {error}", root.join(".gitignore").display())),
+                        }
+                    }
+                    if let Some(tree) = &workbench.folder {
+                        tree.refresh();
+                    }
+                    cx.notify();
+                });
+                let _ = finished.send(Ok(Value::Null));
+            }).detach();
+            Outcome::Pending(receiver)
+        });
         self.commands.register(ADD_GITIGNORE, |workbench, _, window, cx| {
             workbench.add_gitignore(TEMPLATES_URL.into(), window, cx)
         });

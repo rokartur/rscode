@@ -466,7 +466,8 @@ impl Workbench {
         let anchor = gpui::Bounds { origin: position, size: gpui::Size::default() };
         // `setContextKeys` again: an editor registered since the focus moved is offered.
         self.explorer.available_editor_ids.take();
-        let context = self.key_context(window);
+        let mut context = self.key_context(window);
+        context.insert("explorerCanIgnore".into(), json!(self.ignore_selection().is_some()));
         self.show_context_menu(MenuId::ExplorerContext, &context, anchor, vec![arg, Value::Array(selection)], window, cx);
     }
 

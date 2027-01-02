@@ -45,18 +45,23 @@
 			"zipNotOneApp": "Tệp zip cập nhật không chứa đúng một gói ứng dụng"
 		},
 		"rscode/workbench/addGitignore": {
+			"addSelection": "Thêm vào .gitignore",
 			"append": "Nối thêm",
 			"appendDetail": "Nối thêm vào tệp .gitignore hiện có",
 			"appended": "Đã nối thêm {0} vào .gitignore hiện có trong thư mục gốc của dự án",
 			"command": "Thêm Gitignore",
 			"created": "Đã tạo tệp .gitignore trong thư mục gốc của dự án dựa trên {0}",
+			"dirty": "Hãy lưu {0} trước khi thêm tệp vào đó.",
 			"downloadFailed": "Tải xuống các mẫu .gitignore không thành công với mã trạng thái {0}",
+			"invalidName": "Không thể biểu diễn tên tệp này trong .gitignore",
 			"noFolder": "Không có không gian làm việc/thư mục nào đang mở",
 			"notOnDisk": "{0} không phải là thư mục trên đĩa này",
 			"overwrite": "Ghi đè",
 			"overwriteDetail": "Ghi đè tệp .gitignore hiện có",
+			"regularFile": ".gitignore phải là tệp thông thường",
 			"selectTemplate": "Chọn một mẫu .gitignore",
 			"symbolicLink": "{0} là liên kết tượng trưng mà Git không đọc",
+			"unsafeTarget": "Từ chối ghi vì .gitignore là liên kết hoặc không phải là tệp thông thường",
 			"write": "ghi {0}"
 		},
 		"rscode/workbench/errors": {
