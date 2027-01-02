@@ -626,18 +626,49 @@ impl Workbench {
         }
     }
 
-    /// `run`: dependencies first, then the task; the receiver gets its exit code once it ends.
+    /// `run` for the user (`TaskRunSource.User`): dependencies first, then the task; the receiver gets its exit code
+    /// once it ends.
     pub(super) fn run_task(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
-        self.run_requested_task(task, None, window, cx)
+        self.run_saved_task(task, None, true, window, cx)
     }
 
     /// `run` with the `$executeTask` it is for (`onDidSelectInstance`); without workspace trust (`_trust`) nothing runs.
     fn run_requested_task(&mut self, task: Task, requested: Option<RequestedExecution>, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
+        self.run_saved_task(task, requested, false, window, cx)
+    }
+
+    /// `_executeTask`: `_saveBeforeRun`, then the task. The save can change a tasks.json, so a task the user runs is
+    /// looked up again after it.
+    fn run_saved_task(&mut self, task: Task, requested: Option<RequestedExecution>, by_user: bool, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
         let (reply, receiver) = oneshot::channel();
         drop(self.with_task_trust(window, cx, move |workbench, window, cx| {
-            workbench.run_trusted_task(task, requested, reply, window, cx);
+            let mode = workbench.setting("task.saveBeforeRun");
+            // `isDirty`, which a tab about to be auto saved does not show.
+            let dirty = || workbench.editors.group_ids_mru().into_iter().any(|group| workbench.group_editors(group).iter().any(|editor| workbench.editor_shows_dirty(editor) || workbench.editors.editor_model(editor).is_dirty()));
+            if mode == "never" || !dirty() {
+                workbench.run_trusted_task(task, requested, reply, window, cx);
+                return Outcome::done();
+            }
+            cx.spawn_in(window, async move |workbench, cx| {
+                let task = match save_before_run(&workbench, cx, mode == "prompt").await {
+                    true if by_user && task.workspace_folder.is_some() => {
+                        let Ok(fetched) = workbench.update(cx, |workbench, cx| workbench.fetch_tasks(None, cx)) else { return };
+                        fetched.await.unwrap_or_default().into_iter().find(|saved| saved.map_key() == task.map_key()).unwrap_or(task)
+                    }
+                    _ => task,
+                };
+                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.run_trusted_task(task, requested, reply, window, cx));
+            })
+            .detach();
             Outcome::done()
         }));
+        receiver
+    }
+
+    /// terminalTaskSystem.ts `_executeDependencyTask`: the task system runs it, past `_saveBeforeRun`.
+    fn run_dependency(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<i32>> {
+        let (reply, receiver) = oneshot::channel();
+        self.run_trusted_task(task, None, reply, window, cx);
         receiver
     }
 
@@ -1244,7 +1275,7 @@ fn start_id_argument(start_id: Option<&str>) -> Value {
 async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dependencies: Vec<Task>, in_sequence: bool) -> bool {
     if in_sequence {
         for task in dependencies {
-            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+            let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_dependency(task, window, cx)) else { return false };
             if ended.await.ok().flatten() != Some(0) {
                 return false;
             }
@@ -1253,10 +1284,29 @@ async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
     }
     let mut started = Vec::new();
     for task in dependencies {
-        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) else { return false };
+        let Ok(ended) = workbench.update_in(cx, |workbench, window, cx| workbench.run_dependency(task, window, cx)) else { return false };
         started.push(ended);
     }
     join_all(started).await.into_iter().all(|code| code.ok().flatten() == Some(0))
+}
+
+/// `_saveBeforeRun` with a dirty editor open: asks first with `prompt`, then saves every editor but the untitled ones
+/// and reads the settings again; whether it saved.
+async fn save_before_run(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, prompt: bool) -> bool {
+    if prompt {
+        let answer = workbench.update_in(cx, |_, window, cx| {
+            let text = |key: &str, default: &'static str| crate::nls::localize_key(Some(&format!("vs/workbench/contrib/tasks/browser/abstractTaskService#{key}")), default).into_owned();
+            let buttons = [text("saveBeforeRun.save", "&&Save"), text("saveBeforeRun.dontSave", "Do&&n't Save")];
+            crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, gpui::PromptLevel::Info, &text("TaskSystem.saveBeforeRun.prompt.title", "Save all editors?"), Some(&text("detail", "Do you want to save all editors before running the task?")), &[&buttons[0], &buttons[1]], None, cx)
+        });
+        let Ok(answer) = answer else { return false };
+        if !matches!(answer.await, Ok((0, _))) {
+            return false;
+        }
+    }
+    let Ok(saves) = workbench.update(cx, |workbench, cx| workbench.save_all_editors(false, cx)) else { return false };
+    join_all(saves).await;
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx)).is_ok()
 }
 
 /// `TaskSourceDTO.to`: the folder a provider's task names as its scope, else the first one.
@@ -1925,6 +1975,76 @@ mod tests {
         let open = workbench.read_with(cx, |workbench, _| WorkbenchMarkers(workbench).is_open(&dir.join("a.txt")));
         assert!(open);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `_saveBeforeRun`: `task.saveBeforeRun` saves the dirty editors before a task runs, after asking with `prompt`; the
+    /// user's task is the one its tasks.json has after the save (rscode#1804).
+    #[gpui::test]
+    fn dirty_editors_are_saved_before_a_task_runs(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-save-before-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let write_task = |command: &str| std::fs::write(dir.join(".vscode/tasks.json"), json!({ "version": "2.0.0", "tasks": [{ "label": "show", "type": "shell", "command": command, "problemMatcher": [] }] }).to_string()).unwrap();
+        write_task("exit 0");
+        let workspace = config::workspace::Workspace::folder(dir.clone());
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (workbench, cx) = cx.add_window_view(|window, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.tasks.matchers = crate::tasks::problem_matcher::Registry::new(&[]);
+            workbench.open_file(file.clone(), true, window, cx);
+            workbench
+        });
+        cx.run_until_parked();
+        let set = |key: &str, value: &str, cx: &mut gpui::VisualTestContext| workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value(key, Some(&json!(value)), config::service::Target::User, None, &[]).unwrap());
+        let run = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx));
+                let task = workbench.configured_tasks().remove(0);
+                drop(workbench.run_task(task, window, cx));
+            });
+            cx.run_until_parked();
+        };
+        // The command lines of the tasks started since the last call, and the file on disk.
+        let started = |cx: &mut gpui::VisualTestContext| {
+            let started: Vec<Value> = workbench.update(cx, |workbench, _| workbench.tasks.active.drain(..).map(|active| active.task.execution.unwrap()["commandLine"].clone()).collect());
+            (started, std::fs::read_to_string(&file).unwrap())
+        };
+
+        set("task.saveBeforeRun", "never", cx);
+        run(cx);
+        assert_eq!(started(cx), (vec![json!("exit 0")], "a".into()));
+
+        set("task.saveBeforeRun", "prompt", cx);
+        set("window.dialogStyle", "custom", cx);
+        run(cx);
+        assert_eq!(started(cx), (vec![], "a".into()), "it asks first");
+        workbench.update(cx, |workbench, cx| {
+            let dialog = &workbench.dialogs[0].dialog;
+            assert_eq!(dialog.message, "Save all editors?");
+            assert_eq!(dialog.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["&&Save", "Do&&n't Save"]);
+            workbench.close_custom_dialog(1, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(started(cx), (vec![json!("exit 0")], "a".into()), "it runs without saving");
+
+        set("task.saveBeforeRun", "always", cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let task = workbench.configured_tasks().remove(0);
+            write_task("exit 1");
+            drop(workbench.run_task(task, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(started(cx), (vec![json!("exit 1")], "xxa".into()), "saved, then the task as it is now");
+
+        set("files.autoSave", "afterDelay", cx);
+        workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("files.autoSaveDelay", Some(&json!(1000)), config::service::Target::User, None, &[]).unwrap());
+        run(cx);
+        assert_eq!(started(cx), (vec![json!("exit 1")], "xxxa".into()), "saved before the auto save");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// abstractWorkspaceEditingService.ts `confirmRemoveFolders` with the vetoes of abstractTaskService.ts and
