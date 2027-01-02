@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { foreignImports } from './package.ts';
 import { mdxContributions, projectInfoResponse, readJsonc, removedTs7Option, useTsrs, workspaceRemovedOption } from './tsrs.js';
 
@@ -47,7 +47,13 @@ test('the client bundle may only import what the package ships', () => {
 	expect(foreignImports('require("@typescript/typescript/vscode"); import("left-pad"); require("vscode-languageclient-x");')).toEqual(['@typescript/typescript/vscode', 'left-pad', 'vscode-languageclient-x']);
 });
 
-const find = (files: Record<string, unknown>, file = '/p/tsconfig.json') => removedTs7Option(file, path => files[path] as object | undefined);
+// Match the native paths produced by path.resolve when following extends, including the drive on Windows.
+function configReader(files: Record<string, object>) {
+	const configs = new Map(Object.entries(files).map(([file, config]) => [resolve(file), config] as const));
+	return (path: string) => configs.get(path);
+}
+
+const find = (files: Record<string, object>, file = '/p/tsconfig.json') => removedTs7Option(resolve(file), configReader(files));
 
 test('a root config with an option TypeScript 7 removed is found', () => {
 	expect(find({})).toBeUndefined();
@@ -90,9 +96,9 @@ test('module amd, umd, system or none with no moduleResolution implies classic',
 
 test('the first workspace folder config with a removed option is reported', () => {
 	const files = { '/b/jsconfig.json': { compilerOptions: { baseUrl: '.' } }, '/a/tsconfig.json': {} };
-	const read = (path: string) => files[path as keyof typeof files];
-	expect(workspaceRemovedOption(['/a', '/b'], read)).toEqual({ name: 'jsconfig.json', option: 'baseUrl' });
-	expect(workspaceRemovedOption(['/a'], read)).toBeUndefined();
+	const read = configReader(files);
+	expect(workspaceRemovedOption([resolve('/a'), resolve('/b')], read)).toEqual({ name: 'jsconfig.json', option: 'baseUrl' });
+	expect(workspaceRemovedOption([resolve('/a')], read)).toBeUndefined();
 });
 
 test('an empty exact base is read, not skipped for its .json sibling', () => {
@@ -100,14 +106,15 @@ test('an empty exact base is read, not skipped for its .json sibling', () => {
 });
 
 test('layered extends read each file once', () => {
-	const files: Record<string, unknown> = { '/p/tsconfig.json': { extends: ['./l0a', './l0b'] } };
+	const files: Record<string, object> = { '/p/tsconfig.json': { extends: ['./l0a', './l0b'] } };
 	for (let layer = 0; layer < 10; layer++) {
 		const next = layer === 9 ? { compilerOptions: { baseUrl: '.' } } : { extends: [`./l${layer + 1}a`, `./l${layer + 1}b`] };
 		files[`/p/l${layer}a.json`] = next;
 		files[`/p/l${layer}b.json`] = next;
 	}
+	const read = configReader(files);
 	let reads = 0;
-	expect(removedTs7Option('/p/tsconfig.json', path => (reads++, files[path] as object | undefined))).toBe('baseUrl');
+	expect(removedTs7Option(resolve('/p/tsconfig.json'), path => (reads++, read(path)))).toBe('baseUrl');
 	expect(reads).toBeLessThanOrEqual(2 * Object.keys(files).length);
 });
 
