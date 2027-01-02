@@ -1183,9 +1183,11 @@ impl OpenEditor {
         for loser in losers(edits.iter().map(|edit| edit.replaces.as_slice())) {
             edits[loser] = CursorEdit::new(Vec::new(), self.selections[loser]);
         }
-        let selections = selections_after(&edits, &self.selections);
+        let mut selections = selections_after(&edits, &self.selections);
         let mut replaces: Vec<Replace> = edits.into_iter().flat_map(|edit| edit.replaces).collect();
-        replaces.extend(self.auto_whitespace_trims(replaces.iter().map(|edit| (edit.start, edit.end, edit.text.as_str()))));
+        let trims = self.auto_whitespace_trims(replaces.iter().map(|edit| (edit.start, edit.end, edit.text.as_str())));
+        move_off_trimmed_lines(&mut selections, &trims, &replaces);
+        replaces.extend(trims);
         let change = self.apply(replaces, selections, reason)?;
         self.unfold_at_hidden_cursors();
         Some(change)
@@ -1569,6 +1571,20 @@ pub struct Pasted<'a> {
     pub is_block: bool,
 }
 
+/// Puts the `selections` after `replaces` that are on a line `trims` empties at its start, as upstream's tracked
+/// selections end up: a whole line pasted above it, or a line break inserted at its end, leaves the cursor on it.
+fn move_off_trimmed_lines(selections: &mut [Selection], trims: &[Replace], replaces: &[Replace]) {
+    for trim in trims {
+        // `auto_whitespace_trims`: an edit on the line itself adds lines at its start or at its end.
+        let above = replaces.iter().filter(|edit| edit.end.line < trim.start.line || edit.end == trim.start);
+        let added: isize = above.map(|edit| edit.text.matches('\n').count() as isize - (edit.end.line - edit.start.line) as isize).sum();
+        let line = (trim.start.line as isize + added) as usize;
+        for position in selections.iter_mut().flat_map(|selection| [&mut selection.anchor, &mut selection.head]).filter(|position| position.line == line) {
+            position.column = 0;
+        }
+    }
+}
+
 /// `firstNonWhitespaceIndex(line) === -1`.
 fn is_blank(line: &str) -> bool {
     line.chars().all(|c| c == ' ' || c == '\t')
@@ -1946,6 +1962,25 @@ pub(super) mod tests {
         model.move_to(Position::new(4, 5), false);
         model.type_text("something");
         assert_eq!(model.document().lines, ["    if (a) {", "        ", "", "", "    }something"]);
+    }
+
+    /// The cursor stays on the line its edit empties: below a whole line pasted there, before a line break inserted there.
+    #[test]
+    fn the_cursor_goes_to_the_start_of_the_line_it_empties() {
+        let tabbed = || {
+            let mut model = editor("", "\n");
+            model.tab(no_rules(Strategy::Full));
+            assert_eq!(model.document().lines, ["    "]);
+            model
+        };
+        let mut pasted = tabbed();
+        pasted.paste(Pasted { text: "x\n", paste_on_new_line: true, multicursor_text: None, is_block: false }, false, false);
+        assert_eq!(pasted.document().lines, ["x", ""]);
+        assert_eq!(pasted.selection(), Selection::caret(Position::new(1, 0)));
+        let mut broken = tabbed();
+        broken.line_break_insert(no_rules(Strategy::None));
+        assert_eq!(broken.document().lines, ["", ""]);
+        assert_eq!(broken.selection(), Selection::caret(Position::new(0, 0)));
     }
 
     /// cursor.test.ts 'issue #6862: Editor removes auto inserted indentation when formatting on type': an edit away from

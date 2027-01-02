@@ -1123,7 +1123,7 @@ impl OpenEditor {
             document.language_id = language_id.to_string();
             document.read_language_configuration(languages);
             document.tokens = languages.tokenization(language_id, settings, document.too_large_for_tokenization, &document.lines);
-            match (old.same_indentation(&new), new.detect_indentation) {
+            match (old == new, new.detect_indentation) {
                 (true, _) => document.indentation,
                 (false, true) => guess_indentation(&document.lines, Indentation { tab_size: new.tab_size, indent_size: None, insert_spaces: new.insert_spaces }),
                 (false, false) => Indentation { tab_size: new.tab_size, indent_size: new.indent_size, insert_spaces: new.insert_spaces },

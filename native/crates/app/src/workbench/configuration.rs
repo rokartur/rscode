@@ -412,7 +412,7 @@ impl Workbench {
         let after = self.model_creation_options();
         for ((model, old), new) in self.editors.all_editors_mut().zip(before).zip(after) {
             model.document_mut().trim_auto_whitespace = new.trim_auto_whitespace;
-            if old.same_indentation(&new) {
+            if old == new {
                 continue;
             }
             let indentation = match new.detect_indentation {
