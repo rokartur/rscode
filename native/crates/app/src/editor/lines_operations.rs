@@ -230,7 +230,9 @@ impl OpenEditor {
             .collect();
         drop(document);
         self.push_undo_stop();
-        self.execute_commands(commands, command("editor.action.insertLineBefore"))
+        let change = self.execute_commands(commands, command("editor.action.insertLineBefore"));
+        self.record_auto_whitespace(auto, change.as_ref());
+        change
     }
 
     /// `InsertLineAfterAction.run`: Enter at the end of each cursor's line.
@@ -240,7 +242,9 @@ impl OpenEditor {
         let commands = self.selections.iter().map(|selection| enter_at_line_end(&model, selection.head.line)).collect();
         drop(document);
         self.push_undo_stop();
-        self.execute_commands(commands, command("editor.action.insertLineAfter"))
+        let change = self.execute_commands(commands, command("editor.action.insertLineAfter"));
+        self.record_auto_whitespace(auto, change.as_ref());
+        change
     }
 
     /// `DeleteAllLeftAction.run`: each cursor's text to its line start, or the line break before it at column 1;

@@ -175,3 +175,44 @@ fn settings_files_edited_outside_the_app_reach_the_watcher(cx: &mut TestAppConte
     wait_for(5.into(), cx);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// textModel.ts `_pushEditOperations`: with `editor.trimAutoWhitespace` turned off after an Enter, the next one leaves the
+/// whitespace of the line.
+#[gpui::test]
+fn turning_trim_auto_whitespace_off_keeps_the_whitespace_of_the_last_enter(cx: &mut TestAppContext) {
+    // The setting of the file's language counts.
+    let cases = [
+        ("{}", ""),
+        (r#"{ "editor.trimAutoWhitespace": false }"#, "    "),
+        (r#"{ "[plaintext]": { "editor.trimAutoWhitespace": false } }"#, "    "),
+        (r#"{ "editor.trimAutoWhitespace": false, "[plaintext]": { "editor.trimAutoWhitespace": true } }"#, ""),
+    ];
+    for (index, (changed, line)) in cases.into_iter().enumerate() {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-trim-auto-{index}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let user_settings = dir.join("User/settings.json");
+        std::fs::write(&user_settings, "{}").unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "    a").unwrap();
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|window, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.open_file(file.clone(), true, window, cx);
+            workbench
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            let end = crate::editor::Position::new(0, 5);
+            workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(end)]);
+            workbench.run_indenting(|editor, auto| editor.enter(auto).into_iter().collect(), cx);
+            std::fs::write(&user_settings, changed).unwrap();
+            workbench.reload_changed_settings_files(cx);
+            workbench.run_indenting(|editor, auto| editor.enter(auto).into_iter().collect(), cx);
+            assert_eq!(workbench.editors.active().unwrap().document().lines[1], line, "{changed}");
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

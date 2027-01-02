@@ -414,6 +414,10 @@ impl Workbench {
             if old == new {
                 continue;
             }
+            // textModel.ts `_pushEditOperations` with `trimAutoWhitespace` off: the lines an Enter left before stay.
+            if !new.trim_auto_whitespace {
+                model.text_model_mut().auto_whitespace = Default::default();
+            }
             let indentation = match new.detect_indentation {
                 true => guess_indentation(&model.document().lines, Indentation { tab_size: new.tab_size, indent_size: None, insert_spaces: new.insert_spaces }),
                 false => Indentation { tab_size: new.tab_size, indent_size: new.indent_size, insert_spaces: new.insert_spaces },

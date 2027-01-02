@@ -103,7 +103,7 @@ impl Cursor {
     /// `viewModel.paste(text, true)`, then `AutoIndentOnPaste.trigger(range)`.
     fn paste(&mut self, text: &str, (start_line, start_column): (usize, usize), (end_line, end_column): (usize, usize)) {
         self.editor.paste(crate::editor::Pasted { text, paste_on_new_line: true, multicursor_text: None, is_block: false }, true, false);
-        let auto = AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default() };
+        let auto = AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default(), trim_auto_whitespace: true };
         self.editor.auto_indent_on_paste(Position::new(start_line - 1, start_column - 1), Position::new(end_line - 1, end_column - 1), auto, true);
     }
 }
@@ -178,7 +178,7 @@ fn reindented(config: Value, lines: &[&str], tabs: bool, (start, end): (usize, u
         cursor = cursor.tabs();
     }
     let mut cursor = cursor.tokenized();
-    let edits = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default() }.model(&cursor.editor.document()).reindent_edits(start - 1, end - 1);
+    let edits = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default(), trim_auto_whitespace: true }.model(&cursor.editor.document()).reindent_edits(start - 1, end - 1);
     cursor.editor.reindent(edits, "editor.action.reindentlines");
     cursor.editor.document().lines.clone()
 }
@@ -212,7 +212,7 @@ fn reindent_selected_lines_with_tabs_and_string_literals() {
 #[test]
 fn reindent_empty_lines_without_tokenization_support() {
     let mut cursor = Cursor::new(typescript(), &["function f() {", "", "}"]);
-    let edits = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default() }.model(&cursor.editor.document()).reindent_edits(0, 2);
+    let edits = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default(), trim_auto_whitespace: true }.model(&cursor.editor.document()).reindent_edits(0, 2);
     cursor.editor.reindent(edits, "editor.action.reindentlines");
     assert_eq!(cursor.value(), "function f() {\n    \n}");
 }

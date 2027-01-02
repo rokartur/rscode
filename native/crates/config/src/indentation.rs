@@ -15,6 +15,7 @@ pub struct CreationOptions {
     pub indent_size: Option<usize>,
     pub insert_spaces: bool,
     pub detect_indentation: bool,
+    pub trim_auto_whitespace: bool,
 }
 
 /// `getCreationOptions` for a file and its language, validated as EditorOptions does: `tabSize` clamped to
@@ -27,6 +28,7 @@ pub fn creation_options(configuration: &Configuration, resource: &Path, language
         indent_size: editor["indentSize"].as_f64().map(|size| size.clamp(1., 100.) as usize),
         insert_spaces: editor["insertSpaces"].as_bool().unwrap_or(true),
         detect_indentation: editor["detectIndentation"].as_bool().unwrap_or(true),
+        trim_auto_whitespace: editor["trimAutoWhitespace"].as_bool().unwrap_or(true),
     }
 }
 
