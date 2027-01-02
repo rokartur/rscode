@@ -7,7 +7,8 @@ use std::path::Path;
 
 use crate::configuration::{Configuration, Overrides};
 
-/// The `editor.*` values of `getCreationOptions(language, resource)` that decide a model's indentation.
+/// The `editor.*` values of `getCreationOptions(language, resource)` that decide a model's indentation, and
+/// `editor.trimAutoWhitespace`.
 #[derive(PartialEq)]
 pub struct CreationOptions {
     pub tab_size: usize,
@@ -15,6 +16,14 @@ pub struct CreationOptions {
     pub indent_size: Option<usize>,
     pub insert_spaces: bool,
     pub detect_indentation: bool,
+    pub trim_auto_whitespace: bool,
+}
+
+impl CreationOptions {
+    /// Whether the two give a model the same indentation.
+    pub fn same_indentation(&self, other: &CreationOptions) -> bool {
+        (self.tab_size, self.indent_size, self.insert_spaces, self.detect_indentation) == (other.tab_size, other.indent_size, other.insert_spaces, other.detect_indentation)
+    }
 }
 
 /// `getCreationOptions` for a file and its language, validated as EditorOptions does: `tabSize` clamped to
@@ -27,6 +36,7 @@ pub fn creation_options(configuration: &Configuration, resource: &Path, language
         indent_size: editor["indentSize"].as_f64().map(|size| size.clamp(1., 100.) as usize),
         insert_spaces: editor["insertSpaces"].as_bool().unwrap_or(true),
         detect_indentation: editor["detectIndentation"].as_bool().unwrap_or(true),
+        trim_auto_whitespace: editor["trimAutoWhitespace"].as_bool().unwrap_or(true),
     }
 }
 

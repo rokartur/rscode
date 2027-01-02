@@ -119,11 +119,13 @@ pub struct Replace {
     pub start: Position,
     pub end: Position,
     pub text: String,
+    /// `isAutoWhitespaceEdit`: the next edit empties the lines this one leaves blank.
+    auto_whitespace: bool,
 }
 
 impl Replace {
     pub fn new(start: Position, end: Position, text: impl Into<String>) -> Self {
-        Replace { start, end, text: text.into() }
+        Replace { start, end, text: text.into(), auto_whitespace: false }
     }
 
     fn is_noop(&self) -> bool {
@@ -154,7 +156,13 @@ impl CursorEdit {
     }
 
     pub(super) fn replace(start: Position, end: Position, text: String, caret: Position) -> Self {
-        CursorEdit { replaces: vec![Replace { start, end, text }], after: Selection::caret(caret) }
+        CursorEdit { replaces: vec![Replace::new(start, end, text)], after: Selection::caret(caret) }
+    }
+
+    /// `insertsAutoWhitespace` of the command.
+    fn auto_whitespace(mut self) -> Self {
+        self.replaces.iter_mut().for_each(|replace| replace.auto_whitespace = true);
+        self
     }
 }
 
@@ -641,7 +649,7 @@ impl OpenEditor {
         let model = auto.model(&document);
         let edits = self.each_cursor(|selection| {
             let (start, end, text, caret) = model.enter_edit(selection.start(), selection.end());
-            CursorEdit::replace(start, end, text, caret)
+            CursorEdit::replace(start, end, text, caret).auto_whitespace()
         });
         drop(document);
         let change = self.apply_cursor_edits(edits, TYPED);
@@ -656,7 +664,7 @@ impl OpenEditor {
         let model = auto.model(&document);
         let edits = self.each_cursor(|selection| {
             let (start, end, text, _) = model.enter_edit(selection.start(), selection.end());
-            CursorEdit::replace(start, end, text, start)
+            CursorEdit::replace(start, end, text, start).auto_whitespace()
         });
         drop(document);
         self.apply_cursor_edits(edits, command("lineBreakInsert"))
@@ -746,12 +754,12 @@ impl OpenEditor {
                 if !line.starts_with(&indent) {
                     let line_start = Position::new(start.line, 0);
                     let caret = end_of(line_start, &indent);
-                    return CursorEdit::replace(line_start, Position::new(start.line, cursor::line_len(lines, start.line)), indent, caret);
+                    return CursorEdit::replace(line_start, Position::new(start.line, cursor::line_len(lines, start.line)), indent, caret).auto_whitespace();
                 }
             }
             let text = cursor::tab_text(line, start.column, indentation);
             let caret = end_of(start, &text);
-            CursorEdit::replace(start, end, text, caret)
+            CursorEdit::replace(start, end, text, caret).auto_whitespace()
         });
         drop(document);
         self.apply_between_stops(edits, command("tab"))
@@ -1052,6 +1060,8 @@ impl OpenEditor {
                 by_start.push((offset(edit.start), offset(edit.end), edit.text.replace('\n', eol).encode_utf16().count(), index, minor));
             }
         }
+        let trims = self.auto_whitespace_trims(commands.iter().flat_map(|command| command.edits.iter().map(|edit| (edit.start, edit.end, edit.text.as_str()))));
+        by_start.extend(trims.iter().map(|trim| (offset(trim.start), offset(trim.end), 0, usize::MAX, 0)));
         by_start.sort_by_key(|&(start, end, ..)| (start, end));
         let mut inverse: Vec<(usize, usize, usize, usize)> = Vec::new();
         let mut delta = 0isize;
@@ -1062,7 +1072,7 @@ impl OpenEditor {
         }
         inverse.sort_by_key(|&(index, minor, ..)| (index, minor));
         // Edits at one position apply last to first, so the first one's text ends up first.
-        let replaces: Vec<Replace> = commands.iter().flat_map(|command| command.edits.iter().cloned()).rev().collect();
+        let replaces: Vec<Replace> = commands.iter().flat_map(|command| command.edits.iter().cloned()).rev().chain(trims).collect();
         let before = self.selections.clone();
         drop(model);
         let change = self.apply(replaces, before.clone(), reason)?;
@@ -1096,6 +1106,8 @@ impl OpenEditor {
 
     fn execute_tracked(&mut self, edits: Vec<(Position, Position, String, bool)>, end: EndSelections, reason: EditReason) -> Option<ContentChanged> {
         let mut edits: Vec<_> = edits.into_iter().filter(|(start, end, text, _)| start != end || !text.is_empty()).collect();
+        let trims = self.auto_whitespace_trims(edits.iter().map(|(start, end, text, _)| (*start, *end, text.as_str())));
+        edits.extend(trims.into_iter().map(|trim| (trim.start, trim.end, trim.text, false)));
         // Edits at one position apply last to first, so the first one's text ends up first (`_doApplyEdits` sorts ties by sortIndex).
         edits.reverse();
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
@@ -1106,7 +1118,7 @@ impl OpenEditor {
         };
         let markers: Vec<[usize; 2]> = tracked.iter().map(|(selection, _)| [model.offset_at(selection.start()), model.offset_at(selection.end())]).collect();
         let force_moves: Vec<bool> = edits.iter().map(|edit| edit.3).collect();
-        let replaces = edits.into_iter().map(|(start, end, text, _)| Replace { start, end, text: normalize_line_breaks(&text) }).collect();
+        let replaces = edits.into_iter().map(|(start, end, text, _)| Replace::new(start, end, normalize_line_breaks(&text))).collect();
         drop(model);
         let change = self.apply(replaces, self.selections.clone(), reason)?;
         let model = self.text_model();
@@ -1172,10 +1184,67 @@ impl OpenEditor {
             edits[loser] = CursorEdit::new(Vec::new(), self.selections[loser]);
         }
         let selections = selections_after(&edits, &self.selections);
-        let replaces = edits.into_iter().flat_map(|edit| edit.replaces).collect();
+        let mut replaces: Vec<Replace> = edits.into_iter().flat_map(|edit| edit.replaces).collect();
+        replaces.extend(self.auto_whitespace_trims(replaces.iter().map(|edit| (edit.start, edit.end, edit.text.as_str()))));
         let change = self.apply(replaces, selections, reason)?;
         self.unfold_at_hidden_cursors();
         Some(change)
+    }
+
+    /// `_pushEditOperations`: the edits that empty the lines the last edit left with only its automatic whitespace, when
+    /// `edits` (start, end, text) come near every cursor and do not touch the line.
+    fn auto_whitespace_trims<'a>(&self, edits: impl Iterator<Item = (Position, Position, &'a str)>) -> Vec<Replace> {
+        let model = self.text_model();
+        if model.auto_whitespace_lines.is_empty() || !model.document.trim_auto_whitespace {
+            return Vec::new();
+        }
+        let edits: Vec<_> = edits.collect();
+        let near_cursors = self.selections.iter().all(|selection| edits.iter().any(|(start, end, _)| start.line <= selection.end().line && selection.start().line <= end.line));
+        if edits.is_empty() || !near_cursors {
+            return Vec::new();
+        }
+        let lines = &model.document.lines;
+        let trim = |line: usize| {
+            let (start, end) = (Position::new(line, 0), Position::new(line, cursor::line_len(lines, line)));
+            // An edit may only add lines after this one or before it.
+            let free = edits.iter().all(|(from, to, text)| line < from.line || to.line < line || (from == to && (*from == end && text.starts_with('\n') || *from == start && text.ends_with('\n'))));
+            free.then(|| Replace::new(start, end, ""))
+        };
+        model.auto_whitespace_lines.iter().filter(|line| **line < lines.len()).filter_map(|&line| trim(line)).collect()
+    }
+
+    /// `PieceTreeTextBuffer.applyEdits` with `recordTrimAutoWhitespace`: the lines the automatic whitespace inserts of
+    /// `replaces` (last one first) will take, each with what it holds now.
+    fn auto_whitespace_candidates(&self, replaces: &[Replace]) -> Vec<(usize, String)> {
+        let document = self.document();
+        if !document.trim_auto_whitespace || !replaces.iter().any(|replace| replace.auto_whitespace) {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        let mut added = 0isize;
+        for replace in replaces.iter().rev() {
+            let breaks = replace.text.matches('\n').count();
+            if replace.auto_whitespace && replace.start == replace.end {
+                let first = (replace.start.line as isize + added) as usize;
+                let line = &document.lines[replace.start.line];
+                if is_blank(line) {
+                    candidates.push((first, line.clone()));
+                }
+                candidates.extend((1..=breaks).map(|line| (first + line, String::new())));
+            }
+            added += breaks as isize - (replace.end.line - replace.start.line) as isize;
+        }
+        candidates.reverse();
+        candidates
+    }
+
+    /// The candidates that changed and hold whitespace alone are the lines the next edit empties.
+    fn keep_auto_whitespace_lines(&mut self, candidates: Vec<(usize, String)>) {
+        let mut model = self.text_model_mut();
+        let lines = &model.document.lines;
+        let mut kept: Vec<usize> = candidates.into_iter().filter(|(line, before)| !lines[*line].is_empty() && lines[*line] != *before && is_blank(&lines[*line])).map(|(line, _)| line).collect();
+        kept.dedup();
+        model.auto_whitespace_lines = kept;
     }
 
     /// Applies the replaces end to beginning, so each range still holds, as one model change event
@@ -1192,7 +1261,9 @@ impl OpenEditor {
         let was_dirty = self.is_dirty();
         let selections_before = self.selections.clone();
         let edits: Vec<_> = replaces.iter().map(|replace| (replace.start, replace.end, replace.text.as_str())).collect();
+        let candidates = self.auto_whitespace_candidates(&replaces);
         let (changes, removed) = self.replace_each(&edits);
+        self.keep_auto_whitespace_lines(candidates);
         let edits = replaces.into_iter().zip(removed).map(|(replace, removed)| AppliedEdit { start: replace.start, removed, inserted: replace.text }).collect();
         self.text_model_mut().version_id += 1;
         let version_id = self.text_model().version_id;
@@ -1331,6 +1402,7 @@ impl OpenEditor {
     /// Applies `edits` (start, end, text), each in the text the ones before it left, and describes each in that text.
     /// Returns the texts they removed too.
     fn replace_each(&mut self, edits: &[(Position, Position, &str)]) -> (Vec<ContentChange>, Vec<String>) {
+        self.text_model_mut().auto_whitespace_lines.clear();
         let mut replaced = vec![Replaced::default(); edits.len()];
         for batch in EditBatch::split(edits.iter().map(|&(start, end, text)| (start, end, end_of(start, text)))) {
             self.replace_batch(&batch, edits, &mut replaced);
@@ -1497,6 +1569,11 @@ pub struct Pasted<'a> {
     pub is_block: bool,
 }
 
+/// `firstNonWhitespaceIndex(line) === -1`.
+fn is_blank(line: &str) -> bool {
+    line.chars().all(|c| c == ' ' || c == '\t')
+}
+
 /// `ShiftCommand`: every line of the selection moves one indent stop; a multi-line selection skips empty lines.
 fn shift_edit(model: &Model, selection: Selection, unshift: bool) -> CursorEdit {
     let indent_empty = selection.start().line == selection.end().line;
@@ -1505,7 +1582,7 @@ fn shift_edit(model: &Model, selection: Selection, unshift: bool) -> CursorEdit 
     for line in cursor::shift_lines(selection) {
         extra_spaces = model.shift_extra_spaces(line, extra_spaces);
         let Some((indent_end, indent)) = cursor::shift_line_edit(&model.lines[line], model.indentation, unshift, indent_empty, extra_spaces) else { continue };
-        replaces.push(Replace { start: Position::new(line, 0), end: Position::new(line, indent_end), text: indent });
+        replaces.push(Replace::new(Position::new(line, 0), Position::new(line, indent_end), indent));
     }
     let moved = |position: Position| match replaces.iter().find(|replace| replace.start.line == position.line) {
         // A selection over whole lines keeps starting at column 0.
@@ -1813,6 +1890,84 @@ pub(super) mod tests {
         assert_eq!((model.document().eol, model.is_dirty()), ("\r\n", true));
     }
 
+    /// cursor.test.ts 'removeAutoWhitespace on: test 1' and 'removeAutoWhitespace off' (rscode#1808).
+    #[test]
+    fn automatic_whitespace_goes_with_the_next_edit() {
+        let auto = || no_rules(Strategy::Full);
+        let mut model = editor("    some  line abc  ", "\n");
+        model.move_to(Position::new(0, 20), false);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    some  line abc  ", "    "]);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    some  line abc  ", "", "    "]);
+        model.tab(auto());
+        assert_eq!(model.document().lines, ["    some  line abc  ", "", "        "]);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    some  line abc  ", "", "", "        "]);
+        assert_eq!(model.selection(), Selection::caret(Position::new(3, 8)));
+        model.move_to(Position::new(0, 4), false);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    ", "    some  line abc  ", "", "", ""]);
+        model.move_to(Position::new(1, 4), false);
+        model.move_to(Position::new(2, 0), true);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    ", "    ", "    ", "", ""]);
+
+        let mut off = editor("    some", "\n");
+        off.document_mut().trim_auto_whitespace = false;
+        off.move_to(Position::new(0, 8), false);
+        off.enter(auto());
+        off.enter(auto());
+        assert_eq!(off.document().lines, ["    some", "    ", "    "]);
+    }
+
+    /// cursor.test.ts 'removeAutoWhitespace on: removes only whitespace the cursor added 1' and '2'; undo brings the
+    /// whitespace back with the edit that took it.
+    #[test]
+    fn only_whitespace_the_cursor_added_goes() {
+        let auto = || no_rules(Strategy::Full);
+        let mut model = editor("    ", "\n");
+        model.move_to(Position::new(0, 4), false);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    ", "    "]);
+        model.enter(auto());
+        assert_eq!(model.document().lines, ["    ", "", "    "]);
+        model.undo();
+        assert_eq!(model.document().lines, ["    ", "    "]);
+        model.type_text("x");
+        assert_eq!(model.document().lines, ["    ", "    x"]);
+
+        let mut model = editor("    if (a) {\n        \n\n\n    }", "\n");
+        model.move_to(Position::new(2, 0), false);
+        model.tab(auto());
+        model.move_to(Position::new(3, 0), false);
+        model.tab(auto());
+        assert_eq!(model.document().lines, ["    if (a) {", "        ", "", "    ", "    }"]);
+        model.move_to(Position::new(4, 5), false);
+        model.type_text("something");
+        assert_eq!(model.document().lines, ["    if (a) {", "        ", "", "", "    }something"]);
+    }
+
+    /// cursor.test.ts 'issue #6862: Editor removes auto inserted indentation when formatting on type': an edit away from
+    /// the cursor leaves its line, and the edit's tracked selection stays right when a line above it goes.
+    #[test]
+    fn an_edit_away_from_the_cursor_keeps_its_whitespace() {
+        let format = |model: &mut OpenEditor, line| model.execute_edits(vec![(Position::new(line, 0), Position::new(line, 1), String::new(), false)], None, EditReason::ApplyEdits);
+        let mut model = editor("a\n    b", "\n");
+        model.move_to(Position::new(1, 5), false);
+        model.enter(no_rules(Strategy::Full));
+        format(&mut model, 0);
+        assert_eq!(model.document().lines, ["", "    b", "    "]);
+
+        let mut model = editor("    b\nccc", "\n");
+        model.move_to(Position::new(0, 5), false);
+        model.enter(no_rules(Strategy::Full));
+        model.move_to(Position::new(2, 2), false);
+        format(&mut model, 2);
+        assert_eq!(model.document().lines, ["    b", "", "cc"]);
+        assert_eq!(model.selection(), Selection::caret(Position::new(2, 1)));
+    }
+
     #[test]
     fn paste_empty_text_with_paste_on_new_line_does_not_underflow() {
         let mut model = editor("abc", "\n");
@@ -1829,6 +1984,7 @@ pub(super) mod tests {
             encoding: "utf8".into(),
             language_id: "typescript".into(),
             indentation: Indentation { tab_size: 4, indent_size: None, insert_spaces: true },
+            trim_auto_whitespace: true,
             off_side: false,
             folding_markers: None,
             word_pattern: None,

@@ -357,8 +357,8 @@ impl OpenEditor {
         let close = self.surrounding_close(ch, auto)?;
         let edits = self.each_cursor(|selection| {
             let (start, end) = (selection.start(), selection.end());
-            let open = Replace { start, end: start, text: ch.to_string() };
-            let close = Replace { start: end, end, text: close.clone() };
+            let open = Replace::new(start, start, ch);
+            let close = Replace::new(end, end, close.as_str());
             let shift = usize::from(start.line == end.line);
             CursorEdit::new(vec![open, close], Selection { anchor: Position::new(start.line, start.column + 1), head: Position::new(end.line, end.column + shift) })
         });

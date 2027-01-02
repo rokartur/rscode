@@ -1103,6 +1103,7 @@ mod tests {
             encoding: "utf8".into(),
             language_id: language_id.into(),
             indentation: Indentation { tab_size: 4, indent_size: None, insert_spaces: true },
+            trim_auto_whitespace: true,
             off_side: false,
             folding_markers: None,
             word_pattern: None,

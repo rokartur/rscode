@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use config::configuration::Overrides;
-use config::indentation::creation_options;
+use config::indentation::{CreationOptions, creation_options};
 use config::service::Settings;
 use files::encoding;
 
@@ -90,6 +90,8 @@ pub struct TextDocument {
     pub encoding: String,
     pub language_id: String,
     pub indentation: Indentation,
+    /// `editor.trimAutoWhitespace`.
+    pub trim_auto_whitespace: bool,
     /// `foldingRules.offSide` of the language, used by the indent guides of blank lines.
     pub off_side: bool,
     /// `foldingRules.markers` of the language.
@@ -194,12 +196,13 @@ impl TextDocument {
         let folding_markers = languages.folding_markers(&language_id);
         let word_pattern = languages.rules(&language_id).and_then(|rules| rules.word_pattern.clone());
         let block_comment = languages.block_comment(&language_id).map(|(start, end)| (start.to_string(), end.to_string()));
-        let indentation = creation_indentation(&lines, settings, path, &language_id);
+        let options = creation_options(&settings.configuration, path, &language_id);
+        let indentation = creation_indentation(&lines, &options);
         let eol = found_eol.unwrap_or_else(|| default_eol(settings, path, &language_id));
         let too_large_for_tokenization = too_large_for_tokenization(text, lines.len(), settings, path, &language_id);
         let tokens = languages.tokenization(&language_id, settings, too_large_for_tokenization, &lines);
         let too_large_for_syncing = too_large_for_syncing(text);
-        TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, too_large_for_syncing, open_error: None }
+        TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, trim_auto_whitespace: options.trim_auto_whitespace, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, too_large_for_syncing, open_error: None }
     }
 
     pub fn uri_string(&self) -> String {
@@ -292,8 +295,7 @@ pub fn has_fragment(scheme: &str) -> bool {
 
 /// The indentation a model starts with (`TextModel.resolveOptions` from `getCreationOptions`): the language's
 /// `editor.tabSize` and `editor.insertSpaces`, guessed from the text when `editor.detectIndentation` is on.
-fn creation_indentation(lines: &[String], settings: &Settings, path: &Path, language_id: &str) -> Indentation {
-    let options = creation_options(&settings.configuration, path, language_id);
+fn creation_indentation(lines: &[String], options: &CreationOptions) -> Indentation {
     let configured = Indentation { tab_size: options.tab_size, indent_size: options.indent_size, insert_spaces: options.insert_spaces };
     match options.detect_indentation {
         true => guess_indentation(lines, Indentation { indent_size: None, ..configured }),
@@ -885,6 +887,8 @@ pub struct TextModel {
     pub(crate) surrounding_lines: Cell<Option<(usize, bool)>>,
     /// Updated with `document.lines` by `OpenEditor::replace_batch`.
     utf16_offsets: utf16_offsets::Utf16Offsets,
+    /// `_trimAutoWhitespaceLines`: the lines that hold only the whitespace the last edit put there, last one first.
+    auto_whitespace_lines: Vec<usize>,
     /// `getVersionId`: 1 when opened, one more per content change.
     pub version_id: u32,
     pub(crate) history: History,
@@ -1072,7 +1076,7 @@ impl OpenEditor {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
         let utf16_offsets = utf16_offsets::Utf16Offsets::new(&document.lines);
-        let model = TextModel { document, surrounding_lines: Cell::new(None), utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let model = TextModel { document, surrounding_lines: Cell::new(None), utf16_offsets, auto_whitespace_lines: Vec::new(), version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -1115,10 +1119,11 @@ impl OpenEditor {
             let mut document = self.document_mut();
             let old = creation_options(&settings.configuration, &document.path, &document.language_id);
             let new = creation_options(&settings.configuration, &document.path, language_id);
+            document.trim_auto_whitespace = new.trim_auto_whitespace;
             document.language_id = language_id.to_string();
             document.read_language_configuration(languages);
             document.tokens = languages.tokenization(language_id, settings, document.too_large_for_tokenization, &document.lines);
-            match (old == new, new.detect_indentation) {
+            match (old.same_indentation(&new), new.detect_indentation) {
                 (true, _) => document.indentation,
                 (false, true) => guess_indentation(&document.lines, Indentation { tab_size: new.tab_size, indent_size: None, insert_spaces: new.insert_spaces }),
                 (false, false) => Indentation { tab_size: new.tab_size, indent_size: new.indent_size, insert_spaces: new.insert_spaces },
@@ -2635,6 +2640,7 @@ mod tests {
             encoding: "utf8".into(),
             language_id: "plaintext".into(),
             indentation: DEFAULT_INDENTATION,
+            trim_auto_whitespace: true,
             off_side: false,
             folding_markers: None,
             word_pattern: None,
@@ -2700,6 +2706,7 @@ mod tests {
             encoding: "utf8".into(),
             language_id: "plaintext".into(),
             indentation: DEFAULT_INDENTATION,
+            trim_auto_whitespace: true,
             off_side: false,
             folding_markers: None,
             word_pattern: None,
@@ -2761,6 +2768,7 @@ mod tests {
             encoding: "utf8".into(),
             language_id: "plaintext".into(),
             indentation: DEFAULT_INDENTATION,
+            trim_auto_whitespace: true,
             off_side: false,
             folding_markers: None,
             word_pattern: None,
