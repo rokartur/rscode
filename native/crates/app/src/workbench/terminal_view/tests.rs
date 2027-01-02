@@ -768,6 +768,86 @@ fn panel_title_kill_removes_only_the_active_panel_terminal(cx: &mut gpui::TestAp
     });
 }
 
+/// terminalService.ts `safeDisposeTerminal`: with `confirmOnKill` `panel` or `always`, killing a panel terminal whose
+/// shell has a child process asks first, one dialog per terminal; an idle one goes at once, as all do with the default.
+#[cfg(unix)]
+#[gpui::test]
+fn killing_a_busy_panel_terminal_asks_as_confirm_on_kill_says(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let set = |value: &str, cx: &mut gpui::VisualTestContext| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("window.dialogStyle", serde_json::json!("custom"));
+        user.set_value("terminal.integrated.confirmOnKill", serde_json::json!(value));
+        workbench.update(cx, |workbench, _| _ = workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user));
+    };
+    let add = |script: &str, cx: &mut gpui::VisualTestContext| {
+        let launch = crate::terminal::ShellLaunchConfig { executable: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), ..Default::default() };
+        workbench.update_in(cx, |workbench, window, cx| workbench.add_terminal(launch, None, window, cx))
+    };
+    let busy = |cx: &mut gpui::VisualTestContext| {
+        let id = add("sleep 30 & read line", cx);
+        // The shell is a real process: its job starts in real time.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).unwrap().has_child_processes()) {
+            assert!(std::time::Instant::now() < deadline, "the shell started its job");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        id
+    };
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    let answer = |button: usize, cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.instances.iter().map(|instance| instance.id).collect::<Vec<_>>());
+    let dialogs = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect::<Vec<_>>());
+    let question = "Do you want to terminate the active terminal session?";
+
+    for value in ["editor", "never"] {
+        set(value, cx);
+        busy(cx);
+        run("workbench.action.terminal.kill", cx);
+        assert_eq!((dialogs(cx), open(cx)), (vec![], vec![]), "{value}");
+    }
+    for value in ["panel", "always"] {
+        set(value, cx);
+        let id = busy(cx);
+        run("workbench.action.terminal.kill", cx);
+        assert_eq!((dialogs(cx), open(cx)), (vec![question.to_owned()], vec![id]), "{value}");
+        answer(1, cx);
+        assert_eq!((dialogs(cx), open(cx)), (vec![], vec![id]), "Cancel keeps the terminal");
+        run("workbench.action.terminal.kill", cx);
+        answer(0, cx);
+        assert_eq!((dialogs(cx), open(cx)), (vec![], vec![]), "Terminate kills it");
+    }
+
+    // terminalActions.ts `killInstance` awaits `safeDisposeTerminal`: the command ends once the dialog is answered.
+    for button in [1, 0] {
+        if open(cx).is_empty() {
+            busy(cx);
+        }
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.kill", Vec::new(), window, cx));
+        let crate::commands::Outcome::Pending(mut pending) = outcome else { panic!("the command waits for the answer") };
+        cx.run_until_parked();
+        assert_eq!(pending.try_recv(), Ok(None), "the dialog is open");
+        answer(button, cx);
+        assert_eq!(pending.try_recv(), Ok(Some(Ok(serde_json::Value::Null))), "button {button}");
+    }
+
+    let first = busy(cx);
+    add("read line", cx);
+    let last = busy(cx);
+    run("workbench.action.terminal.killAll", cx);
+    assert_eq!((dialogs(cx), open(cx)), (vec![question.to_owned()], vec![first, last]), "the idle terminal goes without asking");
+    answer(1, cx);
+    assert_eq!(dialogs(cx), [question], "the second terminal asks after the first");
+    answer(0, cx);
+    assert_eq!((dialogs(cx), open(cx)), (vec![], vec![first]));
+}
+
 fn stored_tabs_width(key: &str, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<String> {
     workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(key).map(str::to_owned))
 }
