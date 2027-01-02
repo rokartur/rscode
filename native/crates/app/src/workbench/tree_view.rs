@@ -100,6 +100,8 @@ pub(super) struct TreeViews {
     /// Views whose tree shows, as last told to the host (`$setVisible`).
     visible: HashSet<String>,
     pub focus: HashMap<String, FocusHandle>,
+    /// The row under the pointer, by element id: it shows its inline actions.
+    hovered_row: Option<gpui::SharedString>,
     /// The roots being fetched per view, which a reveal waits for (AsyncDataTree shares a node's refresh).
     root_fetches: HashMap<String, Shared<Task<()>>>,
     /// treeViewsDndService: the host's data transfer of a drag (`$handleDrag`) by operation id, until its drop.
@@ -816,6 +818,16 @@ impl Workbench {
             })
     }
 
+    /// `on_hover` of a tree row: draws the part that shows the view again, with the actions of the row under the pointer.
+    fn tree_row_hover(&mut self, id: &'static str, row: gpui::SharedString, hovered: bool, cx: &mut Context<Self>) {
+        if !Self::set_row_hover(&mut self.tree_views.hovered_row, row, hovered) {
+            return;
+        }
+        let Some(view) = self.movable_view(id) else { return cx.notify() };
+        let part = self.container_location(self.view_container(&view));
+        self.notify_parts(&[super::part_view::CachedPart::Grid(part)], cx);
+    }
+
     fn tree_row(&self, id: &'static str, tree: &CustomTree, item: &TreeItem, depth: usize, index: usize, focused: bool, selected: bool, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let handle = item.handle.clone();
@@ -823,8 +835,10 @@ impl Workbench {
         let expanded = tree.expanded.contains(&handle);
         let mut context = context.clone();
         context.insert("viewItem".into(), item.dto["contextValue"].clone());
-        let actions = self.inline_actions(MenuId::ViewItemContext, None, &context, Self::tree_item_args(id, &handle), foreground, cx);
         let row_id = gpui::SharedString::from(format!("tree-{id}-{handle}"));
+        // views.css `.custom-view-tree-node-item .actions`: `display: none` on any other row, so its label has their room.
+        let shows_actions = selected || is_focus || self.tree_views.hovered_row.as_ref() == Some(&row_id);
+        let actions = shows_actions.then(|| self.inline_actions(MenuId::ViewItemContext, None, &context, Self::tree_item_args(id, &handle), foreground, cx));
         let twistie = match (item.collapsible, expanded) {
             (Collapsible::None, _) => div().size(px(16.)).flex_none(),
             (_, true) => self.icon("chevron-down", 16., 16., foreground),
@@ -855,6 +869,7 @@ impl Workbench {
         let drop_background = self.color("list.dropBackground");
         let dropped_on = handle.clone();
         let selector = format!("tree-row-{handle}");
+        let label_selector = format!("tree-label-{handle}");
         div()
             .id(row_id.clone())
             .debug_selector(move || selector)
@@ -870,7 +885,6 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.drop_tree_items(id, Some(dropped_on.clone()), dragged, cx);
             }))
-            .group(row_id.clone())
             .relative()
             .h(px(ROW_HEIGHT))
             .mx(px(self.pane_row_inset()))
@@ -889,9 +903,10 @@ impl Workbench {
             .children(checkbox)
             .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
-            .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
+            .child(div().debug_selector(move || label_selector).min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
-            .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
+            .children(actions.map(|actions| div().flex_none().ml_auto().child(actions)))
+            .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| workbench.tree_row_hover(id, row_id.clone(), *hovered, cx)))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, event.modifiers(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
