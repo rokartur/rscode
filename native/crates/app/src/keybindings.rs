@@ -760,23 +760,23 @@ impl Resolver {
 
     #[cfg(test)]
     pub fn resolve(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord) -> Resolution {
-        self.resolve_logged(context, current_chords, keypress, None, &mut Vec::new()).0
+        self.resolve_logged(context, current_chords, keypress, None, None).0
     }
 
     /// abstractKeybindingService.ts `_resolve`: the winning rule matters even for a chord prefix. A user's or an
     /// extension's binding wins over a repeat. Resolve the saved prefix anew in the current context.
-    pub fn resolve_logged(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord, repeat: Option<&[Chord]>, log: &mut Vec<String>) -> (Resolution, Option<&Item>) {
-        let resolve = |prefix: &[Chord], log: &mut Vec<String>| {
+    pub fn resolve_logged(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord, repeat: Option<&[Chord]>, mut log: Option<&mut Vec<String>>) -> (Resolution, Option<&Item>) {
+        let mut resolve = |prefix: &[Chord]| {
             let Some(pressed) = prefix.iter().chain([&keypress]).map(Chord::dispatch).collect::<Option<Vec<String>>>() else {
                 return (Resolution::NoMatchingKb, None);
             };
-            self.resolve_item(context, &pressed, log)
+            self.resolve_item(context, &pressed, log.as_deref_mut())
         };
-        let result = resolve(current_chords, log);
+        let result = resolve(current_chords);
         if let Some(prefix) = repeat
             && result.1.is_none_or(|item| item.is_default && item.extension.is_none())
         {
-            let repeated = resolve(prefix, log);
+            let repeated = resolve(prefix);
             if matches!(repeated.0, Resolution::KbFound { .. }) && repeated.1.and_then(|item| item.repeat).is_some_and(|expr| expr.evaluate(context)) {
                 return repeated;
             }
@@ -784,15 +784,19 @@ impl Resolver {
         result
     }
 
-    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> Resolution {
+    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: Option<&mut Vec<String>>) -> Resolution {
         self.resolve_item(context, pressed, log).0
     }
 
     /// keybindingResolver.ts `resolve` of the dispatch strings pressed so far, the last one included.
-    fn resolve_item(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> (Resolution, Option<&Item>) {
-        log.push(format!("| Resolving {}", pressed.join(",")));
+    fn resolve_item(&self, context: &dyn Context, pressed: &[String], mut log: Option<&mut Vec<String>>) -> (Resolution, Option<&Item>) {
+        if let Some(log) = &mut log {
+            log.push(format!("| Resolving {}", pressed.join(",")));
+        }
         let Some(candidates) = self.map.get(&pressed[0]) else {
-            log.push("\\ No keybinding entries.".into());
+            if let Some(log) = log {
+                log.push("\\ No keybinding entries.".into());
+            }
             return (Resolution::NoMatchingKb, None);
         };
         let candidates: Vec<usize> = candidates
@@ -805,17 +809,25 @@ impl Resolver {
             .collect();
         let entries = candidates.len();
         let Some(index) = candidates.into_iter().rev().find(|&index| self.keybindings[index].when.as_ref().is_none_or(|when| when.evaluate(context))) else {
-            log.push(format!("\\ From {entries} keybinding entries, no when clauses matched the context."));
+            if let Some(log) = log {
+                log.push(format!("\\ From {entries} keybinding entries, no when clauses matched the context."));
+            }
             return (Resolution::NoMatchingKb, None);
         };
         let item = &self.keybindings[index];
-        let explanation = format!("when: {}, source: {}", item.when.as_ref().map_or("no when condition".into(), Expr::serialize), item.source_explanation());
         let chord_count = self.dispatch[index].len();
+        if let Some(log) = log {
+            let when = item.when.as_ref().map_or_else(|| "no when condition".into(), Expr::serialize);
+            let source = item.source_explanation();
+            if pressed.len() < chord_count {
+                log.push(format!("\\ From {entries} keybinding entries, awaiting {} more chord(s), when: {when}, source: {source}.", chord_count - pressed.len()));
+            } else {
+                log.push(format!("\\ From {entries} keybinding entries, matched {}, when: {when}, source: {source}.", item.command));
+            }
+        }
         if pressed.len() < chord_count {
-            log.push(format!("\\ From {entries} keybinding entries, awaiting {} more chord(s), {explanation}.", chord_count - pressed.len()));
             return (Resolution::MoreChordsNeeded, Some(item));
         }
-        log.push(format!("\\ From {entries} keybinding entries, matched {}, {explanation}.", item.command));
         (Resolution::KbFound { command: item.command.clone(), args: item.args.clone(), bubble: item.bubble }, Some(item))
     }
 }

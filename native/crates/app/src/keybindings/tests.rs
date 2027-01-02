@@ -55,7 +55,7 @@ fn resolve_key_with_arguments() {
 #[test]
 fn resolve_single_modifier_chord() {
     let resolver = Resolver::new(vec![kb_item("shift shift", "quick open", None, None, true), kb_item("ctrl+shift", "nothing", None, None, true)], vec![]);
-    let pressed = |modifier: &str| resolver.resolve_dispatch(&context(&[]), &[modifier.to_string(), modifier.to_string()], &mut Vec::new());
+    let pressed = |modifier: &str| resolver.resolve_dispatch(&context(&[]), &[modifier.to_string(), modifier.to_string()], None);
     assert_eq!(pressed("shift"), Resolution::KbFound { command: "quick open".into(), args: None, bubble: false });
     assert_eq!(pressed("ctrl"), Resolution::NoMatchingKb);
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("shift")), Resolution::NoMatchingKb);

@@ -299,7 +299,7 @@ impl Workbench {
         let prefix = self.keybindings.repeat.as_ref()
             .filter(|repeat| repeat.modifiers == chord.modifiers() && cx.background_executor().now() < repeat.end && self.focused_input(window).is_none())
             .map(|repeat| repeat.prefix.as_slice());
-        self.keybindings.resolver.resolve_logged(&DispatchContext(LazyCell::new(|| self.keybinding_context(window))), &current, chord, prefix, log)
+        self.keybindings.resolver.resolve_logged(&DispatchContext(LazyCell::new(|| self.keybinding_context(window))), &current, chord, prefix, self.keybindings.logging.then_some(log))
     }
 
     /// `_doDispatch`: runs the command bound to the key and keeps the key from the focused element.
@@ -324,10 +324,11 @@ impl Workbench {
         if self.keybindings.logging {
             let m = &keystroke.modifiers;
             let modifiers: Vec<&str> = [(m.control, "ctrl"), (m.shift, "shift"), (m.alt, "alt"), (m.platform, "meta")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+            let modifiers = modifiers.join(",");
             let code = native_event.map_or("", |event| event.code);
             let key_code = crate::keybindings::key_codes::EVENT_KEY_CODES[chord.key];
-            self.log_keybinding(&format!("/ Received  keydown event - modifiers: [{}], code: {code}, keyCode: {key_code}, key: {}", modifiers.join(","), keystroke.key));
-            self.log_keybinding(&format!("| Converted keydown event - modifiers: [{}], code: {code}, keyCode: {} ('{}')", modifiers.join(","), chord.key, crate::keybindings::key_codes::KEY_CODES[chord.key].0));
+            self.log_keybinding(format_args!("/ Received  keydown event - modifiers: [{modifiers}], code: {code}, keyCode: {key_code}, key: {}", keystroke.key));
+            self.log_keybinding(format_args!("| Converted keydown event - modifiers: [{modifiers}], code: {code}, keyCode: {} ('{}')", chord.key, crate::keybindings::key_codes::KEY_CODES[chord.key].0));
         }
         // isKeyInComposition: the IME owns the keys while it composes.
         if self.marked_text.is_some() || self.input_composing() || self.terminal_composing(window) {
@@ -447,7 +448,7 @@ impl Workbench {
             // coreCommands.ts: the command acts on the code editor with the focus. In an input the port draws itself the key
             // is the input's own, where the command would act on the active editor.
             Resolution::KbFound { command, .. } if !in_chord_mode && is_text_command(&command) && self.focused_input(window).is_some() => {
-                self.log_keybinding(&format!("+ Leaving {command} to the focused input."));
+                self.log_keybinding(format_args!("+ Leaving {command} to the focused input."));
                 return false;
             }
             Resolution::KbFound { command, args, bubble } if !command.is_empty() => {
@@ -457,7 +458,7 @@ impl Workbench {
                 if !bubble {
                     cx.stop_propagation();
                 }
-                self.log_keybinding(&format!("+ Invoking command {command}."));
+                self.log_keybinding(format_args!("+ Invoking command {command}."));
                 self.keybindings.dispatching = Some(command.clone());
                 let outcome = self.execute_command(&command, args.into_iter().collect(), window, cx);
                 self.keybindings.dispatching = None;
@@ -466,8 +467,10 @@ impl Workbench {
             // Nothing bound, or bound to no command: only a chord sequence in progress ends with a message.
             _ if in_chord_mode => {
                 let mode = if resolution == Resolution::NoMatchingKb { "multi-chord mode" } else { "chord mode" };
-                self.log_keybinding(&format!("+ Leaving {mode}: Nothing bound to \"{}, {}\".", self.chord_labels(), chord.label()));
-                let message = crate::nls::localize_args("vs/platform/keybinding/common/abstractKeybindingService#missing.chord", "The key combination ({0}, {1}) is not a command.", &[&self.chord_labels(), &chord.label()]);
+                let current = self.chord_labels();
+                let key = chord.label();
+                self.log_keybinding(format_args!("+ Leaving {mode}: Nothing bound to \"{current}, {key}\"."));
+                let message = crate::nls::localize_args("vs/platform/keybinding/common/abstractKeybindingService#missing.chord", "The key combination ({0}, {1}) is not a command.", &[&current, &key]);
                 self.show_status(message, Duration::from_secs(10), window, cx);
                 self.leave_chord_mode(cx);
                 cx.stop_propagation();
@@ -484,7 +487,7 @@ impl Workbench {
         let current = self.keybindings.single_modifier.take();
         self.keybindings.single_modifier_clear = None;
         let Some(current) = current else {
-            self.log_keybinding(&format!("+ Storing single modifier for possible chord {modifier}."));
+            self.log_keybinding(format_args!("+ Storing single modifier for possible chord {modifier}."));
             self.keybindings.single_modifier = Some(modifier);
             self.keybindings.single_modifier_clear = Some(cx.spawn(async move |workbench, cx| {
                 cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -496,14 +499,14 @@ impl Workbench {
             return;
         };
         if modifier != current {
-            self.log_keybinding(&format!("+ Clearing single modifier due to modifier mismatch: {current} {modifier}"));
+            self.log_keybinding(format_args!("+ Clearing single modifier due to modifier mismatch: {current} {modifier}"));
             return;
         }
         self.cancel_keybinding_repeat();
-        self.log_keybinding(&format!("/ Dispatching single modifier chord {modifier} {modifier}"));
+        self.log_keybinding(format_args!("/ Dispatching single modifier chord {modifier} {modifier}"));
         let in_chord_mode = !self.keybindings.chords.is_empty();
         let mut log = Vec::new();
-        let resolution = self.keybindings.resolver.resolve_dispatch(&self.keybinding_context(window), &[modifier.to_string(), modifier.to_string()], &mut log);
+        let resolution = self.keybindings.resolver.resolve_dispatch(&self.keybinding_context(window), &[modifier.to_string(), modifier.to_string()], self.keybindings.logging.then_some(&mut log));
         for line in &log {
             self.log_keybinding(line);
         }
@@ -556,7 +559,7 @@ impl Workbench {
             }
         });
         self.keybindings.hold_mode = Some(HoldMode { release, modifiers: window.modifiers(), _blur: blur });
-        self.log_keybinding(&format!("+ Enabled hold-mode for {command}."));
+        self.log_keybinding(format_args!("+ Enabled hold-mode for {command}."));
         true
     }
 
@@ -576,7 +579,7 @@ impl Workbench {
     }
 
     /// abstractKeybindingService.ts `_log`: an Info line of the Window log while troubleshooting.
-    fn log_keybinding(&self, line: &str) {
+    fn log_keybinding(&self, line: impl std::fmt::Display) {
         if self.keybindings.logging {
             self.output.log_window(3, &format!("[KeybindingService]: {line}"));
         }
