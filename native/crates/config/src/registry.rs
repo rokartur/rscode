@@ -172,16 +172,27 @@ impl Registry {
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
             apply_platform_font_defaults(&mut settings);
-            // The macOS dump holds the macOS defaults; desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`.
+            // The macOS dump holds the macOS defaults, upstream picks these by `isMacintosh` and `isWindows`.
             for (key, default) in [
-                ("window.openWithoutArgumentsInNewWindow", "on"),
-                ("window.title", DEFAULT_WINDOW_TITLE),
-                ("window.titleSeparator", DEFAULT_WINDOW_TITLE_SEPARATOR),
+                ("window.openWithoutArgumentsInNewWindow", json!("on")),
+                ("window.title", json!(DEFAULT_WINDOW_TITLE)),
+                ("window.titleSeparator", json!(DEFAULT_WINDOW_TITLE_SEPARATOR)),
+                ("window.menuStyle", json!("inherit")),
+                ("workbench.hover.delay", json!(500)),
+                ("debug.console.fontSize", json!(14)),
+                ("terminal.integrated.rightClickBehavior", json!(if cfg!(windows) { "copyPaste" } else { "default" })),
             ] {
                 if let Some(schema) = settings.get_mut(key) {
-                    schema["default"] = json!(default);
+                    schema["default"] = default;
                 }
             }
+            hide_mac_settings(&mut settings);
+        }
+        if cfg!(target_os = "linux") {
+            // terminal.ts `DEFAULT_LINE_HEIGHT` and editorOptions.ts `renderFinalNewline`.
+            settings["terminal.integrated.lineHeight"]["default"] = json!(1.1);
+            settings["editor.renderFinalNewline"]["default"] = json!("dimmed");
+            settings["notebook.editorOptionsCustomizations"]["allOf"][0]["properties"]["editor.renderFinalNewline"]["default"] = json!("dimmed");
         }
         // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
         for (key, default) in [
@@ -248,8 +259,8 @@ impl Registry {
         for (id, description) in extensions {
             registry.register_configuration_defaults(id, description);
         }
-        // The core plaintext language (modesRegistry.ts), then each `contributes.languages` id.
-        registry.override_identifiers.push("plaintext".into());
+        // The core languages (modesRegistry.ts, then output, SCM and binary files), then each `contributes.languages` id.
+        registry.override_identifiers.extend(["plaintext", "Log", "scminput", "code-text-binary"].map(String::from));
         for (_, description) in extensions {
             for language in description["contributes"]["languages"].as_array().into_iter().flatten() {
                 if let Some(id) = language["id"].as_str().filter(|id| !registry.override_identifiers.iter().any(|known| known == id)) {
@@ -658,6 +669,14 @@ impl Registry {
 fn windows_settings() -> Map<String, Value> {
     let section = json!({ "id": "security", "title": "Security", "order": 7 });
     let Value::Object(settings) = json!({
+        "keyboard.mapAltGrToCtrlAlt": {
+            "type": "boolean",
+            "default": false,
+            "scope": 1,
+            "markdownDescription": "Controls if the AltGraph+ modifier should be treated as Ctrl+Alt+.",
+            "section": { "id": "keyboard", "title": "Keyboard", "order": 15 },
+            "restricted": false,
+        },
         "security.allowedUNCHosts": {
             "type": "array",
             "items": { "type": "string", "pattern": "^[^\\\\]+$", "patternErrorMessage": "UNC host names must not contain backslashes." },
@@ -681,11 +700,54 @@ fn windows_settings() -> Map<String, Value> {
     settings
 }
 
+/// Settings in the macOS dump that upstream registers with `included: false` here.
+fn hide_mac_settings(settings: &mut Map<String, Value>) {
+    let mut keys = vec![
+        "editor.find.globalFindClipboard",
+        "keyboard.touchbar.enabled",
+        "keyboard.touchbar.ignored",
+        "search.globalFindClipboard",
+        "terminal.integrated.fontRendering",
+        "update.enableEarlyStaging",
+        "window.clickThroughInactive",
+        "window.nativeFullScreen",
+        "window.nativeTabs",
+        "workbench.editor.swipeToNavigate",
+        "workbench.fontAliasing",
+    ];
+    if cfg!(windows) {
+        keys.push("keyboard.dispatch");
+    } else {
+        keys.push("window.systemColorTheme");
+    }
+    for key in keys {
+        if let Some(schema) = settings.get_mut(key) {
+            schema["included"] = json!(false);
+        }
+    }
+}
+
 /// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, and
 /// workbench.contribution.ts `window.menuBarVisibility` `included: isWindows || isLinux || isWeb`, so the macOS dump in
 /// core-settings.json has neither.
 fn windows_and_linux_settings() -> Map<String, Value> {
     let Value::Object(settings) = json!({
+        "window.enableMenuBarMnemonics": {
+            "type": "boolean",
+            "default": true,
+            "scope": 1,
+            "description": "Controls whether the main menus can be opened via Alt-key shortcuts. Disabling mnemonics allows to bind these Alt-key shortcuts to editor commands instead.",
+            "section": { "id": "window", "title": "Window", "order": 8 },
+            "restricted": false,
+        },
+        "window.customMenuBarAltFocus": {
+            "type": "boolean",
+            "default": true,
+            "scope": 1,
+            "markdownDescription": "Controls whether the menu bar will be focused by pressing the Alt-key. This setting has no effect on toggling the menu bar with the Alt-key.",
+            "section": { "id": "window", "title": "Window", "order": 8 },
+            "restricted": false,
+        },
         "window.menuBarVisibility": {
             "type": "string",
             "enum": ["classic", "visible", "toggle", "hidden", "compact"],
@@ -800,6 +862,42 @@ mod tests {
         assert_eq!(default("terminal.integrated.lineHeight").as_f64(), Some(if cfg!(target_os = "linux") { 1.1 } else { 1. }));
         let notebook = &registry.properties["notebook.editorOptionsCustomizations"].schema["allOf"][0]["properties"];
         assert_eq!((&notebook["editor.fontFamily"]["default"], &notebook["editor.fontSize"]["default"]), (&json!(family), &json!(size)));
+    }
+
+    #[test]
+    fn the_setting_defaults_follow_the_platform() {
+        let registry = Registry::with_extensions(&[]);
+        let default = |key: &str| registry.properties[key].default_default.clone().unwrap();
+        let mac = cfg!(target_os = "macos");
+        let linux = cfg!(target_os = "linux");
+        let right_click = if mac { "selectWord" } else if cfg!(windows) { "copyPaste" } else { "default" };
+        assert_eq!(default("terminal.integrated.rightClickBehavior"), json!(right_click));
+        assert_eq!(default("workbench.hover.delay"), json!(if mac { 1500 } else { 500 }));
+        assert_eq!(default("debug.console.fontSize"), json!(if mac { 12 } else { 14 }));
+        assert_eq!(default("terminal.integrated.lineHeight"), if linux { json!(1.1) } else { json!(1) });
+        assert_eq!(default("editor.renderFinalNewline"), json!(if linux { "dimmed" } else { "on" }));
+        assert_eq!(Registry::core_of_quality(true).properties["window.menuStyle"].default_default, Some(json!(if mac { "native" } else { "inherit" })));
+    }
+
+    #[test]
+    fn the_core_languages_can_be_overridden() {
+        let registry = Registry::with_extensions(&[]);
+        for id in ["plaintext", "Log", "scminput", "code-text-binary"] {
+            assert!(registry.override_identifiers.iter().any(|known| known == id), "{id}");
+        }
+    }
+
+    #[test]
+    fn each_platform_has_only_its_own_settings() {
+        let registry = Registry::with_extensions(&[]);
+        let has = |key: &str| registry.properties.contains_key(key);
+        assert_eq!(has("window.nativeTabs"), cfg!(target_os = "macos"));
+        assert_eq!(has("workbench.fontAliasing"), cfg!(target_os = "macos"));
+        assert_eq!(has("keyboard.dispatch"), !cfg!(windows));
+        assert_eq!(has("window.systemColorTheme"), !cfg!(target_os = "linux"));
+        assert_eq!(has("window.enableMenuBarMnemonics"), !cfg!(target_os = "macos"));
+        assert_eq!(has("window.customMenuBarAltFocus"), !cfg!(target_os = "macos"));
+        assert_eq!(has("keyboard.mapAltGrToCtrlAlt"), cfg!(windows));
     }
 
     #[test]
