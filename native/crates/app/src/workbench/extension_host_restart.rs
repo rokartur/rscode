@@ -163,6 +163,7 @@ impl Workbench {
         notebooks.serializers.clear();
         notebooks.renderer_messages.clear();
         notebooks.kernels.kernels.clear();
+        notebooks.kernels.source_providers.clear();
         notebooks.kernels.running.clear();
         notebooks.kernels.executions.clear();
         notebooks.kernels.variable_requests.clear();

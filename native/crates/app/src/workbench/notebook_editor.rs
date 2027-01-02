@@ -117,6 +117,8 @@ pub struct NotebookViews {
     /// notebookKernelServiceImpl.ts `getRunningSourceActions`: the label of the kernel source action running, by
     /// notebook.
     pub(super) running_sources: HashMap<String, String>,
+    /// The kernel sources picker while it shows.
+    pub(super) source_picker: Option<super::kernel_picker::SourcePicker>,
     heading_levels: std::cell::RefCell<HashMap<u32, (u32, Option<u8>)>>,
     base_context: std::cell::RefCell<Option<crate::contextkey::KeyContext>>,
 }
@@ -141,6 +143,7 @@ impl NotebookViews {
             view_states: Default::default(),
             cell_line_numbers: HashMap::new(),
             running_sources: HashMap::new(),
+            source_picker: None,
             heading_levels: Default::default(),
             base_context: Default::default(),
         }
