@@ -1872,7 +1872,10 @@ impl Workbench {
                 }
                 workbench.hide_content_hover(cx);
                 workbench.debug_hover_mouse_down(event.position, window, cx);
-                if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
+                let margin_x = f32::from(event.position.x) - workbench.text_area_bounds.get().left();
+                let on_glyph_margin = (0. ..metrics.glyph_margin_width()).contains(&margin_x);
+                // The glyph margin's own action runs too: upstream stops the DOM event alone.
+                if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) && !on_glyph_margin {
                     cx.stop_propagation();
                 }
             }))
@@ -3839,10 +3842,12 @@ impl Workbench {
         }
         let [(mut info_lines, info_color), (mut error_lines, error_color)] = self.keybinding_ruler_marks(editor);
         let [(mut marker_info_lines, marker_info), (mut marker_warning_lines, marker_warning), (mut marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
+        let mut breakpoint_lines = self.breakpoint_ruler_lines(editor);
+        let breakpoint_color = self.color("debugIcon.breakpointForeground");
         let mut quick_diff = self.quick_diff_ruler_lines(editor);
         let [(mut resolved_lines, resolved), (mut unresolved_lines, unresolved), (mut draft_lines, draft)] = self.comment_ruler_lines(editor);
         let mut decoration_marks = self.text_decoration_ruler_marks(editor);
-        for lines in [&mut highlight_lines, &mut read_lines, &mut write_lines, &mut bracket_lines, &mut range_lines, &mut find_lines, &mut current_find_lines, &mut info_lines, &mut error_lines, &mut marker_info_lines, &mut marker_warning_lines, &mut marker_error_lines, &mut resolved_lines, &mut unresolved_lines, &mut draft_lines] {
+        for lines in [&mut highlight_lines, &mut read_lines, &mut write_lines, &mut bracket_lines, &mut range_lines, &mut find_lines, &mut current_find_lines, &mut info_lines, &mut error_lines, &mut marker_info_lines, &mut marker_warning_lines, &mut marker_error_lines, &mut resolved_lines, &mut unresolved_lines, &mut draft_lines, &mut breakpoint_lines] {
             for (start, end) in lines.iter_mut() {
                 (*start, *end) = editor.view_lines_of(*start, *end);
             }
@@ -3883,25 +3888,7 @@ impl Workbench {
                 if let Some(background) = background {
                     paint(window, 0., 0., canvas_width, canvas_height, background);
                 }
-                // In z-index order: Go to Line's range in all lanes, find matches at 10, the current match at 13.
-                let center = (lanes.center_x, lanes.center_width);
-                for (lines, color, (x, width)) in [
-                    (&range_lines, range_color, (lanes.full_x, lanes.full_width)),
-                    (&info_lines, info_color, (lanes.right_x, lanes.right_width)),
-                    (&error_lines, error_color, (lanes.right_x, lanes.right_width)),
-                    (&marker_info_lines, marker_info, (lanes.right_x, lanes.right_width)),
-                    (&marker_warning_lines, marker_warning, (lanes.right_x, lanes.right_width)),
-                    (&marker_error_lines, marker_error, (lanes.right_x, lanes.right_width)),
-                    (&resolved_lines, resolved, center),
-                    (&unresolved_lines, unresolved, center),
-                    (&draft_lines, draft, center),
-                    (&highlight_lines, highlight, center),
-                    (&read_lines, read_color, center),
-                    (&write_lines, write_color, center),
-                    (&bracket_lines, bracket_color, center),
-                    (&find_lines, find_color, center),
-                    (&current_find_lines, find_color, center),
-                ] {
+                let paint_lines = |window: &mut Window, lines: &[(usize, usize)], color: Rgba, (x, width): (f32, f32)| {
                     let mut previous: Option<(f32, f32)> = None;
                     for (start_line, end_line) in lines {
                         let mut y1 = (line_top(*start_line) * ratio).floor();
@@ -3924,6 +3911,27 @@ impl Workbench {
                     if let Some((start, end)) = previous {
                         paint(window, x, start, width, end - start, color);
                     }
+                };
+                // In z-index order: Go to Line's range in all lanes, find matches at 10, the current match at 13.
+                let center = (lanes.center_x, lanes.center_width);
+                for (lines, color, lane) in [
+                    (&range_lines, range_color, (lanes.full_x, lanes.full_width)),
+                    (&info_lines, info_color, (lanes.right_x, lanes.right_width)),
+                    (&error_lines, error_color, (lanes.right_x, lanes.right_width)),
+                    (&marker_info_lines, marker_info, (lanes.right_x, lanes.right_width)),
+                    (&marker_warning_lines, marker_warning, (lanes.right_x, lanes.right_width)),
+                    (&marker_error_lines, marker_error, (lanes.right_x, lanes.right_width)),
+                    (&resolved_lines, resolved, center),
+                    (&unresolved_lines, unresolved, center),
+                    (&draft_lines, draft, center),
+                    (&highlight_lines, highlight, center),
+                    (&read_lines, read_color, center),
+                    (&write_lines, write_color, center),
+                    (&bracket_lines, bracket_color, center),
+                    (&find_lines, find_color, center),
+                    (&current_find_lines, find_color, center),
+                ] {
+                    paint_lines(window, lines, color, lane);
                 }
                 // Extension decorations' `overviewRulerColor` in their `OverviewRulerLane`.
                 for (start, end, color, lane) in &decoration_marks {
@@ -3943,6 +3951,8 @@ impl Workbench {
                     let y2 = ((line_top(end) + line_height) * ratio).floor().max(y1 + min_height);
                     paint(window, lanes.full_x, y1, lanes.center_x - lanes.full_x, y2 - y1, color);
                 }
+                // breakpointEditorContribution.ts: at z-index 9999.
+                paint_lines(window, &breakpoint_lines, breakpoint_color, (lanes.full_x, lanes.center_x - lanes.full_x));
                 // Cursors sorted by line; touching marks of one color paint as one.
                 let height = (2. * scale).floor();
                 let half = (height / 2.).floor();

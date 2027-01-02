@@ -291,6 +291,9 @@ async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReas
     if reason == ShutdownReason::Close && !confirm_before_close(workbench, keyboard, cx).await {
         return true;
     }
+    if !confirm_debug_exit(workbench, cx).await {
+        return true;
+    }
     if super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
         return true;
     }
@@ -327,6 +330,35 @@ async fn confirm_before_close(workbench: &WeakEntity<Workbench>, keyboard: bool,
         let _ = workbench.update(cx, |workbench, _| workbench.update_setting("window.confirmBeforeClose", json!("never")));
     }
     button == 0
+}
+
+/// debugLifecycle.ts `shouldVetoShutdown`: with `debug.confirmOnExit` `always`, asks to stop the debug sessions.
+async fn confirm_debug_exit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> bool {
+    let asked = workbench.update_in(cx, |workbench, window, cx| {
+        let sessions = workbench.debug.sessions.iter().filter(|session| session.parent.is_none()).count();
+        if sessions == 0 || workbench.setting("debug.confirmOnExit") != "always" {
+            return None;
+        }
+        let message = match sessions {
+            1 => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugLifecycle#debug.debugSessionCloseConfirmationSingular"), "There is an active debug session, are you sure you want to stop it?"),
+            _ => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugLifecycle#debug.debugSessionCloseConfirmationPlural"), "There are active debug sessions, are you sure you want to stop them?"),
+        };
+        Some(dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
+            PromptLevel::Warning,
+            &message,
+            None,
+            &[
+                &crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugLifecycle#debug.stop"), "&&Stop Debugging"),
+                &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel"),
+            ],
+            None,
+            cx,
+        ))
+    });
+    let Ok(Some(answer)) = asked else { return true };
+    matches!(answer.await, Ok((0, _)))
 }
 
 /// menubar.ts `confirmBeforeQuit`.

@@ -82,6 +82,35 @@ fn auto_save_saves_before_the_shutdown(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
+/// debugLifecycle.ts: only a root session asks, and only with `debug.confirmOnExit`.
+#[gpui::test]
+fn an_active_debug_session_asks_before_the_shutdown(cx: &mut TestAppContext) {
+    for (confirm, parent, quits) in [("never", None, true), ("always", Some("root"), true), ("always", None, false)] {
+        let settings = json!({ "files.autoSave": "onFocusChange", "files.hotExit": "off", "window.dialogStyle": "custom", "debug.confirmOnExit": confirm });
+        let (workbench, cx, _) = open(cx, &settings.to_string());
+        workbench.update(cx, |workbench, _| {
+            let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node" }), json!({}), None, json!({}));
+            session.parent = parent.map(str::to_owned);
+            workbench.debug.sessions = vec![session];
+        });
+        if quits {
+            assert!(quit(&workbench, cx), "{confirm} {parent:?}");
+            continue;
+        }
+        for (button, quits) in [(1, false), (0, true)] {
+            let shut_down = Rc::new(Cell::new(false));
+            let done = shut_down.clone();
+            workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true)));
+            cx.run_until_parked();
+            assert_eq!((workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), shut_down.get()), (1, false));
+            workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+            cx.run_until_parked();
+            assert_eq!(shut_down.get(), quits, "button {button}");
+            assert!(!workbench.read_with(cx, |workbench, _| workbench.lifecycle.shutting_down));
+        }
+    }
+}
+
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - no veto if user does not want to save': without dialogs
 /// (extension tests) `showSaveConfirm` answers Don't Save, which reverts.
 #[gpui::test]

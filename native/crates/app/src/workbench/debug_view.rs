@@ -566,10 +566,7 @@ impl Workbench {
             // debugExpressionRenderer.ts `renderVariable`: the name label is `name =`; debug.contribution.css puts the value 6px after it.
             let hint = &variable.presentation_hint;
             let dimmed = hint["kind"] == "virtual" || hint["visibility"] == "internal";
-            let name = match variable.value.is_empty() {
-                true => variable.name.clone(),
-                false => format!("{} =", variable.name),
-            };
+            let (name, type_name) = name_and_type(variable, self.setting("debug.showVariableTypes") == true);
             // Only the debug hover passes matches: outside a `.pane-body`, style.css recolors them with `list.highlightForeground`.
             let color = self.color("list.highlightForeground");
             let byte = |chars: usize| name.char_indices().nth(chars).map_or(name.len(), |(byte, _)| byte);
@@ -578,6 +575,9 @@ impl Workbench {
             let text = gpui::StyledText::new(name.clone()).with_highlights(styles);
             let selection = selectable.map(|(surface, index)| self.selectable_text_at(surface, index, text.layout(), name, "\n"));
             label = label.child(div().relative().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).children(selection).child(text));
+            if let Some(type_name) = type_name {
+                label = label.child(div().text_color(self.color("debugTokenExpression.type")).child(type_name));
+            }
         }
         let value = gpui::SharedString::from(crate::debug::ansi::truncate_long_lines(&variable.value, crate::debug::ansi::MAX_LINE_RENDER_LENGTH).into_owned());
         let text = gpui::StyledText::new(value.clone());
@@ -1240,6 +1240,15 @@ fn call_stack_state(text: &str, session: bool, modern: bool) -> (String, f32, f3
     }
 }
 
+/// debugExpressionRenderer.ts `renderVariable`: the name label, and the type label with `debug.showVariableTypes`.
+fn name_and_type(variable: &Variable, show_type: bool) -> (String, Option<String>) {
+    match variable.type_name.as_ref().filter(|name| show_type && !name.is_empty()) {
+        _ if variable.value.is_empty() => (variable.name.clone(), None),
+        Some(type_name) => (format!("{}: ", variable.name), Some(format!("{type_name} ="))),
+        None => (format!("{} =", variable.name), None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1259,6 +1268,15 @@ mod tests {
         }
         assert_eq!(call_stack_state("on pause", true, true), ("On Pause".into(), 11., 0.));
         assert_eq!(call_stack_state("on pause", false, true), ("ON PAUSE".into(), 10., 8.));
+    }
+
+    #[test]
+    fn a_variables_type_follows_its_name_when_asked_to() {
+        let count = Variable { name: "count".into(), value: "3".into(), type_name: Some("number".into()), ..Default::default() };
+        assert_eq!(name_and_type(&count, true), ("count: ".into(), Some("number =".into())));
+        assert_eq!(name_and_type(&count, false), ("count =".into(), None));
+        assert_eq!(name_and_type(&Variable { type_name: None, ..count.clone() }, true), ("count =".into(), None));
+        assert_eq!(name_and_type(&Variable { value: String::new(), ..count }, true), ("count".into(), None));
     }
 
     #[gpui::test]
