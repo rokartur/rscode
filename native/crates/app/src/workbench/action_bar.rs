@@ -170,6 +170,19 @@ impl Workbench {
         true
     }
 
+    /// Focuses the first or last drawn item of `bar`.
+    fn focus_action_bar_edge(&mut self, bar: &'static str, first: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let drawn = self.action_bars.drawn.borrow();
+        let Some(items) = drawn.get(bar).filter(|items| !items.is_empty()) else { return false };
+        let focus = if first { &items[0] } else { &items[items.len() - 1] }.focus.clone();
+        drop(drawn);
+        window.focus(&focus, cx);
+        self.action_bars.last.insert(bar, focus);
+        self.dismiss_hover(cx);
+        self.hover_focused_action_item(window, cx);
+        true
+    }
+
     /// actionbar.ts `onKeyDown`: the previous and next keys of the orientation loop around, Home and End jump.
     fn action_bar_key(&mut self, bar: &'static str, vertical: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let drawn = self.action_bars.drawn.borrow();
@@ -177,7 +190,32 @@ impl Workbench {
         let Some(current) = items.iter().position(|item| item.focus.is_focused(window)) else { return };
         let (previous, next) = if vertical { ("up", "down") } else { ("left", "right") };
         let last = items.len() - 1;
-        let target = match event.keystroke.key.as_str() {
+        let key = event.keystroke.key.as_str();
+        // activitybarPart.ts `registerKeyboardNavigationListeners`: Up/Down move between the compact menu and items.
+        if vertical && !event.keystroke.modifiers.modified() {
+            if bar == "activity-menubar" && key == "down" {
+                drop(drawn);
+                cx.stop_propagation();
+                self.focus_action_bar_edge("activity", true, window, cx);
+                return;
+            }
+            if bar == "activity-menubar" && key == "up" {
+                drop(drawn);
+                cx.stop_propagation();
+                self.focus_action_bar_edge("activity", false, window, cx);
+                return;
+            }
+            if bar == "activity"
+                && self.compact_menu_in_activity_bar(window)
+                && ((key == "up" && current == 0) || (key == "down" && current == last))
+            {
+                drop(drawn);
+                cx.stop_propagation();
+                self.focus_action_bar_edge("activity-menubar", true, window, cx);
+                return;
+            }
+        }
+        let target = match key {
             key if key == previous => if current == 0 { last } else { current - 1 },
             key if key == next => if current == last { 0 } else { current + 1 },
             "home" => 0,

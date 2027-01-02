@@ -340,6 +340,7 @@ impl Workbench {
             self.styled_icon("menu", height, 16., |icon| icon.text_color(foreground).group_hover(super::ACTIVITY_ITEM_GROUP, move |icon| icon.text_color(hover)))
         };
         let label = crate::nls::localize_key(Some("vs/base/browser/ui/menu/menubar#mAppMenu"), "Application Menu").into_owned();
+        let open_key = if self.arrangement().side_bar == super::layout::Position::Right { "left" } else { "right" };
         let button = div()
             .id("activitybar-menubar")
             .debug_selector(|| "activitybar-menubar".into())
@@ -360,7 +361,16 @@ impl Workbench {
                     open(workbench, window, cx)
                 })
             })
-            // menubar.ts `createOverflowMenu`: a tab stop that Enter and Space open.
+            // menubar.ts `createOverflowMenu`: a tab stop that Enter, Space and the open-direction arrow open.
+            .on_key_down({
+                let open = open.clone();
+                cx.listener(move |workbench, event: &gpui::KeyDownEvent, window, cx| {
+                    if !event.keystroke.modifiers.modified() && event.keystroke.key == open_key {
+                        cx.stop_propagation();
+                        open(workbench, window, cx);
+                    }
+                })
+            })
             .on_click({
                 let open = open.clone();
                 cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
@@ -530,17 +540,42 @@ impl Workbench {
         if visibility == "compact" {
             self.set_menubar_overflow(None, window, cx);
             let bounds = Rc::new(Cell::new(Bounds::default()));
-            let menu = button("menubar-compact".into(), bounds.clone())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
-                    // A frameless Linux bar moves the window from a press under it (title_bar_style.rs `drag_region`).
-                    cx.stop_propagation();
-                    workbench.show_custom_menu(None, bounds.get(), false, window, cx)
-                }))
+            let anchor = bounds.clone();
+            let open = move |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| workbench.show_custom_menu(None, anchor.get(), false, window, cx);
+            let label = crate::nls::localize_key(Some("vs/base/browser/ui/menu/menubar#mAppMenu"), "Application Menu").into_owned();
+            let menu = button("menubar-compact".into(), bounds)
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, {
+                    let open = open.clone();
+                    cx.listener(move |workbench, _, window, cx| {
+                        // A frameless Linux bar moves the window from a press under it (title_bar_style.rs `drag_region`).
+                        cx.stop_propagation();
+                        open(workbench, window, cx)
+                    })
+                })
+                // menubar.ts `createOverflowMenu`: a tab stop that Enter and Space open.
+                .on_click({
+                    let open = open.clone();
+                    cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                        if event.is_keyboard() {
+                            open(workbench, window, cx)
+                        }
+                    })
+                })
+                .on_a11y_action(gpui::accesskit::Action::Click, {
+                    let workbench = cx.entity().downgrade();
+                    move |_, window, cx| {
+                        let _ = workbench.update(cx, |workbench, cx| open(workbench, window, cx));
+                    }
+                })
                 .w(px(APP_ICON_WIDTH))
                 .justify_center()
                 .hover(|menu| menu.bg(selection))
                 .child(self.icon("menu", 16., 16., foreground));
-            return Some(menubar.child(menu));
+            let item = self.action_bar_item("titlebar-menubar", "menu", menu, cx);
+            return Some(self.action_bar("titlebar-menubar", false, menubar.child(item), cx));
         }
         let focused_bar = self.menubar_focus.state == MenubarState::Focused;
         // A separate native menu row has no title bar context to reuse.

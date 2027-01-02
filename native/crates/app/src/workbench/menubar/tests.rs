@@ -666,6 +666,63 @@ fn enter_opens_the_focused_compact_menu(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
 }
 
+/// menubar.ts `createOverflowMenu`: the title bar's compact button takes keyboard focus and Enter opens its menus.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn title_bar_compact_menu_takes_keyboard_focus_and_opens_on_enter(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact", "workbench.activityBar.location": "hidden" }"#, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("titlebar-menubar", window, cx)));
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("titlebar-menubar"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+}
+
+/// activitybarPart.ts `registerKeyboardNavigationListeners`: Up and Down move between the compact menu and the
+/// activity bar items, and Right opens the compact menu.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn activity_bar_compact_menu_navigates_with_arrows_and_opens_on_right(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let focused_handle = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let handles = workbench.action_bars.handles.borrow();
+            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| (*bar, key.clone()))
+        })
+    };
+
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    let first = focused_handle(cx).expect("first activity item");
+    assert_eq!(first.0, "activity");
+
+    cx.simulate_keystrokes("up");
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("activity-menubar"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused_handle(cx), Some(first.clone()));
+    cx.simulate_keystrokes("up");
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("activity-menubar"));
+
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()));
+
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity-menubar", window, cx)));
+    cx.simulate_keystrokes("up");
+    let last = focused_handle(cx).expect("last activity item");
+    assert_eq!(last.0, "activity");
+    assert_ne!(last.1, first.1);
+    cx.simulate_keystrokes("down");
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("activity-menubar"));
+}
+
 /// window.ts `getMenuBarVisibility`: with the native menu `compact` is `classic`, a row of titles that Alt focuses.
 #[cfg(target_os = "linux")]
 #[gpui::test]
