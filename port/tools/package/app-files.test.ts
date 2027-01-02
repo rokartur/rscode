@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { copyHoisted, rebuildNativeModule, writeDistEntry } from './app-files.ts';
 
+test('packaging resolves a relative CARGO_TARGET_DIR from the native workspace', async () => {
+	const readTarget = "import { targetDir } from './app-files.ts'; process.stdout.write(targetDir)";
+	const dir = await Bun.$`CARGO_TARGET_DIR=artifacts ${process.execPath} -e ${readTarget}`.cwd(import.meta.dir).text();
+	expect(dir).toBe(join(import.meta.dir, '../../../native/artifacts'));
+});
+
 // A pnpm store: each package in .pnpm/<name>@<version>/node_modules/<name>, its dependencies linked beside it.
 function pnpmPackage(store: string, name: string, version: string, dependencies: Record<string, string>) {
 	const dir = join(store, `${name}@${version}/node_modules/${name}`);

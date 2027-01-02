@@ -43,6 +43,7 @@ jobs:
           REF: ${{ github.workspace }}/upstream
           ARCH: ${{ matrix.arch }}
           PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
+          OUT: ${{ github.workspace }}/native/target/RSCode.app
           STAGE_MACOS: '1'
         run: port/tools/macos/package-app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -57,10 +57,14 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun test port/tools/linux/appimage.test.ts port/tools/linux/AppRun.test.ts
+      - id: rust-version
+        shell: bash
+        run: |
+          echo "channel=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' native/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       # Pinned by SHA, the action no longer reads the toolchain from its ref.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust-version.outputs.channel }}
       - name: Zig 0.17.1
         # Builds libghostty-vt (libghostty-vt-sys's build.rs).
         run: |
