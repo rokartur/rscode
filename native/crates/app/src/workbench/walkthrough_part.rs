@@ -348,7 +348,7 @@ impl Workbench {
                 quote.into_any_element()
             }
             Block::Rule => div().h(px(2.)).border_b(px(2.)).border_color(self.color("foreground")).into_any_element(),
-            Block::Table { alignments, rows } => super::markdown_view::markdown_table(alignments, rows, 13., &cx.text_system().clone(), |row, column, cell| self.page_inline(&format!("{id}-{row}-{column}"), cell, FontWeight::NORMAL, cx).into_any_element()).into_any_element(),
+            Block::Table { alignments, rows } => super::markdown_view::markdown_table(id, alignments, rows, 13., &cx.text_system().clone(), |row, column, cell| self.page_inline(&format!("{id}-{row}-{column}"), cell, FontWeight::NORMAL, cx).into_any_element()).into_any_element(),
         }
     }
 
