@@ -104,11 +104,11 @@ pub struct InputView {
     pub marked: Option<Range<usize>>,
     selecting: bool,
     /// On the executor's clock, which the blink timer runs on: a test's clock in tests.
-    caret_moved: Instant,
+    pub(super) caret_moved: Instant,
     blink: Option<Task<()>>,
     /// The caret's char offset while it shows at the end of a wrapped row, not at the start of the next one, which is the
     /// same offset (the view position's affinity).
-    row_end: Option<usize>,
+    pub(super) row_end: Option<usize>,
     /// The snippet session of an input with a `SnippetController2`.
     pub(super) snippet: Option<super::input_snippet::InputSnippet>,
     /// The shaped text, its window position, and its scroll offsets.
