@@ -52,6 +52,7 @@
       ? el.value.slice(el.selectionStart, el.selectionEnd)
       : selection(doc, el)?.toString();
     if (text) handler.postMessage('s' + text);
+    return text;
   }
 
   function watch(doc) {
@@ -80,14 +81,17 @@
       cancelPublish();
     };
     w.addEventListener('blur', e => {
-      cancel(e);
       // Focus moving between fields during a press also emits blur.
+      if (e.target !== w && pending?.doc === doc && pending.pressedText) return;
+      cancel(e);
       if (e.isTrusted && e.target === w) press = undefined;
     }, capture);
     w.addEventListener('mousedown', e => {
       if (!e.isTrusted) return;
-      if (e.button === 1 && timer !== undefined && doc.hasFocus()) publish(doc);
+      const text = e.button === 1 && timer !== undefined && doc.hasFocus() && publish(doc);
       cancel(e);
+      // The compositor may still offer the previous selection when this button is released.
+      if (text) pending = { doc, pressedText: text };
       press = undefined;
       if (e.button === 0) {
         press = endpoints(doc);
@@ -132,6 +136,8 @@
         return;
       }
       if (e.button !== 1) return;
+      const text = pending?.doc === doc && pending.pressedText;
+      if (text) pending = undefined;
       const target = focused(doc);
       const path = e.composedPath();
       if (!target || !path.includes(target) || path.some(el => el.tagName === 'A' && el.href)) return;
@@ -143,7 +149,14 @@
         if (pending !== request) return;
         if (e.defaultPrevented || request.click?.defaultPrevented) { pending = undefined; return; }
         request.suppressNativePaste = false;
-        handler.postMessage('p' + id);
+        if (!text) {
+          handler.postMessage('p' + id);
+          return;
+        }
+        // gpui::MAX_CLIPBOARD_SELECTION_BYTES. Each UTF-16 unit takes at most three UTF-8 bytes.
+        const limit = 4 * 1024 * 1024;
+        const fits = text.length * 3 <= limit || (text.length <= limit && new Blob([text]).size <= limit);
+        window.rscodeDeliverPrimary(id, fits ? text : null);
       }, 0);
     }, capture);
     // WebKit's default middle paste would insert GTK's empty or stale PRIMARY as well.

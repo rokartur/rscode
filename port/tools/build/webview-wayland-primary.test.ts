@@ -40,7 +40,7 @@ function page() {
 		execCommand(name: string, _: boolean, text: string) { expect(name).toBe('insertText'); inserted.push(text); },
 	};
 	field.ownerDocument = doc;
-	runInNewContext(script, { window: w, document: doc, crypto });
+	runInNewContext(script, { window: w, document: doc, crypto, Blob });
 	function fire(event: string, props: object = {}) {
 		const e = {
 			button: 1, isTrusted: true, defaultPrevented: false, stopped: false, composedPath: () => [field],
@@ -66,7 +66,7 @@ function page() {
 		expect(requests[0]).toStartWith('p');
 		w.rscodeDeliverPrimary(requests[0].slice(1), text);
 	}
-	return { field, doc, requests, events, inserted, fire, flush, select, reply, hostPaste: () => w.rscodeCancelPrimary(), consume: () => { consume = true; } };
+	return { field, doc, w, requests, events, inserted, fire, flush, select, reply, hostPaste: () => w.rscodeCancelPrimary(), consume: () => { consume = true; } };
 }
 
 test('a middle release replaces WebKit’s native paste exactly once', () => {
@@ -294,9 +294,68 @@ test('focus moving into a field keeps the gesture, and immediate middle paste se
 	p.field.selectionEnd = 8;
 	p.fire('keyup', { shiftKey: true, key: 'End' });
 	p.fire('mousedown');
+	p.field.selectionEnd = p.field.selectionStart;
+	p.fire('blur', { target: p.field });
+	const other = { ...p.field };
+	p.doc.activeElement = other;
+	p.fire('mouseup', { composedPath: () => [other] });
+	expect(p.fire('paste', { composedPath: () => [other] }).defaultPrevented).toBe(true);
+	expect(p.inserted).toEqual([]);
+	p.flush();
+	expect(p.events).toEqual(['lect m']);
+	expect(p.inserted).toEqual(p.events);
+	expect(p.requests.splice(0)).toEqual(['slect', 'slect m']);
+	// The next click must see a new owner.
+	p.doc.activeElement = p.field;
+	p.fire('mousedown');
 	p.fire('mouseup');
 	p.flush();
-	expect(p.requests.slice(0, 2)).toEqual(['slect', 'slect m']);
-	expect(p.requests[2]).toStartWith('p');
-	expect(p.requests.length).toBe(3);
+	p.reply('external');
+	expect(p.inserted).toEqual(['lect m', 'external']);
+});
+
+test('a key or window blur before release discards the press text and reads PRIMARY afresh', () => {
+	for (const action of ['blur', 'keydown']) {
+		const p = page();
+		p.fire('keyup', { shiftKey: true, key: 'End' });
+		p.fire('mousedown');
+		p.fire(action, { target: p.w });
+		p.fire('mouseup');
+		p.flush();
+		expect(p.requests.shift()).toBe('slect');
+		p.reply('external');
+		expect(p.events).toEqual(['external']);
+		expect(p.inserted).toEqual(p.events);
+	}
+});
+
+test('cancelling delivery after release drops the press text without reading PRIMARY', () => {
+	for (const action of ['blur', 'keydown', 'release', 'host']) {
+		const p = page();
+		p.fire('keyup', { shiftKey: true, key: 'End' });
+		p.fire('mousedown');
+		const release = p.fire('mouseup');
+		if (action === 'blur') p.fire('blur', { target: p.w });
+		if (action === 'keydown') p.fire('keydown');
+		if (action === 'release') release.preventDefault();
+		if (action === 'host') p.hostPaste();
+		p.flush();
+		expect(p.requests).toEqual(['slect']);
+		expect(p.events).toEqual([]);
+		expect(p.inserted).toEqual([]);
+	}
+});
+
+test('immediate middle paste respects the PRIMARY byte limit even for multibyte text', () => {
+	const limit = 'я'.repeat(2 * 1024 * 1024);
+	for (const value of [limit, limit + 'x']) {
+		const p = page();
+		Object.assign(p.field, { value, selectionStart: 0, selectionEnd: value.length });
+		p.fire('keyup', { shiftKey: true, key: 'End' });
+		p.fire('mousedown');
+		p.fire('mouseup');
+		p.flush();
+		expect(p.inserted.length).toBe(value === limit ? 1 : 0);
+		expect(p.requests.length).toBe(1);
+	}
 });
