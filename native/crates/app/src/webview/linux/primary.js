@@ -3,6 +3,7 @@
 (() => {
   const handler = window.webkit.messageHandlers.rscodePrimary;
   let pending;
+  window.rscodeCancelPrimary = () => { pending = undefined; };
   window.rscodeDeliverPrimary = (id, text) => {
     if (pending?.id !== id) return;
     const { target, doc } = pending;
@@ -85,8 +86,7 @@
     // WebKit's default middle paste would insert GTK's empty or stale PRIMARY as well.
     w.addEventListener('paste', e => {
       if (e.isTrusted && pending?.doc === doc && e.composedPath().includes(pending.target)) {
-        // Suppress only the default action of this release. A later bridged
-        // Ctrl+V arrives without a DOM keydown and supersedes the pending reply.
+        // Suppress only this release's default action. Any later trusted paste wins.
         if (!pending.suppressNativePaste) {
           pending = undefined;
           return;

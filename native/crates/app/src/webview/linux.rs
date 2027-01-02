@@ -1228,6 +1228,9 @@ impl Offscreen {
 
     fn paste(self: &Rc<Self>) {
         if clipboard::bridged() {
+            // The image fallback on WebKitGTK < 2.54.1 sends a synthetic paste.
+            // Cancel in the isolated world before queueing any ordinary paste.
+            self.web.evaluate_javascript("window.rscodeCancelPrimary?.()", Some(primary::WORLD), None, None::<&gio::Cancellable>, |_| {});
             clipboard::paste(self);
         } else {
             self.paste_from_gtk();

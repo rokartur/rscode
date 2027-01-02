@@ -31,6 +31,7 @@ function page() {
 		},
 		webkit: { messageHandlers: { rscodePrimary: { postMessage: (s: string) => requests.push(s) } } },
 		rscodeDeliverPrimary: (_id: string, _text: string | null) => {},
+		rscodeCancelPrimary: () => {},
 	};
 	const doc = {
 		addEventListener() {}, querySelectorAll: () => [], defaultView: w, activeElement: field, hasFocus: () => true,
@@ -53,7 +54,7 @@ function page() {
 		expect(requests[0]).toStartWith('p');
 		w.rscodeDeliverPrimary(requests[0].slice(1), text);
 	}
-	return { field, doc, requests, events, inserted, fire, flush, reply, consume: () => { consume = true; } };
+	return { field, doc, requests, events, inserted, fire, flush, reply, hostPaste: () => w.rscodeCancelPrimary(), consume: () => { consume = true; } };
 }
 
 test('a middle release replaces WebKit’s native paste exactly once', () => {
@@ -170,4 +171,29 @@ test('a later bridged Ctrl+V with no DOM keydown wins over the outstanding reque
 		p.reply('late');
 		expect(p.events).toEqual([]);
 	}
+});
+
+test('host paste cancels PRIMARY before the synthetic image paste on older WebKitGTK', () => {
+	const p = page();
+	p.fire('mouseup');
+	p.flush();
+	p.hostPaste();
+	const image = p.fire('paste', { isTrusted: false, clipboardData: { files: [{ type: 'image/png' }] } });
+	expect(image.defaultPrevented || image.stopped).toBe(false);
+	p.reply('late');
+	expect(p.events).toEqual([]);
+	expect(p.inserted).toEqual([]);
+});
+
+test('host paste also cancels a queued release, but a page event alone cannot cancel PRIMARY', () => {
+	const p = page();
+	p.fire('mouseup');
+	p.hostPaste();
+	p.flush();
+	expect(p.requests).toEqual([]);
+	p.fire('mouseup');
+	p.flush();
+	p.fire('paste', { isTrusted: false });
+	p.reply('next');
+	expect(p.inserted).toEqual(['next']);
 });
