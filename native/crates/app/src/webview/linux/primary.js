@@ -98,13 +98,20 @@
     const mark = e => { if (press && e.isTrusted) changed = true; };
     w.addEventListener('selectionchange', mark, capture);
     w.addEventListener('select', mark, capture);
-    w.addEventListener('keydown', cancel, capture);
+    const extendsSelection = e => e.shiftKey && /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/.test(e.key);
+    const selectsAll = e => e.ctrlKey && e.code === 'KeyA';
+    w.addEventListener('keydown', e => {
+      // Capture the selection before a copy or caret move can supersede it.
+      // Another selection key replaces the timer on keyup.
+      if (e.isTrusted && timer !== undefined && !extendsSelection(e) && !selectsAll(e) && doc.hasFocus()) publish(doc);
+      cancel(e);
+    }, capture);
     w.addEventListener('keyup', e => {
       if (!e.isTrusted) return;
-      if (e.ctrlKey && e.code === 'KeyA') {
+      if (selectsAll(e)) {
         cancelPublish();
         publish(doc);
-      } else if (e.shiftKey && /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/.test(e.key)) {
+      } else if (extendsSelection(e)) {
         // Offscreen::send_key sends pairs, so a lone Shift release may never arrive.
         cancelPublish();
         timer = w.setTimeout(() => {

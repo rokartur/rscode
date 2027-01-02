@@ -231,9 +231,32 @@ test('release sees updated offsets even before the selectionchange event arrives
 	expect(p.requests).toEqual(['slect m']);
 });
 
+test('a quick copy or caret move publishes the pending keyboard selection before the key takes effect', () => {
+	for (const key of [{ ctrlKey: true, code: 'KeyC', key: 'c' }, { key: 'ArrowLeft' }]) {
+		const p = page();
+		p.fire('keyup', { shiftKey: true, key: 'ArrowRight' });
+		p.fire('keydown', key);
+		expect(p.requests).toEqual(['slect']);
+		p.field.selectionEnd = p.field.selectionStart;
+		p.fire('keyup', key);
+		p.flush();
+		expect(p.requests).toEqual(['slect']);
+	}
+});
+
+test('untrusted key events cannot flush or cancel a keyboard publication', () => {
+	const p = page();
+	p.fire('keyup', { shiftKey: true, key: 'End' });
+	p.fire('keydown', { isTrusted: false, ctrlKey: true, code: 'KeyC' });
+	expect(p.requests).toEqual([]);
+	p.flush();
+	expect(p.requests).toEqual(['slect']);
+});
+
 test('a run of Shift+Arrow sends the final selection once without a standalone Shift release', () => {
 	const p = page();
 	for (const end of [6, 7, 8]) {
+		p.fire('keydown', { shiftKey: true, key: 'ArrowRight' });
 		p.field.selectionEnd = end;
 		p.fire('keyup', { shiftKey: true, key: 'ArrowRight' });
 	}
@@ -252,10 +275,13 @@ test('blur and pointer changes cancel deferred selection writes, Ctrl+A publishe
 	}
 	const p = page();
 	p.fire('keyup', { shiftKey: true, key: 'Home' });
+	p.fire('keydown', { ctrlKey: true, code: 'KeyA' });
+	p.field.selectionStart = 0;
+	p.field.selectionEnd = p.field.value.length;
 	p.fire('keyup', { ctrlKey: true, code: 'KeyA' });
-	expect(p.requests).toEqual(['slect']);
+	expect(p.requests).toEqual(['sselect me']);
 	p.flush();
-	expect(p.requests).toEqual(['slect']);
+	expect(p.requests).toEqual(['sselect me']);
 });
 
 test('focus moving into a field keeps the gesture, and immediate middle paste sees the keyboard selection', () => {
