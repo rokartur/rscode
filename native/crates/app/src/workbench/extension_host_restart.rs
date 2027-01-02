@@ -154,6 +154,8 @@ impl Workbench {
         self.language_features = Default::default();
         self.register_builtin_providers();
         self.folding_providers = Default::default();
+        // MainThreadDebugService disposes its providers. The next host reuses handles starting at zero.
+        self.debug.providers.clear();
         // mainThreadNotebookDocuments.ts disposes its references along with the host's providers.
         // Keep kernel bindings and the request counter so late replies cannot reuse a request id.
         self.notebook_views.status_bars = Default::default();

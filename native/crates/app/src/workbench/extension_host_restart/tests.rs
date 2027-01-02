@@ -96,6 +96,23 @@ fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[gpui::test]
+fn a_restarted_host_can_reuse_a_debug_handle_without_the_old_resolver(cx: &mut TestAppContext) {
+    use crate::workbench::debug_service::ConfigurationProvider;
+
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "debug-provider");
+    let provider = ConfigurationProvider { handle: 0, debug_type: "mock".into(), trigger_kind: 1, has_provide: true, has_resolve: true, has_resolve2: true };
+    workbench.update(cx, |workbench, _| workbench.debug.providers.push(provider.clone()));
+    let (_, peer) = restart_silent_host(&workbench, cx, &host_opened);
+    workbench.update(cx, |workbench, _| {
+        workbench.debug.providers.push(ConfigurationProvider { has_resolve: false, has_resolve2: false, ..provider });
+        assert_eq!(workbench.debug.providers.len(), 1);
+        assert!(!workbench.debug.providers[0].has_resolve);
+    });
+    drop(peer);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A notebook with a non-default selection and a reference held by the outgoing host.
 fn show_notebook(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, dirty: bool) -> (String, u64, String) {
     let uri = json!({ "scheme": "untitled", "path": "/Untitled-1.ipynb" });
