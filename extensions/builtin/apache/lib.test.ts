@@ -13,6 +13,19 @@ test('directive names at the start of a line, sections after <', () => {
 	expect(completions('</')!.items.find(item => item.label === 'Directory')?.snippet).toBe('Directory>');
 });
 
+test('completing an existing directive replaces the name and preserves arguments and tags', () => {
+	const complete = (line: string, cursor: number, label: string) => {
+		const { word, remaining = 0, items } = completions(line.slice(0, cursor), line.slice(cursor))!;
+		const { snippet } = items.find(item => item.label === label)!;
+		return line.slice(0, cursor - word.length) + snippet + line.slice(cursor + remaining);
+	};
+	expect(complete('<Dir /srv/www>', 4, 'Directory')).toBe('<Directory /srv/www>');
+	expect(complete('</Dir>', 5, 'Directory')).toBe('</Directory>');
+	expect(complete('  ServerAlias example.org', 7, 'ServerName')).toBe('  ServerName example.org');
+	expect(complete('<Else>', 3, 'Else')).toBe('<Else>');
+	expect(complete('</Dir  ', 5, 'Directory')).toBe('</Directory>  ');
+});
+
 test('no completions after the directive name', () => {
 	expect(completions('DirectoryIndex ind')).toBeUndefined();
 });

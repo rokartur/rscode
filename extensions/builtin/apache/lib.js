@@ -11,20 +11,23 @@ for (const directive of directives) {
 
 // The completions for the text before the cursor: directive names at the start of a line, sections after `<`, the
 // section name a `</` closes. `word` is the part already typed, which the completion replaces.
-function completions(linePrefix) {
+function completions(linePrefix, lineSuffix = '') {
 	const match = /^\s*(<\/?)?([A-Za-z0-9_]*)$/.exec(linePrefix);
 	if (!match) {
 		return undefined;
 	}
 	const [, tag = '', word] = match;
+	const remaining = /^[A-Za-z0-9_]*/.exec(lineSuffix)[0].length;
+	// Keep existing arguments or a closing angle bracket instead of inserting a fresh snippet before them.
+	const nameOnly = tag ? /\S/.test(lineSuffix.slice(remaining)) : remaining < lineSuffix.length;
 	const items = [];
 	for (const directive of directives) {
 		if (directive.section !== (tag !== '')) {
 			continue;
 		}
-		items.push({ label: directive.name, snippet: snippet(directive, tag), detail: directive.module, documentation: documentation(directive) });
+		items.push({ label: directive.name, snippet: nameOnly ? directive.name : snippet(directive, tag), detail: directive.module, documentation: documentation(directive) });
 	}
-	return { word, items };
+	return { word, remaining, items };
 }
 
 // The hover of a directive name at the start of a line, with or without `<` or `</`.

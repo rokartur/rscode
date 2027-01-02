@@ -5,11 +5,12 @@ exports.activate = context => {
 	context.subscriptions.push(
 		vscode.languages.registerCompletionItemProvider('apacheconf', {
 			provideCompletionItems(document, position) {
-				const found = completions(document.lineAt(position).text.slice(0, position.character));
+				const line = document.lineAt(position).text;
+				const found = completions(line.slice(0, position.character), line.slice(position.character));
 				if (!found) {
 					return undefined;
 				}
-				const range = new vscode.Range(position.translate(0, -found.word.length), position);
+				const range = new vscode.Range(position.translate(0, -found.word.length), position.translate(0, found.remaining));
 				return found.items.map(({ label, snippet, detail, documentation }) => {
 					const item = new vscode.CompletionItem(label, vscode.CompletionItemKind.Keyword);
 					item.insertText = new vscode.SnippetString(snippet);
