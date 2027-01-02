@@ -3960,6 +3960,9 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
+
+    /// The XKB keycode of a Linux key down, for the DOM code of the layout check.
+    pub key_code: Option<u32>,
 }
 
 struct NullHttpClient;

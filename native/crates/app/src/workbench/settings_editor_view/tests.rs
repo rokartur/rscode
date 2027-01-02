@@ -337,7 +337,7 @@ fn a_policy_setting_disables_its_select_and_its_hover_applies_the_policy_filter(
         let row = editor.rows.iter().position(|row| matches!(row, Row::Setting(setting, _) if *setting == index));
         workbench.focus_settings_tree(row, window, cx);
         workbench.focus_setting_control(window, cx);
-        let space = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("space").unwrap(), is_held: false, prefer_character_input: false };
+        let space = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("space").unwrap(), is_held: false, prefer_character_input: false, key_code: None };
         workbench.setting_control_key(&space, window, cx);
     });
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.dropdown), None, "a disabled select stays closed");

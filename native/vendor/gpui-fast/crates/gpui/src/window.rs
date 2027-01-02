@@ -3359,6 +3359,7 @@ impl Window {
                     input_preference,
                     action: action.map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
+                    key_code: None,
                 },
                 self,
                 cx,
@@ -3369,6 +3370,7 @@ impl Window {
     pub(crate) fn dispatch_keystroke_interceptors(
         &mut self,
         keystroke: &Keystroke,
+        key_code: Option<u32>,
         input_preference: InputPreference,
         context_stack: Vec<KeyContext>,
         cx: &mut App,
@@ -3380,6 +3382,7 @@ impl Window {
                     input_preference,
                     action: None,
                     context_stack: context_stack.clone(),
+                    key_code,
                 },
                 self,
                 cx,
@@ -6852,6 +6855,7 @@ impl Window {
                 keystroke: keystroke.clone(),
                 is_held: false,
                 prefer_character_input: false,
+                key_code: None,
             }),
             cx,
         );
@@ -7433,10 +7437,12 @@ impl Window {
         };
 
         let input_preference = self.input_preference(event, cx);
+        let key_code = event.downcast_ref::<KeyDownEvent>().and_then(|key| key.key_code);
 
         cx.propagate_event = true;
         self.dispatch_keystroke_interceptors(
             &keystroke,
+            key_code,
             input_preference,
             self.context_stack(),
             cx,
@@ -7803,6 +7809,7 @@ impl Window {
                 keystroke: replay.keystroke.clone(),
                 is_held: false,
                 prefer_character_input: true,
+                key_code: None,
             };
 
             cx.propagate_event = true;
@@ -10938,6 +10945,7 @@ mod tests {
                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
                     is_held: false,
                     prefer_character_input: false,
+                    key_code: None,
                 }),
                 cx,
             );
@@ -11159,6 +11167,7 @@ mod tests {
                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
                     is_held: false,
                     prefer_character_input: false,
+                    key_code: None,
                 }),
                 cx,
             );

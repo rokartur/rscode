@@ -2532,6 +2532,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             keystroke: keystroke.clone(),
                             is_held: false,
                             prefer_character_input: false,
+                            key_code: Some(keycode.raw()),
                         });
 
                         state.repeat.current_id += 1;
@@ -2543,11 +2544,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         state
                             .loop_handle
                             .insert_source(Timer::from_duration(state.repeat.delay), {
-                                let input = PlatformInput::KeyDown(KeyDownEvent {
-                                    keystroke,
-                                    is_held: true,
-                                    prefer_character_input: false,
-                                });
                                 let this = this.clone();
                                 move |event_timestamp, _metadata, _| {
                                     let Some(client) = this.0.upgrade() else {
@@ -2564,9 +2560,20 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
 
                                     let focused_window =
                                         state.keyboard_focused_window.as_ref().unwrap().clone();
-
+                                    // Recompute the repeated character from the current XKB state: a layout switch
+                                    // while the key is held must not repeat the previous layout's character.
+                                    let keystroke = keystroke_from_xkb(
+                                        state.keymap_state.as_ref().unwrap(),
+                                        state.modifiers,
+                                        keycode,
+                                    );
                                     drop(state);
-                                    focused_window.handle_input(input.clone());
+                                    focused_window.handle_input(PlatformInput::KeyDown(KeyDownEvent {
+                                        keystroke,
+                                        is_held: true,
+                                        prefer_character_input: false,
+                                        key_code: Some(keycode.raw()),
+                                    }));
 
                                     // If the new scheduled time is in the past the event will repeat as soon as possible
                                     TimeoutAction::ToInstant(event_timestamp + repeat_interval)
@@ -2669,6 +2676,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                             },
                             is_held: false,
                             prefer_character_input: false,
+                            key_code: None,
                         }));
                     } else {
                         window.handle_ime(ImeInput::InsertText(commit_text));

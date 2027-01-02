@@ -1354,7 +1354,7 @@ impl Workbench {
                     return;
                 }
                 let can_repeat = !crate::webview::PAGE_KEY.get() && !event.context_stack.iter().any(|context| context.contains("Webview"));
-                workbench.dispatch_key(&event.keystroke, can_repeat, window, cx)
+                workbench.dispatch_key(&event.keystroke, event.key_code, can_repeat, window, cx)
             });
         })
         .detach();

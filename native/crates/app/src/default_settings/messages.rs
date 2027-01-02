@@ -711,6 +711,7 @@ const SETTINGS: &[Row] = &[
     ("keyboard.dispatch", "vs/platform/keyboardLayout/common/keyboardConfig#dispatch", "", &[]),
     ("keyboard.touchbar.enabled", "vs/workbench/electron-browser/desktop.contribution#touchbar.enabled", "", &[]),
     ("keyboard.touchbar.ignored", "vs/workbench/electron-browser/desktop.contribution#touchbar.ignored", "", &[]),
+    ("keyboard.waylandKeymap", "vs/platform/keyboardLayout/common/keyboardConfig#waylandKeymap", "", &[]),
     ("launch", "vs/workbench/contrib/debug/browser/debug.contribution#launch", "", &[]),
     ("mediaPreview.video.autoPlay", "vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution#mediaPreview.video.autoPlay", "", &[]),
     ("mediaPreview.video.loop", "vs/workbench/contrib/mediaPreview/browser/mediaPreview.contribution#mediaPreview.video.loop", "", &[]),

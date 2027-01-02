@@ -5955,6 +5955,7 @@ mod tests {
                     keystroke,
                     is_held: false,
                     prefer_character_input: false,
+                    key_code: None,
                 }
                 .to_platform_input(),
                 cx,
@@ -5998,6 +5999,7 @@ mod tests {
                         keystroke: Keystroke::parse("a").expect("valid keystroke"),
                         is_held,
                         prefer_character_input: false,
+                        key_code: None,
                     }
                     .to_platform_input(),
                     cx,

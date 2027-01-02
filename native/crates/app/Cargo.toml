@@ -127,6 +127,8 @@ x11 = { version = "2", features = ["xlib"] }
 # The x11rb and xkbcommon gpui_platform_linux's X11 backend uses.
 x11rb = { version = "0.13", features = ["allow-unsafe-code", "xkb", "xtest"] }
 xkbcommon = { version = "0.9", features = ["x11"] }
+# The Wayland compositor's keyboard keymap (native-keymap's keyboard_wayland.cc).
+wayland-client = "0.31"
 
 [build-dependencies]
 embed-resource = "3"

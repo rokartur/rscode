@@ -1557,7 +1557,7 @@ fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
     cx.update(|window, _| window.activate_window());
     let key_down = |cx: &mut gpui::VisualTestContext, key: &str, text: Option<&str>, modifiers: Modifiers| {
         let keystroke = Keystroke { key: key.into(), key_char: text.map(Into::into), modifiers };
-        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false, key_code: None };
         cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
     };
     for (key, text, modifiers) in [("a", Some("a"), Modifiers::none()), ("a", Some("A"), Modifiers::shift()), ("space", Some(" "), Modifiers::none()), ("aacute", Some("á"), Modifiers::none()), ("e", Some("´"), Modifiers::alt())] {
@@ -1631,11 +1631,13 @@ fn a_program_gets_the_kitty_keyboard_protocol_it_asked_for(cx: &mut gpui::TestAp
             keystroke: gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "[".into(), key_char: None },
             is_held: false,
             prefer_character_input: false,
+            key_code: None,
         });
         cx.simulate_event(gpui::KeyDownEvent {
             keystroke: gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "aacute".into(), key_char: Some("á".into()) },
             is_held: false,
             prefer_character_input: false,
+            key_code: None,
         });
         assert_eq!(received.borrow().as_str(), "á", "Compose prefix sends nothing and composed char reaches the terminal");
     }

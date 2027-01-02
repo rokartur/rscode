@@ -32,6 +32,9 @@ pub struct KeyDownEvent {
     /// Whether to prefer character input over keybindings for this keystroke.
     /// In some cases, like AltGr on Windows, modifiers are significant for character input.
     pub prefer_character_input: bool,
+
+    /// On Linux, the XKB keycode of the physical key that was pressed, for the DOM code of the layout check.
+    pub key_code: Option<u32>,
 }
 
 impl Sealed for KeyDownEvent {}

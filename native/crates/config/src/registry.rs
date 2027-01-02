@@ -169,6 +169,9 @@ impl Registry {
         if cfg!(windows) {
             settings.extend(windows_settings());
         }
+        if cfg!(target_os = "linux") {
+            settings.extend(linux_settings());
+        }
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
             apply_platform_font_defaults(&mut settings);
@@ -681,6 +684,27 @@ fn windows_settings() -> Map<String, Value> {
     settings
 }
 
+/// keyboardConfig.ts: `keyboard.waylandKeymap` is included on Linux only, so the macOS dump in core-settings.json
+/// has none.
+fn linux_settings() -> Map<String, Value> {
+    let Value::Object(settings) = json!({
+        "keyboard.waylandKeymap": {
+            "scope": 1,
+            "type": "boolean",
+            "default": true,
+            "tags": ["experimental"],
+            "experiment": { "mode": "startup" },
+            "markdownDescription": "Controls whether the keyboard layout is read from the Wayland compositor, when one is available, instead of from the X server. When the keymap has several layouts, the active one is told from the keys you press. Changes take effect after a restart.",
+            "included": true,
+            "section": { "id": "keyboard", "title": "Keyboard", "order": 15 },
+            "restricted": false,
+        },
+    }) else {
+        unreachable!("an object literal")
+    };
+    settings
+}
+
 /// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, and
 /// workbench.contribution.ts `window.menuBarVisibility` `included: isWindows || isLinux || isWeb`, so the macOS dump in
 /// core-settings.json has neither.
@@ -820,6 +844,22 @@ mod tests {
             assert_eq!(property.scope, Scope::Application);
             assert_eq!(property.schema["enum"], json!(["classic", "visible", "toggle", "hidden", "compact"]));
             assert_eq!(property.schema["default"], json!("classic"));
+        }
+    }
+
+    /// keyboardConfig.ts registers `keyboard.waylandKeymap` on Linux only, as an experimental application setting
+    /// whose default is on.
+    #[test]
+    fn the_wayland_keymap_setting_is_registered_on_linux_only() {
+        let registry = Registry::with_extensions(&[]);
+        let property = registry.properties.get("keyboard.waylandKeymap");
+        assert_eq!(property.is_some(), cfg!(target_os = "linux"));
+        if let Some(property) = property {
+            assert_eq!(property.scope, Scope::Application);
+            assert_eq!(property.schema["type"], json!("boolean"));
+            assert_eq!(property.schema["default"], json!(true));
+            assert_eq!(property.schema["tags"], json!(["experimental"]));
+            assert_eq!(property.schema["experiment"]["mode"], json!("startup"));
         }
     }
 

@@ -101,38 +101,96 @@ impl KeyMapping {
     }
 }
 
+/// The current keyboard layout's mapper and the keymap generation it was built from.
+struct MapperState {
+    mapper: Option<Arc<KeyboardMapper>>,
+    windows: Option<Arc<WindowsKeyboardMapper>>,
+    generation: u64,
+}
+
 /// The mapper of the current keyboard layout; none until the workbench reads the layout, and in tests, where the
 /// US key code labels and dispatch of `FallbackKeyboardMapper` apply.
-static CURRENT: RwLock<Option<Arc<KeyboardMapper>>> = RwLock::new(None);
+static CURRENT: RwLock<MapperState> = RwLock::new(MapperState { mapper: None, windows: None, generation: 0 });
+
+/// A consistent mapper snapshot: its generation and both platform mappers, so one key press cannot mix old and new.
+#[derive(Clone)]
+pub(super) struct MapperSnapshot {
+    generation: u64,
+    mapper: Option<Arc<KeyboardMapper>>,
+    windows: Option<Arc<WindowsKeyboardMapper>>,
+}
+
+thread_local! {
+    static PINNED: std::cell::RefCell<Option<MapperSnapshot>> = const { std::cell::RefCell::new(None) };
+}
+
+fn current_snapshot() -> MapperSnapshot {
+    let current = CURRENT.read().expect("the keyboard mapper lock is never poisoned");
+    MapperSnapshot { generation: current.generation, mapper: current.mapper.clone(), windows: current.windows.clone() }
+}
+
+pub(super) fn snapshot() -> MapperSnapshot {
+    PINNED.with(|pinned| pinned.borrow().clone()).unwrap_or_else(current_snapshot)
+}
 
 pub fn current() -> Option<Arc<KeyboardMapper>> {
-    CURRENT.read().expect("the keyboard mapper lock is never poisoned").clone()
+    snapshot().mapper
+}
+
+pub fn generation() -> u64 {
+    snapshot().generation
 }
 
 pub fn install(mapper: Option<KeyboardMapper>) {
-    *CURRENT.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
+    let mut current = CURRENT.write().expect("the keyboard mapper lock is never poisoned");
+    current.mapper = mapper.map(Arc::new);
+    current.generation = current.generation.wrapping_add(1);
 }
 
 /// The current layout's mapper on Windows, where nativeKeyboardLayout.ts makes a `WindowsKeyboardMapper` for every
 /// layout; none with `keyboard.dispatch: keyCode`, in tests and elsewhere.
-static CURRENT_WINDOWS: RwLock<Option<Arc<WindowsKeyboardMapper>>> = RwLock::new(None);
-
 pub fn current_windows() -> Option<Arc<WindowsKeyboardMapper>> {
-    CURRENT_WINDOWS.read().expect("the keyboard mapper lock is never poisoned").clone()
+    snapshot().windows
 }
 
 pub fn install_windows(mapper: Option<WindowsKeyboardMapper>) {
-    *CURRENT_WINDOWS.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
+    let mut current = CURRENT.write().expect("the keyboard mapper lock is never poisoned");
+    current.windows = mapper.map(Arc::new);
+    current.generation = current.generation.wrapping_add(1);
 }
 
-/// The layout info and settings the installed mapper was made for.
-type LayoutSignature = (Value, bool, bool);
+/// Pins the current mapper snapshot on this thread until dropped, so one key press uses one mapper throughout.
+pub struct PinnedMapperSnapshot {
+    previous: Option<MapperSnapshot>,
+}
+
+impl Drop for PinnedMapperSnapshot {
+    fn drop(&mut self) {
+        PINNED.with(|pinned| *pinned.borrow_mut() = self.previous.take());
+    }
+}
+
+fn pin_snapshot_value(snapshot: MapperSnapshot) -> PinnedMapperSnapshot {
+    let previous = PINNED.with(|pinned| pinned.borrow_mut().replace(snapshot));
+    PinnedMapperSnapshot { previous }
+}
+
+pub fn pin_snapshot() -> PinnedMapperSnapshot {
+    pin_snapshot_value(current_snapshot())
+}
+
+/// The layout info, selected mapping and settings the installed mapper was made for.
+type LayoutSignature = (Value, bool, bool, bool, u64);
 static INSTALLED_FOR: Mutex<Option<LayoutSignature>> = Mutex::new(None);
 
 /// Installs the mapper of the current input source unless the installed one was made for it with the same
-/// settings; returns whether it changed.
-pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> bool {
-    let signature = (crate::keyboard_layout::current_layout_info(), dispatch_key_code, map_alt_gr_to_ctrl_alt);
+/// settings and selected keymap; returns whether it changed.
+pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool, wayland_keymap: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    let layout_generation = crate::keyboard_layout::layout_generation();
+    #[cfg(not(target_os = "linux"))]
+    let layout_generation = 0;
+    let signature = (crate::keyboard_layout::current_layout_info(), dispatch_key_code, map_alt_gr_to_ctrl_alt, wayland_keymap, layout_generation);
     let mut installed_for = INSTALLED_FOR.lock().expect("the keyboard mapper lock is never poisoned");
     refresh_with(&mut installed_for, signature, crate::keyboard_layout::current_raw_mapping, |layout, mapping| match OS {
         Os::Windows => install_windows((!dispatch_key_code).then(|| WindowsKeyboardMapper::new(layout["name"] == "00000409", mapping, map_alt_gr_to_ctrl_alt))),
@@ -144,7 +202,7 @@ fn refresh_with(installed_for: &mut Option<LayoutSignature>, signature: LayoutSi
     if installed_for.as_ref() == Some(&signature) {
         return false;
     }
-    let (_, dispatch_key_code, _) = signature;
+    let (_, dispatch_key_code, _, _, _) = signature;
     let mapping = if dispatch_key_code { Value::Null } else { read() };
     if !dispatch_key_code && mapping.is_null() {
         // A Windows dead key deferred the read. Keep both the old mapper and its signature until the next key.

@@ -79,6 +79,16 @@ fn translation(mapper: &KeyboardMapper, keybinding: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_pinned_snapshot_keeps_its_mapper_and_generation() {
+    let pinned_mapper = Arc::new(mapper("mac_en_us", true));
+    let snapshot = MapperSnapshot { generation: 7, mapper: Some(pinned_mapper.clone()), windows: None };
+    let _pinned = pin_snapshot_value(snapshot);
+    assert_eq!(generation(), 7);
+    assert!(Arc::ptr_eq(&current().unwrap(), &pinned_mapper));
+    assert_eq!(parse_keybinding("cmd+z")[0].dispatch().as_deref(), Some("meta+[KeyZ]"), "dispatch uses the pinned mapper, not the global one");
+}
+
+#[test]
 fn mac_de_ch_mapping() {
     assert_eq!(mapper("mac_de_ch", false).dump_debug_info(), fixture("mac_de_ch.txt"));
 }
@@ -186,11 +196,22 @@ fn mac_zh_hant_cmd_c() {
 }
 
 #[test]
+fn a_changed_selected_mapping_refreshes_with_the_same_layout_info() {
+    use serde_json::json;
+
+    let current = (json!({ "layout": "us,ru", "group": 0 }), false, false, false, 1);
+    let selected = (json!({ "layout": "us,ru", "group": 0 }), false, false, false, 2);
+    let mut installed = Some(current);
+    assert!(refresh_with(&mut installed, selected.clone(), || json!({ "KeyA": { "value": "a" } }), |_, _| {}));
+    assert_eq!(installed, Some(selected));
+}
+
+#[test]
 fn a_deferred_windows_layout_change_retries_before_installing_azerty() {
     use serde_json::json;
 
-    let us = (json!({ "name": "00000409" }), false, false);
-    let french = (json!({ "name": "0000040C" }), false, false);
+    let us = (json!({ "name": "00000409" }), false, false, false, 0);
+    let french = (json!({ "name": "0000040C" }), false, false, false, 0);
     let mut installed = Some(us.clone());
     assert!(!refresh_with(&mut installed, french.clone(), || Value::Null, |_, _| panic!("the dead key is pending")));
     assert_eq!(installed, Some(us));

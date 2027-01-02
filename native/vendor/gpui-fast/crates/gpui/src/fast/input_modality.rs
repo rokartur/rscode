@@ -31,6 +31,7 @@ mod tests {
             keystroke: Keystroke::parse(keystroke).unwrap(),
             is_held: false,
             prefer_character_input,
+            key_code: None,
         }
     }
 

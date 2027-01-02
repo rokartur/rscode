@@ -149,9 +149,9 @@ mod tests {
         cx.run_until_parked();
         let keystroke = Keystroke::parse("ctrl-alt-l").unwrap();
         let locked = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.locked_scrolling());
-        cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false });
+        cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false, key_code: None });
         assert!(locked(cx), "the key down locks");
-        cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false });
+        cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false, key_code: None });
         assert!(locked(cx), "a repeat is ignored");
         cx.simulate_event(KeyUpEvent { keystroke });
         assert!(!locked(cx), "the key up unlocks");

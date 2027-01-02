@@ -9,7 +9,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-pub use linux::{current_key_event, current_layout_info, current_raw_mapping, xkb_key_code};
+pub use linux::{begin_layout_load, current_key_event, current_layout_character, current_layout_info, current_raw_mapping, dom_code, has_loaded_layout, layout_generation, load_layout, set_wayland_keymap, validate_key_press, xkb_key_code};
 #[cfg(target_os = "macos")]
 pub use macos::{current_key_event, current_layout_info, current_physical_key, current_raw_mapping, input_method_active};
 #[cfg(target_os = "windows")]
@@ -60,6 +60,68 @@ pub struct KeyEvent {
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn is_control(character: char) -> bool {
     matches!(character, '\0'..='\x1f' | '\x7f'..='\u{9f}')
+}
+
+/// One layout of a Linux keymap and the characters its keys produce (`ILinuxKeyboardLayout`).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutData {
+    pub info: Value,
+    pub mapping: Value,
+}
+
+/// What a key press tells about the keyboard layout that produced it (`IKeyPress`).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug)]
+pub struct KeyPress<'a> {
+    /// The physical key, such as `Slash`.
+    pub code: &'a str,
+    /// The character the key produced, or the name of a key that produces none.
+    pub key: &'a str,
+    pub alt_graph_key: bool,
+    pub is_composing: bool,
+}
+
+/// `keyboardLayoutOfKeyPress.ts` `findKeyboardLayoutOfKeyPress`: the layout that produced `key_press` when the
+/// current mapping cannot have produced it, or `None` to keep the current layout.
+#[cfg(any(target_os = "linux", test))]
+pub fn find_keyboard_layout_of_key_press(current: &Value, layouts: &[LayoutData], key_press: &KeyPress) -> Option<LayoutData> {
+    if key_press.is_composing || key_press.alt_graph_key || key_press.key.chars().count() != 1 {
+        // An IME, a dead key or a key without a character.
+        return None;
+    }
+    let current_key = current.get(key_press.code)?;
+    if current_key.as_object()?.values().any(|value| value.as_str() == Some(key_press.key)) {
+        return None;
+    }
+    let candidates: Vec<&LayoutData> = layouts
+        .iter()
+        .filter(|layout| {
+            layout.mapping.get(key_press.code).and_then(Value::as_object).is_some_and(|key| {
+                key.get("value").and_then(Value::as_str) == Some(key_press.key) || key.get("withShift").and_then(Value::as_str) == Some(key_press.key)
+            })
+        })
+        .collect();
+    if candidates.is_empty() || candidates.iter().any(|candidate| !linux_mappings_equal(&candidate.mapping, &candidates[0].mapping)) {
+        return None;
+    }
+    Some(candidates[0].clone())
+}
+
+/// `macLinuxKeyboardMappingEquals`: the four character fields of every DOM code, ignoring the level 5 fields.
+#[cfg(any(target_os = "linux", test))]
+fn linux_mappings_equal(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return a == b;
+    };
+    a.len() == b.len()
+        && a.iter().all(|(code, entry)| {
+            b.get(code).is_some_and(|other| {
+                ["value", "withShift", "withAltGr", "withShiftAltGr"]
+                    .iter()
+                    .all(|field| entry.get(*field).and_then(Value::as_str) == other.get(*field).and_then(Value::as_str))
+            })
+        })
 }
 
 /// keybindingService.ts `_dumpDebugInfoJSON`, the text of Developer: Inspect Key Mappings (JSON).
@@ -123,6 +185,46 @@ mod tests {
         assert_eq!(mapping["KeyA"], json!({ "value": "a", "withShift": "A", "withAltGr": "a", "withShiftAltGr": "A", "withLevel5": "a", "withLevel3Level5": "a" }));
         assert_eq!(mapping["Digit1"]["withShift"], "!");
         assert_eq!(mapping["ShiftLeft"]["value"], "");
+    }
+
+    /// keyboardLayoutOfKeyPress.test.ts `switches only to the one layout that produces the character`.
+    #[test]
+    fn switches_only_to_the_one_layout_that_produces_the_character() {
+        let us = crate::keyboard_mapper::tests::raw_mapping("linux_en_us");
+        let ru = crate::keyboard_mapper::tests::raw_mapping("linux_ru");
+        let uk = crate::keyboard_mapper::tests::raw_mapping("linux_en_uk");
+        let layout = |name: &str, mapping: &Value| LayoutData {
+            info: json!({ "model": "pc105", "group": 0, "layout": name, "variant": "", "options": "", "rules": "evdev" }),
+            mapping: mapping.clone(),
+        };
+        let find = |current: &Value, layouts: &[LayoutData], code: &str, key: &str, options: (bool, bool)| {
+            let found = find_keyboard_layout_of_key_press(
+                current,
+                layouts,
+                &KeyPress { code, key, alt_graph_key: options.0, is_composing: options.1 },
+            );
+            found.and_then(|layout| layout.info["layout"].as_str().map(str::to_string)).unwrap_or_else(|| "keep".into())
+        };
+        let us_ru = [layout("us", &us), layout("ru", &ru)];
+        let cases: [(&str, &Value, &[LayoutData], &str, &str, (bool, bool), &str); 14] = [
+            ("ru, Slash types /", &ru, &us_ru, "Slash", "/", (false, false), "us"),
+            ("ru, Slash types .", &ru, &us_ru, "Slash", ".", (false, false), "keep"),
+            ("ru, KeyA types a", &ru, &us_ru, "KeyA", "a", (false, false), "us"),
+            ("ru, KeyA types A (Shift or Caps Lock)", &ru, &us_ru, "KeyA", "A", (false, false), "us"),
+            ("ru, Space types a space", &ru, &us_ru, "Space", " ", (false, false), "keep"),
+            ("ru, Enter", &ru, &us_ru, "Enter", "Enter", (false, false), "keep"),
+            ("ru, a dead key", &ru, &us_ru, "Quote", "Dead", (false, false), "keep"),
+            ("ru, KeyA types a while composing", &ru, &us_ru, "KeyA", "a", (false, true), "keep"),
+            ("ru, KeyA types a with AltGr", &ru, &us_ru, "KeyA", "a", (true, false), "keep"),
+            ("ru, KeyA types a character of no layout", &ru, &us_ru, "KeyA", "ß", (false, false), "keep"),
+            ("us, KeyQ types й", &us, &us_ru, "KeyQ", "й", (false, false), "ru"),
+            ("ru, us and uk, KeyA types a", &ru, &[layout("us", &us), layout("uk", &uk)], "KeyA", "a", (false, false), "keep"),
+            ("ru, us and uk, Digit3 types £", &ru, &[layout("us", &us), layout("uk", &uk)], "Digit3", "£", (false, false), "uk"),
+            ("ru, us twice, KeyA types a", &ru, &[layout("us", &us), layout("us", &us)], "KeyA", "a", (false, false), "us"),
+        ];
+        for (name, current, layouts, code, key, options, expected) in cases {
+            assert_eq!(find(current, layouts, code, key, options), expected, "{name}");
+        }
     }
 
     #[test]

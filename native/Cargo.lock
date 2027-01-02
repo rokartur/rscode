@@ -316,6 +316,7 @@ dependencies = [
  "treesitter",
  "ttf-parser",
  "url",
+ "wayland-client",
  "webkit2gtk",
  "webview2-com",
  "windows",
