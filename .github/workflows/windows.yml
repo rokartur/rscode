@@ -39,8 +39,11 @@ jobs:
         with:
           # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
           save-rust-cache: false
+      # With debug info the fat LTO of `app` outgrows the runner's 16 GB (rustc-LLVM ERROR: out of memory); no package ships the PDB.
       - run: cargo build --release -p app --locked
         working-directory: native
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: 'false'
       # Every failing test in one run, not only the first failing binary's.
       - id: test
         # fsPath lowercases the drive letter (uri.ts uriToFsPath) and the tests compare URIs built from temp paths:
