@@ -26,7 +26,7 @@ use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, Text
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
-use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, FileListRow, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Opening, Row, Variant, map_to_modified_document, sticky_header_top};
+use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, FileListRow, FileLoad, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Opening, PendingNavigation, Row, Variant, map_to_modified_document, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::list_scroll::{ListId, ListScroller};
 use crate::workbench::host_requests::uri_parts;
@@ -39,6 +39,10 @@ use crate::search_model::compare_paths;
 const MULTI_DIFF_EDITOR_ID: &str = "multiDiffEditor";
 /// diffEditorItemTemplate.ts `binaryFilePlaceholderContentHeight`.
 const BINARY_PLACEHOLDER_HEIGHT: f32 = 100.;
+/// multiDiffEditorViewModel.ts `lastTemplateData.expandedContentHeight`, before the first measurement.
+const ESTIMATED_CONTENT_HEIGHT: f32 = 500.;
+/// Keep the existing all-at-once open for short lists.
+const EAGER_FILES: usize = 8;
 /// hideUnchangedRegionsFeature.ts `PlaceholderViewZone` heights: the cards variant's disclosure control
 /// (style.css `diff-hidden-lines-disclosure`, its bars `spacing.size80`) and the `noCards` one.
 const DISCLOSURE_HEIGHT: f32 = Variant::CARDS.placeholder_height;
@@ -53,6 +57,7 @@ const FILE_LIST_POSITION_KEY: &str = "multiDiffEditor.fileListPosition";
 /// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`, `MIN_FILE_LIST_WIDTH`, `MIN_DIFF_EDITOR_WIDTH` and
 /// `FILE_LIST_WIDTH_STORAGE_KEY` (StorageScope.PROFILE).
 const FILE_LIST_WIDTH: f32 = 260.;
+const FILE_LIST_ROW_HEIGHT: f32 = 22.;
 const MIN_FILE_LIST_WIDTH: f32 = 160.;
 const MIN_DIFF_EDITOR_WIDTH: f32 = 400.;
 const FILE_LIST_WIDTH_KEY: &str = "multiDiffEditor.fileListWidth";
@@ -129,6 +134,9 @@ impl Workbench {
             self.commands.register(id, move |workbench, _, _, cx| {
                 if let Some((file, line)) = workbench.active_multi_diff_mut().and_then(|input| input.navigate(next)) {
                     workbench.scroll_multi_diff_to(file, line);
+                    if let Some(jump) = workbench.active_multi_diff_mut().and_then(|input| input.pending_navigation.as_mut()) {
+                        jump.edge = Some(next);
+                    }
                     cx.notify();
                 }
                 Outcome::done()
@@ -318,8 +326,7 @@ impl Workbench {
     }
 
     /// `ScmResolvedMultiDiffSource` observes its group's `onDidChangeResources`: every open editor of an SCM group
-    /// takes the group's new files once their models load (multiDiffEditorInput.ts keeps the documents of before
-    /// while the new ones resolve).
+    /// keeps unchanged files and takes the group's new ones. Large groups resolve new models in the viewport.
     pub(in crate::workbench) fn scm_group_resources_changed(&mut self, cx: &mut Context<Self>) {
         let mut updates = Vec::new();
         for (id, input) in &self.editors.multi_diffs {
@@ -333,7 +340,15 @@ impl Workbench {
                 updates.push((*id, new.files));
             }
         }
-        for (id, files) in updates {
+        for (id, mut files) in updates {
+            if files.len() > EAGER_FILES {
+                for file in &mut files {
+                    file.load = Some(FileLoad::Deferred);
+                }
+                self.editors.multi_diffs.get_mut(&id).expect("listed above").set_files(files);
+                cx.notify();
+                continue;
+            }
             let loaded = self.load_multi_diff_models(&files);
             cx.spawn(async move |workbench, cx| {
                 let resolved = loaded.await;
@@ -390,11 +405,24 @@ impl Workbench {
         Ok(input)
     }
 
-    /// Opens every side's model, a missing one from its content or file system provider, then shows the editor.
+    /// For a large review resolve only the requested file up front. The tab and file list still get every URI.
+    /// The viewport requests further models from their own providers as it reaches them.
     /// `reveal` is a modified URI and the range to reveal in its file.
-    fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<diff::Range>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn open_multi_diff_resources(&mut self, mut input: MultiDiffInput, reveal: (Value, Option<diff::Range>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let reveal = side_of(&reveal.0).ok().flatten().map(|side| (side, reveal.1));
-        let loaded = self.load_multi_diff_models(&input.files);
+        let files = &mut input.files;
+        let initial = if files.len() > EAGER_FILES {
+            let target = reveal.as_ref().and_then(|(side, _)| files.iter().position(|file| file.modified.as_ref() == Some(side))).unwrap_or(0);
+            for (index, file) in files.iter_mut().enumerate() {
+                if index != target {
+                    file.load = Some(FileLoad::Deferred);
+                }
+            }
+            &files[target..=target]
+        } else {
+            &files[..]
+        };
+        let loaded = self.load_multi_diff_models(initial);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let resolved = loaded.await;
@@ -442,6 +470,24 @@ impl Workbench {
                 self.try_open_document(&uri, &Value::Null, &content, false, cx).ok();
             }
         }
+    }
+
+    /// Key by request, like `diff_slot`: two entries may have the same sides, and a reorder can move either.
+    fn load_multi_diff_file(&self, id: u32, file: &mut FileDiff, cx: &mut Context<Self>) {
+        let loaded = self.load_multi_diff_models(std::slice::from_ref(file));
+        let key = Rc::new(());
+        let request = key.clone();
+        let task = cx.spawn(async move |workbench, cx| {
+            let resolved = loaded.await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
+                let Some(file) = input.files.iter_mut().find(|file| matches!(&file.load, Some(FileLoad::Loading { key, .. }) if Rc::ptr_eq(key, &request))) else { return };
+                file.load = Some(FileLoad::Diffing);
+                workbench.open_multi_diff_models(resolved, cx);
+                cx.notify();
+            });
+        });
+        file.load = Some(FileLoad::Loading { key, _task: task });
     }
 
     /// `openEditor` of a `MultiDiffEditorInput`: an open one of the same source is activated with the new files,
@@ -530,6 +576,9 @@ impl Workbench {
         let count = |key: &str| self.setting(key).as_u64().unwrap_or(3) as usize;
         let counts = (count("diffEditor.hideUnchangedRegions.minimumLineCount"), count("diffEditor.hideUnchangedRegions.contextLineCount"));
         for (index, file) in input.files.iter_mut().enumerate() {
+            if matches!(file.load, Some(FileLoad::Deferred | FileLoad::Loading { .. })) {
+                continue;
+            }
             let model = |side: &Option<Side>| side.as_ref().map(|side| self.editors.model(&side.scheme, &side.path));
             let (original, modified) = (model(&file.original), model(&file.modified));
             file.unloadable = matches!(original, Some(None)) || matches!(modified, Some(None));
@@ -565,7 +614,42 @@ impl Workbench {
         let mut content_spans = Vec::new();
         let mut file_top = 0.;
         let focused = input.focused_editor().map(|editor| editor.model_id);
-        for file in &mut input.files {
+        let view_height = input.view_height.get();
+        let mut loaded = false;
+        // Cancel a jump on a user scroll, before adjusting the offset for measured heights.
+        if input.pending_navigation.as_ref().is_some_and(|jump| input.scroll_top != jump.scroll_top) {
+            input.pending_navigation = None;
+        }
+        for (index, file) in input.files.iter_mut().enumerate() {
+            if matches!(file.load, Some(FileLoad::Diffing)) && (file.unloadable || file.diff.is_some()) {
+                file.load = None;
+                loaded = true;
+                if !file.collapsed {
+                    // multiDiffEditorWidgetImpl.ts `_getAnchoredScrollTop`: keep the top file and its offset
+                    // in place when a file above it replaces an estimated height with its actual height.
+                    let estimate = variant.header_height + ESTIMATED_CONTENT_HEIGHT + variant.content_bottom_padding;
+                    let height = self.multi_diff_file_height(file, side_by_side, line_height);
+                    if file_top + estimate <= input.scroll_top {
+                        input.scroll_top += height - estimate;
+                    } else if file_top + height <= input.scroll_top {
+                        input.scroll_top = file_top;
+                    }
+                }
+            }
+            if file.load.is_some() {
+                let height = if file.collapsed { 0. } else { ESTIMATED_CONTENT_HEIGHT + variant.content_bottom_padding };
+                let bottom = file_top + variant.header_height + height;
+                // Prefetch one card beyond the viewport. A list selection can be far outside the previous view.
+                if matches!(file.load, Some(FileLoad::Deferred)) && !file.collapsed && input.opening.is_none()
+                    && (input.cursor.is_some_and(|cursor| cursor.0 == index)
+                        || (bottom > input.scroll_top && file_top < input.scroll_top + view_height + ESTIMATED_CONTENT_HEIGHT))
+                {
+                    self.load_multi_diff_file(id, file, cx);
+                }
+                content_spans.push((file_top + variant.editor_top, height));
+                file_top = bottom;
+                continue;
+            }
             // The focused side's find space is the group viewport's, each other side's its own area's.
             let find_space = |editor: Option<&OpenEditor>| match editor {
                 Some(editor) if Some(editor.model_id) == focused => self.editors.viewport.top_whitespace,
@@ -593,7 +677,9 @@ impl Workbench {
                 input.scroll_top = (input.scroll_top + moved).clamp(0., (file_top - input.view_height.get()).max(0.));
             }
         }
-        let view_height = input.view_height.get();
+        if loaded {
+            input.scroll_top = input.scroll_top.min((file_top - view_height).max(0.));
+        }
         for (file, (content_top, content_height)) in input.files.iter_mut().zip(content_spans) {
             // diffEditorItemTemplate.ts `render`: the editor is at most the view tall and scrolls the rest.
             let scroll = (input.scroll_top - content_top).clamp(0., (content_height - view_height).max(0.));
@@ -613,13 +699,29 @@ impl Workbench {
         {
             tab.preview = false;
         }
+        // A jump near the end may have been clamped to an estimate. Reapply it with the measured height.
+        let mut jump = None;
+        if let Some(mut navigation) = input.pending_navigation.take() && let Some((index, _)) = input.cursor && !input.files[index].collapsed {
+            if input.files[index].load.is_some() {
+                navigation.scroll_top = input.scroll_top;
+                input.pending_navigation = Some(navigation);
+            } else {
+                let line = navigation.edge.and_then(|next| input.files[index].edge_change(next));
+                if line.is_some() {
+                    input.reveal(index, line);
+                }
+                jump = Some((index, line));
+            }
+        }
         self.editors.multi_diffs.insert(id, input);
+        if let Some((index, line)) = jump {
+            self.scroll_multi_diff_to(index, line);
+        }
     }
 
     /// `MultiDiffEditorInput.isDirty`: a side model of a file is dirty, and not about to be auto saved.
     pub(in crate::workbench) fn multi_diff_dirty(&self, input: &MultiDiffInput) -> bool {
-        let sides = input.files.iter().flat_map(|file| [&file.original, &file.modified]).flatten();
-        sides.filter_map(|side| self.editors.model(&side.scheme, &side.path)).any(|model| model.is_dirty() && !self.editor_is_saving(model))
+        self.editors.all_editors().any(|model| model.is_dirty() && input.shows(model) && !self.editor_is_saving(model))
     }
 
     /// The context keys of an active multi diff editor: `activeEditor` and `multiDiffEditorAllCollapsed`.
@@ -735,7 +837,9 @@ impl Workbench {
             }
         };
         let max = (total - view_height).max(0.);
-        self.active_multi_diff_mut().expect("found above").scroll_top = target.clamp(0., max);
+        let input = self.active_multi_diff_mut().expect("found above");
+        input.scroll_top = target.clamp(0., max);
+        input.pending_navigation = input.files[index].load.is_some().then_some(PendingNavigation { edge: None, scroll_top: input.scroll_top });
     }
 
     /// multiDiffEditorWidgetImpl.ts `reveal` of a 1-based range (#350136, #350424): the file expands and turns active,
@@ -750,6 +854,7 @@ impl Workbench {
         let input = self.active_multi_diff_mut().expect("called on the active multi diff editor");
         input.files[index].collapsed = false;
         let caret_line = input.files[index].modified_editor.as_ref().map_or(1, |editor| editor.selection().head.line + 1);
+        input.pending_navigation = None;
         input.cursor = Some((index, caret_line));
         input.original_focused = false;
         input.file_list_focus = None;
@@ -885,7 +990,7 @@ impl Workbench {
     }
 
     fn multi_diff_rows(&self, file: &FileDiff, side_by_side: bool) -> Vec<Row> {
-        if file.collapsed {
+        if file.collapsed || file.load.is_some() {
             return Vec::new();
         }
         let (Some(original), Some(modified)) = (self.multi_diff_lines(&file.original), self.multi_diff_lines(&file.modified)) else { return Vec::new() };
@@ -922,9 +1027,12 @@ impl Workbench {
         if file.collapsed {
             return variant.header_height;
         }
-        let content = match file.unloadable {
-            true => BINARY_PLACEHOLDER_HEIGHT,
-            false => rows_height(&self.multi_diff_rows(file, side_by_side), line_height, variant.placeholder_height),
+        let content = if file.load.is_some() {
+            ESTIMATED_CONTENT_HEIGHT
+        } else if file.unloadable {
+            BINARY_PLACEHOLDER_HEIGHT
+        } else {
+            rows_height(&self.multi_diff_rows(file, side_by_side), line_height, variant.placeholder_height)
         };
         variant.header_height + content + variant.content_bottom_padding
     }
@@ -945,7 +1053,7 @@ impl Workbench {
             let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
             let top = file_top + variant.editor_top;
             file_top += file_height;
-            if file.collapsed || file.unloadable {
+            if file.collapsed || file.unloadable || file.load.is_some() {
                 continue;
             }
             let rows = self.multi_diff_rows(file, side_by_side);
@@ -1230,7 +1338,14 @@ impl Workbench {
         let selection = if list_focused { "list.activeSelectionBackground" } else { "list.inactiveSelectionBackground" };
         let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder"));
         let tree = self.multi_diff_tree_mode();
-        let rows = self.multi_diff_file_list_rows(input).into_iter().map(|row| {
+        // listView.ts renders the visible rows. Keep the full scroll extent even for a collapsed tree.
+        let rows = self.multi_diff_file_list_rows(input);
+        let count = rows.len();
+        let view = self.list_view_range("multi-diff-file-list", f32::from(window.viewport_size().height));
+        let end = ((view.end / FILE_LIST_ROW_HEIGHT).ceil() as usize).min(count);
+        let start = end.saturating_sub(((view.end - view.start) / FILE_LIST_ROW_HEIGHT).ceil() as usize);
+        let space = |count: usize| div().h(px(FILE_LIST_ROW_HEIGHT * count as f32)).flex_none();
+        let rows = rows.into_iter().skip(start).take(end - start).map(|row| {
             let (index, depth) = match row {
                 TreeRow::Folder { path, label, depth } => {
                     let focused = focused_row.as_ref() == Some(&FileListRow::Folder(path.clone()));
@@ -1250,7 +1365,7 @@ impl Workbench {
                 // modernUI padding.css and roundedCorners.css: rows inset 4px from the list's sides, 4px corners.
                 .mx(px(4.))
                 .rounded(px(4.))
-                .h(px(22.))
+                .h(px(FILE_LIST_ROW_HEIGHT))
                 .px(px(8.))
                 .when(tree, |row| row.pl(px(8. + TWISTIE + INDENT * depth as f32)))
                 .flex()
@@ -1280,7 +1395,9 @@ impl Workbench {
             .text_size(px(13.))
             .text_color(foreground)
             .bg(self.color("multiDiffEditor.background"))
-            .children(rows);
+            .child(space(start))
+            .children(rows)
+            .child(space(count - end));
         self.scrollable("multi-diff-file-list", None, list, cx).w(px(width)).flex_none().h_full()
     }
 
@@ -1311,7 +1428,7 @@ impl Workbench {
                 let selector = format!("multi-diff-file-list-folder-{}", path.display());
                 move || selector
             })
-            .h(px(22.))
+            .h(px(FILE_LIST_ROW_HEIGHT))
             .pl(px(INDENT * depth as f32))
             .pr(px(8.))
             .flex()
@@ -1370,10 +1487,16 @@ impl Workbench {
         let id = self.editors.active_tab().expect("drawn for the active tab").model_id;
         let input = &self.editors.multi_diffs[&id];
         let (part_width, view_height, view_bounds) = (self.editors.diff_part_width.clone(), input.view_height.clone(), input.view_bounds.clone());
+        let workbench = cx.entity_id();
+        let large = input.files.len() > EAGER_FILES;
         let measure = canvas(
-            move |bounds, _, _| {
+            move |bounds, _, cx| {
                 part_width.set(f32::from(bounds.size.width));
-                view_height.set(f32::from(bounds.size.height));
+                // A taller viewport can expose deferred files even without a scroll event.
+                let height = f32::from(bounds.size.height);
+                if view_height.replace(height) < height && large {
+                    cx.defer(move |cx| cx.notify(workbench));
+                }
                 view_bounds.set(bounds);
             },
             |_, _, _, _| {},
@@ -1401,10 +1524,13 @@ impl Workbench {
                 let cursor = input.cursor.filter(|cursor| cursor.0 == index).map(|cursor| cursor.1);
                 let split = self.multi_diff_split(file, side_by_side);
                 let mut top = file_top + variant.editor_top;
-                if file.unloadable && !file.collapsed {
+                if file.load.is_some() && !file.collapsed {
+                    let loading = crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/multiDiffEditorWidgetImpl#loading"), "Loading...");
+                    rows.push(div().absolute().top(px(top - scroll_top)).left(px(inset)).p(px(12.)).text_color(self.color("descriptionForeground")).child(loading.into_owned()));
+                } else if file.unloadable && !file.collapsed {
                     rows.push(self.multi_diff_binary_placeholder(index, file, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(BINARY_PLACEHOLDER_HEIGHT)));
                 }
-                if !file.unloadable && !file.collapsed {
+                if file.load.is_none() && !file.unloadable && !file.collapsed {
                     // multiDiffEditorWidgetImpl.ts `render`: at most the view's height, scrolled to stay in view.
                     let editor_height = (file_height - variant.header_height - variant.content_bottom_padding).min(height);
                     let editor_top = top + file.synced_scroll - scroll_top;

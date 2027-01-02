@@ -68,6 +68,7 @@ pub struct MultiDiffInput {
     /// The active file and the 1-based modified line its editor's cursor is on (`activeDiffItem`).
     pub cursor: Option<(usize, usize)>,
     pub opening: Option<Opening>,
+    pub pending_navigation: Option<PendingNavigation>,
     /// The file whose header the pointer is over (`header-hovered`).
     pub hovered_header: Option<usize>,
     /// The active file's code editor with the focus is its original one (`_activeControl`), else its modified one.
@@ -104,6 +105,20 @@ pub enum FileListRow {
     Folder(PathBuf),
 }
 
+/// A jump to an unmeasured file. A file selection wants its header, Next/Previous Change an edge hunk.
+pub struct PendingNavigation {
+    pub edge: Option<bool>,
+    pub scroll_top: f32,
+}
+
+/// An offscreen file keeps its estimated height until its models and first diff are ready.
+/// The file owns the request, so removing it or closing the tab drops the task.
+pub enum FileLoad {
+    Deferred,
+    Loading { key: Rc<()>, _task: gpui::Task<()> },
+    Diffing,
+}
+
 /// `DocumentDiffItemViewModel`: one file's sides (a missing one is an added or deleted file), where Open File goes,
 /// whether it is collapsed, its diff and unchanged regions.
 pub struct FileDiff {
@@ -115,6 +130,7 @@ pub struct FileDiff {
     pub collapsed: bool,
     pub diff: Option<ComputedDiff>,
     pub pending_diff: Option<PendingDiff>,
+    pub load: Option<FileLoad>,
     pub unchanged: Vec<UnchangedRegion>,
     unchanged_key: Option<UnchangedKey>,
     /// A side's model did not load (`isBinary`): the file shows the binary file placeholder.
@@ -164,7 +180,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, opening: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None, split_ratio: None, split_synced: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, opening: None, pending_navigation: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None, split_ratio: None, split_synced: None }
     }
 
     /// The split ratio `file`'s diff editor uses, `None` for the default: the shared one while synced.
@@ -227,7 +243,14 @@ impl MultiDiffInput {
         for file in files {
             let kept = old.iter().position(|old| old.original == file.original && old.modified == file.modified);
             self.files.push(match kept {
-                Some(index) => old.swap_remove(index),
+                Some(index) => {
+                    let mut kept = old.swap_remove(index);
+                    // A new explicit reveal may already have resolved this previously offscreen file.
+                    if file.load.is_none() {
+                        kept.load = None;
+                    }
+                    kept
+                }
                 None => file,
             });
         }
@@ -237,6 +260,7 @@ impl MultiDiffInput {
         }
         self.hovered_header = None;
         self.file_list_focus = None;
+        self.pending_navigation = None;
     }
 
     /// Puts the files in `order`, indexes into the current files, keeping the active file.
@@ -246,6 +270,7 @@ impl MultiDiffInput {
         self.cursor = self.cursor.map(|(file, line)| (order.iter().position(|&index| index == file).expect("every file is in the order"), line));
         self.hovered_header = None;
         self.file_list_focus = None;
+        self.pending_navigation = None;
     }
 
     /// The code editor with the focus: the active file's original or modified one.
@@ -333,6 +358,7 @@ impl MultiDiffInput {
     /// Makes `file` the active one with its cursor on `line` (the first line without one), expanded and the line
     /// out of any hidden region.
     pub fn reveal(&mut self, file: usize, line: Option<usize>) {
+        self.pending_navigation = None;
         let line = line.unwrap_or(1);
         let target = &mut self.files[file];
         target.collapsed = false;
@@ -349,6 +375,7 @@ impl MultiDiffInput {
 
     /// A press in a file side's code editor makes it the active control (`_activeControl`).
     pub fn focus(&mut self, file: usize, side: ZoneSide) {
+        self.pending_navigation = None;
         let line = self.files[file].modified_editor.as_ref().map_or(1, |editor| editor.selection().head.line + 1);
         self.cursor = Some((file, line));
         self.original_focused = side == ZoneSide::Original;
@@ -399,7 +426,7 @@ fn translate_edge(position: diff::Position, mappings: &[LineRangeMapping], start
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, pending_diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.), symbols: Vec::new(), symbols_version: None, split_ratio: None }
+        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, pending_diff: None, load: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.), symbols: Vec::new(), symbols_version: None, split_ratio: None }
     }
 
     pub fn editor(&self, side: ZoneSide) -> Option<&OpenEditor> {
@@ -501,7 +528,7 @@ impl FileDiff {
     }
 
     /// The first (or last) change's modified line.
-    fn edge_change(&self, first: bool) -> Option<usize> {
+    pub fn edge_change(&self, first: bool) -> Option<usize> {
         let changes = self.modified_changes();
         let change = if first { changes.first() } else { changes.last() };
         change.map(|range| range.start)
