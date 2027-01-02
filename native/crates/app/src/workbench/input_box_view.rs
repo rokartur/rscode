@@ -889,7 +889,12 @@ impl Workbench {
             "backspace" => Box::new(move |input| input.delete(motion(true))),
             "delete" => Box::new(move |input| input.delete(motion(false))),
             // These editors have other tab stops: `tab_key_down` moves between them.
-            "tab" if matches!(id, InputId::SettingsSearch | InputId::SettingsValue | InputId::KeybindingsSearch) => return,
+            "tab" if matches!(id, InputId::SettingsSearch | InputId::SettingsValue | InputId::KeybindingsSearch) => {
+                if id == InputId::SettingsValue {
+                    self.settings_write_now(cx);
+                }
+                return;
+            }
             // Tab moves the focus between the widget's controls; the input is the only one the port draws focusable.
             "tab" => Box::new(|_| {}),
             _ => return,

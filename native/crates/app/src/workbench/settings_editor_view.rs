@@ -693,7 +693,7 @@ impl Workbench {
     }
 
     /// The pending typed value writes now (`pendingSettingUpdate` when the focus moves on).
-    fn settings_write_now(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn settings_write_now(&mut self, cx: &mut Context<Self>) {
         if self.settings_editor.writing.take().is_none() {
             return;
         }
