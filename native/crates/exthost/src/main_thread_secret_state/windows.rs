@@ -1,6 +1,7 @@
 //! The secrets in Windows Credential Manager with keytar's layout: a generic credential whose target is
 //! `<service>/<account>`, user name the account and blob the UTF-8 secret.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
@@ -18,9 +19,13 @@ use windows_sys::Win32::Security::Credentials::{
 #[cfg(test)]
 pub(super) use tests::accounts;
 #[cfg(test)]
-use tests::{delete_raw, read_raw, write_raw};
+use tests::{delete_raw, enumerate_chunk_targets, enumerate_primaries, read_raw, write_raw};
 
 const CHUNK_COMMENT_PREFIX: &str = "rscode-chunks:";
+const CHUNK_TARGET_PREFIX: &str = "rscode-chunk:";
+const MAX_CHUNKS: usize = 256;
+const MAX_SECRET_BYTES: usize = MAX_CHUNKS * CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
+const MAX_RECONCILE_DELETES: usize = 64;
 const MAX_READ_RETRIES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,18 +36,50 @@ struct ChunkHeader {
 
 fn parse_chunk_header(comment: &str) -> Option<ChunkHeader> {
     let rest = comment.strip_prefix(CHUNK_COMMENT_PREFIX)?;
-    match rest.split_once(':') {
-        Some((count, generation)) => Some(ChunkHeader { count: count.parse().ok()?, generation: generation.parse().ok()? }),
-        None => Some(ChunkHeader { count: rest.parse().ok()?, generation: 0 }),
+    let header = match rest.split_once(':') {
+        Some((count, generation)) => ChunkHeader { count: count.parse().ok()?, generation: generation.parse().ok()? },
+        None => ChunkHeader { count: rest.parse().ok()?, generation: 0 },
+    };
+    // Reject count == 0, but accept counts > MAX_CHUNKS so pre-existing secrets written before the cap stay readable.
+    if header.count == 0 {
+        return None;
     }
+    Some(header)
+}
+
+fn parse_comment_header(comment: Option<&str>) -> Result<Option<ChunkHeader>> {
+    let Some(comment) = comment else {
+        return Ok(None);
+    };
+    if !comment.starts_with(CHUNK_COMMENT_PREFIX) {
+        return Ok(None);
+    }
+    parse_chunk_header(comment).map(Some).ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid secret chunk header"))
+}
+
+fn fold_account(account: &str) -> String {
+    account.chars().flat_map(char::to_uppercase).collect()
 }
 
 fn chunk_target(service: &str, account: &str, generation: u64, index: usize) -> String {
     if generation == 0 {
-        format!("rscode-chunk:{service}/{index}/{account}")
+        format!("{CHUNK_TARGET_PREFIX}{service}/{index}/{account}")
     } else {
-        format!("rscode-chunk:{service}/{generation}/{index}/{account}")
+        format!("{CHUNK_TARGET_PREFIX}{service}/{generation}/{index}/{account}")
     }
+}
+
+fn parse_chunk_target<'a>(service: &str, target: &'a str) -> Option<(u64, usize, &'a str)> {
+    let rest = target.strip_prefix(CHUNK_TARGET_PREFIX)?.strip_prefix(service)?.strip_prefix('/')?;
+    let (first, tail) = rest.split_once('/')?;
+    if let Some((second, account)) = tail.split_once('/')
+        && let (Ok(generation), Ok(index)) = (first.parse::<u64>(), second.parse::<usize>())
+        && generation > 0
+    {
+        return Some((generation, index, account));
+    }
+    let index = first.parse::<usize>().ok()?;
+    Some((0, index, tail))
 }
 
 fn next_generation(previous: Option<u64>) -> u64 {
@@ -88,11 +125,22 @@ fn get_with(service: &str, account: &str, mut read: impl FnMut(&str) -> Result<O
             return Ok(Some(String::from_utf8_lossy(&combined).into_owned()));
         };
         let refreshed = read(&primary)?;
-        let header_unchanged = refreshed.as_ref().is_some_and(|(next, _)| *next == Some(header));
-        if header_unchanged || attempt == MAX_READ_RETRIES {
+        let Some((next, next_bytes)) = refreshed else {
+            return Ok(None);
+        };
+        let Some(next_header) = next else {
+            return Ok(Some(String::from_utf8_lossy(&next_bytes).into_owned()));
+        };
+        if next_header == header {
             return Err(Error::new(ErrorKind::InvalidData, format!("missing secret chunk {missing_index} of {}", header.count)));
         }
-        current = refreshed;
+        if attempt == MAX_READ_RETRIES {
+            return Err(Error::new(
+                ErrorKind::ResourceBusy,
+                format!("secret changed concurrently while reading chunk {missing_index} of {}", header.count),
+            ));
+        }
+        current = Some((Some(next_header), next_bytes));
     }
     unreachable!("loop always returns on or before MAX_READ_RETRIES")
 }
@@ -144,10 +192,13 @@ fn set_with(
     mut write: impl FnMut(&str, &str, Option<&str>, &[u8]) -> Result<()>,
     mut delete: impl FnMut(&str) -> Result<bool>,
 ) -> Result<()> {
-    let primary = format!("{service}/{account}");
-    let previous = read(&primary)?.and_then(|(chunks, _)| chunks);
     let bytes = value.as_bytes();
     let max = CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
+    if bytes.len() > MAX_SECRET_BYTES {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("secret exceeds maximum size of {MAX_SECRET_BYTES} bytes")));
+    }
+    let primary = format!("{service}/{account}");
+    let previous = read(&primary)?.and_then(|(chunks, _)| chunks);
     if bytes.len() <= max {
         write(&primary, account, None, bytes)?;
         if let Some(prev) = previous {
@@ -221,6 +272,50 @@ fn delete_locked_with(
     Ok(removed)
 }
 
+/// Reclaims orphaned auxiliary chunks left behind by crashed writers or failed cleanups. Runs under the same
+/// mutation lock as `set` and `delete` so live writes are never disrupted, aborts immediately if any primary uses an
+/// unrecognized `rscode-chunks:` header format, and deletes at most `MAX_RECONCILE_DELETES` chunks per sweep.
+pub fn reconcile_orphans(service: &str) -> Result<usize> {
+    let _lock = lock_mutations()?;
+    reconcile_orphans_with(service, enumerate_primaries, enumerate_chunk_targets, delete_raw)
+}
+
+fn reconcile_orphans_with(
+    service: &str,
+    mut list_primaries: impl FnMut(&str) -> Result<Vec<(String, Option<String>)>>,
+    mut list_chunk_targets: impl FnMut(&str) -> Result<Vec<String>>,
+    mut delete: impl FnMut(&str) -> Result<bool>,
+) -> Result<usize> {
+    let mut live_generations: HashMap<(String, u64), usize> = HashMap::new();
+    for (account, comment) in list_primaries(service)? {
+        let Some(comment) = comment else { continue };
+        if !comment.starts_with(CHUNK_COMMENT_PREFIX) {
+            continue;
+        }
+        let Some(header) = parse_chunk_header(&comment) else {
+            // Preserve all chunks when an unknown or future manifest format is present.
+            return Ok(0);
+        };
+        live_generations
+            .entry((fold_account(&account), header.generation))
+            .and_modify(|count| *count = (*count).max(header.count))
+            .or_insert(header.count);
+    }
+
+    let mut deleted = 0;
+    for target in list_chunk_targets(service)? {
+        if deleted >= MAX_RECONCILE_DELETES {
+            break;
+        }
+        let Some((generation, index, account)) = parse_chunk_target(service, &target) else { continue };
+        let live = live_generations.get(&(fold_account(account), generation)).is_some_and(|&count| index < count);
+        if !live && matches!(delete(&target), Ok(true)) {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
 /// keytar's `findCredentials`: the user name of every credential whose target starts with `<service>/` (keytar's
 /// filter `<service>*` also matches services that start with this one).
 #[cfg(not(test))]
@@ -255,6 +350,83 @@ pub fn accounts(service: &str) -> Result<Vec<String>> {
 }
 
 #[cfg(not(test))]
+fn enumerate_primaries(service: &str) -> Result<Vec<(String, Option<String>)>> {
+    let prefix = format!("{service}/");
+    let filter = wide(&format!("{prefix}*"));
+    let mut count = 0;
+    let mut credentials = std::ptr::null_mut::<*mut CREDENTIALW>();
+    // SAFETY: `filter` is NUL-terminated UTF-16; `count` and `credentials` are locals the call fills.
+    if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut credentials) } == 0 {
+        return not_found_as(Vec::new());
+    }
+    let mut primaries = Vec::new();
+    if !credentials.is_null() && count > 0 {
+        // SAFETY: CredEnumerateW succeeded with non-null `credentials`, an array of `count` valid pointers, alive until CredFree below.
+        for credential in unsafe { std::slice::from_raw_parts(credentials, count as usize) } {
+            if credential.is_null() {
+                continue;
+            }
+            // SAFETY: each non-null pointer of the array is a valid CREDENTIALW.
+            let (target_name, user_name, comment) = unsafe { ((**credential).TargetName, (**credential).UserName, (**credential).Comment) };
+            let account = if !target_name.is_null() {
+                // SAFETY: a non-null `TargetName` is a NUL-terminated UTF-16 string.
+                unsafe { from_wide(target_name) }.strip_prefix(&prefix).map(str::to_owned)
+            } else {
+                None
+            }
+            .or_else(|| {
+                (!user_name.is_null()).then(|| {
+                    // SAFETY: a non-null `UserName` is a NUL-terminated UTF-16 string.
+                    unsafe { from_wide(user_name) }
+                })
+            });
+            let Some(account) = account else { continue };
+            let comment = (!comment.is_null()).then(|| {
+                // SAFETY: a non-null `Comment` is a NUL-terminated UTF-16 string.
+                unsafe { from_wide(comment) }
+            });
+            primaries.push((account, comment));
+        }
+    }
+    if !credentials.is_null() {
+        // SAFETY: allocated by CredEnumerateW and not used after this.
+        unsafe { CredFree(credentials.cast()) };
+    }
+    Ok(primaries)
+}
+
+#[cfg(not(test))]
+fn enumerate_chunk_targets(service: &str) -> Result<Vec<String>> {
+    let filter = wide(&format!("{CHUNK_TARGET_PREFIX}{service}/*"));
+    let mut count = 0;
+    let mut credentials = std::ptr::null_mut::<*mut CREDENTIALW>();
+    // SAFETY: `filter` is NUL-terminated UTF-16; `count` and `credentials` are locals the call fills.
+    if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut credentials) } == 0 {
+        return not_found_as(Vec::new());
+    }
+    let mut targets = Vec::new();
+    if !credentials.is_null() && count > 0 {
+        // SAFETY: CredEnumerateW succeeded with non-null `credentials`, an array of `count` valid pointers, alive until CredFree below.
+        for credential in unsafe { std::slice::from_raw_parts(credentials, count as usize) } {
+            if credential.is_null() {
+                continue;
+            }
+            // SAFETY: each non-null pointer of the array is a valid CREDENTIALW.
+            let target_name = unsafe { (**credential).TargetName };
+            if !target_name.is_null() {
+                // SAFETY: a non-null `TargetName` is a NUL-terminated UTF-16 string.
+                targets.push(unsafe { from_wide(target_name) });
+            }
+        }
+    }
+    if !credentials.is_null() {
+        // SAFETY: allocated by CredEnumerateW and not used after this.
+        unsafe { CredFree(credentials.cast()) };
+    }
+    Ok(targets)
+}
+
+#[cfg(not(test))]
 fn read_raw(target: &str) -> Result<Option<(Option<ChunkHeader>, Vec<u8>)>> {
     let target = wide(target);
     let mut credential = std::ptr::null_mut::<CREDENTIALW>();
@@ -265,12 +437,13 @@ fn read_raw(target: &str) -> Result<Option<(Option<ChunkHeader>, Vec<u8>)>> {
     // SAFETY: CredReadW succeeded, so `credential` points at a CREDENTIALW whose fields are valid until CredFree.
     let result = unsafe {
         let record = &*credential;
-        let chunks = if record.Comment.is_null() { None } else { parse_chunk_header(&from_wide(record.Comment)) };
-        (chunks, blob_bytes(record))
+        let comment = (!record.Comment.is_null()).then(|| from_wide(record.Comment));
+        (comment, blob_bytes(record))
     };
     // SAFETY: allocated by CredReadW and not used after this.
     unsafe { CredFree(credential.cast()) };
-    Ok(Some(result))
+    let (comment, bytes) = result;
+    Ok(Some((parse_comment_header(comment.as_deref())?, bytes)))
 }
 
 #[cfg(not(test))]
@@ -347,7 +520,7 @@ mod tests {
 
     use super::*;
 
-    type MockStore = Arc<Mutex<HashMap<String, (Option<ChunkHeader>, Vec<u8>)>>>;
+    type MockStore = Arc<Mutex<HashMap<String, (Option<String>, Vec<u8>)>>>;
 
     thread_local! {
         static STORE: MockStore = MockStore::default();
@@ -356,6 +529,23 @@ mod tests {
     pub(crate) fn accounts(service: &str) -> Result<Vec<String>> {
         let prefix = format!("{service}/");
         STORE.with(|store| Ok(store.lock().unwrap().keys().filter_map(|target| target.strip_prefix(&prefix).map(str::to_owned)).collect()))
+    }
+
+    pub(super) fn enumerate_primaries(service: &str) -> Result<Vec<(String, Option<String>)>> {
+        let prefix = format!("{service}/");
+        STORE.with(|store| {
+            Ok(store
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|(target, (comment, _))| target.strip_prefix(&prefix).map(|account| (account.to_owned(), comment.clone())))
+                .collect())
+        })
+    }
+
+    pub(super) fn enumerate_chunk_targets(service: &str) -> Result<Vec<String>> {
+        let prefix = format!("{CHUNK_TARGET_PREFIX}{service}/");
+        STORE.with(|store| Ok(store.lock().unwrap().keys().filter(|target| target.starts_with(&prefix)).cloned().collect()))
     }
 
     pub(super) fn read_raw(target: &str) -> Result<Option<(Option<ChunkHeader>, Vec<u8>)>> {
@@ -371,13 +561,16 @@ mod tests {
     }
 
     fn mock_read(store: &MockStore, target: &str) -> Result<Option<(Option<ChunkHeader>, Vec<u8>)>> {
-        Ok(store.lock().unwrap().get(target).cloned())
+        let entry = store.lock().unwrap().get(target).cloned();
+        match entry {
+            Some((comment, bytes)) => Ok(Some((parse_comment_header(comment.as_deref())?, bytes))),
+            None => Ok(None),
+        }
     }
 
     fn mock_write(store: &MockStore, target: &str, _user_name: &str, comment: Option<&str>, bytes: &[u8]) -> Result<()> {
         assert!(bytes.len() <= CRED_MAX_CREDENTIAL_BLOB_SIZE as usize);
-        let header = comment.and_then(parse_chunk_header);
-        store.lock().unwrap().insert(target.to_owned(), (header, bytes.to_vec()));
+        store.lock().unwrap().insert(target.to_owned(), (comment.map(str::to_owned), bytes.to_vec()));
         Ok(())
     }
 
@@ -672,5 +865,192 @@ mod tests {
 
         assert!(delete_locked_with(&service, "token", |target| read_ci(&store, target), |target| delete_ci(&store, target)).unwrap());
         assert!(store.lock().unwrap().is_empty(), "orphan chunks remained after delete: {:?}", store.lock().unwrap().keys().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn oversized_secret_is_rejected_without_touching_existing_value() {
+        let store: MockStore = Arc::default();
+        let service = "RSCodeMaxSize";
+        let account = "token";
+        set_with(service, account, "keep-me", |t| mock_read(&store, t), |t, u, c, b| mock_write(&store, t, u, c, b), |t| mock_delete(&store, t)).unwrap();
+
+        let exact_max = "X".repeat(MAX_SECRET_BYTES);
+        let too_large = "Y".repeat(MAX_SECRET_BYTES + 1);
+        let mut writes = 0;
+        let err = set_with(
+            service,
+            account,
+            &too_large,
+            |t| mock_read(&store, t),
+            |t, u, c, b| {
+                writes += 1;
+                mock_write(&store, t, u, c, b)
+            },
+            |t| mock_delete(&store, t),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(writes, 0);
+        assert_eq!(get_with(service, account, |t| mock_read(&store, t)).unwrap().as_deref(), Some("keep-me"));
+
+        set_with(service, account, &exact_max, |t| mock_read(&store, t), |t, u, c, b| mock_write(&store, t, u, c, b), |t| mock_delete(&store, t)).unwrap();
+        assert_eq!(get_with(service, account, |t| mock_read(&store, t)).unwrap().as_deref(), Some(exact_max.as_str()));
+    }
+
+    #[test]
+    fn parse_chunk_header_rejects_zero_and_malformed_and_read_rejects_invalid_manifest() {
+        assert_eq!(parse_chunk_header("rscode-chunks:0"), None);
+        assert_eq!(parse_chunk_header("rscode-chunks:0:7"), None);
+        assert_eq!(parse_chunk_header("rscode-chunks:v2:2:9"), None);
+        assert_eq!(parse_chunk_header("unrelated comment"), None);
+        assert_eq!(parse_chunk_header("rscode-chunks:2"), Some(ChunkHeader { count: 2, generation: 0 }));
+        assert_eq!(
+            parse_chunk_header(&format!("rscode-chunks:{}:9", MAX_CHUNKS + 1)),
+            Some(ChunkHeader { count: MAX_CHUNKS + 1, generation: 9 })
+        );
+
+        let store: MockStore = Arc::default();
+        let service = "RSCodeManifestRead";
+        let account = "token";
+        let primary = format!("{service}/{account}");
+
+        // Malformed or unrecognized chunk manifests must error instead of returning Ok(Some("")).
+        for bad_comment in ["rscode-chunks:0:7", "rscode-chunks:v2:2:9"] {
+            mock_write(&store, &primary, account, Some(bad_comment), &[]).unwrap();
+            let err = get_with(service, account, |t| mock_read(&store, t)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidData);
+        }
+
+        // Pre-existing over-limit chunked secrets remain readable even though new writes cap at MAX_CHUNKS.
+        let chunk_count = MAX_CHUNKS + 1;
+        let max = CRED_MAX_CREDENTIAL_BLOB_SIZE as usize;
+        let preexisting = "Z".repeat(MAX_SECRET_BYTES + 1);
+        let generation = 55u64;
+        for (index, part) in preexisting.as_bytes().chunks(max).enumerate() {
+            mock_write(&store, &chunk_target(service, account, generation, index), account, None, part).unwrap();
+        }
+        mock_write(&store, &primary, account, Some(&format!("{CHUNK_COMMENT_PREFIX}{chunk_count}:{generation}")), &[]).unwrap();
+        assert_eq!(get_with(service, account, |t| mock_read(&store, t)).unwrap().as_deref(), Some(preexisting.as_str()));
+    }
+
+    #[test]
+    fn get_returns_resource_busy_on_persistent_concurrent_swaps_and_ok_none_on_concurrent_delete() {
+        let store: MockStore = Arc::default();
+        let service = "RSCodeConcurrentRead";
+        let account = "token";
+        let primary = format!("{service}/{account}");
+        let large = "A".repeat(CRED_MAX_CREDENTIAL_BLOB_SIZE as usize + 10);
+
+        // Persistent concurrent swaps that drop the previously captured generation before chunk 0 is read.
+        set_with(service, account, &large, |t| mock_read(&store, t), |t, u, c, b| mock_write(&store, t, u, c, b), |t| mock_delete(&store, t)).unwrap();
+        let mut generation = 100u64;
+        let err = get_with(service, account, |target| {
+            let result = mock_read(&store, target)?;
+            if target.starts_with(CHUNK_TARGET_PREFIX) {
+                let prev = mock_read(&store, &primary)?.unwrap().0.unwrap();
+                for i in 0..prev.count {
+                    mock_delete(&store, &chunk_target(service, account, prev.generation, i))?;
+                }
+                generation += 1;
+                let comment = format!("{CHUNK_COMMENT_PREFIX}2:{generation}");
+                mock_write(&store, &primary, account, Some(&comment), &[])?;
+                return Ok(None);
+            }
+            Ok(result)
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ResourceBusy);
+
+        // Concurrent delete between reading the primary header and reading its first chunk yields Ok(None).
+        let store: MockStore = Arc::default();
+        set_with(service, account, &large, |t| mock_read(&store, t), |t, u, c, b| mock_write(&store, t, u, c, b), |t| mock_delete(&store, t)).unwrap();
+        let mut deleted = false;
+        let read_after_delete = get_with(service, account, |target| {
+            if !deleted && target.starts_with(CHUNK_TARGET_PREFIX) {
+                deleted = true;
+                delete_locked_with(service, account, |t| mock_read(&store, t), |t| mock_delete(&store, t))?;
+            }
+            mock_read(&store, target)
+        })
+        .unwrap();
+        assert_eq!(read_after_delete, None);
+    }
+
+    #[test]
+    fn reconcile_orphans_reclaims_unreferenced_chunks_and_preserves_live_and_unknown_formats() {
+        let store: MockStore = Arc::default();
+        let service = "RSCodeReconcile";
+        let live_account = "live";
+        let legacy_account = "legacy";
+        let other_service = "RSCodeReconcileOther";
+
+        // Live gen > 0 primary with 2 chunks, plus an out-of-range orphan chunk at index 2.
+        let large = "L".repeat(CRED_MAX_CREDENTIAL_BLOB_SIZE as usize + 10);
+        set_with(service, live_account, &large, |t| mock_read(&store, t), |t, u, c, b| mock_write(&store, t, u, c, b), |t| mock_delete(&store, t)).unwrap();
+        let live_gen = mock_read(&store, &format!("{service}/{live_account}")).unwrap().unwrap().0.unwrap().generation;
+        mock_write(&store, &chunk_target(service, live_account, live_gen, 2), live_account, None, b"extra").unwrap();
+
+        // Live legacy gen == 0 primary with 2 chunks, plus an out-of-range legacy chunk at index 2.
+        // Store primary with uppercase spelling to verify case-insensitive account matching.
+        mock_write(&store, &format!("{service}/LEGACY"), "LEGACY", Some("rscode-chunks:2"), &[]).unwrap();
+        mock_write(&store, &chunk_target(service, legacy_account, 0, 0), legacy_account, None, b"old0").unwrap();
+        mock_write(&store, &chunk_target(service, legacy_account, 0, 1), legacy_account, None, b"old1").unwrap();
+        mock_write(&store, &chunk_target(service, legacy_account, 0, 2), legacy_account, None, b"old2").unwrap();
+
+        // Deleted account B's gen == 0 orphan chunks at indices 0 and 1 must NOT be kept alive by LEGACY's gen == 0 manifest.
+        mock_write(&store, &chunk_target(service, "deleted_b", 0, 0), "deleted_b", None, b"del0").unwrap();
+        mock_write(&store, &chunk_target(service, "deleted_b", 0, 1), "deleted_b", None, b"del1").unwrap();
+
+        // Crashed-write orphan generation and unrelated service chunk.
+        let orphan_gen = live_gen + 10;
+        mock_write(&store, &chunk_target(service, "gone", orphan_gen, 0), "gone", None, b"orphan0").unwrap();
+        mock_write(&store, &chunk_target(service, "gone", orphan_gen, 1), "gone", None, b"orphan1").unwrap();
+        mock_write(&store, &chunk_target(other_service, "gone", orphan_gen, 0), "gone", None, b"other").unwrap();
+
+        // An unrecognized primary manifest aborts the sweep without deleting anything.
+        let future_primary = format!("{service}/future");
+        mock_write(&store, &future_primary, "future", Some("rscode-chunks:v2:2:999"), &[]).unwrap();
+        let list_primaries = |svc: &str| {
+            let prefix = format!("{svc}/");
+            Ok(store
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|(target, (comment, _))| target.strip_prefix(&prefix).map(|account| (account.to_owned(), comment.clone())))
+                .collect())
+        };
+        let list_chunks = |svc: &str| {
+            let prefix = format!("{CHUNK_TARGET_PREFIX}{svc}/");
+            Ok(store.lock().unwrap().keys().filter(|target| target.starts_with(&prefix)).cloned().collect())
+        };
+        let swept = reconcile_orphans_with(service, list_primaries, list_chunks, |t| mock_delete(&store, t)).unwrap();
+        assert_eq!(swept, 0);
+        assert!(mock_read(&store, &chunk_target(service, "gone", orphan_gen, 0)).unwrap().is_some());
+
+        // Removing the future manifest allows reclaiming all 6 orphans while preserving live, legacy, and other service chunks.
+        mock_delete(&store, &future_primary).unwrap();
+        let swept = reconcile_orphans_with(service, list_primaries, list_chunks, |t| mock_delete(&store, t)).unwrap();
+        assert_eq!(swept, 6);
+        assert!(mock_read(&store, &chunk_target(service, live_account, live_gen, 0)).unwrap().is_some());
+        assert!(mock_read(&store, &chunk_target(service, live_account, live_gen, 1)).unwrap().is_some());
+        assert!(mock_read(&store, &chunk_target(service, live_account, live_gen, 2)).unwrap().is_none());
+        assert!(mock_read(&store, &chunk_target(service, legacy_account, 0, 0)).unwrap().is_some());
+        assert!(mock_read(&store, &chunk_target(service, legacy_account, 0, 1)).unwrap().is_some());
+        assert!(mock_read(&store, &chunk_target(service, legacy_account, 0, 2)).unwrap().is_none());
+        assert!(mock_read(&store, &chunk_target(service, "deleted_b", 0, 0)).unwrap().is_none());
+        assert!(mock_read(&store, &chunk_target(service, "deleted_b", 0, 1)).unwrap().is_none());
+        assert!(mock_read(&store, &chunk_target(service, "gone", orphan_gen, 0)).unwrap().is_none());
+        assert!(mock_read(&store, &chunk_target(service, "gone", orphan_gen, 1)).unwrap().is_none());
+        assert!(mock_read(&store, &chunk_target(other_service, "gone", orphan_gen, 0)).unwrap().is_some());
+
+        // Sweep respects MAX_RECONCILE_DELETES cap.
+        let total_orphans = MAX_RECONCILE_DELETES + 5;
+        for index in 0..total_orphans {
+            mock_write(&store, &chunk_target(service, "bulk", orphan_gen + 1, index), "bulk", None, b"x").unwrap();
+        }
+        let first_pass = reconcile_orphans_with(service, list_primaries, list_chunks, |t| mock_delete(&store, t)).unwrap();
+        assert_eq!(first_pass, MAX_RECONCILE_DELETES);
+        let second_pass = reconcile_orphans_with(service, list_primaries, list_chunks, |t| mock_delete(&store, t)).unwrap();
+        assert_eq!(second_pass, 5);
     }
 }

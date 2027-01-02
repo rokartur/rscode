@@ -64,6 +64,7 @@ impl MainThreadSecretState {
 
     #[cfg(target_os = "windows")]
     pub fn keychain() -> Result<Self, KeychainError> {
+        let _ = windows::reconcile_orphans(SERVICE);
         Ok(MainThreadSecretState { secrets: Secrets::CredentialManager { service: SERVICE.to_owned() } })
     }
 
