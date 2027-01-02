@@ -54,6 +54,7 @@ pub struct SearchInput {
     pub history: HistoryNavigator,
     pub view: InputView,
     pub focus: FocusHandle,
+    pub(super) blink_listeners: Option<gpui::Subscription>,
 }
 
 /// `SearchUIState`.
@@ -147,7 +148,13 @@ pub struct SearchView {
 
 impl SearchView {
     pub fn new(cx: &mut Context<Workbench>) -> Self {
-        let input = || SearchInput { value: InputBox::default(), history: HistoryNavigator::new(Vec::new(), HISTORY_LIMIT), view: InputView::default(), focus: cx.focus_handle().tab_stop(true) };
+        let input = || SearchInput {
+            value: InputBox::default(),
+            history: HistoryNavigator::new(Vec::new(), HISTORY_LIMIT),
+            view: InputView::default(),
+            focus: cx.focus_handle().tab_stop(true),
+            blink_listeners: None,
+        };
         let inputs = [input(), input(), input(), input(), input()];
         SearchView {
             inputs,

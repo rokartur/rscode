@@ -426,6 +426,116 @@ fn a_cursor_blink_draws_the_editor_part_alone(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// searchWidget.ts uses inputBox.ts's native inputs. Their caret blinks only while focused, including
+/// when focus returns without reopening Search.
+#[gpui::test]
+fn the_search_caret_only_redraws_while_focused(cx: &mut TestAppContext) {
+    use crate::workbench::search_view::SearchField;
+
+    if under_the_retention_check() {
+        return;
+    }
+    let (dir, workbench, cx) = editing("search-blink", 20, cx);
+    let tick = |cx: &mut VisualTestContext| {
+        parts_drawn_by(&workbench, cx, |cx| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(500));
+            cx.run_until_parked();
+            draw(cx);
+        })
+    };
+    // Focus can leave Search before the window draws its first frame with the field focused.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.view.search", vec![], window, cx);
+        window.focus(&workbench.editor_focus, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    for _ in 0..4 {
+        tick(cx);
+    }
+    assert_eq!(tick(cx), vec![CachedPart::Grid(Part::Editor)]);
+    command(&workbench, "workbench.view.search", vec![], cx);
+    let search = workbench.read_with(cx, |workbench, _| workbench.search.input(SearchField::Query).focus.clone());
+    assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)));
+    // Replace has never been focused by a command. Its first click must start its own blink.
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_replace(Some(true), window, cx));
+    draw(cx);
+    let replace = cx.debug_bounds("search-replace-box").unwrap().center();
+    cx.simulate_click(replace, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.input(SearchField::Replace).focus.is_focused(window)));
+    assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)), "Replace blinks after the first click");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+    // Let the editor's delayed work settle before counting its blinks.
+    for _ in 0..4 {
+        tick(cx);
+    }
+    for _ in 0..2 {
+        assert_eq!(tick(cx), vec![CachedPart::Grid(Part::Editor)]);
+    }
+    cx.update(|window, cx| window.focus(&search, cx));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(tick(cx).contains(&CachedPart::Grid(Part::SideBar)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// searchView.ts tracks focus on the exclude input even when Tab reaches it from the results.
+#[gpui::test]
+fn tabbing_back_from_search_results_blinks_the_unvisited_exclude_field(cx: &mut TestAppContext) {
+    use crate::workbench::{input_box_view::InputId, search_view::SearchField};
+
+    let (dir, workbench, cx) = editing("search-tab-blink", 20, cx);
+    command(&workbench, "workbench.action.findInFiles", vec![serde_json::json!({ "query": "line", "triggerSearch": true, "onlyOpenEditors": true })], cx);
+    command(&workbench, "workbench.action.search.toggleQueryDetails", vec![], cx);
+    command(&workbench, "search.action.focusSearchList", vec![], cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.focus.is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.input(SearchField::Exclude).focus.is_focused(window)));
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.input_caret_painted(InputId::Search(SearchField::Exclude)));
+    assert!(visible(cx));
+    for expected in [false, true] {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(visible(cx), expected);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// inputBox.ts's native input shows its caret immediately when the window regains focus.
+#[gpui::test]
+fn reactivating_search_shows_the_caret_before_the_next_blink(cx: &mut TestAppContext) {
+    use crate::workbench::{input_box_view::InputId, search_view::SearchField};
+
+    let (dir, workbench, cx) = editing("search-reactivate", 20, cx);
+    command(&workbench, "workbench.view.search", vec![], cx);
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.input_caret_painted(InputId::Search(SearchField::Query)));
+    let tick = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        draw(cx);
+    };
+    assert!(visible(cx));
+    tick(cx);
+    assert!(!visible(cx), "leave the empty query in its hidden phase");
+    cx.deactivate_window();
+    draw(cx);
+    assert!(!visible(cx), "the inactive window keeps the caret hidden");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(visible(cx), "reactivation shows the caret without advancing the clock");
+    tick(cx);
+    assert!(!visible(cx));
+    tick(cx);
+    assert!(visible(cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// viewCursors.ts `editor.cursorSmoothCaretAnimation`: "explicit" glides a cursor a cursor command moved, not one typing
 /// moved; "on" glides both, for viewCursors.css's 80ms.
 #[gpui::test]

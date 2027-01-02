@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::explorer_actions::confirm;
+use super::input_box_view::InputId;
 use super::quick_access::show_failure;
+use super::search_view::SEARCH_FIELDS;
 use crate::commands::Outcome;
 use crate::editor::{Indentation, OpenEditor};
 use crate::languages::Languages;
@@ -610,6 +612,10 @@ impl Workbench {
         }
         if self.status_bar_focus.is_focused(window) {
             self.status_entry_focus.remove(&window.window_handle().window_id());
+        }
+        // Tab from outside Search can reach a field before focus_search_input installs its blink listeners.
+        if let Some(field) = SEARCH_FIELDS.into_iter().find(|&field| self.search.input(field).focus.is_focused(window)) {
+            self.blink_caret(InputId::Search(field), window, cx);
         }
         self.timeline_toolbar_tabbed_into(window, cx);
         true
