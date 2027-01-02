@@ -521,6 +521,12 @@ impl Workbench {
         self.auxiliary_windows.part_of_window(window.window_handle())
     }
 
+    /// The overlays show in the active window of the workbench (`window_overlays`).
+    #[cfg(windows)]
+    pub(super) fn shows_overlays(&self, window: &Window) -> bool {
+        self.auxiliary_part_of_window(window) == self.auxiliary_windows.active()
+    }
+
     /// A part's most recently active group.
     pub(super) fn part_active_group(&self, part: u32) -> Option<u32> {
         self.editors.group_ids_mru().into_iter().find(|group| self.part_of_group(*group) == Some(part))
@@ -586,6 +592,8 @@ impl Workbench {
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(super::title_bar_style::resize_edges(window))
             .children(overlays)
+            .children(self.cut_overlays_out_of_webviews(window))
+            .child(self.hover_exit_listener(cx))
             .child(self.cross_window_drag(cx))
             .into_any_element()
     }

@@ -69,6 +69,8 @@ pub struct QuickInputs {
     drag: Option<Point<Pixels>>,
     /// The widget's padding box as last painted.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    #[cfg(windows)]
+    pub(super) cutouts: super::webview_panels::SharedCutouts,
 }
 
 impl QuickInputs {
@@ -93,6 +95,8 @@ impl QuickInputs {
             view_state: None,
             drag: None,
             bounds: Rc::default(),
+            #[cfg(windows)]
+            cutouts: Default::default(),
         }
     }
 
@@ -514,6 +518,12 @@ impl Workbench {
             .when(input.kind == Kind::QuickPick && input.hide_input, |widget| widget.track_focus(&self.quick_inputs.focus))
             // The quick widget's element takes the focus from the widget's own handle, so focus inside it keeps it shown.
             .when(input.kind == Kind::Widget, |widget| widget.track_focus(&self.quick_inputs.focus).children(self.icon_picker_quick_widget(width, window, cx)));
+        // A closing widget has given the webviews back: it fades out beside them only.
+        #[cfg(windows)]
+        let widget = widget.when(interactive, |widget| {
+            let border = if self.theme.color("widget.border").is_some() { 1. } else { 0. };
+            widget.child(super::webview_panels::cutout_tracker(&self.quick_inputs.cutouts, radius, border))
+        });
         if !animate {
             return Some(widget.into_any_element());
         }

@@ -313,12 +313,17 @@ struct ShownHover {
     scroll: ScrollHandle,
     /// Where the last frame drew the hover in its window, none while it measures: the native webviews it covers hide.
     drawn: Cell<Option<Bounds<Pixels>>>,
+    /// The box Windows cuts out of the webviews instead, as it was laid out.
+    #[cfg(windows)]
+    cutouts: super::webview_panels::SharedCutouts,
 }
 
 #[derive(Default)]
 pub struct Hovers {
     /// The target under the pointer, its hover pending or shown.
     target: Option<HoverTarget>,
+    /// The window whose pointer entered a target last.
+    pointer_window: Option<gpui::WindowId>,
     /// A click or a key hid the target's hover; it shows again only after the pointer leaves the target.
     dismissed: bool,
     shown: Option<ShownHover>,
@@ -448,6 +453,7 @@ impl Workbench {
             self.leave_hover_target(cx);
             return;
         }
+        self.hovers.pointer_window = Some(window.window_handle().window_id());
         if let Some(current) = self.hovers.target.as_mut().filter(|current| current.id == target.id) {
             current.mouse_x = Some(mouse_x);
             return;
@@ -501,6 +507,31 @@ impl Workbench {
         }));
     }
 
+    /// The DOM's `mouseleave` of a target when the pointer goes from it straight out of the window, or into a native
+    /// webview over it (WebView2), which takes the mouse: GPUI sends no move then, so a shown hover stayed. One
+    /// listener in the root of each window.
+    pub(super) fn hover_exit_listener(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let workbench = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let window = window.window_handle().window_id();
+                        workbench.update(cx, |workbench, cx| {
+                            // The pointer may be on a target of another window already.
+                            if workbench.hovers.pointer_window == Some(window) {
+                                workbench.leave_hover_target(cx);
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     /// The pointer left the target: a pending hover is cancelled, a shown one hides once the mouse tracker's delay passes.
     pub(super) fn leave_hover_target(&mut self, cx: &mut Context<Self>) {
         if self.hovers.target.take().is_none() {
@@ -528,12 +559,18 @@ impl Workbench {
         }));
     }
 
-    /// hoverService.ts `showManagedHover` (`list.showHover`): the target's hover at once, placed by its bounds.
     /// Where the hover showing in the main window was drawn last.
     pub(super) fn drawn_hover_bounds(&self) -> Option<Bounds<Pixels>> {
         self.hovers.shown.as_ref().filter(|_| self.auxiliary_windows.active().is_none())?.drawn.get()
     }
 
+    /// The box `window` leaves out of its WebView2 children for the hover it shows, known once the hover is laid out.
+    #[cfg(windows)]
+    pub(super) fn hover_cutouts(&self, window: &Window) -> Option<&super::webview_panels::SharedCutouts> {
+        self.hovers.shown.as_ref().filter(|_| self.shows_overlays(window)).map(|shown| &shown.cutouts)
+    }
+
+    /// hoverService.ts `showManagedHover` (`list.showHover`): the target's hover at once, placed by its bounds.
     pub(super) fn show_managed_hover(&mut self, id: impl Into<ElementId>, content: HoverContent, options: HoverOptions, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.hovers.target = Some(HoverTarget { id: id.into(), content, options, bounds, mouse_x: None });
         self.hovers.dismissed = false;
@@ -566,7 +603,7 @@ impl Workbench {
             self.resolve_tree_item_hover(view, handle.clone(), target.id.clone(), window, cx);
         }
         let has_markdown_link = markdown_has_link(&target.content, &text);
-        self.hovers.shown = Some(ShownHover { target, text, has_markdown_link, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, hovered_link: 0, link_title: None, last_scroll_y: Cell::default(), measured: Rc::default(), scroll: ScrollHandle::new(), drawn: Cell::new(None) });
+        self.hovers.shown = Some(ShownHover { target, text, has_markdown_link, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, hovered_link: 0, link_title: None, last_scroll_y: Cell::default(), measured: Rc::default(), scroll: ScrollHandle::new(), drawn: Cell::new(None), #[cfg(windows)] cutouts: Default::default() });
         cx.notify();
     }
 
@@ -822,7 +859,8 @@ impl Workbench {
         let gear = self.app_root.join("node_modules/@vscode/codicons/src/icons/gear.svg");
         // The measuring frame lays the contents out at the window's origin, where nothing narrows them.
         let origin = if measuring { point(0., 0.) } else { layout.origin };
-        // The webviews under the hover hide from the next frame (`update_webview_panels`).
+        // The webviews under the hover hide from the next frame (`update_webview_panels`). Windows cuts the hover out of
+        // them in this one (`cut_overlays_out_of_webviews`).
         let drawn = (!measuring).then(|| Bounds { origin: point(px(origin.x), px(origin.y)), size: Size { width: px(size.width), height: px(size.height) } });
         if hover.drawn.replace(drawn) != drawn {
             super::part_view::redraw_after_frame(window, cx);
@@ -956,6 +994,14 @@ impl Workbench {
                     _ => {}
                 }
             }));
+        #[cfg(windows)]
+        let panel = match measuring {
+            true => {
+                hover.cutouts.take();
+                panel
+            }
+            false => panel.child(super::webview_panels::cutout_tracker(&hover.cutouts, radius, HOVER_BORDER_WIDTH / 2.)),
+        };
         let caret = layout.pointer.filter(|_| !measuring).map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset));
         let widget = div().absolute().inset_0().child(panel).children(caret);
         let element = match hover.fade_in {

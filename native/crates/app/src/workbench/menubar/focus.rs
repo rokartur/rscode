@@ -39,6 +39,10 @@ pub struct MenubarFocus {
     /// The focused `.menubar-menu-button` while the bar has the focus.
     handle: Option<FocusHandle>,
     focus_to_return: Option<FocusHandle>,
+    /// The webview that had the keyboard instead, for each menu opened until the bar lets go. GPUI has no focus to
+    /// return then, and the keyboard must not visit the page between two menus: a page can drop its selection for it.
+    #[cfg(windows)]
+    webview: Option<crate::workbench::webview_panels::FocusedWebview>,
     _blur: Option<Subscription>,
     /// Where each title was drawn, for the menu below it and the pointer over it while a menu is open.
     title_bounds: RefCell<Vec<Rc<Cell<Bounds<Pixels>>>>>,
@@ -183,13 +187,13 @@ impl Workbench {
         }
         self.menubar_focus.state = state;
         if was == MenubarState::Open && state < MenubarState::Open {
-            self.close_menubar_menu(window, cx);
+            self.close_menubar_menu(state == MenubarState::Focused, window, cx);
         }
         if state == MenubarState::Focused {
             let handle = self.menubar_focus.handle.get_or_insert_with(|| cx.focus_handle()).clone();
             if !handle.is_focused(window) {
                 if was < MenubarState::Focused {
-                    self.menubar_focus.focus_to_return = window.focused(cx);
+                    self.save_menubar_focus(window, cx);
                 }
                 window.focus(&handle, cx);
                 self.menubar_focus._blur = Some(cx.on_blur(&handle, window, |workbench, window, cx| {
@@ -207,13 +211,31 @@ impl Workbench {
             self.menubar_focus.focused = None;
             self.menubar_focus._blur = None;
             let handle_focused = self.menubar_focus.handle.as_ref().is_some_and(|handle| handle.is_focused(window));
+            #[cfg(windows)]
+            let webview = self.menubar_focus.webview.take();
             match self.menubar_focus.focus_to_return.take() {
                 Some(focus) if handle_focused => window.focus(&focus, cx),
-                None if handle_focused => window.blur(cx),
+                None if handle_focused => {
+                    window.blur(cx);
+                    #[cfg(windows)]
+                    if let Some((Some(owner), _)) = webview {
+                        self.finish_webview_menu(&owner, window, window.is_window_active());
+                    }
+                }
                 _ => {}
             }
         }
         cx.notify();
+    }
+
+    /// The bar takes the focus: what has it now gets it back once the bar lets go.
+    fn save_menubar_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            self.menubar_focus.webview = self.focused_webview_for_menu(window);
+            crate::workbench::webview_panels::normalize_webview_menu_focus(self.menubar_focus.webview.is_some(), window, cx);
+        }
+        self.menubar_focus.focus_to_return = window.focused(cx);
     }
 
     /// `onMenuTriggered`: a title's menu opens, or closes when it is the open one.
@@ -241,9 +263,9 @@ impl Workbench {
             return;
         }
         match self.menubar_focus.state {
-            MenubarState::Open => self.close_menubar_menu(window, cx),
+            MenubarState::Open => self.close_menubar_menu(true, window, cx),
             // Opened from an unfocused bar (a press, Alt+mnemonic): the focus goes back there once the bar lets go.
-            MenubarState::Hidden | MenubarState::Visible => self.menubar_focus.focus_to_return = window.focused(cx),
+            MenubarState::Hidden | MenubarState::Visible => self.save_menubar_focus(window, cx),
             MenubarState::Focused => {}
         }
         self.menubar_focus.state = MenubarState::Open;
@@ -256,6 +278,12 @@ impl Workbench {
         let Some(menu) = self.context_menu.as_mut() else { return };
         menu.menubar = true;
         menu.mnemonics = mnemonics;
+        #[cfg(windows)]
+        if let Some(page) = self.menubar_focus.webview.clone() {
+            // Not the bar's own handle, which had the focus after Alt.
+            menu.focus_to_return = None;
+            menu.return_to_webview(page);
+        }
         if select_first {
             let root = &mut menu.levels[0];
             root.focused = super::super::context_menu::focus_next(&root.actions, root.actions.len() - 1);
@@ -264,10 +292,17 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `cleanupCustomMenu`: the open menu goes without leaving the focused state.
-    fn close_menubar_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `cleanupCustomMenu`: the open menu goes without leaving the focused state. `bar_stays`: the bar or its next menu
+    /// takes the focus, not the webview that had the keyboard.
+    fn close_menubar_menu(&mut self, bar_stays: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.context_menu.as_mut().filter(|menu| menu.menubar) {
             menu.menubar = false;
+            #[cfg(windows)]
+            if bar_stays {
+                menu.webview_to_return = None;
+            }
+            #[cfg(not(windows))]
+            let _ = bar_stays;
             self.hide_context_menu(window, cx);
         }
     }

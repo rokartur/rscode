@@ -63,20 +63,6 @@ impl MenuLevel {
 /// An `Action`'s `run`: what a menu item does in place of running its command.
 pub(super) type ItemRun = std::rc::Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
-#[cfg(target_os = "windows")]
-#[derive(Default)]
-pub(super) struct MenuCutouts {
-    window: Option<gpui::WindowId>,
-    bounds: Vec<Bounds<Pixels>>,
-}
-
-#[cfg(target_os = "windows")]
-impl MenuCutouts {
-    pub(super) fn for_window(&self, window: gpui::WindowId) -> &[Bounds<Pixels>] {
-        if self.window == Some(window) { &self.bounds } else { &[] }
-    }
-}
-
 /// A menu action can supply extra arguments from the current selection when it runs, including from a submenu.
 #[derive(Clone)]
 pub(super) struct MenuItemArgs {
@@ -96,9 +82,9 @@ pub struct ContextMenu {
     viewport: Size<Pixels>,
     /// The root menu and its open submenus; keys go to the last.
     pub(super) levels: Vec<MenuLevel>,
-    /// Prepaint measures every open level before WebView2 panels paint, including wider Alt titles.
+    /// Prepaint measures every open level before the webviews are cut, including wider Alt titles.
     #[cfg(target_os = "windows")]
-    pub(super) cutouts: std::rc::Rc<std::cell::RefCell<MenuCutouts>>,
+    pub(super) cutouts: super::webview_panels::SharedCutouts,
     /// Each command's keybinding label, looked up when the menu showed.
     pub(super) keybindings: HashMap<String, String>,
     /// The pending submenu show or hide.
@@ -147,6 +133,13 @@ pub struct ContextMenu {
 impl ContextMenu {
     fn action(&self, level: usize, index: usize) -> Option<&MenuAction> {
         self.levels.get(level)?.actions.get(index)
+    }
+
+    /// A menu of the menu bar, which took the keyboard from `page`: closing gives it back, and Paste runs there.
+    #[cfg(windows)]
+    pub(super) fn return_to_webview(&mut self, (owner, paste): super::webview_panels::FocusedWebview) {
+        self.webview_to_return = owner;
+        self.item_runs.insert("editor.action.clipboardPasteAction".into(), paste);
     }
 }
 
@@ -571,6 +564,8 @@ impl Workbench {
             expand(self, &mut args);
         }
         let item_run = menu.item_runs.get(&id).cloned();
+        #[cfg(windows)]
+        let webview_menu = menu.webview_to_return.is_some();
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
         }
@@ -586,7 +581,14 @@ impl Workbench {
                 let _ = self.with_webview_menu_target(owner, window, |workbench, window| run(workbench, window, cx));
                 None
             }
-            None => Some(self.execute_menu_command(&id, args, builtin_args, owner, window, cx)),
+            None => {
+                #[cfg(windows)]
+                { self.webview_panels.menu_command = webview_menu; }
+                let outcome = self.execute_menu_command(&id, args, builtin_args, owner, window, cx);
+                #[cfg(windows)]
+                { self.webview_panels.menu_command = false; }
+                Some(outcome)
+            }
         };
         self.appearance_editor.menu_terminal = None;
         if let Some(outcome) = outcome {
@@ -636,17 +638,10 @@ impl Workbench {
         #[cfg(target_os = "windows")]
         let overlay = {
             let cutouts = menu.cutouts.clone();
-            let shadow = !self.theme.kind.is_high_contrast();
-            overlay.on_children_prepainted(move |mut bounds, window, _| {
-                // The first child blocks outside clicks. Only the menu levels cut through WebView2.
-                bounds.remove(0);
-                if shadow {
-                    for rect in &mut bounds {
-                        // Window::paint_drop_shadows reserves three blur radii for the tail.
-                        *rect = rect.dilate(px(SHADOW_BLUR * 3.));
-                    }
-                }
-                cutouts.replace(MenuCutouts { window: Some(window.window_handle().window_id()), bounds });
+            overlay.on_children_prepainted(move |bounds, window, _| {
+                // The first child blocks outside clicks. Only the menu levels cut through WebView2. Their shadow does not:
+                // it is translucent, and through a hole it would lie on GPUI's background instead of the page.
+                cutouts.replace(super::webview_panels::OverlayCutouts::new(window, px(RADIUS), bounds.into_iter().skip(1)));
             })
         };
         Some(overlay.into_any_element())

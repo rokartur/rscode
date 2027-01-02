@@ -28,7 +28,7 @@ use webview2_com::{
     FocusChangedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_ERROR, RGN_OR, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, RGN_ERROR, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow, IsWindowVisible, WM_DESTROY};
@@ -123,6 +123,9 @@ pub struct Host {
     pub(crate) test_window: Cell<Option<gpui::AnyWindowHandle>>,
     #[cfg(test)]
     test_keyboard: Option<Rc<Cell<bool>>>,
+    /// A test's window is never the foreground one.
+    #[cfg(test)]
+    test_foreground: Cell<bool>,
     /// The outer GPUI window, including when a notebook clip is the immediate parent.
     parent: Cell<HWND>,
     owner: Cell<Option<gpui::AnyWindowHandle>>,
@@ -135,6 +138,10 @@ pub struct Host {
     input_generation: Cell<u64>,
     /// WebView2 gained focus since the last panel update, before the page's focus poll.
     got_focus: Rc<Cell<Option<u64>>>,
+    /// The focus request generation of a GotFocus that came before Win32 moved the keyboard (`settle_focus`).
+    gaining: Cell<Option<u64>>,
+    /// `move_focus` recorded its focus already, and WebView2 has yet to raise the GotFocus for it.
+    gain_recorded: Cell<bool>,
     /// Another panel in this window has since requested the keyboard.
     superseded_by: RefCell<Option<std::rc::Weak<Host>>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
@@ -160,6 +167,14 @@ impl Host {
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.get()
+    }
+
+    /// A press in `window`'s page: GotFocus came, and the keyboard is there or still to come.
+    #[cfg(test)]
+    pub(crate) fn press_for_test(&self, window: &Window) {
+        self.focus_request_generation.replace(Some(Box::new(window.focus_request_generation_reader())));
+        self.test_foreground.set(true);
+        self.gained_focus();
     }
 
     #[cfg(test)]
@@ -277,6 +292,10 @@ impl Host {
         if self.closed.get() {
             return false;
         }
+        #[cfg(test)]
+        if self.test_foreground.get() {
+            return true;
+        }
         // SAFETY: plain window queries on the child window's thread.
         unsafe {
             let foreground = GetForegroundWindow();
@@ -291,6 +310,7 @@ impl Host {
 
     /// GPUI can request focus before Win32 has taken it back from the child.
     fn owns_focus_request(&self) -> bool {
+        self.settle_focus();
         !self.closed.get() && self.focus_request().is_some_and(|generation| self.focused_at.get() == Some(generation))
     }
 
@@ -307,6 +327,7 @@ impl Host {
     }
 
     pub(super) fn event_scope(&self, channel: &str) -> Option<EventScope> {
+        self.settle_focus();
         let scope = match channel {
             "did-focus" | "did-keydown" | "did-keyup" | "did-context-menu" => EventScope::Input(self.input_generation.get()),
             "did-click-link" => EventScope::Content(Arc::downgrade(&self.reads.borrow())),
@@ -398,28 +419,32 @@ impl Host {
         unsafe { GetParent(self.hwnd) }.ok()
     }
 
-    /// WebView2 floats above GPUI. Let GPUI draw only through the menu rectangles and receive
-    /// outside clicks to dismiss the menu, leaving the rest of each panel visible.
-    pub(crate) fn clip_menus(&self, window: &Window, menus: &[Bounds<Pixels>]) {
+    /// WebView2 floats above GPUI. Let GPUI draw an open menu, quick input, dialog or tooltip only through its
+    /// own box, leaving the rest of each panel visible. All but a tooltip also receive outside clicks, to dismiss them.
+    pub(crate) fn clip_overlays(&self, window: &Window, overlays: &[Cutout]) {
         #[cfg(test)]
         if self.hwnd.is_invalid() {
             return;
         }
-        if menus.is_empty() && !self.menu_clip.blocked.get() && self.menu_clip.region.borrow().is_none() {
+        if overlays.is_empty() && !self.menu_clip.blocked.get() && self.menu_clip.region.borrow().is_none() {
             return;
         }
-        self.clip_menus_for_hwnd(gpui_hwnd(window), window.scale_factor(), menus);
+        self.clip_overlays_for_hwnd(gpui_hwnd(window), window.scale_factor(), overlays);
     }
 
-    fn clip_menus_for_hwnd(&self, parent: HWND, scale: f32, menus: &[Bounds<Pixels>]) {
+    fn clip_overlays_for_hwnd(&self, parent: HWND, scale: f32, overlays: &[Cutout]) {
         if self.closed.get() {
             return;
         }
         let Some(frame) = self.frame.get() else { return };
-        let open = !menus.is_empty() && self.parent_window() == Some(parent);
-        let holes = menus.iter().filter_map(|menu| menu_cutout(frame, physical_at_scale(scale, *menu)));
+        let overlays = if self.parent_window() == Some(parent) { overlays } else { &[] };
+        let blocks = overlays.iter().any(|overlay| overlay.blocks_input);
+        let holes = overlays.iter().filter_map(|overlay| {
+            let radius = (f32::from(overlay.radius) * scale).round() as i32;
+            Hole::over(frame, physical_at_scale(scale, overlay.bounds), radius)
+        });
         let was_hidden = self.menu_clip.hidden.get();
-        self.menu_clip.update(open, frame, holes, |enabled| {
+        self.menu_clip.update(blocks, frame, holes, |enabled| {
             if self.closed.get() {
                 return;
             }
@@ -437,7 +462,7 @@ impl Host {
         self.menu_clip.update_notification(hole, |holes| self.apply_region(frame, holes))
     }
 
-    fn apply_region(&self, frame: RECT, holes: &[RECT]) -> bool {
+    fn apply_region(&self, frame: RECT, holes: &[Hole]) -> bool {
         if holes.is_empty() {
             // SAFETY: remove the system-owned region from this live host's child.
             return unsafe { SetWindowRgn(self.hwnd, None, true) } != 0;
@@ -456,9 +481,9 @@ impl Host {
         }
         // SAFETY: GetFocus queries this UI thread. The handle is only compared, never dereferenced.
         let previous = unsafe { GetFocus() };
-        self.clip_menus(window, &[]);
+        self.clip_overlays(window, &[]);
         if self.menu_clip.blocked.get() {
-            self.clip_menus(window, &[]);
+            self.clip_overlays(window, &[]);
         }
         let blocked = self.menu_clip.blocked.get();
         self.menu_clip.cancel_focus();
@@ -472,6 +497,33 @@ impl Host {
             self.menu_clip.cancel_focus();
             self.superseded_by.replace((self.hwnd != target.hwnd).then(|| Rc::downgrade(target)));
         }
+    }
+
+    /// WebView2 raises GotFocus for a press before Win32 has moved the keyboard, mostly. It raises no other while
+    /// the page keeps the keyboard, so keep the generation of this one until the keyboard is there.
+    fn gained_focus(&self) {
+        if self.closed.get() || self.gain_recorded.take() {
+            return;
+        }
+        self.gaining.set(self.focus_request());
+        self.settle_focus();
+    }
+
+    /// Record a GotFocus once the keyboard is in the page, unless GPUI has requested focus since.
+    fn settle_focus(&self) {
+        let Some(generation) = self.gaining.get() else { return };
+        if self.focus_request() != Some(generation) {
+            self.gaining.set(None);
+        } else if self.has_keyboard() && self.in_foreground() {
+            self.gaining.set(None);
+            self.got_focus(generation);
+        }
+    }
+
+    /// The keyboard is on its way to the page: a render must not take it back for the element GPUI still has focused.
+    pub(crate) fn gaining_focus(&self) -> bool {
+        self.settle_focus();
+        self.gaining.get().is_some()
     }
 
     // A sibling can lose and regain the same HWND before the next page poll. Cancel
@@ -490,6 +542,7 @@ impl Host {
     /// A page report can arrive before render consumes GotFocus or after it blurred GPUI.
     /// Even a request for the already focused GPUI handle supersedes an earlier native click.
     pub(crate) fn accepts_report(&self, has_keyboard: bool, gpui_focused: bool, generation: u64) -> bool {
+        self.settle_focus();
         !self.closed.get() && !self.menu_clip.blocked.get() && has_keyboard && self.superseded_by.borrow().is_none()
             && self.got_focus.get().map_or(!gpui_focused, |native| native == generation)
     }
@@ -502,9 +555,9 @@ impl Host {
             return;
         }
         let Some(parent) = self.parent_window() else { return };
-        self.clip_menus_for_hwnd(parent, 1., &[]);
+        self.clip_overlays_for_hwnd(parent, 1., &[]);
         if self.menu_clip.blocked.get() {
-            self.clip_menus_for_hwnd(parent, 1., &[]);
+            self.clip_overlays_for_hwnd(parent, 1., &[]);
         }
     }
 
@@ -537,10 +590,18 @@ impl Host {
         !self.closed.get() && self.menu_clip.take_retry()
     }
 
+    /// MoveFocus moves the keyboard before it returns, but its GotFocus waits for the message loop. Record the focus
+    /// now: the menu command that asked for it runs in this same turn.
     fn move_focus(&self) {
         if !self.menu_clip.blocked.get() && self.in_foreground() && let Some(controller) = self.live_controller() {
+            let had_keyboard = self.has_keyboard();
             // SAFETY: a live controller on its thread.
-            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+            let moved = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) }.is_ok();
+            if moved && !had_keyboard && self.has_keyboard() && let Some(generation) = self.focus_request() {
+                self.gaining.set(None);
+                self.gain_recorded.set(true);
+                self.got_focus(generation);
+            }
         }
     }
 
@@ -548,6 +609,7 @@ impl Host {
         self.invalidate_input();
         self.got_focus.set(None);
         self.focused_at.set(None);
+        self.gaining.set(None);
     }
 
     fn release_keyboard(&self) {
@@ -642,6 +704,7 @@ impl Native {
     }
 
     pub(super) fn take_native_focus(&self, window: &Window) -> bool {
+        self.host.settle_focus();
         !self.host.closed.get() && self.host.got_focus.take() == Some(window.focus_request_generation()) && self.host.superseded_by.borrow().is_none()
     }
 
@@ -900,6 +963,10 @@ fn environment_options() -> CoreWebView2EnvironmentOptions {
 /// WebView2's profile, beside the app's other per-machine data: `%LOCALAPPDATA%\<nameShort>\WebView2`. Without
 /// LOCALAPPDATA the empty folder is WebView2's own default, beside the executable.
 fn data_folder() -> HSTRING {
+    // Never the profile, and with it the browser process, of an RSCode that runs beside the tests.
+    #[cfg(test)]
+    return HSTRING::from(native_input_tests::profile().as_os_str());
+    #[cfg(not(test))]
     match std::env::var_os("LOCALAPPDATA") {
         Some(local) => HSTRING::from(PathBuf::from(local).join(crate::product::name_short()).join("WebView2").as_os_str()),
         None => HSTRING::new(),
@@ -933,10 +1000,8 @@ fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: I
         let focused = Rc::downgrade(host);
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                if let Some(host) = focused.upgrade().filter(|host| host.has_keyboard() && host.in_foreground())
-                    && let Some(generation) = host.focus_request()
-                {
-                    host.got_focus(generation);
+                if let Some(host) = focused.upgrade() {
+                    host.gained_focus();
                 }
                 Ok(())
             })),
@@ -946,6 +1011,7 @@ fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: I
         controller.add_LostFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
                 if let Some(host) = blurred.upgrade().filter(|host| !host.closed.get()) {
+                    host.gain_recorded.set(false);
                     host.lost_focus();
                 }
                 Ok(())
@@ -1218,8 +1284,8 @@ pub(super) fn clip_overlay(view: &View, clip: Option<&ClipView>, hole: Option<Ph
 
 /// Each writer contributes holes to the same window region. A passive notification never disables
 /// the child or changes menu focus. Only successful writes become the other writer's starting point.
-fn with_notification(holes: &[RECT], notice: Option<RECT>, apply: impl FnOnce(&[RECT]) -> bool) -> bool {
-    let Some(notice) = notice else { return apply(holes) };
+fn with_notification<T: Copy + From<RECT>>(holes: &[T], notice: Option<RECT>, apply: impl FnOnce(&[T]) -> bool) -> bool {
+    let Some(notice) = notice.map(T::from) else { return apply(holes) };
     match holes {
         [] => apply(&[notice]),
         [one] => apply(&[*one, notice]),
@@ -1388,7 +1454,8 @@ impl ClipView {
     }
 }
 
-/// Input follows the menu even when Windows rejects a region change. Cache only the region
+/// The clip of an open menu, quick input, dialog or tooltip.
+/// Input follows the overlay even when Windows rejects a region change. Cache only the region
 /// Windows accepted so a later paint can retry, including after dismissal.
 #[derive(Default)]
 struct MenuClip {
@@ -1401,7 +1468,7 @@ struct MenuClip {
     /// The pending focus is the menu's return rather than an explicit panel focus request.
     menu_return: Cell<bool>,
     delayed_retry: Cell<bool>,
-    region: RefCell<Option<(RECT, Vec<RECT>)>>,
+    region: RefCell<Option<(RECT, Vec<Hole>)>>,
     notification: Cell<Option<RECT>>,
 }
 
@@ -1454,7 +1521,7 @@ impl MenuClip {
         matches!(self.failures.get(), 1..=3)
     }
 
-    fn update_notification(&self, notice: Option<RECT>, apply: impl FnOnce(&[RECT]) -> bool) -> bool {
+    fn update_notification(&self, notice: Option<RECT>, apply: impl FnOnce(&[Hole]) -> bool) -> bool {
         let region = self.region.borrow();
         let menus = region.as_ref().map_or(&[][..], |(_, holes)| holes.as_slice());
         if !with_notification(menus, notice, apply) {
@@ -1464,11 +1531,12 @@ impl MenuClip {
         true
     }
 
-    fn update(&self, open: bool, frame: RECT, holes: impl Iterator<Item = RECT>, enable: impl FnOnce(bool), apply: impl FnOnce(&[RECT]) -> bool) {
-        if open {
+    /// `blocks`: an overlay takes the page's input, wherever it lies.
+    fn update(&self, blocks: bool, frame: RECT, holes: impl Iterator<Item = Hole>, enable: impl FnOnce(bool), apply: impl FnOnce(&[Hole]) -> bool) {
+        if blocks {
             self.cancel_focus();
         }
-        let next = open.then(|| (frame, holes.collect::<Vec<_>>())).filter(|(_, holes)| !holes.is_empty());
+        let next = Some((frame, holes.collect::<Vec<_>>())).filter(|(_, holes)| !holes.is_empty());
         let changed = *self.region.borrow() != next;
         let failed = changed && !with_notification(next.as_ref().map_or(&[], |(_, holes)| holes.as_slice()), self.notification.get(), apply);
         // A failed clear still leaves a native hole. Do not expose it or accept input through it.
@@ -1478,13 +1546,45 @@ impl MenuClip {
             self.failures.set(0);
         }
         self.failures.set(if failed { self.failures.get().saturating_add(1) } else { 0 });
-        let blocked = open || failed;
+        let blocked = blocks || failed;
         if self.blocked.replace(blocked) != blocked {
             enable(!blocked);
         }
         if changed && !failed {
             self.region.replace(next);
         }
+    }
+}
+
+/// The box of an overlay GPUI draws, in its window's logical pixels. WebView2 shows nothing of GPUI outside it, so a
+/// shadow around the overlay ends where a webview starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cutout {
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) radius: Pixels,
+    /// The overlay takes the keyboard and the presses beside it from the page. A tooltip does not.
+    pub(crate) blocks_input: bool,
+}
+
+/// What a region leaves out, in the child's physical pixels, with corners of `radius`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hole {
+    rect: RECT,
+    radius: i32,
+}
+
+impl From<RECT> for Hole {
+    fn from(rect: RECT) -> Self {
+        Self { rect, radius: 0 }
+    }
+}
+
+impl Hole {
+    /// None when `overlay` misses `frame`. The whole box stays, so a corner outside the child does not round inside it.
+    fn over(frame: RECT, overlay: RECT, radius: i32) -> Option<Self> {
+        menu_cutout(frame, overlay)?;
+        let rect = RECT { left: overlay.left - frame.left, top: overlay.top - frame.top, right: overlay.right - frame.left, bottom: overlay.bottom - frame.top };
+        Some(Self { rect, radius })
     }
 }
 
@@ -1496,15 +1596,19 @@ fn menu_cutout(frame: RECT, menu: RECT) -> Option<RECT> {
     (left < right && top < bottom).then_some(RECT { left, top, right, bottom })
 }
 
-fn set_region(hwnd: HWND, rects: &[RECT], holes: &[RECT]) -> bool {
+fn set_region<T: Copy + Into<Hole>>(hwnd: HWND, rects: &[RECT], holes: &[T]) -> bool {
     // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one.
     unsafe {
         let region = CreateRectRgn(0, 0, 0, 0);
         if region.is_invalid() {
             return false;
         }
-        let combine = |rect: &RECT, mode| {
-            let part = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
+        let combine = |Hole { rect, radius }: Hole, mode| {
+            let part = match radius {
+                0 => CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom),
+                // A rounded region leaves out one more pixel on the right and the bottom than a rectangular one.
+                _ => CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, 2 * radius, 2 * radius),
+            };
             if part.is_invalid() {
                 return false;
             }
@@ -1512,7 +1616,7 @@ fn set_region(hwnd: HWND, rects: &[RECT], holes: &[RECT]) -> bool {
             let _ = DeleteObject(part.into());
             result != RGN_ERROR
         };
-        if rects.iter().all(|rect| combine(rect, RGN_OR)) && holes.iter().all(|hole| combine(hole, RGN_DIFF)) && SetWindowRgn(hwnd, Some(region), true) != 0 {
+        if rects.iter().all(|rect| combine((*rect).into(), RGN_OR)) && holes.iter().all(|hole| combine((*hole).into(), RGN_DIFF)) && SetWindowRgn(hwnd, Some(region), true) != 0 {
             return true;
         }
         let _ = DeleteObject(region.into());
@@ -1606,6 +1710,10 @@ mod tests {
         fixture
     }
 
+    fn square(bounds: Bounds<Pixels>) -> Cutout {
+        Cutout { bounds, radius: px(0.), blocks_input: true }
+    }
+
     #[gpui::test]
     fn notifications_round_the_child_and_list_separately_at_fractional_scale(cx: &mut gpui::TestAppContext) {
         use crate::webview::{Overlay, Placement};
@@ -1662,14 +1770,14 @@ mod tests {
         };
         assert!(host.clip_notification(Some(notice)));
         check(false, true);
-        host.clip_menus_for_hwnd(fixture.parent, 2., &[menu]);
+        host.clip_overlays_for_hwnd(fixture.parent, 2., &[square(menu)]);
         check(true, true);
         host.clear_menu_after_dismissal();
         check(false, true);
         assert!(host.clip_notification(None));
         check(false, false);
 
-        host.clip_menus_for_hwnd(fixture.parent, 2., &[menu]);
+        host.clip_overlays_for_hwnd(fixture.parent, 2., &[square(menu)]);
         assert!(host.clip_notification(Some(notice)));
         check(true, true);
         assert!(host.clip_notification(None));
@@ -1682,7 +1790,7 @@ mod tests {
     fn rejected_notification_changes_preserve_the_region_used_by_the_next_menu() {
         let clip = MenuClip::default();
         let frame = RECT { right: 300, bottom: 200, ..RECT::default() };
-        let menu = RECT { left: 10, top: 10, right: 100, bottom: 100 };
+        let menu = Hole { rect: RECT { left: 10, top: 10, right: 100, bottom: 100 }, radius: 8 };
         let notice = RECT { left: 50, top: 60, right: 180, bottom: 190 };
         assert!(!clip.update_notification(Some(notice), |_| false));
         assert_eq!(clip.notification.get(), None);
@@ -1691,13 +1799,13 @@ mod tests {
             assert!(holes.is_empty());
             false
         }));
-        clip.update(true, frame, [menu].into_iter(), |_| {}, |holes| holes == [menu, notice]);
+        clip.update(true, frame, [menu].into_iter(), |_| {}, |holes| holes == [menu, notice.into()]);
         assert!(!clip.hidden.get() && clip.blocked.get());
         assert!(!clip.update_notification(None, |holes| {
             assert_eq!(holes, [menu]);
             false
         }));
-        clip.update(false, frame, std::iter::empty(), |_| {}, |holes| holes == [notice]);
+        clip.update(false, frame, std::iter::empty(), |_| {}, |holes| holes == [notice.into()]);
         assert!(!clip.blocked.get() && !clip.hidden.get());
         assert!(clip.update_notification(None, |holes| holes.is_empty()));
         assert_eq!(clip.notification.get(), None);
@@ -1750,7 +1858,7 @@ mod tests {
         assert!(host.move_to(frame));
         host.set_visible(true);
         host.got_focus(12);
-        host.clip_menus_for_hwnd(original.parent, 1., &[Bounds::new(point(px(10.), px(10.)), size(px(40.), px(40.)))]);
+        host.clip_overlays_for_hwnd(original.parent, 1., &[square(Bounds::new(point(px(10.), px(10.)), size(px(40.), px(40.))))]);
         assert!(host.menu_clip.blocked.get());
         assert!(host.reparent(host.hwnd, new.parent));
         assert_eq!(host.parent_window(), Some(new.parent));
@@ -1832,7 +1940,7 @@ mod tests {
         assert!(enabled());
         assert_eq!(region(), RGN_ERROR, "the child starts without a custom region");
 
-        host.clip_menus_for_hwnd(fixture.parent, 2., &[menu]);
+        host.clip_overlays_for_hwnd(fixture.parent, 2., &[square(menu)]);
         assert!(!enabled());
         assert_eq!(region(), COMPLEXREGION);
         // SAFETY: the fixture owns the parent and the queried region throughout these checks.
@@ -1855,9 +1963,46 @@ mod tests {
 
     #[test]
     fn a_menu_outside_the_host_window_cannot_block_input_or_cut_a_hole() {
-        let clip = MenuClip::default();
-        let frame = RECT { right: 100, bottom: 200, ..RECT::default() };
-        clip.update(false, frame, [frame].into_iter(), |_| panic!("unexpected input change"), |_| panic!("unexpected region change"));
+        let fixture = fixture();
+        let other = self::fixture();
+        let host = Host::new(fixture.parent);
+        host.move_to(RECT { right: 100, bottom: 200, ..RECT::default() });
+        host.clip_overlays_for_hwnd(other.parent, 1., &[square(Bounds::new(point(px(10.), px(10.)), size(px(30.), px(30.))))]);
+        assert!(!host.menu_clip.blocked.get() && host.menu_clip.region.borrow().is_none());
+        // SAFETY: the fixture owns the child and the region on this thread.
+        unsafe {
+            assert!(IsWindowEnabled(host.hwnd).as_bool());
+            assert_eq!(GetWindowRgn(host.hwnd, fixture.region), RGN_ERROR);
+        }
+    }
+
+    /// A tooltip over a chat cuts its box out and leaves the page its input and the keyboard.
+    #[test]
+    fn a_tooltip_cuts_its_box_out_and_leaves_the_page_its_input() {
+        let fixture = fixture();
+        let host = Host::new(fixture.parent);
+        host.move_to(RECT { left: 40, top: 20, right: 240, bottom: 220 });
+        let menu = square(Bounds::new(point(px(140.), px(140.)), size(px(40.), px(40.))));
+        let tooltip = Cutout { blocks_input: false, ..square(Bounds::new(point(px(60.), px(60.)), size(px(60.), px(30.)))) };
+        // SAFETY: the fixture owns the child and the region receiving the copy on this thread.
+        let check = |enabled: bool, menu_cut: bool| unsafe {
+            assert_eq!(IsWindowEnabled(host.hwnd).as_bool(), enabled);
+            assert_eq!(GetWindowRgn(host.hwnd, fixture.region), COMPLEXREGION);
+            assert!(!PtInRegion(fixture.region, 20, 40).as_bool() && PtInRegion(fixture.region, 19, 40).as_bool());
+            assert_eq!(PtInRegion(fixture.region, 120, 130).as_bool(), !menu_cut);
+        };
+        let generation = host.input_generation();
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[tooltip]);
+        check(true, false);
+        assert_eq!(host.input_generation(), generation, "a key on its way from the page still counts");
+        // A menu that opens beside the tooltip takes the input, and gives it back when only the tooltip is left.
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[menu, tooltip]);
+        check(false, true);
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[tooltip]);
+        check(true, false);
+        host.clip_overlays_for_hwnd(fixture.parent, 1., &[]);
+        // SAFETY: as above.
+        unsafe { assert_eq!(GetWindowRgn(host.hwnd, fixture.region), RGN_ERROR) };
     }
 
     #[test]
@@ -1882,7 +2027,7 @@ mod tests {
         let a = &target.menu_clip;
         for new_click in [false, true] {
             let frame = RECT { right: 100, bottom: 200, ..RECT::default() };
-            a.update(true, frame, [frame].into_iter(), |_| {}, |_| true);
+            a.update(true, frame, [frame.into()].into_iter(), |_| {}, |_| true);
             b.cancel_pending_focus_for(&target);
             for _ in 0..2 {
                 a.update(false, frame, std::iter::empty(), |_| {}, |_| false);
@@ -1916,6 +2061,49 @@ mod tests {
     }
 
     #[test]
+    fn a_gotfocus_before_the_keyboard_counts_once_the_keyboard_is_there() {
+        let keyboard = Rc::new(Cell::new(false));
+        let requests = Rc::new(Cell::new(4));
+        let reader = requests.clone();
+        let host = Host { test_keyboard: Some(keyboard.clone()), focus_request_generation: RefCell::new(Some(Box::new(move || reader.get()))), ..Host::default() };
+        host.test_foreground.set(true);
+        let menu = || host.event_scope("did-context-menu").is_some();
+
+        host.gained_focus();
+        assert!(host.gaining_focus() && !menu());
+        keyboard.set(true);
+        assert!(menu() && menu() && host.accepts_input() && !host.gaining_focus());
+
+        for undo in [|host: &Host, _: &Cell<u64>| host.lost_focus(), |_: &Host, requests: &Cell<u64>| requests.set(requests.get() + 1)] {
+            keyboard.set(false);
+            host.lost_focus();
+            host.gained_focus();
+            undo(&host, &requests);
+            keyboard.set(true);
+            assert!(!host.gaining_focus() && !menu(), "a later blur or GPUI request wins");
+        }
+    }
+
+    #[test]
+    fn the_gotfocus_of_a_recorded_movefocus_changes_nothing() {
+        let requests = Rc::new(Cell::new(4));
+        let reader = requests.clone();
+        let host = Host { test_keyboard: Some(Rc::new(Cell::new(true))), focus_request_generation: RefCell::new(Some(Box::new(move || reader.get()))), ..Host::default() };
+        host.test_foreground.set(true);
+        // `move_focus` did this. A menu command that waits for activation then holds the input generation.
+        host.gain_recorded.set(true);
+        host.got_focus(4);
+        let waiting = host.input_generation();
+        // The command focused an input of GPUI's, which the event must not take for an older request.
+        requests.set(5);
+        host.gained_focus();
+        assert_eq!(host.input_generation(), waiting);
+        assert!(!host.accepts_input());
+        host.gained_focus();
+        assert!(host.accepts_input(), "a later press counts");
+    }
+
+    #[test]
     fn a_content_refresh_drops_the_menu_return_but_keeps_an_explicit_panel_focus() {
         let host = Host::default();
         let clip = &host.menu_clip;
@@ -1942,7 +2130,7 @@ mod tests {
         for eligible in [true, false] {
             let clip = MenuClip::default();
             let frame = RECT { right: 100, bottom: 200, ..RECT::default() };
-            clip.update(true, frame, [frame].into_iter(), |_| {}, |_| true);
+            clip.update(true, frame, [frame.into()].into_iter(), |_| {}, |_| true);
             for _ in 0..2 {
                 clip.update(false, frame, std::iter::empty(), |_| {}, |_| false);
             }
@@ -1964,7 +2152,7 @@ mod tests {
         let host = page.view();
         let clip = &host.menu_clip;
         let frame = RECT { right: 100, bottom: 200, ..RECT::default() };
-        clip.update(true, frame, [frame].into_iter(), |_| {}, |_| true);
+        clip.update(true, frame, [frame.into()].into_iter(), |_| {}, |_| true);
         for _ in 0..2 {
             clip.update(false, frame, std::iter::empty(), |_| {}, |_| false);
         }
@@ -1987,21 +2175,21 @@ mod tests {
     fn failed_menu_region_changes_hide_the_panel_until_recovery() {
         let clip = MenuClip::default();
         let frame = RECT { right: 100, bottom: 200, ..RECT::default() };
-        let hole = RECT { right: 50, ..frame };
+        let hole = Hole::from(RECT { right: 50, ..frame });
         let unchanged = |_| panic!("unexpected change to input");
         clip.update(true, frame, [hole].into_iter(), |enabled| assert!(!enabled), |_| false);
         assert!(clip.hidden.get());
         clip.update(true, frame, [hole].into_iter(), unchanged, |holes| holes == [hole]);
         assert!(!clip.hidden.get());
         assert!(clip.region.borrow().is_some());
-        clip.update(true, frame, [hole, frame].into_iter(), unchanged, |_| false);
+        clip.update(true, frame, [hole, frame.into()].into_iter(), unchanged, |_| false);
         assert!(clip.hidden.get());
         clip.update(true, frame, [hole].into_iter(), unchanged, |_| panic!("already installed"));
         assert!(!clip.hidden.get());
-        clip.update(true, frame, [hole, frame].into_iter(), unchanged, |_| false);
+        clip.update(true, frame, [hole, frame.into()].into_iter(), unchanged, |_| false);
         assert!(clip.retry_next_frame());
         for _ in 0..4 {
-            clip.update(true, frame, [hole, frame].into_iter(), unchanged, |_| false);
+            clip.update(true, frame, [hole, frame.into()].into_iter(), unchanged, |_| false);
         }
         assert!(!clip.retry_next_frame());
         assert!(clip.schedule_retry());
@@ -2029,6 +2217,33 @@ mod tests {
         assert!(!clip.delayed_retry.get());
         assert!(!clip.hidden.get() && !clip.blocked.get() && !clip.retry_next_frame());
         assert!(clip.region.borrow().is_none());
+    }
+
+    #[test]
+    fn an_overlay_s_hole_has_its_rounded_corners_and_no_margin() {
+        let fixture = fixture();
+        let host = Host::new(fixture.parent);
+        host.move_to(RECT { left: 40, top: 20, right: 240, bottom: 220 });
+        // At 2x scale the first covers (20, 40)..(80, 100) in the child, with corners of 16. The second starts left of it.
+        let inside = Cutout { bounds: Bounds::new(point(px(30.), px(30.)), size(px(30.), px(30.))), radius: px(8.), blocks_input: true };
+        let across = Cutout { bounds: Bounds::new(point(px(0.), px(70.)), size(px(40.), px(30.))), radius: px(8.), blocks_input: true };
+        host.clip_overlays_for_hwnd(fixture.parent, 2., &[inside, across]);
+        // SAFETY: the fixture owns the child and the region receiving the copy on this thread.
+        let shows_page = |x, y| unsafe {
+            assert_eq!(GetWindowRgn(host.hwnd, fixture.region), COMPLEXREGION);
+            PtInRegion(fixture.region, x, y).as_bool()
+        };
+        for (x, y) in [(20, 40), (79, 40), (20, 99), (79, 99)] {
+            assert!(shows_page(x, y), "the page shows around the corner at {x}, {y}");
+        }
+        for (x, y) in [(20, 70), (79, 70), (50, 40), (50, 99)] {
+            assert!(!shows_page(x, y), "the overlay's border at {x}, {y}");
+        }
+        for (x, y) in [(19, 70), (80, 70), (50, 39), (50, 100)] {
+            assert!(shows_page(x, y), "the page right beside the overlay at {x}, {y}");
+        }
+        assert!(!shows_page(0, 120) && !shows_page(0, 179), "no corner where the child's edge cuts the overlay");
+        assert!(shows_page(39, 120) && !shows_page(39, 150));
     }
 
     #[test]
@@ -2200,5 +2415,201 @@ mod lifetime_tests {
             assert!(!children.contains_key(&(clip_hwnd.0 as isize)));
             assert!(!children.contains_key(&(host.hwnd.0 as isize)));
         });
+    }
+}
+
+/// Two real WebView2 children side by side, loading the host page. Their window is off screen and never activated, and
+/// presses are messages posted to it, so the mouse, the keyboard, the clipboard and other windows are left alone.
+#[cfg(test)]
+mod native_input_tests {
+    use super::*;
+    use crate::webview::WebviewEvent;
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use gpui::{point, px, size};
+    use serde_json::{Value, json};
+    use std::time::{Duration, Instant};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, EnumChildWindows, GetClassNameW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SW_SHOWNOACTIVATE, TranslateMessage, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    pub(super) fn profile() -> PathBuf {
+        std::env::temp_dir().join(format!("rscode-webview2-test-{}", std::process::id()))
+    }
+
+    /// The content reports an edit command instead of running it: a real Copy would replace the clipboard.
+    /// Like Claude Code's chat, it focuses its input right after the window gets the focus while nothing else has it.
+    const CONTENT: &str = r#"<!DOCTYPE html><html><body><p id="text" style="font-size:40px">hello</p><div id="input" contenteditable></div><script>
+const api = acquireVsCodeApi();
+const [text, input] = ['text', 'input'].map(id => document.getElementById(id));
+document.execCommand = command => { api.postMessage({ command, enabled: document.queryCommandEnabled(command), text: String(getSelection()), focused: document.hasFocus() }); return true; };
+addEventListener('focus', () => setTimeout(() => document.activeElement === document.body && document.hasFocus() && input.focus()));
+addEventListener('contextmenu', () => { input.blur(); getSelection().selectAllChildren(text); }, true);
+api.postMessage({ loaded: true });
+</script></body></html>"#;
+
+    struct Page {
+        webview: Webview,
+        events: UnboundedReceiver<WebviewEvent>,
+        seen: Vec<(String, Value)>,
+    }
+
+    impl Page {
+        fn new(parent: HWND, id: &str, left: i32, focus_requests: &Rc<Cell<u64>>, cx: &gpui::TestAppContext) -> Self {
+            let (sender, events) = unbounded();
+            let pre_dir = crate::webview::pre_dir(std::path::Path::new(env!("VSCODE_SRC")));
+            let resources = Rc::new(Resources::new(id, "origin", "test.extension", pre_dir, Vec::new(), sender));
+            let host = Rc::new(Host::new(parent));
+            let _ = resources.child.set(Rc::downgrade(&host));
+            let requests = focus_requests.clone();
+            host.focus_request_generation.replace(Some(Box::new(move || requests.get())));
+            host.test_foreground.set(true);
+            assert!(host.move_to(RECT { left, top: 0, right: left + 400, bottom: 400 }));
+            host.set_visible(true);
+            create(host.clone(), resources.clone(), resources.host_url.to_string(), cx.foreground_executor().clone());
+            let mut webview = Webview { native: Native { host }, placement: OnceCell::new(), resources, pending: Some(Vec::new()) };
+            webview.send("content", json!({
+                "contents": CONTENT, "documentGeneration": "1", "title": id, "cspSource": "'self'",
+                "options": { "allowMultipleAPIAcquire": false, "allowScripts": true, "allowForms": true }, "state": null,
+            }));
+            Self { webview, events, seen: Vec::new() }
+        }
+
+        fn take(&mut self, channel: &str) -> Option<Value> {
+            while let Ok(event) = self.events.try_recv() {
+                if event.channel == "webview-ready" {
+                    self.webview.did_become_ready();
+                }
+                let data = event.data["message"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(event.data);
+                self.seen.push((event.channel, data));
+            }
+            let index = self.seen.iter().position(|(seen, _)| seen == channel)?;
+            Some(self.seen.remove(index).1)
+        }
+
+        /// The window Chromium takes its mouse messages in.
+        fn input_window(&self) -> HWND {
+            unsafe extern "system" fn find(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+                let mut class = [0; 64];
+                // SAFETY: the enumerated window is alive, and `found` is the local of `input_window` below.
+                unsafe {
+                    let length = GetClassNameW(hwnd, &mut class) as usize;
+                    if String::from_utf16_lossy(&class[..length]) == "Chrome_RenderWidgetHostHWND" {
+                        *(found.0 as *mut HWND) = hwnd;
+                    }
+                }
+                true.into()
+            }
+            let mut found = HWND::default();
+            // SAFETY: the callback writes `found` only during this call.
+            let _ = unsafe { EnumChildWindows(Some(self.webview.native.host.hwnd), Some(find), LPARAM(&raw mut found as isize)) };
+            assert!(!found.is_invalid(), "WebView2 has an input window");
+            found
+        }
+    }
+
+    fn pump(duration: Duration, cx: &gpui::TestAppContext) {
+        let end = Instant::now() + duration;
+        let mut message = MSG::default();
+        while Instant::now() < end {
+            // SAFETY: this thread's own message queue.
+            unsafe {
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn wait(page: &mut Page, channel: &str, cx: &gpui::TestAppContext) -> Option<Value> {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if let Some(data) = page.take(channel) {
+                return Some(data);
+            }
+            pump(Duration::from_millis(10), cx);
+        }
+        None
+    }
+
+    fn right_click(page: &Page, cx: &gpui::TestAppContext) {
+        let input = page.input_window();
+        let at = LPARAM((200 << 16) | 200);
+        // SAFETY: messages to the live child of this test's own window.
+        unsafe { PostMessageW(Some(input), WM_RBUTTONDOWN, WPARAM(2), at) }.unwrap();
+        pump(Duration::from_millis(40), cx);
+        // SAFETY: as above.
+        unsafe { PostMessageW(Some(input), WM_RBUTTONUP, WPARAM(0), at) }.unwrap();
+        pump(Duration::from_millis(300), cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "needs the WebView2 runtime and real time: cargo test -p app -- --ignored side_by_side"]
+    fn side_by_side_pages_open_their_menus_and_run_the_chosen_edit(cx: &mut gpui::TestAppContext) {
+        // SAFETY: this thread makes and drops every COM object and window below.
+        let parent = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let parent = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP | WS_CLIPCHILDREN, -4000, 0, 800, 400, None, None, None, None).unwrap();
+            let _ = ShowWindow(parent, SW_SHOWNOACTIVATE);
+            parent
+        };
+        let requests = Rc::new(Cell::new(1));
+        let mut pages = [("a", 0), ("b", 400)].map(|(id, left)| Page::new(parent, id, left, &requests, cx));
+        for page in &mut pages {
+            assert!(wait(page, "onmessage", cx).is_some(), "the content loads");
+        }
+        pump(Duration::from_millis(500), cx);
+
+        let mut failures = Vec::new();
+        let menu = Cutout { bounds: Bounds::new(point(px(50.), px(50.)), size(px(100.), px(100.))), radius: px(8.), blocks_input: true };
+        for round in 0..8 {
+            let index = round % 2;
+            right_click(&pages[index], cx);
+            let host = pages[index].webview.view();
+            if pages[index].take("did-context-menu").is_none() {
+                failures.push(format!("round {round}: the right click was dropped, focused_at {:?}, keyboard {}", host.focused_at.get(), host.has_keyboard()));
+            }
+            // GPUI focuses its menu: the page gives up the keyboard and both pages are cut and disabled.
+            requests.set(requests.get() + 1);
+            host.release_keyboard();
+            for page in &pages {
+                page.webview.view().clip_overlays_for_hwnd(parent, 1., &[menu]);
+            }
+            // The last menu stays open past the 5 seconds for which Chromium counts the press as the user's.
+            pump(Duration::from_millis(if round == 7 { 5500 } else { 150 }), cx);
+            // The item runs as `hide_context_menu`, `finish_webview_menu` and `run_in_webview` do, in one go.
+            for page in &pages {
+                page.webview.view().cancel_pending_focus_for(&host);
+            }
+            host.clip_overlays_for_hwnd(parent, 1., &[]);
+            pages[index].webview.take_keyboard();
+            if !host.accepts_input() {
+                failures.push(format!("round {round}: Paste would be refused, focused_at {:?}, keyboard {}", host.focused_at.get(), host.has_keyboard()));
+            }
+            let generation = host.input_generation();
+            pages[index].webview.edit_from_menu("copy");
+            pages[1 - index].webview.view().clip_overlays_for_hwnd(parent, 1., &[]);
+            pump(Duration::from_millis(200), cx);
+            if host.input_generation() != generation {
+                failures.push(format!("round {round}: an edit that waited for activation would be refused"));
+            }
+            match pages[index].take("onmessage") {
+                Some(edit) if edit == json!({ "command": "copy", "enabled": true, "text": "hello", "focused": true }) => {}
+                edit => failures.push(format!("round {round}: Copy gave {edit:?}")),
+            }
+            for page in &mut pages {
+                let _ = page.take("none");
+                page.seen.clear();
+            }
+        }
+        drop(pages);
+        // SAFETY: this test's own window.
+        let _ = unsafe { DestroyWindow(parent) };
+        pump(Duration::from_millis(500), cx);
+        let _ = std::fs::remove_dir_all(profile());
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

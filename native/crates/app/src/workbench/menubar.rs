@@ -638,7 +638,7 @@ impl Workbench {
     /// the activity bar's compact menu opens beside its button (menubar.ts `compactMode` with a horizontal direction).
     pub(super) fn show_custom_menu(&mut self, index: Option<usize>, anchor: Bounds<Pixels>, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
-        let paste = self.focused_webview_paste(window);
+        let page = self.focused_webview_for_menu(window);
         let menubar = self.menubar(window);
         let actions = match index {
             Some(index) => custom_menu_actions(&menubar, &menubar.menus[index].1),
@@ -647,15 +647,14 @@ impl Workbench {
         self.menubar_focus.recent = menubar.recent.iter().map(|(_, entry)| entry.clone()).collect();
         let context = self.key_context(window);
         #[cfg(windows)]
-        super::webview_panels::normalize_webview_menu_focus(paste.is_some(), window, cx);
+        super::webview_panels::normalize_webview_menu_focus(page.is_some(), window, cx);
         match beside {
             true => self.show_context_menu_beside(actions, &context, anchor, window, cx),
             false => self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx),
         }
         #[cfg(windows)]
-        if let (Some(menu), Some((owner, paste))) = (&mut self.context_menu, paste) {
-            menu.webview_to_return = owner;
-            menu.item_runs.insert("editor.action.clipboardPasteAction".into(), paste);
+        if let (Some(menu), Some(page)) = (&mut self.context_menu, page) {
+            menu.return_to_webview(page);
         }
     }
 
