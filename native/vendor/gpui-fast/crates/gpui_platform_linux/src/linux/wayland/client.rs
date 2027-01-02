@@ -2530,6 +2530,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             state.compose_state = Some(compose);
                         }
                         let modifiers = state.modifiers;
+                        let alt_graph = crate::alt_graph_down();
                         let input = PlatformInput::KeyDown(KeyDownEvent {
                             keystroke: keystroke.clone(),
                             is_held: false,
@@ -2568,9 +2569,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                         state.keyboard_focused_window.as_ref().unwrap().clone();
 
                                     drop(state);
-                                    crate::with_key_event(keycode.raw(), modifiers, || {
-                                        focused_window.handle_input(input.clone())
-                                    });
+                                    crate::with_key_repeat(
+                                        keycode.raw(),
+                                        modifiers,
+                                        alt_graph,
+                                        || focused_window.handle_input(input.clone()),
+                                    );
 
                                     // If the new scheduled time is in the past the event will repeat as soon as possible
                                     TimeoutAction::ToInstant(event_timestamp + repeat_interval)

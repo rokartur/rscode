@@ -41,3 +41,11 @@ pub fn with_key_event<R>(keycode: u32, modifiers: Modifiers, dispatch: impl FnOn
     KEY_DOWN.set(previous);
     result
 }
+
+/// `with_key_event` of a repeat made from the press's event: with its AltGr too, which another key can have changed.
+pub fn with_key_repeat<R>(keycode: u32, modifiers: Modifiers, alt_graph: bool, dispatch: impl FnOnce() -> R) -> R {
+    let previous = ALT_GRAPH.replace(alt_graph);
+    let result = with_key_event(keycode, modifiers, dispatch);
+    ALT_GRAPH.set(previous);
+    result
+}
