@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{prelude::FluentBuilder as _, AnyElement, BorderStyle, ClickEvent, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
+use pulldown_cmark::Alignment;
 use serde_json::Value;
 
 use super::Workbench;
@@ -55,6 +56,51 @@ impl MarkdownStyle<'_> {
             _ => self.link_foreground,
         }
     }
+}
+
+/// A `<table>` with the browser's styles, as VS Code gives it none of its own: no borders, 1px of padding around each
+/// cell, 2px between them, and the header centered.
+/// shortcut: the columns shrink by their share when the table is wider than its place; give the narrow ones their
+/// longest word first, as the browser does, if a table with one long column reads badly.
+pub(super) fn markdown_table(alignments: &[Alignment], rows: &[Vec<Inline>], font_size: f32, text_system: &gpui::TextSystem, mut cell: impl FnMut(usize, usize, &Inline) -> AnyElement) -> Div {
+    // The padding, the space between the cells, and a pixel for the kerning that the advances leave out.
+    let width = |column: usize| rows.iter().filter_map(|row| row.get(column)).map(|cell| text_width(cell, font_size, text_system)).fold(0., f32::max) + 5.;
+    let widths: Vec<f32> = (0..alignments.len()).map(width).collect();
+    let total: f32 = widths.iter().sum();
+    let mut table = div().debug_selector(|| "markdown-table".into()).flex().flex_col().gap(px(2.)).w(px(total)).max_w_full();
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut line = div().flex();
+        for (column, inline) in row.iter().enumerate() {
+            let content = div().flex_none().w(gpui::relative(widths[column] / total)).min_w_0().p(px(1.)).pr(px(3.)).child(cell(row_index, column, inline));
+            line = line.child(match alignments[column] {
+                Alignment::None if row_index == 0 => content.text_center(),
+                Alignment::Center => content.text_center(),
+                Alignment::Right => content.text_right(),
+                Alignment::None | Alignment::Left => content,
+            });
+        }
+        table = table.child(line);
+    }
+    table
+}
+
+/// The advances of a text's chars in the fonts `markdown_text` draws them in.
+fn text_width(inline: &Inline, font_size: f32, text_system: &gpui::TextSystem) -> f32 {
+    let advances = |text: &str, code: bool, bold: bool| -> f32 {
+        let mut font = gpui::font(if code { EDITOR_FONT } else { UI_FONT });
+        if bold {
+            font.weight = FontWeight::BOLD;
+        }
+        let font = text_system.resolve_font(&font);
+        // A char the font lacks comes from another one: most such scripts and emoji are about as wide as high.
+        text.chars().map(|char| text_system.advance(font, px(font_size), char).map_or(font_size, |size| size.width.into())).sum()
+    };
+    let (mut width, mut offset) = (16. * inline.icons.len() as f32, 0);
+    for span in &inline.spans {
+        width += advances(&inline.text[offset..span.range.start], false, false) + advances(&inline.text[span.range.clone()], span.code, span.bold);
+        offset = span.range.end;
+    }
+    width + advances(&inline.text[offset..], false, false)
 }
 
 /// The selectable markdown's texts in the window's `TextSelection`.
@@ -127,6 +173,7 @@ impl Workbench {
                 color.a *= 0.5;
                 div().mb(px(-4.)).mx(px(-8.)).h(px(1.)).bg(color)
             }
+            Block::Table { alignments, rows } => markdown_table(alignments, rows, style.font_size, &cx.text_system().clone(), |row, column, cell| self.markdown_inline(&format!("{id}-{row}-{column}"), cell, style, cx)).line_height(px(style.line_height)),
         }
     }
 

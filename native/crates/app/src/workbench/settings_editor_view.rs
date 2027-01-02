@@ -1551,6 +1551,10 @@ impl Workbench {
                 Block::Quote(blocks) => self.setting_markdown(&id, blocks, window, cx).into_any_element(),
                 // The browser's `hr`: a 1px inset border on each side.
                 Block::Rule => div().border_1().border_color(gpui::rgb(0x808080)).into_any_element(),
+                Block::Table { alignments, rows } => {
+                    let size = window.text_style().font_size.to_pixels(window.rem_size());
+                    super::markdown_view::markdown_table(alignments, rows, size.into(), &cx.text_system().clone(), |row, column, cell| self.setting_markdown_text(&format!("{id}-{row}-{column}"), cell, false, window, cx)).into_any_element()
+                }
             });
         }
         column

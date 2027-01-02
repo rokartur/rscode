@@ -22,6 +22,23 @@ fn parses_a_typescript_hover() {
     assert!(inline.spans.iter().any(|span| span.code && &inline.text[span.range.clone()] == "42"));
 }
 
+/// marked's GFM tables (rscode#2071): the header's cells are bold, an inline style stays in its cell, and text with
+/// pipes but no delimiter row is a paragraph.
+#[test]
+fn parses_a_table() {
+    let parsed = blocks("| Mode | Use |\n| :--- | ---: |\n| `basic` | See [docs](https://example.org) |\n| strict |\n\nafter");
+    let Block::Table { alignments, rows } = &parsed[0] else { panic!("{parsed:?}") };
+    assert_eq!(alignments[..], [Alignment::Left, Alignment::Right]);
+    let text: Vec<Vec<&str>> = rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect()).collect();
+    assert_eq!(text, [["Mode", "Use"], ["basic", "See docs"], ["strict", ""]]);
+    assert!(rows[0].iter().all(|cell| cell.spans[0].bold));
+    assert!(rows[1][0].spans[0].code && !rows[1][0].spans[0].bold);
+    assert_eq!(rows[1][1].spans[1].link.as_deref(), Some("https://example.org"));
+    assert_eq!(paragraph(&parsed[1]).text, "after");
+    assert_eq!(plain_text(&parsed), "Mode Use\nbasic See docs\nstrict\nafter");
+    assert_eq!(paragraph(&blocks("a | b\nc | d")[0]).text, "a | b c | d");
+}
+
 #[test]
 fn history_links_show_their_title_or_web_and_email_destination() {
     let value = concat!(

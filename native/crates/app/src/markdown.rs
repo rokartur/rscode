@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream};
 use regex::Regex;
 use serde_json::Value;
 
@@ -20,6 +20,8 @@ pub enum Block {
     List { start: Option<u64>, items: Vec<Vec<Block>> },
     Quote(Vec<Block>),
     Rule,
+    /// A GFM table: each column's alignment and the rows' cells, the header (`th`, bold) first.
+    Table { alignments: Vec<Alignment>, rows: Vec<Vec<Inline>> },
 }
 
 /// The text of a paragraph or heading with its styled ranges and, with `supportThemeIcons`, its `$(icon)`s.
@@ -120,6 +122,7 @@ pub fn plain_text(blocks: &[Block]) -> String {
             Block::Code { text, .. } => lines.push(text.clone()),
             Block::List { items, .. } => lines.extend(items.iter().map(|item| plain_text(item))),
             Block::Quote(blocks) => lines.push(plain_text(blocks)),
+            Block::Table { rows, .. } => lines.extend(rows.iter().map(|row| row.iter().map(|cell| cell.text.as_str()).collect::<Vec<_>>().join("\t"))),
             Block::Rule => {}
         }
     }
@@ -154,7 +157,7 @@ fn parse_blocks(markdown: &MarkdownString, label_images: bool) -> Vec<Block> {
         None => markdown.value.to_owned(),
     };
     let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), html_spans: Vec::new(), html_span_count: 0, links: 0, image_alt: None, label_images };
-    let parser = Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH);
+    let parser = Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES);
     if value.contains("://") {
         // Escapes and character references can split one URL across consecutive text events.
         TextMergeStream::new(parser).for_each(|event| builder.event(event));
@@ -175,6 +178,7 @@ enum Container {
     List { start: Option<u64>, items: Vec<Vec<Block>> },
     Item(Vec<Block>),
     Quote(Vec<Block>),
+    Table { alignments: Vec<Alignment>, rows: Vec<Vec<Inline>> },
 }
 
 #[derive(Clone)]
@@ -231,6 +235,17 @@ impl Builder<'_, '_> {
             Tag::List(start) => Container::List { start, items: Vec::new() },
             Tag::Item => Container::Item(Vec::new()),
             Tag::BlockQuote(_) => Container::Quote(Vec::new()),
+            Tag::Table(alignments) => Container::Table { alignments, rows: Vec::new() },
+            Tag::TableHead | Tag::TableRow => {
+                if let Some(Container::Table { rows, .. }) = self.stack.last_mut() {
+                    rows.push(Vec::new());
+                }
+                if matches!(tag, Tag::TableHead) {
+                    self.styles.push(Style::Bold);
+                }
+                return;
+            }
+            Tag::TableCell => Container::Paragraph(Inline::default()),
             Tag::Strong => return self.styles.push(Style::Bold),
             Tag::Emphasis => return self.styles.push(Style::Italic),
             Tag::Strikethrough => return self.styles.push(Style::Strike),
@@ -244,7 +259,7 @@ impl Builder<'_, '_> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => drop(self.styles.pop()),
+            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link | TagEnd::TableHead => drop(self.styles.pop()),
             TagEnd::Image if !self.label_images => drop(self.styles.pop()),
             TagEnd::Image => {
                 if let Some(alt) = self.image_alt.take() {
@@ -256,7 +271,14 @@ impl Builder<'_, '_> {
                     self.text(&label, false);
                 }
             }
-            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) => {
+            TagEnd::TableCell => {
+                self.html_spans.clear();
+                let Some(Container::Paragraph(cell)) = self.stack.pop() else { unreachable!("the cell's text") };
+                if let Some(Container::Table { rows, .. }) = self.stack.last_mut() {
+                    rows.last_mut().expect("the cell's row").push(cell);
+                }
+            }
+            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::Table => {
                 // The browser closes the spans a block leaves open at its end.
                 self.html_spans.clear();
                 let block = match self.stack.pop().expect("an open container") {
@@ -270,6 +292,7 @@ impl Builder<'_, '_> {
                     }
                     Container::List { start, items } => Block::List { start, items },
                     Container::Quote(blocks) => Block::Quote(blocks),
+                    Container::Table { alignments, rows } => Block::Table { alignments, rows },
                     Container::Item(blocks) => {
                         if let Some(Container::List { items, .. }) = self.stack.last_mut() {
                             items.push(blocks);
