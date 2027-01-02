@@ -1297,3 +1297,37 @@ fn a_long_inline_deleted_line_scrolls_to_its_end(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// multiDiffEditorViewModel.ts: inline, a deleted file gets an empty modified editor so its long lines scroll sideways.
+#[gpui::test]
+fn an_inline_deleted_file_scrolls_sideways_to_the_end_of_a_long_line(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-deleted-file-hscroll", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(300))).unwrap();
+    let a = file_uri(&dir.join("a.txt"));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    draw(cx);
+    let start = cx.debug_bounds("multi-diff-deleted-line-0-2").expect("the deleted line 2 of the deleted file is drawn").left();
+
+    let modified = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id);
+    let viewport = workbench.update(cx, |workbench, cx| {
+        workbench.with_code_editor(modified, |workbench| {
+            let viewport = workbench.editors.viewport;
+            assert!(workbench.editors.active_mut().unwrap().set_scroll(0., 1e9, viewport), "the deleted line is wider than the viewport");
+            workbench.editor_scrolled(cx);
+            viewport
+        })
+    });
+    draw(cx);
+    let left = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().scroll.left);
+    assert!(left > 0.);
+    let end = cx.debug_bounds("multi-diff-deleted-line-0-2").expect("the deleted line 2 of the deleted file is drawn").right();
+    assert!(end <= start + px(viewport.width - viewport.vertical_scrollbar_width), "the end of the deleted line is in view");
+    std::fs::remove_dir_all(dir).unwrap();
+}

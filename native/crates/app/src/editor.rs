@@ -1525,6 +1525,14 @@ impl EditorGroup {
         Some(OpenEditor::of_model(model, false, self.next_model_id))
     }
 
+    /// An empty side editor for a deleted file's missing modified side so inline deleted lines can scroll horizontally
+    /// (multiDiffEditorViewModel.ts).
+    pub fn empty_side_editor(&mut self, languages: &Languages, settings: &Settings) -> OpenEditor {
+        let document = TextDocument::from_text("vscode-empty", Path::new(""), "", "utf8".into(), Some("plaintext"), languages, settings);
+        self.next_model_id += 1;
+        OpenEditor::new(document, false, self.next_model_id, self.undo_redo.clone())
+    }
+
     /// The modified side's editor of a diff taken out of `diffs` (its `modified_editor` and `modified`): its own,
     /// else the model's.
     pub fn diff_modified_mut<'a>(&'a mut self, own: &'a mut Option<OpenEditor>, modified: &crate::diff_editor::Side) -> Option<&'a mut OpenEditor> {

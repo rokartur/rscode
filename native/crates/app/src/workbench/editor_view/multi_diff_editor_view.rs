@@ -549,13 +549,16 @@ impl Workbench {
             {
                 file.original_editor = self.editors.side_editor(side);
             }
-            if file.modified_editor.is_none()
-                && let Some(side) = &file.modified
-            {
-                file.modified_editor = self.editors.side_editor(side);
-                // A reveal before the model opened (`MultiDiffInput::reveal`) places the caret once the editor attaches.
-                if let (Some(editor), Some((_, line))) = (file.modified_editor.as_mut(), input.cursor.filter(|cursor| cursor.0 == index)) {
-                    editor.set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(line - 1, 0))]);
+            if file.modified_editor.is_none() {
+                if let Some(side) = &file.modified {
+                    file.modified_editor = self.editors.side_editor(side);
+                    // A reveal before the model opened (`MultiDiffInput::reveal`) places the caret once the editor attaches.
+                    if let (Some(editor), Some((_, line))) = (file.modified_editor.as_mut(), input.cursor.filter(|cursor| cursor.0 == index)) {
+                        editor.set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(line - 1, 0))]);
+                    }
+                } else if file.original.is_some() {
+                    let settings = self.settings.lock().unwrap();
+                    file.modified_editor = Some(self.editors.empty_side_editor(&self.languages, &settings));
                 }
             }
         }
@@ -1409,6 +1412,9 @@ impl Workbench {
                     let editor_height = (file_height - variant.header_height - variant.content_bottom_padding).min(height);
                     let editor_top = top + file.synced_scroll - scroll_top;
                     for (side, left, width) in self.multi_diff_columns(file, side_by_side, metrics) {
+                        if side_by_side && side == ZoneSide::Modified && file.modified.is_none() {
+                            continue;
+                        }
                         let Some(editor) = file.editor(side) else { continue };
                         let area = div().absolute().top(px(editor_top)).left(px(inset + left)).w(px(width)).h(px(editor_height)).flex().bg(self.color("editor.background"));
                         editors.push(area.children(self.code_editor_area(editor, window, cx)));
@@ -1793,7 +1799,6 @@ impl Workbench {
     /// (`_linesContent.setLeft`): the text, its guides and its character backgrounds move by the modified editor's
     /// scroll left, the margin and the sign stay.
     fn multi_diff_line(&self, file_index: usize, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics) -> Div {
-        // shortcut: a deleted file has no modified editor to scroll, upgrade with an empty model for it (multiDiffEditorViewModel.ts).
         let scroll_left = file.editor(ZoneSide::Modified).map_or(0., |editor| editor.scroll.left);
         let side = ZoneSide::Original;
         let line_number = index + 1;
@@ -1806,7 +1811,8 @@ impl Workbench {
         let mut scrolled = div().absolute().top_0().bottom_0().right_0().left(px(-scroll_left));
         let document = model.map(|model| model.document());
         let text = document.as_ref().and_then(|document| document.lines.get(index));
-        let tab_size = file.editor(ZoneSide::Modified).or(model).map_or(4, |editor| editor.document().indentation.tab_size);
+        let style_editor = file.modified.as_ref().and_then(|_| file.editor(ZoneSide::Modified)).or(model);
+        let tab_size = style_editor.map_or(4, |editor| editor.document().indentation.tab_size);
         if let Some(change) = change {
             content = content.children(self.line_background(side));
             if let (Some(model), Some(text), false) = (model, text, change.modified.is_empty()) {
@@ -1832,8 +1838,8 @@ impl Workbench {
             .overflow_hidden()
             .text_size(px(metrics.font_size))
             .font_weight(metrics.font_weight)
-            // diffEditorViewZones.ts `RenderOptions.fromEditor(this._editors.modified)`; a deleted file has no modified editor.
-            .when_some(file.editor(ZoneSide::Modified).or(model), |row, editor| row.font_features(self.editor_option(editor, &crate::workbench::editor_options::FONT_LIGATURES)))
+            // diffEditorViewZones.ts `RenderOptions.fromEditor(this._editors.modified)`; a deleted file has no modified model.
+            .when_some(style_editor, |row, editor| row.font_features(self.editor_option(editor, &crate::workbench::editor_options::FONT_LIGATURES)))
             .line_height(px(metrics.line_height))
             .text_color(self.color("editor.foreground"))
             .bg(self.color("editor.background"))
