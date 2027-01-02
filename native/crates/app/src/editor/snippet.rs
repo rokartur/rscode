@@ -72,14 +72,39 @@ fn parse(chars: &[char], position: &mut usize, nested: bool, depth: usize) -> Ve
         }
         if c == '$' {
             let start = *position;
-            if let Some(mut marker) = (depth < MAX_NESTING).then(|| parse_dollar(chars, position, depth)).flatten() {
-                if let Marker::Variable { source, .. } = &mut marker {
+            if depth >= MAX_NESTING && chars.get(start + 1) == Some(&'{') {
+                // Past the cap the whole `${...}` stays literal, closing brace included, so it
+                // cannot be taken as the enclosing placeholder's terminator.
+                let mut open = 0usize;
+                while *position < chars.len() {
+                    match chars[*position] {
+                        '\\' if matches!(chars.get(*position + 1), Some('$' | '}' | '\\')) => *position += 1,
+                        '$' if chars.get(*position + 1) == Some(&'{') => {
+                            open += 1;
+                            *position += 1;
+                        }
+                        '}' => {
+                            open -= 1;
+                            if open == 0 {
+                                *position += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    *position += 1;
+                }
+                text.extend(&chars[start..*position]);
+                continue;
+            }
+            if let Some(mut parsed) = (depth < MAX_NESTING).then(|| parse_dollar(chars, position, depth)).flatten() {
+                if let [Marker::Variable { source, .. }] = parsed.as_mut_slice() {
                     *source = start..*position;
                 }
                 if !text.is_empty() {
                     markers.push(Marker::Text(std::mem::take(&mut text)));
                 }
-                markers.push(marker);
+                markers.append(&mut parsed);
                 continue;
             }
             *position = start;
@@ -95,7 +120,7 @@ fn parse(chars: &[char], position: &mut usize, nested: bool, depth: usize) -> Ve
 
 /// `$1`, `$name`, `${1}`, `${1:default}`, `${1|one,two|}`, `${name}`, `${name:default}`, `${1/regex/format/}`,
 /// `${name/regex/format/}`; `None` leaves the `$` as text.
-fn parse_dollar(chars: &[char], position: &mut usize, depth: usize) -> Option<Marker> {
+fn parse_dollar(chars: &[char], position: &mut usize, depth: usize) -> Option<Vec<Marker>> {
     *position += 1;
     let braced = chars.get(*position) == Some(&'{');
     if braced {
@@ -114,30 +139,37 @@ fn parse_dollar(chars: &[char], position: &mut usize, depth: usize) -> Option<Ma
         Err(_) => Marker::Variable { name: name.clone(), children, transform, source: 0..0 },
     };
     if !braced {
-        return Some(new_marker(Vec::new(), None));
+        return Some(vec![new_marker(Vec::new(), None)]);
     }
     match chars.get(*position)? {
         '}' => {
             *position += 1;
-            Some(new_marker(Vec::new(), None))
+            Some(vec![new_marker(Vec::new(), None)])
         }
         '/' => {
             *position += 1;
             let transform = transform::parse(chars, position)?;
-            Some(new_marker(Vec::new(), Some(transform)))
+            Some(vec![new_marker(Vec::new(), Some(transform))])
         }
         ':' => {
             *position += 1;
             let children = parse(chars, position, true, depth + 1);
-            (chars.get(*position) == Some(&'}')).then(|| {
+            if chars.get(*position) == Some(&'}') {
                 *position += 1;
-                new_marker(children, None)
-            })
+                Some(vec![new_marker(children, None)])
+            } else {
+                // Unclosed default (only at end of input): keep the prefix as literal text and
+                // the children as parsed. Rewinding to reparse them is exponential when deep.
+                let head = if index.is_empty() { &name } else { &index };
+                let mut markers = vec![Marker::Text(format!("${{{head}:"))];
+                markers.extend(children);
+                Some(markers)
+            }
         }
         '|' if !index.is_empty() => {
             *position += 1;
             let options = parse_choice(chars, position)?;
-            Some(new_marker(vec![Marker::Choice(options)], None))
+            Some(vec![new_marker(vec![Marker::Choice(options)], None)])
         }
         _ => None,
     }
@@ -429,6 +461,13 @@ mod tests {
         let template = format!("{}x{}", "${1:".repeat(2000), "}".repeat(2000));
         assert!(expanded(&template).text.contains('x'));
         assert_eq!(plain("${1:${2:${3:x}}}").0, "x");
+        // Past the cap the construct stays literal whole: its closing brace is not reassociated.
+        let capped = format!("{}${{2:x}}TAIL{}", "${1:".repeat(100), "}".repeat(100));
+        assert!(expanded(&capped).text.contains("${2:x}TAIL"), "{}", expanded(&capped).text);
+        // Deep unclosed defaults finish and keep their text; a shallow one stays literal.
+        let unclosed = format!("{}x", "${1:".repeat(2000));
+        assert_eq!(expanded(&unclosed).text, unclosed);
+        assert_eq!(plain("${1:abc").0, "${1:abc");
     }
 
     #[test]
