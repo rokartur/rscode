@@ -141,12 +141,14 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 
 ### Release notes
 
-Use [1.151.0.3](https://github.com/rokartur/rscode/releases/tag/v1.151.0.3) as the example. Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft.
+The notes have the format of VS Code's own: use [the 1.151 notes](https://github.com/microsoft/vscode-docs/blob/main/release-notes/v1_151.md) as the example for structure and tone. Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft. Do not add a `# RSCode <version>` heading: GitHub shows the release's name, and the editor puts it above the notes.
 
 1. Choose the previous published release for the channel. Skip unpublished candidates. For example, 1.151.0.3 follows 1.151.0.1 even though the 1.151.0.2 tag exists.
-2. Lead with the biggest change for someone upgrading. Put changes to signing, security or required upgrade steps above the highlights. Confirm signing and notarization against the actual builds. For Windows distinguish the installer and the executable inside the ZIP, explain how to verify them and link to the verification guide.
-3. Group the full changelog by platform and topic. Explain what changed for users. Account for every PR and direct commit in `git log --reverse --oneline <previous>..<current>`, including packaging, documentation and tooling. Group related commits under their PR and link standalone commits directly. Include the comparison link as well as the full text.
-4. Match the download table to the uploaded assets, including portable builds. Remove missing packages and empty sections. Copy each download's filename and SHA-256 digest from the release assets into the expandable table. Check the rendered links, hashes and changelog coverage before publishing.
+2. Put security changes and required upgrade steps in the **Security update** line, above the highlights. Confirm signing and notarization against the actual builds.
+3. List the 3 to 7 biggest changes under **Release highlights**, each linked to its `###` section. Keep the `<a id>` in those headings, because GitHub gives the headings of a release no anchors.
+4. Write one `##` section per area with a `###` per feature: the setting, what you can do now and where. Smaller changes go to **Notable fixes**, packaging, tests, documentation and tooling to **Engineering**. Account for every PR and direct commit in `git log --reverse --oneline <previous>..<current>`. Group related commits under their PR and link standalone commits directly.
+5. Thank every outside contributor, with their PRs. This lists the PRs with their authors and creates nothing: `gh api repos/rokartur/rscode/releases/generate-notes -f tag_name=<current> -f previous_tag_name=<previous> --jq .body`.
+6. Match the download links to the uploaded assets. Remove missing packages and empty sections. Check the rendered links and the coverage of changes before publishing. GitHub shows the SHA-256 digest of every asset, so the notes do not repeat them.
 
 Fill in the prose, the versions of Zed, Winc and Wu, and the test conditions. Enter the ten rows of medians from `port/tools/perf/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/project/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{previous}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release/release-notes.ts` (`render`).
 

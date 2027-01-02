@@ -10,7 +10,7 @@ const previous = 'v1.150.0.1';
 
 test('the chart and full table use the same medians, with an independent scale for each panel', () => {
 	const { notes, svg } = render(draft.replace('1 | 2 | 4 | 3 | 2.5', '0 | 0 | 0 | 0 | 0'), tag, previous);
-	expect(notes).toContain('Stable · RSCode 1.151.0.1 · VS Code 1.151.0');
+	expect(notes).toContain('_ · Stable · Based on VS Code 1.151.0\n');
 	expect(notes).toContain('/compare/v1.150.0.1...v1.151.0.1');
 	expect(notes).toContain('/port/results/releases/v1.151.0.1.svg');
 	expect(notes).toContain('| First window (s) | 0 | 0 | 0 | 0 | 0 |');
@@ -32,20 +32,17 @@ test('a historical three-editor release draft still renders its three measured s
 	expect(svg).not.toContain('Wu');
 });
 
-test('downloads and checksums stay outside the chart and the changelog uses the published baseline', () => {
-	const { notes, svg } = render(draft, 'v1.151.0.3', 'v1.151.0.1');
-	expect(notes).toContain('## Full changelog since 1.151.0.1');
+test('downloads name the release and the comparison uses the published baseline', () => {
+	const { notes } = render(draft, 'v1.151.0.3', 'v1.151.0.1');
+	expect(notes).toContain('[All changes since 1.151.0.1]');
 	expect(notes).toContain('/compare/v1.151.0.1...v1.151.0.3');
 	expect(notes).toContain('/download/v1.151.0.3/RSCode-1.151.0.3-win32-x64.zip');
-	expect(notes).toContain('/download/v1.151.0.3/RSCodeSystemSetup-x64-1.151.0.3.exe) | — |');
-	expect(notes).toContain('<summary>SHA-256 checksums</summary>');
-	expect(svg).not.toContain('SHA-256');
-	expect(svg).toContain('First window (s)');
+	expect(notes).toContain('/download/v1.151.0.3/RSCodeSystemSetup-x64-1.151.0.3.exe)');
 });
 
 test('Insiders links target the pre-release, never latest', () => {
 	const { notes } = render(draft, tag + '-insider', previous);
-	expect(notes).toContain('Insiders · RSCode 1.151.0.1-insider');
+	expect(notes).toContain('_ · Insiders · Based on VS Code 1.151.0\n');
 	expect(notes).toContain('/download/v1.151.0.1-insider/RSCodeUserSetup-arm64-1.151.0.1-insider.exe');
 	expect(notes).not.toContain('/latest');
 });

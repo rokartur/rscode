@@ -1,58 +1,43 @@
-**{{channel}} · RSCode {{version}} · VS Code {{upstream}}**
+_Release date: {{Month day, year}}_ · {{channel}} · Based on VS Code {{upstream}}
 
-**{{Most important change for users upgrading, especially a change to signing or security.}}** {{Explain what changed from the previous release, which downloads it affects and any action users must take.}}
+**Security update**: {{What the update addresses, which versions it affects and any action to take. Remove this line when there is none.}}
 
-{{State the verified Windows signing and macOS notarization status. Explain how to check the installer and the extracted executable and how to verify the ZIP checksum.}} [Verify a Windows download](https://github.com/rokartur/rscode/blob/v{{version}}/SECURITY.md#verify-a-windows-download)
+**Downloads for {{version}}**
 
-## Highlights
+* **Windows**: [x64]({{assets}}/RSCodeUserSetup-x64-{{version}}.exe) · [Arm64]({{assets}}/RSCodeUserSetup-arm64-{{version}}.exe) · [x64 for all users]({{assets}}/RSCodeSystemSetup-x64-{{version}}.exe) · [x64 .zip]({{assets}}/RSCode-{{version}}-win32-x64.zip) · [Arm64 .zip]({{assets}}/RSCode-{{version}}-win32-arm64.zip)
+* **macOS**: [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.dmg) · [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.dmg)
+* **Linux x64**: [.deb]({{assets}}/RSCode-{{version}}-linux-x64.deb) · [.rpm]({{assets}}/RSCode-{{version}}-linux-x64.rpm) · [.tar.gz]({{assets}}/RSCode-{{version}}-linux-x64.tar.gz) · [AppImage]({{assets}}/RSCode-{{version}}-linux-x64.AppImage) · [Arch Linux]({{assets}}/RSCode-{{version}}-linux-x64.pacman) · [Flatpak]({{assets}}/RSCode-{{version}}-linux-x64.flatpak) · [Snap]({{assets}}/RSCode-{{version}}-linux-x64.snap)
+* **Linux Arm64**: [.deb]({{assets}}/RSCode-{{version}}-linux-arm64.deb) · [.rpm]({{assets}}/RSCode-{{version}}-linux-arm64.rpm) · [.tar.gz]({{assets}}/RSCode-{{version}}-linux-arm64.tar.gz) · [AppImage]({{assets}}/RSCode-{{version}}-linux-arm64.AppImage) · [Arch Linux]({{assets}}/RSCode-{{version}}-linux-arm64.pacman) · [Flatpak]({{assets}}/RSCode-{{version}}-linux-arm64.flatpak) · [Snap]({{assets}}/RSCode-{{version}}-linux-arm64.snap)
 
-- **{{Feature}}** — {{What you can do now and where to find it.}}
-- **{{Fix}}** — {{What used to go wrong and what happens now.}}
+{{Platform requirements, and the signing and notarization status checked on these builds.}} [Verify a Windows download](https://github.com/rokartur/rscode/blob/v{{version}}/SECURITY.md#verify-a-windows-download) · [All files and SHA-256 digests]({{release}})
 
-## Download
+## Release highlights
 
-| Package | x64 | ARM64 |
-|---|---|---|
-| Windows user installer | [x64]({{assets}}/RSCodeUserSetup-x64-{{version}}.exe) | [ARM64]({{assets}}/RSCodeUserSetup-arm64-{{version}}.exe) |
-| Windows all-users installer | [x64]({{assets}}/RSCodeSystemSetup-x64-{{version}}.exe) | — |
-| Windows portable ZIP | [x64]({{assets}}/RSCode-{{version}}-win32-x64.zip) | [ARM64]({{assets}}/RSCode-{{version}}-win32-arm64.zip) |
-| macOS DMG | [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.dmg) | [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.dmg) |
-| macOS ZIP | [Intel]({{assets}}/RSCode-{{version}}-darwin-x64.zip) | [Apple silicon]({{assets}}/RSCode-{{version}}-darwin-arm64.zip) |
-| Linux AppImage | [x64]({{assets}}/RSCode-{{version}}-linux-x64.AppImage) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.AppImage) |
-| Linux AppImage update metadata | [x64]({{assets}}/RSCode-{{version}}-linux-x64.AppImage.zsync) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.AppImage.zsync) |
-| Linux Debian | [x64]({{assets}}/RSCode-{{version}}-linux-x64.deb) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.deb) |
-| Linux RPM | [x64]({{assets}}/RSCode-{{version}}-linux-x64.rpm) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.rpm) |
-| Arch Linux | [x64]({{assets}}/RSCode-{{version}}-linux-x64.pacman) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.pacman) |
-| Linux Flatpak | [x64]({{assets}}/RSCode-{{version}}-linux-x64.flatpak) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.flatpak) |
-| Linux Snap | [x64]({{assets}}/RSCode-{{version}}-linux-x64.snap) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.snap) |
-| Linux archive | [x64]({{assets}}/RSCode-{{version}}-linux-x64.tar.gz) | [ARM64]({{assets}}/RSCode-{{version}}-linux-arm64.tar.gz) |
+{{One sentence on what this release lets you do.}}
 
-{{List platform requirements and known limitations for this build.}} [All release assets]({{release}})
+* [{{Feature}}](#{{feature-anchor}}): {{What you can do with it, in one sentence.}}
 
-<details>
-<summary>SHA-256 checksums</summary>
+Happy coding!
 
-| File | SHA-256 |
-|---|---|
-| `{{Exact filename for each download}}` | `{{SHA-256 from the uploaded asset}}` |
+## {{Area, such as Editor experience, Source control, Terminal or Extensions}}
 
-</details>
+### <a id="{{feature-anchor}}"></a>{{Feature}}
 
-## Full changelog since {{previous}}
+**Setting**: `{{setting.id}}`
 
-[Compare all commits]({{compare}})
+{{What was hard before, what you can do now and where to find it. Add a screenshot when it helps.}} ([#{{number}}](https://github.com/rokartur/rscode/pull/{{number}}))
 
-### {{Platform}}
+## Notable fixes
 
-- {{Describe each platform change and link its PR or direct commit. Repeat for each affected platform.}}
+* {{What used to go wrong and what happens now.}} ([#{{number}}](https://github.com/rokartur/rscode/pull/{{number}}))
 
-### {{Feature or area}}
+## Engineering
 
-- {{Cover all remaining changes by topic, including fixes and performance work. Link each PR or direct commit.}}
+* {{Packaging, tooling, tests and documentation.}} ([#{{number}}](https://github.com/rokartur/rscode/pull/{{number}}))
 
-### Installation, documentation and builds
+## Deprecated features and settings
 
-- {{Include packaging, tooling, documentation and release changes with their PR or commit links.}}
+* {{What is removed or will be, in which version, and what to use instead.}}
 
 ## Benchmark
 
@@ -79,3 +64,13 @@ Median of {{runs}} runs after warm-up with `port/tools/perf/bench` on {{machine}
 | Extension host footprint (MiB) | | | - | - | - |
 
 </details>
+
+## Thank you
+
+Contributions to `rscode`:
+
+* [@{{login}} ({{Name}})](https://github.com/{{login}}): {{Pull request title}} [PR #{{number}}](https://github.com/rokartur/rscode/pull/{{number}})
+
+---
+
+[All changes since {{previous}}]({{compare}})
