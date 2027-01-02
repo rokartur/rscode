@@ -561,6 +561,11 @@ fn a_resource_item_shows_its_file_decoration(cx: &mut TestAppContext) {
         assert_eq!(hover(json!("Mine")), "Mine \u{2022} Project");
         assert_eq!(hover(json!({ "value": "**Mine**" })), "**Mine** \u{2022} Project");
         assert_eq!(hover(json!("")), "");
+        workbench.decorations.borrow_mut().set(7, "/project/a.ts", Some(crate::decorations::DecorationData { weight: 10, bubble: false, tooltip: Some("[x](command:y) $(bug)".into()), letter: None, color: None }));
+        let escaped = hover(json!({ "value": "Mine", "isTrusted": true, "supportThemeIcons": true }));
+        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: &escaped, is_trusted: &json!(true), support_theme_icons: true, support_html: true });
+        let [crate::markdown::Block::Paragraph(text)] = &blocks[..] else { panic!("one paragraph") };
+        assert!(text.spans.iter().all(|span| span.link.is_none()) && text.icons.is_empty(), "another extension's text adds no command link or icon: {escaped}");
     });
     let user = std::env::temp_dir().join(format!("rscode-tree-view-{}-decorations/User", std::process::id()));
     workbench.update(cx, |workbench, cx| {

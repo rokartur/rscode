@@ -1110,8 +1110,9 @@ impl Workbench {
             Value::String(text) => Some(HoverContent::Text(with_decoration(text))),
             markdown => {
                 let mut markdown = markdown.clone();
-                if let Some(value) = markdown["value"].as_str().map(with_decoration) {
-                    markdown["value"] = value.into();
+                // Escaped: the text is another extension's, and this one's markdown can be trusted to run commands.
+                if let (Some(value), Some(decoration)) = (markdown["value"].as_str(), decoration) {
+                    markdown["value"] = format!("{value} \u{2022} {}", super::links::escape_markdown(&decoration.replace(['\r', '\n'], " ")).replace('<', "&lt;").replace('$', "\\$")).into();
                 }
                 Some(HoverContent::Markdown(markdown))
             }
