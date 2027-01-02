@@ -7,7 +7,8 @@ const script = readFileSync(join(import.meta.dir, '../../../native/crates/app/sr
 
 function page() {
 	const requests: string[] = [], events: string[] = [], inserted: string[] = [];
-	const timers: (() => void)[] = [];
+	const timers = new Map<number, () => void>();
+	let next = 0;
 	const listeners = new Map<string, (e: any) => void>();
 	let consume = false;
 	const field = {
@@ -21,7 +22,8 @@ function page() {
 	const w = {
 		AbortController,
 		addEventListener(name: string, callback: (e: any) => void) { listeners.set(name, callback); },
-		setTimeout(fn: () => void) { timers.push(fn); },
+		setTimeout(fn: () => void) { timers.set(++next, fn); return next; },
+		clearTimeout(id: number) { timers.delete(id); },
 		DataTransfer: class {
 			text = '';
 			setData(type: string, value: string) { expect(type).toBe('text/plain'); this.text = value; }
@@ -48,13 +50,23 @@ function page() {
 		listeners.get(event)?.(e);
 		return e;
 	}
-	function flush() { while (timers.length) timers.shift()!(); }
+	function flush() {
+		for (const [id, fn] of timers) {
+			timers.delete(id);
+			fn();
+		}
+	}
+	function select(event = 'selectionchange') {
+		fire('mousedown', { button: 0 });
+		fire(event);
+		fire('mouseup', { button: 0 });
+	}
 	function reply(text: string | null) {
 		expect(requests.length).toBe(1);
 		expect(requests[0]).toStartWith('p');
 		w.rscodeDeliverPrimary(requests[0].slice(1), text);
 	}
-	return { field, doc, requests, events, inserted, fire, flush, reply, hostPaste: () => w.rscodeCancelPrimary(), consume: () => { consume = true; } };
+	return { field, doc, requests, events, inserted, fire, flush, select, reply, hostPaste: () => w.rscodeCancelPrimary(), consume: () => { consume = true; } };
 }
 
 test('a middle release replaces WebKit’s native paste exactly once', () => {
@@ -117,13 +129,13 @@ test('a late reply cannot follow focus, navigation or another key', () => {
 test('only a real nonempty selection is published, never password text', () => {
 	const p = page();
 	p.fire('mouseup', { button: 0, isTrusted: false });
-	p.fire('mouseup', { button: 0 });
+	p.select();
 	p.fire('keyup', { ctrlKey: true, code: 'KeyA' });
 	p.field.type = 'password';
-	p.fire('mouseup', { button: 0 });
+	p.select();
 	p.field.type = 'text';
 	p.field.selectionEnd = p.field.selectionStart;
-	p.fire('mouseup', { button: 0 });
+	p.select();
 	expect(p.requests).toEqual(['slect', 'slect']);
 });
 
@@ -154,9 +166,9 @@ test('fields without selection offsets only publish the actual DOM selection', (
 	let selected = '';
 	Object.assign(p.field, { type: 'email', selectionStart: null, getRootNode: () => p.doc });
 	Object.assign(p.doc, { getSelection: () => selected });
-	p.fire('mouseup', { button: 0 });
+	p.select();
 	selected = 'teil';
-	p.fire('mouseup', { button: 0 });
+	p.select();
 	expect(p.requests).toEqual(['steil']);
 });
 
@@ -196,4 +208,69 @@ test('host paste also cancels a queued release, but a page event alone cannot ca
 	p.fire('paste', { isTrusted: false });
 	p.reply('next');
 	expect(p.inserted).toEqual(['next']);
+});
+
+test('a toolbar click cannot reclaim PRIMARY, but a deliberate reselection can', () => {
+	const p = page();
+	p.select();
+	const toolbar = { button: 0, composedPath: () => [{ tagName: 'BUTTON' }] };
+	p.fire('mousedown', toolbar).preventDefault();
+	p.fire('selectionchange', { isTrusted: false });
+	p.fire('mouseup', toolbar);
+	p.fire('mouseup', { button: 0 });
+	expect(p.requests).toEqual(['slect']);
+	p.select('select');
+	expect(p.requests).toEqual(['slect', 'slect']);
+});
+
+test('release sees updated offsets even before the selectionchange event arrives', () => {
+	const p = page();
+	p.fire('mousedown', { button: 0 });
+	p.field.selectionEnd = 8;
+	p.fire('mouseup', { button: 0 });
+	expect(p.requests).toEqual(['slect m']);
+});
+
+test('a run of Shift+Arrow sends the final selection once without a standalone Shift release', () => {
+	const p = page();
+	for (const end of [6, 7, 8]) {
+		p.field.selectionEnd = end;
+		p.fire('keyup', { shiftKey: true, key: 'ArrowRight' });
+	}
+	expect(p.requests).toEqual([]);
+	p.flush();
+	expect(p.requests).toEqual(['slect m']);
+});
+
+test('blur and pointer changes cancel deferred selection writes, Ctrl+A publishes immediately', () => {
+	for (const event of ['blur', 'mousedown']) {
+		const p = page();
+		p.fire('keyup', { shiftKey: true, key: 'End' });
+		p.fire(event, { button: 0 });
+		p.flush();
+		expect(p.requests).toEqual([]);
+	}
+	const p = page();
+	p.fire('keyup', { shiftKey: true, key: 'Home' });
+	p.fire('keyup', { ctrlKey: true, code: 'KeyA' });
+	expect(p.requests).toEqual(['slect']);
+	p.flush();
+	expect(p.requests).toEqual(['slect']);
+});
+
+test('focus moving into a field keeps the gesture, and immediate middle paste sees the keyboard selection', () => {
+	const p = page();
+	p.fire('mousedown', { button: 0 });
+	p.fire('blur', { target: { tagName: 'INPUT' } });
+	p.fire('select');
+	p.fire('mouseup', { button: 0 });
+	expect(p.requests).toEqual(['slect']);
+	p.field.selectionEnd = 8;
+	p.fire('keyup', { shiftKey: true, key: 'End' });
+	p.fire('mousedown');
+	p.fire('mouseup');
+	p.flush();
+	expect(p.requests.slice(0, 2)).toEqual(['slect', 'slect m']);
+	expect(p.requests[2]).toStartWith('p');
+	expect(p.requests.length).toBe(3);
 });

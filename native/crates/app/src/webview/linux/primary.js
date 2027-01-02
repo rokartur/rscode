@@ -32,12 +32,25 @@
       (el.tagName === 'INPUT' && (el.type === 'email' || el.type === 'number'));
   }
 
+  function selection(doc, el) {
+    return el?.getRootNode().getSelection?.() ?? doc.getSelection();
+  }
+
+  // Compare endpoints without serializing the text. WebKit can queue
+  // selectionchange until after mouseup for a quick click or double-click.
+  function endpoints(doc) {
+    const el = focused(doc);
+    if (typeof el?.selectionStart === 'number') return [el, el.selectionStart, el.selectionEnd];
+    const range = selection(doc, el);
+    return [range?.anchorNode, range?.anchorOffset, range?.focusNode, range?.focusOffset];
+  }
+
   function publish(doc) {
     const el = focused(doc);
     if (el?.type === 'password') return;
     const text = typeof el?.selectionStart === 'number'
       ? el.value.slice(el.selectionStart, el.selectionEnd)
-      : (el?.getRootNode().getSelection?.() ?? doc.getSelection())?.toString();
+      : selection(doc, el)?.toString();
     if (text) handler.postMessage('s' + text);
   }
 
@@ -55,19 +68,62 @@
     for (const frame of doc.querySelectorAll('iframe')) {
       if (frame.contentDocument) watch(frame.contentDocument);
     }
-    const cancel = e => { if (e.isTrusted && pending?.doc === doc) pending = undefined; };
-    w.addEventListener('blur', cancel, capture);
-    w.addEventListener('mousedown', cancel, capture);
+    let press, changed, timer;
+    function cancelPublish() {
+      if (timer !== undefined) w.clearTimeout(timer);
+      timer = undefined;
+    }
+    capture.signal.addEventListener('abort', cancelPublish, { once: true });
+    const cancel = e => {
+      if (!e.isTrusted) return;
+      if (pending?.doc === doc) pending = undefined;
+      cancelPublish();
+    };
+    w.addEventListener('blur', e => {
+      cancel(e);
+      // Focus moving between fields during a press also emits blur.
+      if (e.isTrusted && e.target === w) press = undefined;
+    }, capture);
+    w.addEventListener('mousedown', e => {
+      if (!e.isTrusted) return;
+      if (e.button === 1 && timer !== undefined && doc.hasFocus()) publish(doc);
+      cancel(e);
+      press = undefined;
+      if (e.button === 0) {
+        press = endpoints(doc);
+        changed = false;
+      }
+    }, capture);
+    // A real drag can reselect exactly the same range.
+    const mark = e => { if (press && e.isTrusted) changed = true; };
+    w.addEventListener('selectionchange', mark, capture);
+    w.addEventListener('select', mark, capture);
     w.addEventListener('keydown', cancel, capture);
     w.addEventListener('keyup', e => {
-      if (e.isTrusted && (e.shiftKey || (e.ctrlKey && e.code === 'KeyA'))) publish(doc);
+      if (!e.isTrusted) return;
+      if (e.ctrlKey && e.code === 'KeyA') {
+        cancelPublish();
+        publish(doc);
+      } else if (e.shiftKey && /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/.test(e.key)) {
+        // Offscreen::send_key sends pairs, so a lone Shift release may never arrive.
+        cancelPublish();
+        timer = w.setTimeout(() => {
+          timer = undefined;
+          if (doc.hasFocus()) publish(doc);
+        }, 100);
+      }
     }, capture);
     w.addEventListener('auxclick', e => {
       if (e.isTrusted && e.button === 1 && pending?.doc === doc) pending.click = e;
     }, capture);
     w.addEventListener('mouseup', e => {
       if (!e.isTrusted) return;
-      if (e.button === 0) return publish(doc);
+      if (e.button === 0) {
+        const before = press;
+        press = undefined;
+        if (before && (changed || endpoints(doc).some((value, i) => value !== before[i]))) publish(doc);
+        return;
+      }
       if (e.button !== 1) return;
       const target = focused(doc);
       const path = e.composedPath();
