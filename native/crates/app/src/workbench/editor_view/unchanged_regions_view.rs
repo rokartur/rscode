@@ -10,7 +10,8 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::{OutlineSymbol, RevealPreference, UnchangedDrag, UnchangedRegion, breadcrumb_items, flatten_symbols};
 use crate::diff_editor::{DiffInput, ZoneSide};
-use crate::editor::Position;
+use crate::editor::view_zones::zone_after;
+use crate::editor::OpenEditor;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 
 /// `PlaceholderViewZone` height of the non-compact widget.
@@ -63,9 +64,7 @@ impl Workbench {
         }
         modified.folding.set_hidden_areas(input.unchanged.iter().map(|region| zero_based(region.hidden_modified())).collect());
         for (index, region) in input.unchanged.iter().enumerate().filter(|(_, region)| !region.is_fully_revealed()) {
-            let after_line = region.hidden_modified().start - 1;
-            let anchor = after_line.checked_sub(1).map(|line| Position::new(line, 0));
-            let id = modified.add_view_zone(anchor, PLACEHOLDER_HEIGHT);
+            let id = modified.add_view_zone(zone_after(region.hidden_modified().start - 1), PLACEHOLDER_HEIGHT);
             input.placed_unchanged.push((id, index));
         }
     }
@@ -125,19 +124,18 @@ impl Workbench {
 
     /// `_runWithLowerScrollAnchor`: lines shown above the bottom of a hidden range keep the lines below it in place.
     fn set_visible_bottom(&mut self, region: usize, count: usize, cx: &mut Context<Self>) {
-        let mut added = 0.;
+        let viewport = self.editors.viewport;
+        let bottom = |editor: &OpenEditor| editor.line_top(editor.view_line_count(), viewport);
+        let before = self.editors.active_diff_modified_mut().map(|editor| bottom(editor));
         self.change_unchanged_regions(
             |input| {
                 let region = &mut input.unchanged[region];
-                let before = region.visible_bottom;
                 region.visible_bottom = count.min(region.line_count - region.visible_top);
-                added = region.visible_bottom as f32 - before as f32;
             },
             cx,
         );
-        let viewport = self.editors.viewport;
-        if let Some(editor) = self.editors.active_diff_modified_mut() {
-            let (top, left) = (editor.scroll.top + added * viewport.line_height, editor.scroll.left);
+        if let Some((editor, before)) = self.editors.active_diff_modified_mut().zip(before) {
+            let (top, left) = (editor.scroll.top + bottom(editor) - before, editor.scroll.left);
             editor.set_scroll(top, left, viewport);
         }
     }

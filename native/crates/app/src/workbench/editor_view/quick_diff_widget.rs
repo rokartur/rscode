@@ -12,7 +12,8 @@ use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::editor::Reveal;
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
-use crate::diff_editor::{ComputedDiff, diff_snapshot};
+use crate::diff_editor::{ComputedDiff, DeletedBreaks, diff_snapshot};
+use crate::editor::view_zones::zone_after;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VerticalReveal, Viewport};
 use crate::menus::{MenuAction, MenuId};
 use crate::workbench::hover::HoverOptions;
@@ -377,8 +378,7 @@ impl Workbench {
         let widget = self.quick_diffs.widget.as_mut().expect("checked above");
         peek.editor.remove_view_zones(widget.deleted_zones.drain(..).map(|zone| zone.0));
         for (index, mapping) in computed.diff.changes.iter().enumerate().filter(|(_, mapping)| !mapping.original.is_empty()) {
-            let anchor = (mapping.modified.start - 1).checked_sub(1).map(|line| Position::new(line, 0));
-            let id = peek.editor.add_wide_view_zone(anchor, mapping.original.len() as f32 * viewport.line_height, computed.deleted_columns);
+            let id = peek.editor.add_wide_view_zone(zone_after(mapping.modified.start - 1), mapping.original.len() as f32 * viewport.line_height, computed.deleted_columns);
             widget.deleted_zones.push((id, index));
         }
         widget.source = current;
@@ -398,7 +398,7 @@ impl Workbench {
         let &(_, change) = widget.deleted_zones.iter().find(|(zone, _)| *zone == id)?;
         let original = self.quick_diff_original(widget).filter(|original| original.model_id == widget.source.original_id)?;
         let mapping = &widget.lines().changes[change];
-        Some(self.deleted_lines(original, editor, id, mapping.original, mapping, false, content_left))
+        Some(self.deleted_lines(original, editor, id, mapping.original, mapping, &DeletedBreaks::default(), false, content_left))
     }
 
     /// The original model of the shown quick diff.
