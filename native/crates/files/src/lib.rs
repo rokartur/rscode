@@ -705,9 +705,10 @@ mod tests {
         let o_nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
         let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
         write_file(fs, &pipe, b"hello").unwrap();
-        let mut read = Vec::new();
-        reader.read_to_end(&mut read).unwrap();
-        assert_eq!(read, b"hello");
+        // Only the content: a process another test spawns can still hold the write end, so the end of the pipe may wait.
+        let mut read = [0; 5];
+        reader.read_exact(&mut read).unwrap();
+        assert_eq!(&read, b"hello");
         std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
