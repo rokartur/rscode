@@ -943,7 +943,7 @@ impl Workbench {
             // shortcut: a line longer than `stopRenderingLineAfter` is drawn whole, upgrade with `line_overflow` (viewLineRenderer.ts).
             scrolled = scrolled.child(div().debug_selector(move || format!("diff-deleted-line-{line_number}")).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
             let content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).overflow_hidden().children(self.line_background(ZoneSide::Original)).child(scrolled);
-            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
+            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, monospace: true, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
                 div()

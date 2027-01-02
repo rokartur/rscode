@@ -387,7 +387,7 @@ mod tests {
     fn the_shaped_line_key_follows_the_font_features() {
         use super::super::LineNumbers;
         use crate::workbench::editor_view::font_info::{FONT_LIGATURES_OFF, FONT_LIGATURES_ON, font_feature_settings};
-        let metrics = EditorMetrics { font_family: super::super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 14., line_height: 19., char_width: 8.4, line_numbers: LineNumbers::On, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
+        let metrics = EditorMetrics { font_family: super::super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 14., line_height: 19., char_width: 8.4, monospace: true, line_numbers: LineNumbers::On, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
         let key = |settings: &str| editor_font_key(&metrics, &font_feature_settings(settings));
         assert_eq!(key(FONT_LIGATURES_OFF), key(FONT_LIGATURES_OFF));
         assert_eq!(key("'ss01' 2, 'calt' off"), key("'ss01' 2, 'calt' off"));
