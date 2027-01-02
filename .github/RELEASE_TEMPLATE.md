@@ -69,7 +69,7 @@ Median of {{runs}} runs after warm-up with `port/tools/perf/bench` on {{machine}
 
 Contributions to `rscode`:
 
-* [@{{login}} ({{Name}})](https://github.com/{{login}}): {{Pull request title}} [PR #{{number}}](https://github.com/rokartur/rscode/pull/{{number}})
+* @{{login}}: {{Pull request title}} [PR #{{number}}](https://github.com/rokartur/rscode/pull/{{number}})
 
 ---
 
