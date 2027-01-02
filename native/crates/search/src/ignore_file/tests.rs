@@ -452,3 +452,20 @@ fn case_insensitive_ignore_files() {
     check(f3, "/", "/TEMP/other", true, false, true);
     check(f3, "/", "/TEMP/KEEP", false, false, true);
 }
+
+#[test]
+fn a_folder_with_an_accented_letter_holds_its_paths_whatever_their_case() {
+    let file = IgnoreFile::new("*.log\n", "/caf\u{e9}", None, true);
+    assert!(!file.is_path_included_in_traversal("/caf\u{e9}/app.log", false));
+    assert!(!file.is_path_included_in_traversal("/CAF\u{c9}/app.log", false));
+    assert!(file.is_path_included_in_traversal("/caf\u{e8}/app.log", false));
+    assert!(file.is_path_included_in_traversal("/caf\u{e9}", true));
+
+    let exact = IgnoreFile::new("*.log\n", "/caf\u{e9}", None, false);
+    assert!(exact.is_path_included_in_traversal("/CAF\u{c9}/app.log", false));
+
+    // `Ⱥ` takes 2 bytes and its lower case `ⱥ` 3.
+    let longer = IgnoreFile::new("*.log\n", "/\u{2c65}", None, true);
+    assert!(!longer.is_path_included_in_traversal("/\u{23a}/app.log", false));
+    assert!(longer.is_path_included_in_traversal("/\u{23a}x/app.log", false));
+}
