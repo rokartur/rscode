@@ -1541,6 +1541,7 @@ impl Workbench {
         if std::mem::take(&mut self.editors.closed_last_editor) {
             self.close_group_if_empty(self.editors.id, cx);
         }
+        self.end_tab_selections();
         self.editors.record_active_tab();
         if let Some(opened) = self.editors.opened_editor.take() {
             self.ensure_editor_limit(Some(opened), cx);

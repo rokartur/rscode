@@ -84,6 +84,8 @@ fn commands_act_on_the_selected_tabs(cx: &mut TestAppContext) {
     click(1, secondary(), cx);
     run(&workbench, "workbench.action.nextEditor", cx);
     assert_eq!(selected(&workbench, cx).len(), 1);
+    run(&workbench, "workbench.action.previousEditor", cx);
+    assert_eq!(selected(&workbench, cx).len(), 1, "coming back does not select them again");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -128,6 +130,51 @@ fn selected_tabs_move_together(cx: &mut TestAppContext) {
     assert_eq!(selected(&workbench, cx), ["a.txt", "c.txt"]);
     run(&workbench, "workbench.action.moveEditorToRightGroup", cx);
     assert_eq!((open(&workbench, cx).len(), active(&workbench, cx)), (2, "c.txt".into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorCommands.ts `moveCopySelectedEditors`: the move commands take every selected tab, in tab order, in their group and
+/// to another one.
+#[gpui::test]
+fn move_commands_take_the_selected_tabs(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("tab-selection-move", &FILES, cx);
+    click(0, Modifiers::none(), cx);
+    click(2, secondary(), cx);
+    run(&workbench, "workbench.action.moveEditorRightInGroup", cx);
+    assert_eq!(open(&workbench, cx), ["b.txt", "a.txt", "d.txt", "c.txt", "e.txt"]);
+    run(&workbench, "workbench.action.moveEditorToEnd", cx);
+    assert_eq!(open(&workbench, cx), ["b.txt", "d.txt", "e.txt", "a.txt", "c.txt"]);
+    run(&workbench, "workbench.action.moveEditorToStart", cx);
+    assert_eq!(open(&workbench, cx), ["a.txt", "c.txt", "b.txt", "d.txt", "e.txt"]);
+    assert_eq!(selected(&workbench, cx), ["a.txt", "c.txt"]);
+    run(&workbench, "workbench.action.splitEditorToRightGroup", cx);
+    assert_eq!((open(&workbench, cx), active(&workbench, cx)), (vec!["a.txt".into(), "c.txt".into()], "c.txt".into()));
+    run(&workbench, "workbench.action.closeGroup", cx);
+    assert_eq!(open(&workbench, cx).len(), 5);
+    click(0, Modifiers::none(), cx);
+    click(1, secondary(), cx);
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    assert_eq!((open(&workbench, cx), active(&workbench, cx)), (vec!["a.txt".into(), "c.txt".into()], "c.txt".into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiRowEditorTabsControl.ts: pinned tabs dropped in the unpinned tabs' bar keep their order.
+#[gpui::test]
+fn pinned_tabs_dropped_in_the_unpinned_bar_keep_their_order(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("tab-selection-unpin", &FILES, cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.stick(0);
+        workbench.editors.stick(1);
+    });
+    click(0, Modifiers::none(), cx);
+    click(1, secondary(), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.editors.id;
+        let dragged = workbench.dragged_tab(group, 1, cx);
+        workbench.drop_tab_in_bar(&dragged, group, crate::workbench::editor_groups::TabBar::Unpinned, 2, window, cx);
+        assert_eq!(workbench.editors.sticky_count(), 0);
+    });
+    assert_eq!(open(&workbench, cx), FILES);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

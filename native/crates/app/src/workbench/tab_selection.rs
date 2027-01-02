@@ -9,8 +9,8 @@ use serde_json::Value;
 use super::Workbench;
 use crate::diff_editor::Side;
 
-/// The selection of one group by model ids. It holds while `active` stays the group's active editor: opening another
-/// one selects that editor alone.
+/// The selection of one group by model ids. It ends when another editor than `active` turns the group's active one:
+/// editorGroupModel.ts `openEditor` selects that editor alone (`end_tab_selections`).
 pub(super) struct TabSelection {
     active: u32,
     inactive: Vec<u32>,
@@ -21,9 +21,27 @@ pub(super) struct TabSelection {
 impl Workbench {
     /// `selectedEditors` of `group`: the model ids in tab order, the active editor alone without a multiple selection.
     pub(super) fn selected_tabs(&self, group: u32) -> Vec<u32> {
-        let Some(active) = self.editors.group_editors_by_recency(group).first().map(|editor| editor.model_id) else { return Vec::new() };
-        let inactive = self.editor_groups.tab_selections.get(&group).filter(|selection| selection.active == active).map_or(&[][..], |selection| &selection.inactive);
-        self.editors.group_tabs(group).0.iter().map(|editor| editor.model_id).filter(|id| *id == active || inactive.contains(id)).collect()
+        let (tabs, active) = self.editors.group_tabs(group);
+        let Some(active) = active.map(|active| tabs[active].model_id) else { return Vec::new() };
+        let Some(inactive) = self.editor_groups.tab_selections.get(&group).filter(|selection| selection.active == active && !selection.inactive.is_empty()).map(|selection| &selection.inactive) else { return vec![active] };
+        tabs.iter().map(|editor| editor.model_id).filter(|id| *id == active || inactive.contains(id)).collect()
+    }
+
+    /// Drops the selections of the groups where another editor is active now, so coming back does not bring them back,
+    /// and the closed tabs of the others.
+    pub(super) fn end_tab_selections(&mut self) {
+        let editors = &self.editors;
+        self.editor_groups.tab_selections.retain(|group, selection| {
+            let (tabs, active) = editors.group_tabs(*group);
+            selection.inactive.retain(|id| tabs.iter().any(|tab| tab.model_id == *id));
+            active.is_some_and(|active| tabs[active].model_id == selection.active)
+        });
+    }
+
+    /// How many other tabs of `group` are selected with the tab `model_id`. Each drawn tab asks for it, so it reads no tab.
+    pub(super) fn selected_beside(&self, group: u32, model_id: u32) -> usize {
+        let selection = self.editor_groups.tab_selections.get(&group);
+        selection.filter(|selection| selection.active == model_id || selection.inactive.contains(&model_id)).map_or(0, |selection| selection.inactive.len())
     }
 
     /// The selected tabs of `group` when the tab `model_id` is one of several, it first (`moveCurrentEditorContextToFront`),

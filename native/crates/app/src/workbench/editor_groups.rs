@@ -243,6 +243,7 @@ impl Workbench {
                 for (source, copy) in copies {
                     let id = copy.model_id;
                     workbench.insert_moved_editor(copy);
+                    workbench.editors.copy_side_by_side(source, id);
                     workbench.copy_custom_text_editor(source, id, cx);
                     workbench.editors_changed(cx);
                 }
@@ -321,7 +322,7 @@ impl Workbench {
                     None if next => workbench.add_group_beside(workbench.side_by_side_direction()),
                     None => workbench.add_group_beside(opposite(workbench.side_by_side_direction())),
                 };
-                workbench.move_active_editor_to(target, window, cx);
+                workbench.move_tabs_to(workbench.context_tabs(&[]), target, window, cx);
                 Outcome::done()
             });
         }
@@ -330,7 +331,7 @@ impl Workbench {
                 workbench.leave_panel_group();
                 let groups = workbench.groups_in_grid_order();
                 let target = if last { groups[groups.len() - 1] } else { groups[0] };
-                workbench.move_active_editor_to(target, window, cx);
+                workbench.move_tabs_to(workbench.context_tabs(&[]), target, window, cx);
                 Outcome::done()
             });
         }
@@ -346,20 +347,11 @@ impl Workbench {
             self.commands.register(id, move |workbench, args, window, cx| {
                 workbench.leave_panel_group();
                 let tabs = workbench.context_tabs(&args);
-                let Some(&first) = tabs.first() else { return Outcome::done() };
-                let moving: Vec<u32> = workbench.tab_indices(&tabs).into_iter().map(|index| workbench.editors.editors[index].model_id).collect();
-                let source = workbench.editors.id;
+                if tabs.is_empty() {
+                    return Outcome::done();
+                }
                 let target = workbench.group_in_direction(direction).unwrap_or_else(|| workbench.add_group_beside(direction));
-                for id in moving {
-                    workbench.activate_group(source);
-                    let Some(index) = workbench.editors.editors.iter().position(|editor| editor.model_id == id) else { continue };
-                    workbench.editors.activate(index);
-                    workbench.move_active_editor_to(target, window, cx);
-                }
-                if let Some(index) = workbench.editors.editors.iter().position(|editor| editor.model_id == first) {
-                    workbench.editors.activate(index);
-                    workbench.editors_changed(cx);
-                }
+                workbench.move_tabs_to(tabs, target, window, cx);
                 Outcome::done()
             });
         }
@@ -923,6 +915,26 @@ impl Workbench {
         }
     }
 
+    /// `sourceGroup.moveEditors(editors, targetGroup)`: the active group's `tabs` move to `target` in tab order, the first
+    /// of `tabs` active there.
+    pub(super) fn move_tabs_to(&mut self, tabs: Vec<u32>, target: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.editors.id;
+        if source == target {
+            return;
+        }
+        let moving: Vec<u32> = self.tab_indices(&tabs).into_iter().map(|index| self.editors.editors[index].model_id).collect();
+        for id in moving {
+            self.activate_group(source);
+            let [index] = self.tab_indices(&[id])[..] else { continue };
+            self.editors.activate(index);
+            self.move_active_editor_to(target, window, cx);
+        }
+        if let Some(index) = self.editors.editors.iter().position(|editor| Some(&editor.model_id) == tabs.first()) {
+            self.editors.activate(index);
+            self.editors_changed(cx);
+        }
+    }
+
     /// `mergeGroup`: every editor of `source` moves to the end of `target`, then `source` closes.
     pub(super) fn merge_group(&mut self, source: u32, target: u32, window: &mut Window, cx: &mut Context<Self>) {
         self.with_group(source, |workbench| {
@@ -1457,28 +1469,17 @@ impl Workbench {
 
     /// multiEditorTabsControl.ts `onDrop` in `group`'s tab bar `bar`: the tab goes to `at`, pinned in the pinned tabs'
     /// bar (`sticky: true` at its end) and unpinned in the others' (multiRowEditorTabsControl.ts `unstickEditor`).
-    fn drop_tab_in_bar(&mut self, dragged: &DraggedTab, group: u32, bar: TabBar, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_tab_in_bar(&mut self, dragged: &DraggedTab, group: u32, bar: TabBar, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.editor_groups.drop_target = None;
         self.editor_groups.tab_drop = None;
-        let moved = if bar != TabBar::All && dragged.is_from(cx.entity_id()) { self.dragged_tabs(dragged) } else { Vec::new() };
-        self.move_dragged_tab(dragged, group, Some(at), window, cx);
-        if moved.is_empty() {
-            return;
-        }
-        self.with_group(group, |workbench| {
-            for moved in moved {
-                let Some(index) = workbench.editors.editors.iter().position(|editor| editor.model_id == moved) else { continue };
-                let _ = if bar == TabBar::Pinned { workbench.editors.stick(index) } else { workbench.editors.unstick(index) };
-            }
-        });
-        self.editors_changed(cx);
+        self.move_dragged_tabs(dragged, group, Some(at), (bar != TabBar::All).then_some(bar == TabBar::Pinned), window, cx);
     }
 
     pub(super) fn dragged_tab(&self, group: u32, index: usize, cx: &Context<Self>) -> DraggedTab {
         let tab = &self.editors.group_tabs(group).0[index];
         let name = self.editor_name(tab);
         // multiEditorTabsControl.ts `onDragStart`: the other selected tabs go along, as a count after the name.
-        let label = match self.tabs_with(group, tab.model_id).len() - 1 {
+        let label = match self.selected_beside(group, tab.model_id) {
             0 => name,
             others => format!("{name} + {others}"),
         };
@@ -1738,10 +1739,15 @@ impl Workbench {
         if selected.contains(&tab.model_id) { selected } else { vec![tab.model_id] }
     }
 
-    /// A dropped tab with the other selected ones, one after the other (multiEditorTabsControl.ts `onDrop`).
     pub(super) fn move_dragged_tab(&mut self, dragged: &DraggedTab, target: u32, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_dragged_tabs(dragged, target, index, None, window, cx);
+    }
+
+    /// A dropped tab with the other selected ones, one after the other, each pinned or not as `sticky` says before the next
+    /// one goes after it (multiEditorTabsControl.ts `onDrop`).
+    fn move_dragged_tabs(&mut self, dragged: &DraggedTab, target: u32, index: Option<usize>, sticky: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let tabs = if dragged.is_from(cx.entity_id()) { self.dragged_tabs(dragged) } else { Vec::new() };
-        if tabs.len() < 2 {
+        if tabs.is_empty() {
             return self.move_one_dragged_tab(dragged, target, index, window, cx);
         }
         let main = self.editors.group_tabs(dragged.group).0[dragged.index].model_id;
@@ -1749,8 +1755,14 @@ impl Workbench {
         for id in tabs {
             let Some(from) = self.editors.group_tabs(dragged.group).0.iter().position(|editor| editor.model_id == id) else { continue };
             self.move_one_dragged_tab(&DraggedTab { index: from, ..dragged.clone() }, target, at, window, cx);
-            // A tab from before the drop's place in the same group leaves room for the next one there.
-            at = at.map(|at| if dragged.group == target && from < at { at } else { at + 1 });
+            let Some(mut placed) = self.editors.group_tabs(target).0.iter().position(|editor| editor.model_id == id) else { continue };
+            if let Some(sticky) = sticky {
+                self.with_group(target, |workbench| placed = if sticky { workbench.editors.stick(placed) } else { workbench.editors.unstick(placed) });
+            }
+            at = at.map(|_| placed + 1);
+        }
+        if sticky.is_some() {
+            self.editors_changed(cx);
         }
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.model_id == main).filter(|_| dragged.group != target) {
             self.editors.activate(index);

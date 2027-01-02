@@ -26,7 +26,7 @@ impl Workbench {
     pub(super) fn register_workbench_actions(&mut self) {
         // fileCommands.ts: the editor an Open Editors row or a tab passes, else the active one.
         self.commands.register("workbench.action.files.save", |workbench, args, _, cx| {
-            let saves = workbench.context_editors(&args).into_iter().map(|index| workbench.save_editor(index, cx)).collect();
+            let saves = workbench.save_tabs(workbench.context_editors(&args), cx);
             when_saved(saves, |_| Value::Null, cx)
         });
         // `saveAll` in fileCommands.ts (Alt+Cmd+S), the next in openEditorsView.ts, `saveFiles` in fileCommands.ts.
@@ -185,6 +185,40 @@ impl Workbench {
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));
         saves
+    }
+
+    /// editorService.ts `save` of the active group's editors: the files together, then the untitled ones one after the
+    /// other until one is canceled, as each asks for its name.
+    fn save_tabs(&mut self, tabs: Vec<usize>, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
+        let (untitled, files): (Vec<usize>, Vec<usize>) = tabs.into_iter().partition(|index| self.editors.editors[*index].document().scheme == "untitled");
+        let untitled: Vec<u32> = untitled.into_iter().map(|index| self.editors.editors[index].model_id).collect();
+        let mut saves: Vec<_> = files.into_iter().map(|index| self.save_editor(index, cx)).collect();
+        if untitled.is_empty() {
+            return saves;
+        }
+        let group = self.editors.id;
+        let files = std::mem::take(&mut saves);
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |workbench, cx| {
+            let mut saved = futures::future::join_all(files).await.into_iter().all(|saved| saved == Ok(true));
+            for id in untitled {
+                let saving = workbench.update(cx, |workbench, cx| {
+                    let index = workbench.editors.group_tabs(group).0.iter().position(|editor| editor.model_id == id)?;
+                    workbench.with_group(group, |workbench| workbench.editors.activate(index));
+                    workbench.editors_changed(cx);
+                    Some(workbench.save_group_editor(group, index, Default::default(), cx))
+                });
+                // An editor closed meanwhile has nothing to save.
+                let Ok(Some(saving)) = saving else { continue };
+                if saving.await != Ok(true) {
+                    saved = false;
+                    break;
+                }
+            }
+            let _ = sender.send(saved);
+        })
+        .detach();
+        vec![receiver]
     }
 
     pub(super) fn dirty_editors(&self) -> Vec<usize> {

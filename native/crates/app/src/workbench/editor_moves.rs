@@ -2,7 +2,7 @@
 //! `copyActiveEditor` (`moveCopySelectedEditors`) with the editorActions.ts actions that run them (Move Editor
 //! Left/Right in Group, Ctrl+Shift+PageUp/PageDown; Move Editor to Start/End; Split Editor into Left/Right/Above/
 //! Below/First/Last Group), and `AbstractCreateEditorGroupAction` (New Editor Group to the Left/Right, Above, Below).
-//! A group's selected editors are its active one: the port has no multi-selection of tabs.
+//! They act on all selected tabs of the group (tab_selection.rs).
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -97,10 +97,12 @@ impl Workbench {
     /// `moveCopySelectedEditors`: by tab a move only, inside the group (`moveTabs`); by group a move or a copy
     /// (`moveCopyEditorsToGroup`).
     fn move_copy_active_editor(&mut self, is_move: bool, args: &MoveCopy, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.editors.active_index() else { return };
+        if self.editors.active_index().is_none() {
+            return;
+        }
         if !args.by_group {
             if is_move {
-                self.move_tab_in_group(index, args, cx);
+                self.move_tabs_in_group(args, cx);
             }
             return;
         }
@@ -109,10 +111,24 @@ impl Workbench {
             // `moveEditors` then `targetGroup.focus()`; a move into the group itself moves nothing.
             match target == self.editors.id {
                 true => self.focus_group(target, window, cx),
-                false => self.move_active_editor_to(target, window, cx),
+                false => self.move_tabs_to(self.context_tabs(&[]), target, window, cx),
             }
         } else {
-            self.copy_active_editor_to_group(target, window, cx);
+            self.copy_tabs_to_group(target, window, cx);
+        }
+    }
+
+    /// `moveTabs`: each selected tab in turn, from the last one where the first would push the others out of their order.
+    fn move_tabs_in_group(&mut self, args: &MoveCopy, cx: &mut Context<Self>) {
+        let mut tabs = self.selected_tabs(self.editors.id);
+        let first = self.tab_indices(&tabs).first().copied().unwrap_or_default();
+        if matches!(args.to.as_str(), "first" | "right") || (args.to == "position" && args.value < first as i64) {
+            tabs.reverse();
+        }
+        for tab in tabs {
+            if let [index] = self.tab_indices(&[tab])[..] {
+                self.move_tab_in_group(index, args, cx);
+            }
         }
     }
 
@@ -131,7 +147,6 @@ impl Workbench {
         let to = to.clamp(0, count - 1) as usize;
         if to != index {
             self.editors.move_editor(index, to);
-            self.editors.activate(to);
             self.editors_changed(cx);
         }
     }
@@ -174,6 +189,30 @@ impl Workbench {
             "position" => usize::try_from(args.value - 1).ok().and_then(|index| groups.get(index).copied()),
             _ => None,
         }
+    }
+
+    /// `sourceGroup.copyEditors` of the selected tabs, in tab order; the copy of the active one is active in `target`.
+    fn copy_tabs_to_group(&mut self, target: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let (source, tabs) = (self.editors.id, self.selected_tabs(self.editors.id));
+        if tabs.len() < 2 || target == source {
+            return self.copy_active_editor_to_group(target, window, cx);
+        }
+        let Some(active) = self.editors.active_tab().map(|tab| (tab.model_id, tab.document().scheme.clone(), tab.document().path.clone())) else { return };
+        for tab in tabs {
+            self.activate_group(source);
+            let [index] = self.tab_indices(&[tab])[..] else { continue };
+            self.editors.activate(index);
+            self.copy_active_editor_to_group(target, window, cx);
+        }
+        self.with_group(source, |workbench| {
+            if let [index] = workbench.tab_indices(&[active.0])[..] {
+                workbench.editors.activate(index);
+            }
+        });
+        if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(&active.1, &active.2)) {
+            self.editors.activate(index);
+        }
+        self.editors_changed(cx);
     }
 
     /// `sourceGroup.copyEditors(editors, targetGroup)` (nothing into the group itself) then `targetGroup.focus()`.
