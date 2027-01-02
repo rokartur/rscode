@@ -7,6 +7,22 @@ use super::*;
 use crate::menus::{Entry, MenuItem};
 use crate::workbench::goto_symbol::tests::open;
 
+#[test]
+fn a_thread_is_its_editor_s_whatever_the_case_of_the_drive_letter() {
+    // commentsController.ts compares the two `toString()`, which writes a drive letter in lower case. An editor opened
+    // from a folder holds `/C:/w/a.ts`; an extension that builds its uri from an `fsPath` sends `/c:/w/a.ts`.
+    let file = |path: &str| json!({ "scheme": "file", "path": path });
+    assert!(same_resource(&file("/C:/w/a.ts"), &file("/c:/w/a.ts")));
+    assert!(same_resource(&file("/w/a.ts"), &file("/w/a.ts")));
+    assert!(!same_resource(&file("/C:/w/a.ts"), &file("/c:/w/A.ts")));
+    assert!(!same_resource(&file("/C:/w/a.ts"), &file("/d:/w/a.ts")));
+    assert!(!same_resource(&file("/c:/w/a.ts"), &json!({ "scheme": "git", "path": "/c:/w/a.ts" })));
+
+    let https = |path: &str| json!({ "scheme": "https", "path": path });
+    assert!(same_resource(&https("/C:/w/a.ts"), &https("/C:/w/a.ts")));
+    assert!(!same_resource(&https("/C:/w/a.ts"), &https("/c:/w/a.ts")));
+}
+
 /// commentThreadWidget.ts sets `commentController` from the registered controller id, even after a features update.
 #[gpui::test]
 fn thread_title_actions_use_the_registered_controller_id(cx: &mut TestAppContext) {

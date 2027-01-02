@@ -1191,6 +1191,20 @@ fn widget_height(thread: &Thread, forms: &[(Option<u64>, f32)], drawn_body: impl
     ((head + body + arrow + frame + 8.) / line_height).ceil() * line_height
 }
 
-fn same_resource(uri: &Value, resource: &Value) -> bool {
-    uri["path"] == resource["path"] && uri["scheme"] == resource["scheme"]
+/// Whether `resource`, a thread's or a controller's commenting ranges', is the editor's `uri`. Upstream compares the
+/// two `toString()` (commentsController.ts), which writes a drive letter in lower case: an editor opened from a folder
+/// holds `/C:/w/a.ts`, and an extension that builds its uri from an `fsPath` sends `/c:/w/a.ts`. An `http` or `https`
+/// path keeps its case there, even when it starts like a drive letter.
+pub(super) fn same_resource(uri: &Value, resource: &Value) -> bool {
+    if uri["scheme"] != resource["scheme"] {
+        return false;
+    }
+    let is_http = uri["scheme"].as_str().is_some_and(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"));
+    match (uri["path"].as_str(), resource["path"].as_str()) {
+        (Some(path), Some(other)) => match (path.as_bytes(), other.as_bytes()) {
+            ([b'/', drive, b':', ..], [b'/', other_drive, b':', ..]) if !is_http => drive.eq_ignore_ascii_case(other_drive) && path[2..] == other[2..],
+            _ => path == other,
+        },
+        _ => uri["path"] == resource["path"],
+    }
 }
