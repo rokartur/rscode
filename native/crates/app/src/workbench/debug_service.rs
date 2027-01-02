@@ -1711,7 +1711,7 @@ async fn save_all_before_debug_start(this: &WeakEntity<Workbench>, cx: &mut Asyn
         futures::future::join_all(saves).await;
         if mode == "allEditorsInActiveGroup" {
             let save = on_workbench(this, cx, |workbench, _, cx| {
-                let index = workbench.editors.active_index().filter(|index| workbench.editors.editors[*index].document().scheme == "untitled")?;
+                let index = workbench.editors.active_index().filter(|index| workbench.has_untitled_resource(&workbench.editors.editors[*index]))?;
                 Some(workbench.save_editor(index, cx))
             })?;
             if let Some(save) = save {

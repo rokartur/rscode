@@ -214,6 +214,44 @@ fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// debugUtils.ts `saveAllBeforeDebugStart`: `allEditorsInActiveGroup` saves an untitled active editor, which `saveAll`
+/// passes over. The resource of a custom editor says that it is untitled, not its placeholder.
+#[gpui::test]
+fn a_debug_start_saves_an_active_untitled_custom_document(cx: &mut TestAppContext) {
+    use crate::workbench::custom_editors::{CustomEditor, Navigation};
+    use crate::workbench::debug_task_runner::DebugTasks;
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let resource = json!({ "scheme": "untitled", "path": "/new.bin" });
+    workbench.update(cx, |workbench, cx| {
+        let custom = CustomEditor { resource: resource.clone(), resolved: true, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
+        workbench.add_custom_document_editor(VIEW_TYPE, "new.bin".into(), &json!({}), false, Some(custom), false);
+        workbench.custom_document_created(resource.clone(), VIEW_TYPE.into(), true, false, cx);
+        workbench.update_setting("debug.saveBeforeStart", json!("allEditorsInActiveGroup"));
+    });
+    host_event(&workbench, "$onDidEdit", vec![resource.clone(), json!(VIEW_TYPE), json!(1), json!("Edit")], cx);
+    assert!(active_dirty(&workbench, cx));
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        let config = json!({ "type": "mock", "request": "launch", "name": "Mock" });
+        drop(workbench.start_debugging(None, config, json!({}), DebugTasks::PreLaunch, window, cx));
+    });
+    for _ in 0..10 {
+        cx.run_until_parked();
+        for reply in receiver.try_iter().filter_map(|message| message.reply) {
+            let _ = reply.send(Ok(Value::Null));
+        }
+    }
+    let target = dir.join("folder/saved.bin");
+    cx.simulate_new_path_selection(|_| Some(target.clone()));
+    cx.run_until_parked();
+    let save = next(&receiver, "$onSaveAs");
+    assert_eq!(save.args[0], resource);
+    answer(save, Value::Null, cx);
+    assert!(!active_dirty(&workbench, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// mainThreadCustomEditors.ts `MainThreadCustomEditorModel.dispose`: `removeElements(this.resource)`.
 #[gpui::test]
 fn a_disposed_document_drops_its_undo_stack(cx: &mut TestAppContext) {

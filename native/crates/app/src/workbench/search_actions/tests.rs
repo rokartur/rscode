@@ -769,6 +769,21 @@ fn new_search_editor_runs_its_query_with_context_lines(cx: &mut TestAppContext) 
     assert!(workbench.read_with(cx, |workbench, _| workbench.search_editors.is_empty()));
 }
 
+/// searchEditorInput.ts `capabilities`: a search editor without a file is untitled, and `saveAll` passes over it.
+#[gpui::test]
+fn save_all_passes_over_a_search_editor_without_a_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-editor-save-all", cx);
+    run(&workbench, "search.action.openNewEditor", vec![json!({ "query": "Alpha", "triggerSearch": true })], cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.active_mut().unwrap().type_text("x").unwrap();
+        assert!(workbench.editors.active().unwrap().is_dirty());
+        assert!(workbench.save_all_editors(false, cx).is_empty());
+        let editor = workbench.search_editors.values_mut().next().unwrap();
+        editor.backing_file = Some(dir.join("saved.code-search"));
+        assert_eq!(workbench.save_all_editors(false, cx).len(), 1);
+    });
+}
+
 #[gpui::test]
 fn the_command_palette_opens_a_new_search_editor(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = search("search-palette-editor", cx);
