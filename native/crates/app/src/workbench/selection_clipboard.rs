@@ -85,11 +85,16 @@ impl Workbench {
         });
     }
 
+    /// Small movements belong to this press, even before it becomes a drag.
+    pub(super) fn primary_pressed(&self) -> bool {
+        self.selection_clipboard.press.is_some()
+    }
+
     /// Stay in selection mode even when the pointer returns to the press location.
     pub(super) fn primary_drag(&mut self, position: Point<Pixels>) -> bool {
         let Some(press) = self.selection_clipboard.press.as_mut() else { return false };
         press.moved(position);
-        true
+        press.dragged
     }
 
     pub(super) fn cancel_primary_paste(&mut self, group: u32, model: u32) {
@@ -105,7 +110,9 @@ impl Workbench {
             return;
         }
         self.end_text_selection(cx);
-        if press.plain_click && !press.dragged && press.caret.line == line && self.active_editor_option(&SELECTION_CLIPBOARD)
+        // Revealing the caret can scroll a different row under a stationary pointer.
+        // The original caret must still be active, even if the release row changed.
+        if press.plain_click && !press.dragged && self.active_editor_option(&SELECTION_CLIPBOARD)
             && self.editors.active().is_some_and(|editor| editor.selection().is_empty() && editor.selection().head == press.caret)
         {
             drop(self.paste_primary_selection(window, cx));

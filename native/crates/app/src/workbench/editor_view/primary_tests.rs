@@ -270,3 +270,64 @@ fn primary_multi_diff_side_survives_group_switch(cx: &mut TestAppContext) {
 fn primary_merge_input_survives_group_switch(cx: &mut TestAppContext) {
     check_side_after_group_switch(cx, "_open.mergeEditor");
 }
+
+#[gpui::test]
+fn primary_click_tolerates_jitter_across_a_character_midpoint(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("primary-jitter", cx);
+    let path = dir.join("text.txt");
+    std::fs::write(&path, "alpha beta").unwrap();
+    let metrics = workbench.update_in(cx, |w, window, cx| {
+        w.open_file(path, true, window, cx);
+        cx.write_to_primary(ClipboardItem::new_string("X".into()));
+        w.editor_metrics(w.editors.active().unwrap(), window)
+    });
+    cx.run_until_parked();
+    let origin = workbench.read_with(cx, |w, _| w.text_area_bounds.get().origin.map(px));
+    let midpoint = origin + point(px(metrics.content_left() + 2.5 * metrics.char_width), px(metrics.line_height / 2.));
+    let delta = point(px(1.), px(0.));
+    cx.simulate_mouse_down(midpoint - delta, Middle, Modifiers::none());
+    cx.simulate_mouse_move(midpoint + delta, Middle, Modifiers::none());
+    cx.simulate_mouse_up(midpoint + delta, Middle, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text())).as_deref(), Some("X"));
+    workbench.read_with(cx, |w, _| assert_eq!(w.editors.active().unwrap().document().lines, ["alXpha beta"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn primary_click_on_the_first_visible_row_survives_caret_reveal(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("primary-edge", cx);
+    let path = dir.join("text.txt");
+    std::fs::write(&path, "alpha beta\n".repeat(200)).unwrap();
+    let metrics = workbench.update_in(cx, |w, window, cx| {
+        w.open_file(path, true, window, cx);
+        cx.write_to_primary(ClipboardItem::new_string("X".into()));
+        w.editor_metrics(w.editors.active().unwrap(), window)
+    });
+    cx.run_until_parked();
+    let top = 12. * metrics.line_height;
+    workbench.update_in(cx, |w, window, _| {
+        let viewport = w.editors.viewport;
+        assert!(w.editors.active_mut().unwrap().set_scroll(top, 0., viewport));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    let origin = workbench.read_with(cx, |w, _| w.text_area_bounds.get().origin.map(px));
+    let at = origin + point(px(metrics.content_left() + 2. * metrics.char_width), px(metrics.line_height / 2.));
+    cx.simulate_mouse_down(at, Middle, Modifiers::none());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| {
+        let editor = w.editors.active().unwrap();
+        assert_eq!(editor.selection().head, Position::new(12, 2));
+        assert!(editor.scroll.top < top);
+    });
+    cx.simulate_mouse_up(at, Middle, Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |w, _| {
+        let editor = w.editors.active().unwrap();
+        assert_eq!(editor.document().lines[12], "alXpha beta");
+        assert_eq!(editor.document().lines[11], "alpha beta");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

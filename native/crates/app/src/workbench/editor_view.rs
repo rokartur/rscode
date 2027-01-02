@@ -3404,8 +3404,8 @@ impl Workbench {
                                 workbench.keep_click_at_row_end(view_line, visible);
                             }
                             #[cfg(target_os = "linux")]
-                            Some(MouseButton::Middle) if workbench.primary_drag(event.position) => {
-                                if workbench.drag_scrolling.is_none() {
+                            Some(MouseButton::Middle) if workbench.primary_pressed() => {
+                                if workbench.primary_drag(event.position) && workbench.drag_scrolling.is_none() {
                                     let visible = visible_at(workbench, event.position.x);
                                     let position = workbench.text_position(index, visible);
                                     workbench.drag_select_at(position, mouse_visible_at(workbench, event.position.x), event.modifiers, true, cx);
