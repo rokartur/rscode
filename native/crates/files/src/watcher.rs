@@ -1788,8 +1788,7 @@ mod tests {
             for (id, root) in (0..).zip(roots) {
                 watcher.watch(id, root, true, &["never".to_owned()]).unwrap();
             }
-            // FSEvents still reports the folders made above.
-            while batches.recv_timeout(Duration::from_millis(300)).is_ok() {}
+            wait_for_setup(&batches, &[&folder, &target], &[folder.join(".ready"), target.join(".ready"), link.join(".ready")]);
             std::fs::remove_file(&link).unwrap();
             let removed = changes_until(&batches, &link, || {});
             let written = target.join("sub/a.txt");
@@ -1820,8 +1819,7 @@ mod tests {
         for (id, root) in [(0, &folder), (1, &link), (2, &target)] {
             watcher.watch(id, root, true, &["never".to_owned()]).unwrap();
         }
-        // FSEvents still reports the folders made above.
-        while batches.recv_timeout(Duration::from_millis(300)).is_ok() {}
+        wait_for_setup(&batches, &[&folder, &target], &[folder.join(".ready"), target.join(".ready"), link.join(".ready")]);
         std::fs::rename(folder.join("new"), &link).unwrap();
         let replaced = changes_until(&batches, &link, || {});
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1862,6 +1860,25 @@ mod tests {
             seen.extend(batches.recv_timeout(Duration::from_millis(200)).into_iter().flatten());
         }
         seen
+    }
+
+    /// Writes a marker in each of `written` and waits until `batches` has reported every path in `expected`,
+    /// so FSEvents has delivered setup events made before the watch.
+    #[cfg(unix)]
+    fn wait_for_setup(batches: &Receiver<Vec<Change>>, written: &[&Path], expected: &[PathBuf]) {
+        for folder in written {
+            std::fs::write(folder.join(".ready"), "").unwrap();
+        }
+        let mut pending: HashSet<&Path> = expected.iter().map(PathBuf::as_path).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pending.is_empty()
+            && let Ok(batch) = batches.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            for change in batch {
+                pending.remove(change.path.as_path());
+            }
+        }
+        assert!(pending.is_empty(), "setup markers not reported: {pending:?}");
     }
 
     /// parcelWatcher.ts `startWatching`: a covered recursive watch that cannot be watched once the one covering it
