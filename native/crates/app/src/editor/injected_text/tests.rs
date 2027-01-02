@@ -335,6 +335,16 @@ fn a_proportional_font_shapes_ascii_lines() {
     assert_eq!((editor.column_at_x(0, 1.4), editor.column_at_x(0, 2.4)), (3, 4));
 }
 
+/// A font without one of the tested chars takes it from a fallback font: no error, and no fixed columns to count on.
+#[test]
+fn a_font_without_a_tested_glyph_is_not_monospace() {
+    use crate::editor::is_monospace;
+    assert!(is_monospace(|_| Some(7.)));
+    assert!(!is_monospace(|c| Some(if c == 'i' { 3. } else { 7. })));
+    assert!(!is_monospace(|c| (c != '|').then_some(7.)));
+    assert!(!is_monospace(|_| None));
+}
+
 #[test]
 fn injection_inside_a_combining_cluster_only_takes_clicks_within_its_bounds() {
     let layout = LineLayout::with_text_x("a\u{301}", 4, Some(Rc::from([0., 1., 1.])), [(1, 2., "in")]);

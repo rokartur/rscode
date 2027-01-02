@@ -4266,6 +4266,11 @@ fn line_number_label(render: LineNumbers, line: usize, cursor_line: usize, line_
     }
 }
 
+thread_local! {
+    /// Whether each font, by its id and the bits of its size, is monospace (`crate::editor::is_monospace`).
+    static MONOSPACE_FONTS: RefCell<HashMap<(gpui::FontId, u32), bool>> = RefCell::default();
+}
+
 impl EditorMetrics {
     /// One glyph lane as wide as a line is high (editorOptions.ts layout), none with `glyphMargin: false`.
     fn glyph_margin_width(&self) -> f32 {
@@ -4295,8 +4300,11 @@ impl EditorMetrics {
             let run = gpui::TextRun { len: text.len(), font: text_font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
             f32::from(text_system.shape_line(text.into(), px(font_size), &[run], None).width)
         };
-        // fontMeasurements.ts `_actualReadFontInfo`: the chars its monospace test compares, here with `x`.
-        crate::editor::set_monospace_font("n 0123456789|/-_ilm%".chars().all(|c| (advance(c) - advance('x')).abs() <= 0.005));
+        // Every render measures, so each font and size is tested once.
+        let monospace = MONOSPACE_FONTS.with_borrow_mut(|fonts| {
+            *fonts.entry((font_id, font_size.to_bits())).or_insert_with(|| crate::editor::is_monospace(|c| Some(text_system.advance(font_id, px(font_size), c).ok()?.width.into())))
+        });
+        crate::editor::set_monospace_font(monospace);
         // fontMeasurements.ts measures U+FF4D for `typicalFullwidthCharacterWidth`.
         crate::editor::set_full_width_columns(shaped("\u{ff4d}") / advance('x'));
         // U+2705 stands in for every emoji, as the emoji font the fallback picks is monospaced; a decoration's

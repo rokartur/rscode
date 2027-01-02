@@ -792,6 +792,13 @@ thread_local! {
     static MONOSPACE_FONT: Cell<bool> = const { Cell::new(true) };
 }
 
+/// fontMeasurements.ts `_actualReadFontInfo`: whether the chars its monospace test compares are as wide as `x`, by the
+/// font's `advance` of each. One the font has no glyph for comes from a fallback font, which can have another width.
+pub fn is_monospace(advance: impl Fn(char) -> Option<f32>) -> bool {
+    let Some(x) = advance('x') else { return false };
+    "n 0123456789|/-_ilm%".chars().all(|c| advance(c).is_some_and(|width| (width - x).abs() <= 0.005))
+}
+
 pub fn monospace_font() -> bool {
     MONOSPACE_FONT.get()
 }
