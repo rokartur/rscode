@@ -20,6 +20,7 @@ use super::layout::Part;
 use super::markdown_document::Sanitizer;
 use super::opener::{OpenOptions, Target};
 use super::search_view::SideBarView;
+use super::webview_panels::GpuiFocus;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
@@ -31,7 +32,7 @@ use crate::webview::{self, Webview, WebviewEvent};
 /// `Schemas.walkThrough`, the scheme of `GettingStartedInput.RESOURCE` and of the Editor Playground.
 pub const WALKTHROUGH_SCHEME: &str = "walkThrough";
 /// `GettingStartedInput.RESOURCE`'s authority, the document path of the Welcome page.
-const GETTING_STARTED_PATH: &str = "vscode_getting_started_page";
+pub const GETTING_STARTED_PATH: &str = "vscode_getting_started_page";
 const STARTUP_EDITOR_KEY: &str = "workbench.startupEditor";
 /// startupPage.ts `restoreWalkthroughsConfigurationKey`.
 const RESTORE_KEY: &str = "workbench.welcomePage.restorableWalkthroughs";
@@ -75,6 +76,32 @@ struct MediaWebview {
     /// The `checked-on` expressions of a markdown media and the ones last posted as holding.
     checked_on: Vec<String>,
     enabled: Option<Vec<String>>,
+    gpui_focus: GpuiFocus,
+}
+
+impl MediaWebview {
+    fn retained_for(&self, step: &str, theme: &str) -> bool {
+        // The last tab can outlive the auxiliary window that owned its child.
+        #[cfg(windows)]
+        if self.webview.view().is_closed() {
+            return false;
+        }
+        self.step == step && self.theme == theme
+    }
+
+    fn sync_focus(&mut self, focused: &Option<FocusHandle>, covered: bool, _window: &Window) {
+        // The main frame also runs while the active Welcome editor is in another window.
+        #[cfg(windows)]
+        if !self.webview.view().belongs_to(_window) {
+            return;
+        }
+        let focus_moved = self.gpui_focus.moved(focused);
+        if covered {
+            self.webview.hide();
+        } else if focus_moved {
+            self.webview.release_keyboard();
+        }
+    }
 }
 
 impl Workbench {
@@ -242,6 +269,13 @@ impl Workbench {
         self.welcome.pending_events.push(format!("onCommand:{id}"));
     }
 
+    /// After a change of the editors: the titles the host's tab model shows for the Welcome page and the Editor
+    /// Playground, read as `_buildTabObject` reads `getName` (a walkthrough's title fires no `onDidChangeLabel`).
+    pub(super) fn sync_walkthrough_tabs(&mut self) {
+        let tabs = self.editors.all_tabs().filter(|editor| editor.document().scheme == WALKTHROUGH_SCHEME).map(|editor| (editor.document().path.clone(), self.walkthrough_editor_name(&editor.document().path))).collect();
+        self.host.walkthrough_tabs = tabs;
+    }
+
     /// `GettingStartedInput.getName`.
     pub(super) fn walkthrough_editor_name(&self, path: &Path) -> String {
         // editorWalkThrough.ts `inputOptions.name`.
@@ -261,6 +295,10 @@ impl Workbench {
     pub(super) fn walkthrough_editor_body(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if path != Path::new(GETTING_STARTED_PATH) || self.welcome.model.is_none() {
             return div().flex_1();
+        }
+        #[cfg(windows)]
+        if let Some(media) = &self.welcome.media && self.auxiliary_part_of_window(window).is_some() {
+            super::webview_panels::sync_auxiliary_webview(&media.webview, self.webview_covered(), window, cx);
         }
         let size = self.welcome.size.clone();
         let measure = canvas(
@@ -302,7 +340,7 @@ impl Workbench {
     /// corners rounded where the editor card's are exposed (gettingStartedFocusOutline.ts, 1.150.0). The page fills its
     /// group below the tabs, so only the bottom corners can meet the card's.
     fn welcome_focus_outline(&self) -> Div {
-        let rounded = self.editor_groups.part == super::editor_groups::MAIN_PART && !self.compact_density();
+        let rounded = self.editor_groups.part == super::editor_groups::MAIN_PART && self.modern_ui() && !self.compact_density();
         let [_, _, inner_bottom_right, inner_bottom_left] = self.editor_groups.drawing_inner_corners;
         let radius = px(super::editor_view::PART_CONTENT_RADIUS);
         self.focus_outline().debug_selector(|| "welcome-focus-outline".into()).when(rounded && !inner_bottom_right, |outline| outline.rounded_br(radius)).when(rounded && !inner_bottom_left, |outline| outline.rounded_bl(radius))
@@ -433,6 +471,10 @@ impl Workbench {
         let mut context = self.key_context(window);
         walkthroughs::platform_context(&mut context);
         context
+    }
+
+    pub(super) fn welcome_page_focused(&self, window: &Window) -> bool {
+        self.welcome.focus.as_ref().is_some_and(|focus| focus.is_focused(window))
     }
 
     fn welcome_page_active(&self) -> bool {
@@ -1337,12 +1379,12 @@ impl Workbench {
     /// The box the step media webview is placed over.
     fn welcome_media_area(&self) -> Div {
         // `place` unhides the view: a covered one stays hidden.
-        let view = self.welcome.media.as_ref().filter(|_| !self.webview_covered()).map(|media| media.webview.view());
+        let view = self.welcome.media.as_ref().filter(|_| !self.webview_covered()).map(|media| media.webview.placement(&self.notifications.overlay, None));
         div().size_full().child(
             canvas(
                 move |bounds, window, cx| {
                     if let Some(view) = &view {
-                        webview::place(view, window, bounds, cx);
+                        view.place(window, bounds, cx);
                     }
                 },
                 |_, _, _, _| {},
@@ -1354,7 +1396,8 @@ impl Workbench {
 
 // The step media webview (gettingStartedDetailsRenderer.ts).
 impl Workbench {
-    /// Runs each render: the selected step's svg, markdown or video media has its webview while the page shows it.
+    /// Runs each render: the selected step's svg, markdown or video media has its webview while the page shows it,
+    /// and the webview gives the keyboard back once GPUI focused one of its own elements.
     fn update_welcome_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wide = f32::from(self.welcome.size.get().width) > 950.;
         let step = self.welcome.step.clone().filter(|_| wide && self.welcome_page_active() && self.welcome.category.is_some());
@@ -1364,26 +1407,24 @@ impl Workbench {
             return;
         };
         let covered = self.webview_covered();
+        let focused = window.focused(cx);
         let theme = self.theme.settings_id.clone();
         if let Some(shown) = &mut self.welcome.media
-            && shown.step == step
-            && shown.theme == theme
+            && shown.retained_for(&step, &theme)
         {
-            if covered {
-                shown.webview.hide();
-            }
+            shown.sync_focus(&focused, covered, window);
             self.post_enabled_context_keys(window);
             return;
         }
         let (html, roots, checked_on) = self.media_html(&media);
         let events = self.welcome_webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let mut webview = Webview::new(window, WEBVIEW_ID, WEBVIEW_ORIGIN, "", pre, webview::file_roots(&roots), events);
         let label = self.color_themes.iter().find(|entry| entry.settings_id == self.theme.settings_id).map_or(self.theme.settings_id.clone(), |entry| entry.label.clone());
         webview.send("styles", webview::theme_data(&self.theme, &label, &self.setting("editor"), self.setting("accessibility.underlineLinks") == true, self.is_motion_reduced()));
         let allow_scripts = !matches!(media, Media::Svg { .. });
         webview.send("content", json!({ "contents": html, "title": "", "options": { "allowMultipleAPIAcquire": false, "allowScripts": allow_scripts, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
-        self.welcome.media = Some(MediaWebview { step, theme, webview, checked_on, enabled: None });
+        self.welcome.media = Some(MediaWebview { step, theme, webview, checked_on, enabled: None, gpui_focus: GpuiFocus(focused) });
         self.post_enabled_context_keys(window);
     }
 
@@ -1449,9 +1490,16 @@ impl Workbench {
         if let Some(events) = &self.welcome.events {
             return events.clone();
         }
-        let (sender, mut receiver) = unbounded();
+        let (sender, mut receiver) = unbounded::<WebviewEvent>();
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(event) = receiver.next().await {
+                #[cfg(windows)]
+                if let Some(target) = event.page_source.as_ref().and_then(webview::WebviewInstance::window) {
+                    let _ = target.update(cx, |_, window, cx| {
+                        let _ = workbench.update(cx, |workbench, cx| workbench.handle_welcome_webview_event(event, window, cx));
+                    });
+                    continue;
+                }
                 if workbench.update_in(cx, |workbench, window, cx| workbench.handle_welcome_webview_event(event, window, cx)).is_err() {
                     break;
                 }
@@ -1464,8 +1512,15 @@ impl Workbench {
 
     /// The media webview's `onMessage` (the theme picker's `setTheme:` and `command:`) and `onDidClickLink`.
     pub(super) fn handle_welcome_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Every step uses the same media id. The previous step may still have queued messages.
+        #[cfg(windows)]
+        if let Some(source) = &event.page_source
+            && (!source.current_for(window) || !self.welcome.media.as_ref().is_some_and(|media| source.matches(&media.webview.instance())))
+        {
+            return;
+        }
         if event.channel == "did-keydown" {
-            return super::webview_panels::page_keydown(&event.data, false, window, cx);
+            return super::webview_panels::page_keydown_from(&event.data, false, event.page_source, window, cx);
         }
         let Some(media) = &mut self.welcome.media else { return };
         match event.channel.as_str() {
@@ -1772,6 +1827,74 @@ fn render_video(nonce: &str, source: &str, poster: &str, description: &str) -> S
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn moved_welcome_media_ignores_focus_and_overlays_in_its_previous_window(cx: &mut gpui::TestAppContext) {
+        let main = cx.add_empty_window().update(|window, _| window.window_handle());
+        let auxiliary = cx.add_empty_window().update(|window, _| window.window_handle());
+        let keyboard = Rc::new(Cell::new(true));
+        let got_focus = Rc::new(Cell::new(None));
+        let webview = Webview::for_focus_test(WEBVIEW_ID, got_focus.clone(), keyboard.clone());
+        let child = webview.view();
+        child.test_window.set(Some(main));
+        let mut media = MediaWebview {
+            step: "one".into(), theme: String::new(), webview, checked_on: Vec::new(), enabled: None, gpui_focus: GpuiFocus::default(),
+        };
+        main.update(cx, |_, window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            media.sync_focus(&window.focused(cx), false, window);
+            assert!(!keyboard.get(), "GPUI can reclaim focus in the original window");
+            child.test_window.set(Some(auxiliary));
+            keyboard.set(true);
+            let other = cx.focus_handle();
+            window.focus(&other, cx);
+            for covered in [false, true] {
+                media.sync_focus(&window.focused(cx), covered, window);
+                assert!(keyboard.get());
+                assert_eq!(media.gpui_focus.0.as_ref(), Some(&focus));
+            }
+        }).unwrap();
+        auxiliary.update(cx, |_, window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            got_focus.set(Some(window.focus_request_generation()));
+            super::super::webview_panels::sync_auxiliary_webview(&media.webview, false, window, cx);
+            assert!(window.focused(cx).is_none() && got_focus.get().is_none() && keyboard.get());
+            window.focus(&focus, cx);
+            super::super::webview_panels::sync_auxiliary_webview(&media.webview, false, window, cx);
+            assert!(!keyboard.get(), "the new owner can still reclaim focus");
+        }).unwrap();
+        assert!(media.retained_for("one", ""));
+        child.retire_test_child();
+        assert!(!media.retained_for("one", ""), "the same step and theme must recreate a destroyed child");
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_previous_welcome_step_cannot_flush_scripts_for_its_replacement(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let (events, mut queue) = unbounded();
+            let previous = Webview::for_event_test(WEBVIEW_ID, window, events.clone());
+            previous.receive_for_test(r#"{"channel":"webview-ready"}"#);
+            let mut webview = Webview::for_event_test(WEBVIEW_ID, window, events);
+            webview.send("content", json!({ "contents": "Step 2" }));
+            workbench.welcome.media = Some(MediaWebview {
+                step: "two".into(), theme: String::new(), webview, checked_on: Vec::new(), enabled: None, gpui_focus: GpuiFocus::default(),
+            });
+            // The old child can still be alive while the next step occupies the same id.
+            workbench.handle_welcome_webview_event(queue.try_recv().unwrap(), window, cx);
+            let page = &mut workbench.welcome.media.as_mut().unwrap().webview;
+            assert_eq!(page.queued_scripts_for_test().len(), 1);
+            page.receive_for_test(r#"{"channel":"webview-ready"}"#);
+            workbench.handle_welcome_webview_event(queue.try_recv().unwrap(), window, cx);
+            assert!(workbench.welcome.media.as_mut().unwrap().webview.queued_scripts_for_test().is_empty());
+        });
+    }
+
     #[test]
     fn transforms_media_uris_and_reads_checked_on() {
         let html = transform_uris(r#"<img src="./dark.png"/> <img src="https://x/y.png"> ![a](img/b.png)"#, Path::new("/media"));
@@ -1840,6 +1963,45 @@ mod tests {
         assert_eq!((cx.debug_bounds(step_word).is_some(), cx.debug_bounds("welcome-left-column").is_some()), (false, true), "categories shown");
     }
 
+    /// gettingStartedInput.ts: the Welcome page is no text editor input. The host gets no document, no text editor and
+    /// no `onLanguage` activation for it, so `window.activeTextEditor` stays undefined in an empty window (an extension
+    /// that roots itself at the active file's folder took `/` there, rscode#535). Its tab is an `UnknownInput` with
+    /// the page's own editor id and name (mainThreadEditorTabs.ts `_buildTabObject`).
+    #[gpui::test]
+    fn the_welcome_page_is_no_text_document_for_extensions(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_welcome_page(false, window, cx));
+        cx.run_until_parked();
+        let messages: Vec<crate::host_sync::HostMessage> = receiver.try_iter().collect();
+        let activations: Vec<&Value> = messages.iter().filter(|message| message.method == "$activateByEvent").map(|message| &message.args[0]).collect();
+        assert!(!activations.iter().any(|event| event.as_str().is_some_and(|event| event.starts_with("onLanguage"))), "{activations:?}");
+        let deltas: Vec<&Value> = messages.iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| &message.args[0]).collect();
+        assert!(deltas.iter().all(|delta| delta.get("addedDocuments").is_none() && delta.get("addedEditors").is_none() && delta["newActiveEditor"].is_null()), "{deltas:?}");
+        let tabs: Vec<&Value> = messages
+            .iter()
+            .flat_map(|message| match message.method {
+                "$acceptEditorTabModel" => message.args[0].as_array().into_iter().flatten().flat_map(|group| group["tabs"].as_array().into_iter().flatten()).collect(),
+                "$acceptTabOperation" => vec![&message.args[0]["tabDto"]],
+                _ => Vec::new(),
+            })
+            .collect();
+        let tab = tabs.last().expect("the host has the page's tab");
+        assert_eq!(tab["id"], json!("0~workbench.editors.gettingStartedInput-workbench.editors.gettingStartedInput-walkThrough://vscode_getting_started_page "));
+        assert_eq!((&tab["label"], &tab["input"], &tab["editorId"]), (&json!("Welcome"), &json!({ "kind": 0 }), &json!("workbench.editors.gettingStartedInput")));
+        // ExtHostEditors would throw `unknown text editor` on a property change of an editor it was never given.
+        workbench.update(cx, |workbench, _| {
+            let editor = workbench.editors.active().expect("the page is the active editor");
+            assert!(!workbench.host.send_options(editor, json!({ "tabSize": 2 })));
+            workbench.host.send_selection(editor, "keyboard");
+            workbench.host.send_visible_ranges(&workbench.editors);
+        });
+        let sent: Vec<&str> = receiver.try_iter().map(|message| message.method).collect();
+        assert!(sent.iter().all(|method| !method.starts_with("$acceptEditorPropertiesChanged")), "{sent:?}");
+    }
+
     /// gettingStarted.css `.gettingStartedContainer:focus-visible`: the focused page draws its focus outline.
     #[gpui::test]
     fn getting_started_page_draws_its_focus_outline_while_focused(cx: &mut gpui::TestAppContext) {
@@ -1856,6 +2018,26 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("welcome-focus-outline").is_none());
+    }
+
+    /// gettingStarted.ts `inWelcomeContext`, set in the page's scoped context: `inWelcome` holds while the focus is in
+    /// the page, where Escape runs `welcome.goBack`.
+    #[gpui::test]
+    fn the_focused_getting_started_page_is_in_welcome(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let in_welcome = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("inWelcome").cloned());
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_welcome_page(false, window, cx);
+            let focus = workbench.welcome.focus.clone().expect("the page has its focus handle");
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(in_welcome(cx), Some(json!(true)));
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+        cx.run_until_parked();
+        assert_eq!(in_welcome(cx), None);
     }
 
     #[gpui::test]

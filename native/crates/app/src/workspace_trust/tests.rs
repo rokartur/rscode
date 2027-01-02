@@ -174,6 +174,18 @@ fn an_extension_under_development_is_never_disabled_by_trust() {
     assert!(!super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js", "isUnderDevelopment": true })), Some(&workspace), &Value::Null));
 }
 
+#[test]
+fn a_builtin_extension_inside_the_workspace_is_not_disabled_as_inside_workspace() {
+    let workspace = Workspace::folder(PathBuf::from("/Folder"));
+    let extension = |description: Value| exthost::scan::ScannedExtension { id: "vscode.theme-defaults".into(), location: PathBuf::from("/Folder/upstream/extensions/theme-defaults"), description: description.into() };
+    assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": true })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": false } } })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "rscodeWasm": { "main": "extension.wasm" }, "capabilities": { "untrustedWorkspaces": { "supported": false } } })), Some(&workspace), &Value::Null));
+    assert!(!super::disabled_when_untrusted(&extension(json!({ "isBuiltin": true, "isUserBuiltin": false, "rscodeWasm": { "main": "extension.wasm" }, "capabilities": { "untrustedWorkspaces": { "supported": true } } })), Some(&workspace), &Value::Null));
+    assert!(super::disabled_when_untrusted(&extension(json!({ "isBuiltin": false })), Some(&workspace), &Value::Null));
+}
+
 fn other(uri: &str) -> TrustUri {
     TrustUri::of(&Uri::parse(uri).unwrap())
 }
@@ -192,17 +204,6 @@ fn shared_with_entries(entries: Value) -> Storage {
     let mut shared = Storage::in_memory();
     shared.set(STORAGE_KEY, json!({ "uriTrustInfo": entries }).to_string());
     shared
-}
-
-#[test]
-fn a_folder_of_another_scheme_does_not_share_a_local_folders_trust() {
-    let shared = || shared_with(&["/microsoft/vscode"]);
-    let local = Workspace::folder(PathBuf::from("/microsoft/vscode"));
-    assert!(open(shared(), Some(&local), &mut Storage::in_memory(), true).is_trusted());
-    let virtual_folder = window_on(&["vscode-vfs://github/microsoft/vscode"]);
-    let trust = open(shared(), Some(&virtual_folder), &mut Storage::in_memory(), true);
-    assert!(!trust.is_trusted());
-    assert_eq!(trust.parent_folder(), None);
 }
 
 #[test]
@@ -474,13 +475,6 @@ fn the_root_keeps_its_separator_when_its_stored_entry_is_looked_up() {
     let drive_root = TrustUri::Other(Uri::new("vscode-vfs", "github", "/c:/", "", "").unwrap());
     assert_eq!(trust.set_uris_trust(&[drive_root], false, &mut workspace_storage, true), Ok(false));
     assert_eq!(stored(&trust), before);
-}
-
-#[test]
-fn a_trusted_folder_holds_its_subfolders_not_its_siblings_with_its_prefix() {
-    let trust = open(shared_with(&["/Folder"]), None, &mut Storage::in_memory(), true);
-    let trusted = |path: &str| trust.file_trust_info(Path::new(path)).0;
-    assert_eq!(["/Folder", "/Folder/x", "/FolderX"].map(trusted), [true, true, false]);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use crate::workbench::editor_options::WORD_WRAP_INDICATOR;
 use gpui::{Div, ParentElement, Styled, div, px};
 
 use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, Segment, WrapOptions, WrappingIndent};
-use crate::editor::{OpenEditor, Viewport, column_x};
+use crate::editor::{OpenEditor, Viewport};
 
 impl Workbench {
     pub(super) fn register_word_wrap_commands(&mut self) {
@@ -46,19 +46,28 @@ impl Workbench {
     /// A wrapped view line shows its segment of the model line's content: the content moves left by the
     /// segment's x and is clipped from the wrapped indent to the segment's end, 1px wider on each side for a
     /// cursor at either end (viewCursor.ts draws it 1px left of its column); 2px on the right shows the next glyph.
-    pub(super) fn wrapped_segment_clip(&self, content: Div, segment: Segment, shift: f32, scroll_left: f32, char_width: f32) -> Div {
-        if segment.first && segment.last {
-            return content;
-        }
-        let clip_left = segment.indent as f32 * char_width - scroll_left - 1.;
+    pub(super) fn wrapped_segment_clip(&self, content: Div, bounds: Option<(f32, Option<f32>)>, shift: f32, scroll_left: f32) -> Div {
+        let Some((clip_left, width)) = bounds else { return content };
         let clip = div().absolute().top_0().bottom_0().left(px(clip_left)).overflow_hidden().child(content.left(px(-scroll_left - shift - clip_left)));
-        if segment.last {
-            return clip.right_0();
+        match width {
+            Some(width) => clip.w(px(width)),
+            None => clip.right_0(),
         }
-        let editor = self.editors.active().expect("a wrapped view line has an editor");
-        let layout = editor.line_layout(segment.line);
-        let width = (segment.end_x(&layout) - segment.start_x(&layout)) * char_width;
-        clip.w(px(width + 1.))
+    }
+
+    /// The left and the width of the clip of a wrapped view line, whose last one goes to the right edge; none for a line
+    /// that does not wrap.
+    pub(super) fn wrapped_segment_bounds(&self, segment: Segment, scroll_left: f32, char_width: f32) -> Option<(f32, Option<f32>)> {
+        if segment.first && segment.last {
+            return None;
+        }
+        let left = segment.indent as f32 * char_width - scroll_left - 1.;
+        let width = (!segment.last).then(|| {
+            let editor = self.editors.active().expect("a wrapped view line has an editor");
+            let layout = editor.line_layout(segment.line);
+            (segment.end_x(&layout) - segment.start_x(&layout)) * char_width + 1.
+        });
+        Some((left, width))
     }
 
     /// wordWrapIndicator.ts: `editor.wordWrapIndicator` puts U+21A9 at the wrapping column of every view line
@@ -78,10 +87,7 @@ impl Workbench {
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.wraps()) else { return };
         let segment = editor.segment(view_line);
         let head = editor.selections.last().expect("an editor has a cursor").head;
-        let end_visible = {
-            let document = editor.document();
-            column_x(&document.lines[segment.line], segment.end, document.indentation.tab_size)
-        };
+        let end_visible = editor.column_x_of(segment.line, segment.end);
         if !segment.last && head == crate::editor::Position::new(segment.line, segment.end) && visible >= end_visible - 0.5 {
             editor.set_row_ends(vec![head]);
         }

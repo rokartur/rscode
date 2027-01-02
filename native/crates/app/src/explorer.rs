@@ -96,6 +96,8 @@ pub struct Row {
     pub is_dir: bool,
     /// A file other files are nested under; it has a twistie as a folder does.
     pub has_nests: bool,
+    /// A child of a file nest (explorerViewer.ts `nestedParent`).
+    pub is_nested: bool,
     pub expanded: bool,
     /// The new item's row: no name yet, `path` is its parent.
     pub is_new: bool,
@@ -407,8 +409,11 @@ impl FileTree {
             if items.contains(&item) {
                 continue;
             }
-            let nested = match (respect_multi_selection && !ignore_nested_children, item.parent().filter(|_| !item.is_dir())) {
-                (true, Some(folder)) => self.entries(folder).iter().find(|entry| entry.child.path == item).filter(|_| !self.nest_expanded(&item)).map(|entry| entry.nested.clone()),
+            // explorerModel.ts roots stay directories even when deleted. Their parent can be outside the workspace (rscode#1244).
+            let nested = match (respect_multi_selection && !ignore_nested_children, item.parent()) {
+                (true, Some(folder)) if !self.is_root(&item) && !item.is_dir() => {
+                    self.entries(folder).iter().find(|entry| entry.child.path == item).filter(|_| !self.nest_expanded(&item)).map(|entry| entry.nested.clone())
+                }
                 _ => None,
             };
             items.push(item);
@@ -460,12 +465,27 @@ impl FileTree {
         files::resolve(&mut files::disk::Disk, &files::Resource::file(local.to_string_lossy())).err().map(|error| error.message)
     }
 
+    fn root_holds(folder: &WorkspaceFolder, path: &Path) -> bool {
+        match folder.local_path() {
+            Some(local) => files::path_is_equal_or_parent(path, local),
+            None => path.starts_with(folder.fs_path()),
+        }
+    }
+
+    fn root_depth(folder: &WorkspaceFolder) -> usize {
+        match folder.local_path() {
+            Some(local) => files::strip_verbatim_prefix(local).components().count(),
+            None => folder.fs_path().components().count(),
+        }
+    }
+
     /// The root holding the item at `path`: the nearest root of any scheme at or above it, the first of several at one
     /// path (the rows are keyed by path). explorerModel.ts items hang off their own root, so a `file` root below a
-    /// root of another scheme's path (`vscode-vfs://github/` is above every path) holds its own items.
+    /// root of another scheme's path (`vscode-vfs://github/` is above every path) holds its own items. On Windows a
+    /// `C:\Repo` root also holds `c:\repo`, so a root spelled like the path wins over one that differs in case.
     pub fn root_of(&self, path: &Path) -> Option<&WorkspaceFolder> {
-        let roots = self.workspace.folders.iter().rev().filter(|folder| path.starts_with(folder.fs_path()));
-        roots.max_by_key(|folder| folder.fs_path().components().count())
+        let roots = self.workspace.folders.iter().rev().filter(|folder| Self::root_holds(folder, path));
+        roots.max_by_key(|folder| (Self::root_depth(folder), path.starts_with(folder.fs_path())))
     }
 
     /// Whether the item at `path` is on the local disk: not at or below a root of another scheme.
@@ -730,7 +750,7 @@ impl FileTree {
             let folder = &self.workspace.folders[0];
             // explorerViewer.ts `getChildren`: a single folder that fails to resolve shows a file item of its own resource.
             if self.root_error(folder.fs_path()).is_some() {
-                rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() });
+                rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, is_nested: false, expanded: false, is_new: false, compressed: Vec::new() });
                 return rows;
             }
             self.push_children(folder.fs_path(), 1, toward, &mut rows);
@@ -741,7 +761,7 @@ impl FileTree {
                 continue;
             }
             let expanded = self.expanded.contains(folder.fs_path());
-            rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: true, has_nests: false, expanded, is_new: false, compressed: Vec::new() });
+            rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: true, has_nests: false, is_nested: false, expanded, is_new: false, compressed: Vec::new() });
             if expanded && toward.is_none_or(|path| path.starts_with(folder.fs_path())) {
                 self.push_children(folder.fs_path(), 2, toward, &mut rows);
             }
@@ -762,7 +782,7 @@ impl FileTree {
             }
             let Entry { child: Child { path, name, is_dir, .. }, nested, is_new } = entry.clone();
             if is_new {
-                rows.push(Row { path, name, depth, is_dir, has_nests: false, expanded: false, is_new: true, compressed: Vec::new() });
+                rows.push(Row { path, name, depth, is_dir, has_nests: false, is_nested: false, expanded: false, is_new: true, compressed: Vec::new() });
                 continue;
             }
             if self.is_filtered_out(&path) {
@@ -778,12 +798,12 @@ impl FileTree {
                 true => self.expanded.contains(&path),
                 false => has_nests && self.nest_expanded(&path),
             };
-            rows.push(Row { path: path.clone(), name, depth, is_dir, has_nests, expanded, is_new: false, compressed });
+            rows.push(Row { path: path.clone(), name, depth, is_dir, has_nests, is_nested: false, expanded, is_new: false, compressed });
             if expanded && is_dir && toward.is_none_or(|toward| toward.starts_with(&path)) {
                 self.push_children(&path, depth + 1, toward, rows);
             }
             if expanded && has_nests {
-                rows.extend(nested.into_iter().filter(|child| !self.is_filtered_out(&child.path)).map(|Child { path, name, .. }| Row { path, name, depth: depth + 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() }));
+                rows.extend(nested.into_iter().filter(|child| !self.is_filtered_out(&child.path)).map(|Child { path, name, .. }| Row { path, name, depth: depth + 1, is_dir: false, has_nests: false, is_nested: true, expanded: false, is_new: false, compressed: Vec::new() }));
             }
         }
     }
@@ -899,11 +919,12 @@ impl FileTree {
 
     /// `files.exclude` and `explorer.excludeGitIgnore` of the folder's workspace root (`FilesFilter.updateConfiguration`).
     fn filter_key(&self, folder: &Path) -> FilterKey {
-        let root = self.workspace.folders.iter().map(|root| root.fs_path()).filter(|root| folder.starts_with(root)).max_by_key(|root| root.as_os_str().len()).expect("an Explorer folder is under a root");
-        let setting = |key| self.nesting_setting(root, key);
+        let root = self.root_of(folder).expect("an Explorer folder is under a root");
+        let root_path = root.fs_path();
+        let setting = |key| self.nesting_setting(root_path, key);
         // shortcut: a provider folder's `.gitignore` files are not read; read them through the provider when one is needed.
-        let exclude_git_ignore = setting("explorer.excludeGitIgnore") == json!(true) && self.provider_resource(folder).is_none();
-        FilterKey::new(root, folder, setting("files.exclude"), exclude_git_ignore)
+        let exclude_git_ignore = setting("explorer.excludeGitIgnore") == json!(true) && root.local_path().is_some();
+        FilterKey::new(root_path, folder, setting("files.exclude"), exclude_git_ignore)
     }
 
     fn file_sorter(&self) -> FileSorter {
@@ -1127,6 +1148,40 @@ mod tests {
         let drive = tree(vec![other("memfs:/c:/proj?q=1")]);
         let resource = drive.resource(&Path::new("c:/proj").join("a"));
         assert_eq!((resource.path.as_str(), resource.query.as_str()), ("/c:/proj/a", "q=1"), "joinPath on the root's URI path, its query kept");
+        let virtual_roots = tree(vec![other("memfs:/Repo"), other("memfs:/repo")]);
+        let upper_root = virtual_roots.workspace.folders[0].fs_path().to_path_buf();
+        let lower_root = virtual_roots.workspace.folders[1].fs_path().to_path_buf();
+        assert_eq!(virtual_roots.provider_resource(&upper_root).unwrap().path, "/Repo");
+        assert_eq!(virtual_roots.provider_resource(&lower_root).unwrap().path, "/repo");
+        assert_eq!(virtual_roots.provider_resource(&lower_root.join("a.txt")).unwrap().path, "/repo/a.txt");
+        let expected_exclude = virtual_roots.nesting_setting(&lower_root, "files.exclude");
+        assert!(virtual_roots.filter_key(&lower_root) == FilterKey::new(&lower_root, &lower_root, expected_exclude, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn root_and_filter_rank_verbatim_ancestor_by_component_depth() {
+        let ancestor = config::workspace::WorkspaceFolder::file(PathBuf::from(r"\\?\C:\repo"), "ancestor".into());
+        let nested = config::workspace::WorkspaceFolder::file(PathBuf::from(r"C:\repo\x"), "nested".into());
+        let tree = FileTree::new(
+            Workspace { file: Some(PathBuf::from(r"C:\repo\w.code-workspace")), folders: vec![ancestor, nested.clone()], transient: false },
+            crate::default_settings(),
+        );
+        let nested_path = nested.fs_path();
+        assert_eq!(tree.root_of(nested_path).unwrap().fs_path(), nested_path);
+        let expected_exclude = tree.nesting_setting(nested_path, "files.exclude");
+        assert!(tree.filter_key(nested_path) == FilterKey::new(nested_path, nested_path, expected_exclude, false));
+        assert_eq!(tree.root_of(Path::new(r"c:\REPO\X\a.txt")).unwrap().fs_path(), nested_path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provider_root_keeps_its_rows_from_a_local_root_that_differs_in_case() {
+        let local = config::workspace::WorkspaceFolder::file(PathBuf::from(r"C:\Repo"), "local".into());
+        let provider = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse("memfs:/c:/repo").unwrap(), "provider".into());
+        let tree = FileTree::new(Workspace { file: Some(PathBuf::from(r"C:\w.code-workspace")), folders: vec![local, provider], transient: false }, crate::default_settings());
+        assert_eq!(tree.provider_resource(Path::new(r"c:\repo\a.txt")).unwrap().path, "/c:/repo/a.txt");
+        assert!(tree.is_local(Path::new(r"C:\Repo\a.txt")));
     }
 
     /// explorerModel.ts roots are `isDirectory`: New File on a root deleted from the disk goes into it, not into its
@@ -1137,6 +1192,20 @@ mod tests {
         let folder = config::workspace::WorkspaceFolder::file(root.clone(), "gone".into());
         let tree = FileTree::new(Workspace { file: Some(root.with_file_name("w.code-workspace")), folders: vec![folder], transient: false }, crate::default_settings());
         assert_eq!(tree.folder_for(&root), root);
+    }
+
+    /// explorerModel.ts roots are `isDirectory`: a click on a root deleted from the disk selects it, and the context
+    /// is the root alone, without the files nested under a file (rscode#1244: it read the root's parent and panicked).
+    #[test]
+    fn a_click_on_a_deleted_root_gives_it_as_the_context() {
+        let dir = std::env::temp_dir().join(format!("explorer-deleted-root-click-test-{}", std::process::id()));
+        let (kept, gone) = (dir.join("kept"), dir.join("gone"));
+        std::fs::create_dir_all(&kept).unwrap();
+        let folders = vec![config::workspace::WorkspaceFolder::file(kept, "kept".into()), config::workspace::WorkspaceFolder::file(gone.clone(), "gone".into())];
+        let mut tree = FileTree::new(Workspace { file: Some(dir.join("w.code-workspace")), folders, transient: false }, crate::default_settings());
+        tree.click_select(&gone, false, false);
+        assert_eq!(tree.context(true, false), vec![gone]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// explorerModel.ts `fetchChildren`: a root of a scheme no file system provider serves fails `fileService.resolve`
@@ -1485,6 +1554,7 @@ mod tests {
             "the default patterns nest a.js and, through it, a.js.map under a.ts; names match without case"
         );
         assert!(rows[1].expanded, "explorer.fileNesting.expand defaults to true");
+        assert_eq!(rows.iter().filter(|row| row.is_nested).map(|row| row.name.as_str()).collect::<Vec<_>>(), ["a.js", "a.js.map", "Package-Lock.json"]);
 
         tree.set_expanded(&root.join("a.ts"), false);
         assert_eq!(names(&tree).len(), 5);

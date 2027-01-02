@@ -101,7 +101,7 @@ const PROVIDER_HELP: [(&str, &str, &str, Option<&str>); 13] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Provider {
+pub(super) enum Provider {
     Commands,
     Files,
     GotoLine,
@@ -118,7 +118,7 @@ enum Provider {
 
 impl Provider {
     /// `QuickAccessRegistry.getQuickAccessProvider`: the provider whose prefix starts the value.
-    fn for_value(value: &str) -> Provider {
+    pub(super) fn for_value(value: &str) -> Provider {
         // The registry tries the longest prefix first.
         match value {
             _ if value.starts_with(goto_line::GO_TO_OFFSET_PREFIX) => Provider::GotoOffset,
@@ -192,6 +192,11 @@ impl Workbench {
             workbench.show_quick_access("", true, true, window, cx);
             Outcome::done()
         });
+        // quickAccessActions.ts: Quick Open with the second pick active, so Enter opens the previous editor.
+        self.commands.register("workbench.action.quickOpenPreviousEditor", |workbench, _, window, cx| {
+            workbench.show_quick_access_activating("", false, false, crate::quick_input::ItemActivation::Second, window, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.gotoLine", |workbench, _, window, cx| {
             workbench.show_quick_access(goto_line::GO_TO_LINE_PREFIX, false, false, window, cx);
             Outcome::done()
@@ -212,12 +217,10 @@ impl Workbench {
             workbench.show_quick_access(views::PREFIX, false, false, window, cx);
             Outcome::done()
         });
+        // viewQuickAccess.ts `QuickAccessViewPickerAction` (Ctrl+Q): `quickNavigateConfiguration` with its keys and
+        // `ItemActivation.FIRST`, so the picker shows without its input box unless one was showing.
         self.commands.register("workbench.action.quickOpenView", |workbench, _, window, cx| {
-            workbench.show_quick_access(views::PREFIX, false, false, window, cx);
-            let keys = workbench.keybindings.resolver.lookup_keybindings("workbench.action.quickOpenView").into_iter().filter(|item| item.keybinding.len() == 1).map(|item| item.keybinding[0].clone()).collect();
-            let input = workbench.quick_inputs.current_mut().expect("the view picker");
-            input.quick_navigate = keys;
-            input.held_modifiers = window.modifiers();
+            workbench.show_quick_access_navigating(views::PREFIX, "workbench.action.quickOpenView", crate::quick_input::ItemActivation::First, window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.clearCommandHistory", |workbench, _, window, cx| workbench.clear_command_history(window, cx));
@@ -247,6 +250,25 @@ impl Workbench {
 
     pub(super) fn show_quick_access(&mut self, value: &str, preserve_value: bool, include_help: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.show_quick_access_activating(value, preserve_value, include_help, crate::quick_input::ItemActivation::First, window, cx);
+    }
+
+    /// `quickAccess.show(prefix, { quickNavigateConfiguration: { keybindings }, itemActivation })` with `command`'s
+    /// one-chord keybindings: releasing one of their modifiers accepts the active item, and the input is hidden when
+    /// no picker was showing (quickAccess.ts `hideInput`). A visible picker of the same provider is kept as it is.
+    pub(super) fn show_quick_access_navigating(&mut self, value: &str, command: &str, item_activation: crate::quick_input::ItemActivation, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.quick_inputs.current().filter(|input| matches!(self.quick_inputs.owner(input.id), Some(Owner::QuickAccess(_)))).map(|input| input.id);
+        self.show_quick_access_activating(value, false, false, item_activation, window, cx);
+        let keys = self.quick_navigate_keys(command);
+        let Some(input) = self.quick_inputs.current_mut().filter(|input| Some(input.id) != visible) else { return };
+        input.quick_navigate = keys;
+        input.held_modifiers = window.modifiers();
+        input.hide_input = visible.is_none();
+        self.flush_quick_input_events(window, cx);
+    }
+
+    /// `keybindingService.lookupKeybindings(command)` as a quick navigation takes them: the one-chord ones.
+    pub(super) fn quick_navigate_keys(&self, command: &str) -> Vec<crate::keybindings::Chord> {
+        self.keybindings.resolver.lookup_keybindings(command).into_iter().filter(|item| item.keybinding.len() == 1).map(|item| item.keybinding[0]).collect()
     }
 
     /// `QuickAccessController.show`: reuses a visible picker of the same provider, else fills a new one, its first
@@ -426,13 +448,21 @@ impl Workbench {
             if pick.recently_used {
                 buttons.push(Button { handle: 1, codicon: Some("close".into()), tooltip: Some(crate::nls::localize_key(Some("vs/platform/quickinput/browser/commandsQuickAccess#removeFromRecentlyUsed"), "Remove from Recently Used").into_owned()), ..Button::default() });
             }
+            // `toCommandPick`: the label, and the keybinding when there is one; not the alias or the id.
+            let aria_label = match keybinding {
+                Some(item) => crate::nls::localize_args("vs/platform/quickinput/browser/commandsQuickAccess#commandPickAriaLabelWithKeybinding", "{0}, {1}", &[&pick.label, &crate::keybindings::aria_label(&item.keybinding)]),
+                None => pick.label.clone(),
+            };
             entries.push(Entry::Item(Item {
                 handle: accepts.len() as i64,
                 label: pick.label.clone(),
+                aria_label: Some(aria_label.into()),
                 description: pick.description,
+                detail: pick.detail,
                 buttons,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 label_highlights: pick.label_highlights,
+                detail_highlights: pick.detail_highlights,
                 tooltip: pick.tooltip,
                 ..Item::default()
             }));
@@ -609,6 +639,11 @@ pub fn is_files_picker(value: &str) -> bool {
 
 pub fn is_views_picker(value: &str) -> bool {
     Provider::for_value(value) == Provider::Views
+}
+
+/// The `edt` providers' `contextKey`, `inEditorsPicker`.
+pub fn is_editors_picker(value: &str) -> bool {
+    matches!(Provider::for_value(value), Provider::Editors(_))
 }
 
 /// `adjustValueSelection`: the caret at the end when the value is kept, else everything after the prefix selected.

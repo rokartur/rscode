@@ -87,11 +87,11 @@ fn commands_list_their_keybindings_and_menus_with_the_implicit_command_palette()
     let Cell::Keybindings(keybindings) = &rows[1][2] else { panic!("the keybindings cell") };
     assert_eq!(keybindings.len(), 1);
     let platform_key = match crate::keybindings::OS {
-        crate::keybindings::Os::Macintosh => "⌘",
-        crate::keybindings::Os::Windows => "Alt",
-        crate::keybindings::Os::Linux => crate::keybindings::ui_modifier_labels(crate::keybindings::OS).0[1],
+        crate::keybindings::Os::Macintosh => "⌘".to_owned(),
+        crate::keybindings::Os::Windows => "Alt".to_owned(),
+        crate::keybindings::Os::Linux => crate::keybindings::ui_modifier_labels(crate::keybindings::OS).0[1].to_string(),
     };
-    assert!(keybindings[0][0].contains(&platform_key.to_owned()), "the platform's key wins: {keybindings:?}");
+    assert!(keybindings[0][0].contains(&platform_key), "the platform's key wins: {keybindings:?}");
     assert_eq!(rows[2][1], text(""));
 }
 
@@ -199,4 +199,20 @@ fn commands_handle_a_non_array_command_palette_menu() {
         assert_eq!(rows[0][0], markdown("`a.run`"));
         assert_eq!(rows[0][3], markdown("`commandPalette`"));
     }
+}
+
+#[test]
+fn a_zed_package_lists_what_it_contributes_and_its_language_servers() {
+    let folder = std::env::temp_dir().join(format!("zed-features-{}", std::process::id()));
+    exthost::zed_manifest::test_support::write_package(&folder);
+    let mut extensions = vec![exthost::scan::scan_extension(&folder, false).unwrap()];
+    std::fs::remove_dir_all(&folder).unwrap();
+    exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
+    let manifest = &extensions[0].description;
+    let labels: Vec<_> = features(manifest, false).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(labels, ["Debuggers", "Language Servers", "Programming Languages", "Settings", "Settings Default Overrides", "Themes"]);
+    assert_eq!(rows(feature_data(manifest, "zedLanguageServers")), (vec!["ID".into(), "Languages".into()], vec![vec![text("taplo"), text("TOML")]]));
+    let (_, languages) = rows(feature_data(manifest, "languages"));
+    let toml = languages.iter().find(|row| row[0] == text("toml")).expect("the TOML language");
+    assert_eq!(toml[3], text("\u{2714}\u{fe0e}"), "the TOML language has a grammar");
 }

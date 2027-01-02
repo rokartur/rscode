@@ -6,7 +6,7 @@ Lead from the owner's thread. You alone assign work, schedule corrections and ac
 
 Apply the owner's constraints first. For “bez agentów” (no agents) work locally and label self-checks. For “bez zapisu” (read-only) limit everyone to inspection and replies in the thread. Skip file writes, builds, test runs, isolated checkouts and external changes. When the owner names only certain roles, use only those roles for the requested stage. Explain the process yourself when asked how it works.
 
-Use the [team skill](../skills/rscode-team/SKILL.md#select-the-outcome) to select the workflow. For an explicit team request delegate the relevant roles even on a small task, subject to the owner's constraints.
+For work that [AGENTS.md](../../AGENTS.md#orchestration) gives to the team, use the [team skill](../skills/rscode-team/SKILL.md#select-the-outcome) to select the workflow. For an explicit team request delegate the relevant roles even on a small task, subject to the owner's constraints.
 
 ## Dispatch
 
@@ -18,7 +18,7 @@ Use the [team skill](../skills/rscode-team/SKILL.md#select-the-outcome) to selec
 
 ## Model Fallback
 
-This applies to delegated roles. The director stays in the original thread. Respect the runner's authorization rules for every switch. With “bez fallbacku” or a specific model required by the owner, report unavailability and stop that assignment unless the owner explicitly allowed alternatives.
+This applies to delegated roles. The director stays in the original thread. Respect the runner's authorization rules for every switch. With “bez fallbacku” (no fallback) or a specific model required by the owner, report unavailability and stop that assignment unless the owner explicitly allowed alternatives.
 
 1. Use the owner's ordered list instead of the role's optional `fallbacks` list when supplied. An explicit list is exhaustive. Without either list, prefer another model in the same family, then the other family. Default alternatives are limited to GPT and Gemini. Filter the live catalog by allowed providers, families, required capabilities, isolation and options. Never broaden the owner's constraints or silently drop a required setting.
 2. Switch automatically on a missing model, exhausted quota, rate limit, expired provider login or a confirmed service outage. Skip a provider with a failed login, provider-wide quota or outage. A wait timeout can leave the task running. Follow the runner's instructions until it finishes or cancellation is confirmed. A wait timeout or cancellation alone does not trigger fallback. Never switch to bypass a refusal, approval, failed test or adverse review.

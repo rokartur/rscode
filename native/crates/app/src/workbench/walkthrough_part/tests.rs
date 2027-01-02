@@ -24,6 +24,7 @@ fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTe
     let (workbench, cx) =
         cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&extensions), Arc::new(Mutex::new(settings)), HostSync::new(sender), cx));
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     run(&workbench, "workbench.action.showInteractivePlayground", cx);
     (workbench, cx, receiver)
 }
@@ -323,17 +324,36 @@ fn kb_macros_become_shortcuts_or_unbound() {
 #[test]
 fn spans_render_as_on_macos() {
     let line = "press <span class=\"mac-only windows-only\">any of `` ⇧↓ ``. Also</span> <span class=\"shortcut mac-only\">`⇧⌥`</span><span class=\"shortcut windows-only linux-only\">`Shift+Alt`</span> while";
-    assert_eq!(expand_spans(line, "⌥"), "press any of `` ⇧↓ ``. Also `⇧⌥` while");
+    assert_eq!(expand_spans_on(line, false, Os::Macintosh), "press any of `` ⇧↓ ``. Also `⇧⌥` while");
     let modifier = "with <span class=\"shortcut\"><span class=\"multi-cursor-modifier\"></span>+Click</span> to";
-    assert_eq!(expand_spans(modifier, "⌥"), "with `` ⌥+Click `` to");
-    assert_eq!(expand_spans("a <span class=\"linux-only\">b</span>c", "⌥"), "a c");
+    assert_eq!(expand_spans_on(modifier, false, Os::Macintosh), "with `` ⌥+Click `` to");
+    assert_eq!(expand_spans_on(modifier, true, Os::Macintosh), "with `` ⌘+Click `` to");
+    assert_eq!(expand_spans_on("a <span class=\"linux-only\">b</span>c", false, Os::Macintosh), "a c");
+}
+
+#[test]
+fn spans_filter_to_target_platform() {
+    let line = "press <span class=\"mac-only windows-only\">A</span><span class=\"linux-only\">B</span> <span class=\"shortcut mac-only\">`⇧⌥`</span><span class=\"shortcut windows-only linux-only\">`Shift+Alt`</span>";
+    assert_eq!(expand_spans_on(line, false, Os::Windows), "press A `Shift+Alt`");
+    assert_eq!(expand_spans_on(line, false, Os::Linux), "press B `Shift+Alt`");
+    assert_eq!(expand_spans_on(line, false, Os::Macintosh), "press A `⇧⌥`");
+}
+
+#[test]
+fn multi_cursor_modifier_uses_localized_keybinding_labels() {
+    let _pack = crate::nls::test_pack::set(json!({ "vs/base/common/keybindingLabels": { "ctrlKey": "Strg", "altKey": "Alternativ" } }));
+    let span = "<span class=\"shortcut\"><span class=\"multi-cursor-modifier\"></span>+Click</span>";
+    for os in [Os::Windows, Os::Linux] {
+        assert_eq!(expand_spans_on(span, true, os), "`` Strg+Click ``");
+        assert_eq!(expand_spans_on(span, false, os), "`` Alternativ+Click ``");
+    }
 }
 
 #[test]
 fn command_links_render_as_text() {
     let blocks = parse("our [keyboard reference guide](command:workbench.action.keybindingsReference) and [docs](https://code.visualstudio.com/docs)");
     let Block::Paragraph(inline) = &blocks[0] else { panic!("a paragraph") };
-    let links: Vec<_> = inline.spans.iter().filter_map(|span| span.link.clone()).collect();
+    let links: Vec<_> = inline.spans.iter().filter_map(|span| span.link.as_deref()).collect();
     assert_eq!(links, ["https://code.visualstudio.com/docs"]);
 }
 
@@ -354,4 +374,26 @@ fn an_h4_is_uppercase(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| HeadingPage(workbench, block));
     cx.run_until_parked();
     assert!(cx.debug_bounds("walkthrough-heading TIPS AND TRICKS").is_some());
+}
+
+/// editorWalkThrough.ts: the playground itself is a `WalkThroughInput`, no text editor input. Only its snippets are
+/// documents of the host; its tab is an `UnknownInput` without an editor id (mainThreadEditorTabs.ts `_buildTabObject`).
+#[gpui::test]
+fn the_playground_page_is_no_text_document_for_extensions(cx: &mut TestAppContext) {
+    let (_workbench, _cx, receiver) = workbench(cx);
+    let messages: Vec<HostMessage> = receiver.try_iter().collect();
+    let deltas: Vec<&Value> = messages.iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| &message.args[0]).collect();
+    let schemes: Vec<&Value> = deltas.iter().flat_map(|delta| delta["addedDocuments"].as_array().into_iter().flatten()).map(|document| &document["uri"]["scheme"]).collect();
+    assert!(!schemes.is_empty() && schemes.iter().all(|scheme| *scheme == SNIPPET_SCHEME), "{schemes:?}");
+    let tab = messages
+        .iter()
+        .flat_map(|message| match message.method {
+            "$acceptEditorTabModel" => message.args[0].as_array().into_iter().flatten().flat_map(|group| group["tabs"].as_array().into_iter().flatten()).collect(),
+            "$acceptTabOperation" => vec![&message.args[0]["tabDto"]],
+            _ => Vec::new(),
+        })
+        .last()
+        .expect("the host has the playground's tab");
+    assert_eq!((&tab["label"], &tab["input"], tab.get("editorId")), (&json!("Editor Playground"), &json!({ "kind": 0 }), None));
+    assert!(tab["id"].as_str().unwrap().starts_with("0~undefined-workbench.editors.walkThroughInput-walkThrough:"), "{}", tab["id"]);
 }

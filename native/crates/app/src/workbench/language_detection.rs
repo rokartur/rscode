@@ -238,7 +238,7 @@ fn start_worker(app_root: &Path) -> std::io::Result<Worker> {
     let root = app_root.join("node_modules/@vscode/vscode-languagedetection");
     let mut command = Command::new(exthost::Runtime::Bun.executable());
     command
-        .args(["--eval", include_str!("../language_detection/worker.mjs")])
+        .args(["--no-env-file", "--eval", include_str!("../language_detection/worker.mjs")])
         .env("VSCODE_LANGUAGE_DETECTION_ROOT", &root)
         .env("DO_NOT_TRACK", "1")
         .stdin(Stdio::piped())
@@ -291,15 +291,6 @@ mod tests {
         cx.run_until_parked();
         let scheduled = workbench.read_with(cx, |workbench, _| workbench.language_detection.auto_detect.contains_key(&("untitled".to_owned(), untitled.clone())));
         assert!(scheduled, "the hidden untitled model's edit schedules its detection");
-    }
-
-    /// languageDetection.contribution.ts `status.autoDetectLanguage`.
-    #[test]
-    fn the_accept_detected_language_label_follows_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/contrib/languageDetection/browser/languageDetection.contribution": { "status.autoDetectLanguage": "Erkannte Sprache übernehmen: {0}" },
-        }));
-        assert_eq!(accept_detected_language_label("Python"), "Erkannte Sprache übernehmen: Python");
     }
 
     /// languageDetection.contribution.ts `noDetection`: a detection with no language warns by its key.

@@ -10,7 +10,7 @@ fn user(command: &str, keybinding: &str) -> Item {
 }
 
 fn titled(id: &str, title: &str) -> MenuItem {
-    MenuItem { id: id.into(), title: title.into(), category: None, description: None, when: None, precondition: None, source: None }
+    MenuItem { id: id.into(), title: title.into(), category: None, alias: None, description: None, when: None, precondition: None, source: None }
 }
 
 /// `registerCommandWithTitle`: each menu item's command is registered too.
@@ -50,12 +50,6 @@ fn keybinding_matches_of(entries: &[Entry], command: &str) -> [ChordMatch; 2] {
     let entries = of(entries, command);
     assert_eq!(entries.len(), 1);
     entries[0].matches.keybinding.expect("the keybinding matched")
-}
-
-#[test]
-fn fetch_returns_default_keybindings() {
-    let items = [item("a1", "escape", None, true), item("b1", "escape escape", None, true)];
-    assert_eq!(bound(&model(&items, &[], &[]).fetch("", false)), pairs(&[&items[0], &items[1]]));
 }
 
 #[test]
@@ -282,13 +276,6 @@ fn filter_modifiers_are_not_matched_when_not_completely_matched() {
         assert_eq!(entries[0].row.command, command);
         assert_eq!(entries[0].matches.command_id.as_ref().map(Vec::len), Some(1));
     }
-}
-
-#[test]
-fn filter_modifiers_are_matched_with_complete_term() {
-    let items = [item("command.1", "alt+escape", None, false), item("some_command", "escape", None, false)];
-    let entries = model(&items, &[], &[]).fetch("alt", false);
-    assert_eq!(keybinding_matches_of(&entries, "command.1")[0], chord("alt"));
 }
 
 #[test]

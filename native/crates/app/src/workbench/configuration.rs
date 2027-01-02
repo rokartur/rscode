@@ -219,8 +219,21 @@ impl Workbench {
         Ok(())
     }
 
+    /// textEditor.ts updates the code editor's configuration for resource and language overrides too.
+    pub(super) fn surrounding_lines_changed(&mut self, change: &Change) {
+        if change.overrides.is_empty() && !affects(change, "editor.cursorSurroundingLines") && !affects(change, "editor.cursorSurroundingLinesStyle") {
+            return;
+        }
+        for editor in self.editors.all_editors().chain(self.editors.peek_editors.iter().map(|peek| &peek.editor)) {
+            editor.text_model().surrounding_lines.set(None);
+        }
+        self.refresh_surrounding_lines();
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
+        self.surrounding_lines_changed(change);
+        self.part_grid.layout_settings_changed(change);
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
@@ -240,22 +253,44 @@ impl Workbench {
             self.restore_product_icon_theme();
         }
         if ["workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"].iter().any(|key| affects(change, key)) {
-            self.customize_theme();
+            self.customize_theme(cx);
             self.semantic_tokens_settings_changed(true, cx);
             // themeService.ts fires `onDidColorThemeChange` for customizations too.
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
+        if ["window.glass.opacity", "window.glass.blur"].iter().any(|key| affects(change, key)) {
+            self.customize_theme(cx);
+        }
+        if affects(change, "workbench.experimental.modernUI") {
+            self.theme.set_modern_ui(self.modern_ui());
+            self.sync_kwin_blur(cx);
+        }
         if affects(change, crate::languages::PREFER_TREE_SITTER) {
             self.refresh_tokenizations(cx);
+        }
+        // workspaceWatcher.ts `onDidChangeConfiguration`.
+        if ["files.watcherExclude", "files.watcherInclude"].iter().any(|key| affects(change, key)) {
+            self.start_file_watcher(cx);
         }
         // filesConfigurationService.ts `onDidChangeReadonly` on the `files.readonly*` settings.
         if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
             self.send_readonly_states();
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
+        // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
+        let label_format_changed = affects(change, "workbench.editor.labelFormat");
+        if label_format_changed {
+            self.editor_groups.tab_descriptions.borrow_mut().clear();
+        }
+        if label_format_changed || affects(change, "workbench.editor.showTabIndex") {
+            self.invalidate_wrapped_tab_widths();
+        }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
+        }
+        if affects(change, "workbench.editor.openPositioning") || affects(change, "workbench.editor.focusRecentEditorAfterClose") {
+            self.read_editor_group_settings();
         }
         if affects(change, "scm.repositories.selectionMode") {
             self.scm_selection_mode_changed();
@@ -300,6 +335,9 @@ impl Workbench {
         if affects(change, "editor.stickyScroll") {
             self.sticky_outline_providers_changed(cx);
         }
+        if affects(change, "editor.occurrencesHighlight") || change.overrides.iter().any(|(_, keys)| keys.iter().any(|key| key == "editor.occurrencesHighlight")) {
+            self.occurrences_highlight_setting_changed();
+        }
         if affects(change, "editor.semanticHighlighting.enabled") {
             self.semantic_tokens_settings_changed(false, cx);
         }
@@ -321,6 +359,9 @@ impl Workbench {
             let source = crate::timeline::LOCAL_HISTORY_SOURCE.to_string();
             self.load_timeline(true, Some(vec![source]), super::timeline_view::TRIGGER_AUTOMATIC, cx);
         }
+        if affects(change, "terminal.integrated") {
+            self.configure_terminals();
+        }
         if affects(change, "editor.defaultFormatter") {
             self.refresh_language_status(cx);
         }
@@ -329,6 +370,12 @@ impl Workbench {
         }
         if ["http.proxy", "http.noProxy", "http.proxyAuthorization"].iter().any(|key| affects(change, key)) {
             self.apply_proxy_settings();
+        }
+        if affects(change, exthost::stores::REQUEST_TIMEOUT_SETTING) {
+            self.apply_extensions_request_timeout();
+        }
+        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None, cx) {
+            self.editors_changed(cx);
         }
         self.settings_editor_configuration_changed(cx);
         cx.notify();
@@ -347,6 +394,12 @@ impl Workbench {
             exthost::request::set_session_proxy(proxy);
         }
         exthost::request::set_proxy_authorization(user_local("http.proxyAuthorization").and_then(|value| value.as_str().map(str::to_owned)));
+    }
+
+    /// extensionGalleryService.ts `getRequestTimeout`, which reads the setting for each request.
+    pub fn apply_extensions_request_timeout(&self) {
+        let settings = self.settings.lock().unwrap();
+        exthost::stores::set_request_timeout(settings.configuration.get_value(Some(exthost::stores::REQUEST_TIMEOUT_SETTING), &Default::default()).as_ref());
     }
 
     pub(super) fn model_creation_options(&self) -> Vec<CreationOptions> {
@@ -376,8 +429,9 @@ impl Workbench {
         for editor in self.editors.all_editors() {
             let mut model = editor.model.borrow_mut();
             let document = &mut model.document;
-            let tree_sitter = !document.too_large_for_tokenization && crate::languages::tree_sitter_grammar(&document.language_id, &settings).is_some();
-            if tree_sitter != document.tokens.is_tree_sitter() {
+            let grammar = if document.too_large_for_tokenization { None } else { self.languages.tree_sitter_grammar(&document.language_id, &settings) };
+            if !document.tokens.uses_tree_sitter(grammar.as_ref()) {
+                self.document_symbols.invalidate(editor.model_id);
                 document.tokens = self.languages.tokenization(&document.language_id, &settings, document.too_large_for_tokenization, &document.lines);
             }
         }

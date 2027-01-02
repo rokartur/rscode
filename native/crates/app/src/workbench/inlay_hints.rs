@@ -19,7 +19,6 @@ use crate::languages::Languages;
 use crate::theme::Theme;
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
-use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
 /// `_updateHintsDecorators`: after an edit the hints before the cursor keep their lengths this long at least.
@@ -76,7 +75,7 @@ struct RenderedPart {
 
 impl Workbench {
     pub(super) fn register_inlay_hints(&mut self) {
-        self.commands.register("_executeInlayHintProvider", |workbench, args, _, cx| workbench.execute_inlay_hint_provider(&args, cx));
+        self.register_model_command("_executeInlayHintProvider", |workbench, args, cx| workbench.execute_inlay_hint_provider(&args, cx));
     }
 
     /// `_update` on another model, language or provider set: the shown hints go, the cached ones of the model
@@ -618,12 +617,10 @@ impl Workbench {
         self.schedule_inlay_hints(Duration::ZERO, cx);
     }
 
-    /// clickLinkGesture.ts `hasTriggerModifier`: Cmd, or Alt when `editor.multiCursorModifier` is `ctrlCmd`.
+    /// clickLinkGesture.ts `hasTriggerModifier`: Cmd (Ctrl off macOS), or Alt when `editor.multiCursorModifier` is
+    /// `ctrlCmd`.
     fn link_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.active_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" {
-            true => modifiers.alt,
-            false => modifiers.platform,
-        }
+        self.link_modifiers(modifiers).0
     }
 
     /// `_executeInlayHintProvider`: every provider's hints in a range of a model, by position.

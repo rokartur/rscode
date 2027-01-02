@@ -50,10 +50,12 @@ impl<'a> FileWalker<'a> {
             let root = &folder_query.folder;
             let mut nested = Vec::new();
             for other in &query.folder_queries {
-                if &other.folder != root && is_equal_or_parent(&other.folder, root, query.ignore_glob_case) {
-                    let relative = other.folder.strip_prefix(root).unwrap_or(&other.folder).to_string_lossy().into_owned();
-                    expression.insert(relative.clone(), Value::Bool(true));
-                    nested.push(relative);
+                if !files::paths_equal(&other.folder, root) && is_equal_or_parent(&other.folder, root, query.ignore_glob_case) {
+                    let relative = crate::query::relative_path(root, &other.folder, query.ignore_glob_case).expect("a nested folder is under its root");
+                    if !relative.is_empty() {
+                        expression.insert(relative.clone(), Value::Bool(true));
+                        nested.push(relative);
+                    }
                 }
             }
             nested_root_folders.insert(root.clone(), nested);
@@ -113,7 +115,8 @@ impl<'a> FileWalker<'a> {
         let reincluded_filter = exclude_exceptions.map(|_| self.exception_run_filter(folder_query));
         let mut relative_files = Vec::new();
         let finished = ripgrep::run(rg, &args, root, cancellation, follows_symlinks, &mut |line| {
-            let relative_path: String = line.nfc().collect();
+            // Mac file names may be decomposed on disk. Elsewhere a normalized path can name another file.
+            let relative_path: String = if cfg!(target_os = "macos") { line.nfc().collect() } else { line.to_string() };
             if relative_path.is_empty() || paths_to_skip.is_some_and(|skip| skip.contains(&relative_path)) {
                 return true;
             }
@@ -277,11 +280,10 @@ fn rg_args(query: &Query, folder_query: &FolderQuery, exclude: &Expression, excl
         args.extend(["--glob-case-insensitive", "--ignore-file-case-insensitive"].map(String::from));
     }
     let mut push_glob = |glob: String| {
-        // macOS file names may be stored decomposed, so the glob goes in both forms.
-        let decomposed: String = glob.nfd().collect();
-        let differs = decomposed != glob;
+        // Only macOS needs the alternate spelling; elsewhere a glob can select just one spelling.
+        let decomposed = cfg!(target_os = "macos").then(|| glob.nfd().collect::<String>()).filter(|decomposed| decomposed != &glob);
         args.extend(["-g".to_string(), glob]);
-        if differs {
+        if let Some(decomposed) = decomposed {
             args.extend(["-g".to_string(), decomposed]);
         }
     };
@@ -447,11 +449,7 @@ fn basename(path: &str) -> &str {
 
 /// `extpath.isEqualOrParent`.
 fn is_equal_or_parent(path: &Path, candidate: &Path, ignore_case: bool) -> bool {
-    if ignore_case {
-        let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-        return lower(path).starts_with(lower(candidate));
-    }
-    path.starts_with(candidate)
+    crate::query::relative_path(candidate, path, ignore_case).is_some()
 }
 
 #[cfg(test)]
@@ -494,6 +492,23 @@ mod tests {
         assert_eq!(prepare_query_lowercase("Ma*in \"x\"#"), "mainx");
     }
 
+    #[test]
+    fn nested_search_roots_normalize_dot_and_repeated_separators() {
+        for outer in ["/repo/./src", "/repo//src"] {
+            let outer_path = PathBuf::from(outer);
+            let inner_path = PathBuf::from("/repo/src/lib");
+            let query = Query {
+                folder_queries: vec![
+                    FolderQuery { folder: outer_path.clone(), ..FolderQuery::default() },
+                    FolderQuery { folder: inner_path, ..FolderQuery::default() },
+                ],
+                ..Query::default()
+            };
+            let walker = FileWalker::new(&query);
+            assert_eq!(walker.nested_root_folders[&outer_path], ["lib"], "outer={outer}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn too_many_symlink_loops_list_the_folder_again_without_following_them() {
@@ -505,6 +520,46 @@ mod tests {
         assert_eq!(found, ["a.txt", "b.txt", "c.txt"]);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_search_preserves_distinct_names_after_ripgrep_lists_them() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!("rscode-search-unicode-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let composed = "caf\u{e9}.txt";
+        let decomposed = "cafe\u{301}.txt";
+        fs::write(root.join(composed), "composed").unwrap();
+        fs::write(root.join(decomposed), "decomposed").unwrap();
+        let rg = root.join("rg");
+        // Feed the exact file names ripgrep reports. The callback resolves each path as Quick Open does.
+        fs::write(&rg, format!("#!/bin/sh\nprintf '%s\\n' '{composed}' '{decomposed}'\n")).unwrap();
+        fs::set_permissions(&rg, fs::Permissions::from_mode(0o755)).unwrap();
+        let query = Query { folder_queries: vec![FolderQuery { folder: root.clone(), ..FolderQuery::default() }], ..Query::default() };
+        let mut found = Vec::new();
+        let result = search(&query, &rg, &Cancellation::default(), &mut |folder, path| {
+            found.push((path.to_string(), fs::read_to_string(folder.join(path))));
+        });
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        let found: Vec<_> = found.into_iter().map(|(path, text)| (path, text.unwrap())).collect();
+        assert_eq!(found, [(composed.to_string(), "composed".to_string()), (decomposed.to_string(), "decomposed".to_string())]);
+    }
+
+    #[test]
+    fn rg_args_use_decomposed_glob_variants_only_on_macos() {
+        let query = Query { include_pattern: Some(expression(json!({ "caf\u{e9}.txt": true }))), ..Query::default() };
+        let folder = FolderQuery { folder: "/w".into(), ..FolderQuery::default() };
+        let exclude = expression(json!({ "caf\u{e9}.json": true }));
+        let (args, _) = rg_args(&query, &folder, &exclude, None);
+        let globs: Vec<_> = args.windows(2).filter(|pair| pair[0] == "-g").map(|pair| pair[1].as_str()).collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(globs, ["/caf\u{e9}.txt", "/cafe\u{301}.txt", "!/caf\u{e9}.json", "!/cafe\u{301}.json"]);
+        } else {
+            assert_eq!(globs, ["/caf\u{e9}.txt", "!/caf\u{e9}.json"]);
+        }
+    }
+
     #[test]
     fn directory_tree_adds_parent_folders() {
         let mut tree = HashMap::new();
@@ -514,5 +569,19 @@ mod tests {
         assert_eq!(tree["."], ["a", "d.ts"]);
         assert_eq!(tree["a"], ["a/b"]);
         assert_eq!(tree["a/b"], ["a/b/c.ts"]);
+    }
+
+    #[test]
+    fn nested_folder_queries_normalize_relative_excludes_when_ignoring_case() {
+        let query = Query {
+            folder_queries: vec![
+                FolderQuery { folder: PathBuf::from("/Workspace/Root"), ..FolderQuery::default() },
+                FolderQuery { folder: PathBuf::from("/workspace/root/Sub"), ..FolderQuery::default() },
+            ],
+            ignore_glob_case: true,
+            ..Query::default()
+        };
+        let walker = FileWalker::new(&query);
+        assert_eq!(walker.nested_root_folders[Path::new("/Workspace/Root")], ["Sub"]);
     }
 }

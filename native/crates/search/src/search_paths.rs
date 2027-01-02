@@ -64,7 +64,7 @@ pub fn expanded_text_query(pattern: &Value, workspace: &Workspace, include: &str
     query.folder_queries = folder_queries
         .into_iter()
         .filter_map(|mut folder_query| {
-            let Some(excluded) = excludes.search_paths.iter().find(|search_path| search_path.search_path == folder_query.folder) else { return Some(folder_query) };
+            let Some(excluded) = excludes.search_paths.iter().find(|search_path| files::paths_equal(&search_path.search_path, &folder_query.folder)) else { return Some(folder_query) };
             let pattern = excluded.pattern.clone()?;
             folder_query.exclude_pattern.get_or_insert_with(Expression::new).extend(pattern);
             Some(folder_query)
@@ -78,12 +78,13 @@ pub fn expanded_text_query(pattern: &Value, workspace: &Workspace, include: &str
 /// `commonQuery` with `onlyOpenEditors` (`commonQueryFromFileList`): only the open editors the query includes are
 /// searched, each under its workspace folder or its parent folder.
 pub fn restrict_to_open_editors(query: &mut Query, open_editors: &[PathBuf], workspace: &Workspace) {
+    let ignore_case = cfg!(windows);
     let mut folder_queries: Vec<FolderQuery> = Vec::new();
     for file in open_editors.iter().filter(|file| path_included_in_query(query, file)) {
-        let workspace_folder = workspace.folders.iter().map(|folder| folder.path).find(|folder| file.starts_with(folder));
+        let workspace_folder = workspace.folders.iter().map(|folder| folder.path).filter(|folder| crate::query::relative_path(folder, file, ignore_case).is_some()).max_by_key(|folder| folder.components().count());
         let Some(root) = workspace_folder.or_else(|| file.parent()) else { continue };
-        let relative = file.strip_prefix(root).expect("root contains the file").to_string_lossy().replace('\\', "/");
-        let index = match folder_queries.iter().position(|folder_query| folder_query.folder == root) {
+        let relative = crate::query::relative_path(root, file, ignore_case).expect("root contains the file");
+        let index = match folder_queries.iter().position(|folder_query| files::paths_equal(&folder_query.folder, root)) {
             Some(index) => index,
             None => {
                 folder_queries.push(FolderQuery { folder: root.to_path_buf(), include_pattern: Some(Expression::new()), ..FolderQuery::default() });
@@ -101,7 +102,7 @@ pub fn restrict_to_open_editors(query: &mut Query, open_editors: &[PathBuf], wor
 /// `resolveResourcesForSearchIncludes`: the include patterns for folders, `./`-relative where the owning folder's
 /// name is unique, else the absolute path.
 pub fn resolve_resources_for_search_includes(resources: &[PathBuf], workspace: &Workspace) -> Vec<String> {
-    let relative = |folder: &Path, resource: &Path| resource.strip_prefix(folder).ok().map(|rest| rest.to_string_lossy().replace('\\', "/"));
+    let relative = |folder: &Path, resource: &Path| crate::query::relative_path(folder, resource, cfg!(windows));
     let mut folder_paths = Vec::new();
     let mut seen = Vec::new();
     for resource in resources {
@@ -112,7 +113,7 @@ pub fn resolve_resources_for_search_includes(resources: &[PathBuf], workspace: &
         let folder_path = match workspace.single_folder {
             true => relative(workspace.folders[0].path, resource).filter(|path| !path.is_empty()).map(|path| format!("./{path}")),
             false => {
-                let owning = workspace.folders.iter().filter(|folder| resource.starts_with(folder.path)).max_by_key(|folder| folder.path.as_os_str().len());
+                let owning = workspace.folders.iter().filter(|folder| relative(folder.path, resource).is_some()).max_by_key(|folder| folder.path.components().count());
                 owning.map(|folder| match workspace.folders.iter().filter(|other| other.name == folder.name).count() == 1 {
                     true => match relative(folder.path, resource).unwrap_or_default() {
                         rest if rest.is_empty() => format!("./{}", folder.name),
@@ -150,12 +151,15 @@ pub fn parse_search_paths(pattern: &str, workspace: &Workspace) -> Result<Search
         if segment.is_empty() {
             continue;
         }
-        let segment = match workspace.home {
-            Some(home) => untildify(segment, home),
-            None => segment.to_string(),
-        };
-        if is_search_path(&segment) {
-            search_paths.push(segment);
+        if let Some(home) = workspace.home.map(Path::new).filter(|home| home.is_absolute())
+            && let Some(rest) = segment.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+        {
+            // Only the user-written suffix is a glob; the known home folder is literal.
+            search_paths.push((Some(home), format!("./{}", rest.trim_start_matches(['/', '\\']))));
+            continue;
+        }
+        if is_search_path(segment) {
+            search_paths.push((None, segment.to_string()));
             continue;
         }
         let mut glob = segment.trim_end_matches('/').trim_end_matches('\\').to_string();
@@ -177,26 +181,22 @@ fn is_search_path(segment: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
-/// `untildify`: a leading `~` is the user's home.
-fn untildify(path: &str, home: &str) -> String {
-    match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => format!("{home}{rest}"),
-        _ => path.to_string(),
-    }
-}
-
 /// `expandGlobalGlob`; ripgrep cannot read nested `{}`, so the two globs stay apart (#32761).
 fn expand_global_glob(pattern: &str) -> [String; 2] {
     [format!("**/{pattern}/**"), format!("**/{pattern}")].map(|glob| glob.replace("**/**", "**"))
 }
 
 /// `expandSearchPathPatterns`: one entry per folder, its patterns merged in the order they came.
-fn expand_search_path_patterns(search_paths: &[String], workspace: &Workspace) -> Result<Vec<SearchPathPattern>, String> {
+fn expand_search_path_patterns(search_paths: &[(Option<&Path>, String)], workspace: &Workspace) -> Result<Vec<SearchPathPattern>, String> {
     let mut expanded: Vec<SearchPathPattern> = Vec::new();
-    for search_path in search_paths {
+    for (home, search_path) in search_paths {
         let (path_portion, glob_portion) = split_glob_from_path(search_path);
         let glob_portion = glob_portion.map(|glob| normalize_glob_pattern(&glob));
-        for (folder, folder_pattern) in expand_one_search_path(&path_portion, workspace)? {
+        let folders = match home {
+            Some(home) => vec![(normalize(&home.join(path_portion)), None)],
+            None => expand_one_search_path(&path_portion, workspace)?,
+        };
+        for (folder, folder_pattern) in folders {
             for pattern in resolve_one_search_path_pattern(folder_pattern, glob_portion.as_deref()) {
                 match expanded.iter_mut().find(|known| known.search_path == folder) {
                     Some(known) => {
@@ -302,3 +302,24 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn open_editors_and_includes_match_windows_paths_case_insensitively() {
+        let folders = [WorkspaceFolder { path: Path::new(r"C:\Repo"), name: "Repo" }];
+        let workspace = Workspace { folders: &folders, single_folder: true, home: None };
+        let mut query = Query::default();
+        let open = [PathBuf::from(r"\\?\c:\repo\src\Main.rs")];
+        restrict_to_open_editors(&mut query, &open, &workspace);
+        assert_eq!(query.folder_queries.len(), 1);
+        assert_eq!(query.folder_queries[0].include_pattern.as_ref().unwrap().keys().collect::<Vec<_>>(), ["src/Main.rs"]);
+        assert_eq!(resolve_resources_for_search_includes(&[PathBuf::from(r"c:\repo\src\Main.rs")], &workspace), ["./src/Main.rs"]);
+
+        let folders = [WorkspaceFolder { path: Path::new(r"\\?\C:\repo"), name: "repo" }, WorkspaceFolder { path: Path::new(r"C:\repo\x"), name: "x" }];
+        let workspace = Workspace { folders: &folders, single_folder: false, home: None };
+        assert_eq!(resolve_resources_for_search_includes(&[PathBuf::from(r"C:\repo\x")], &workspace), ["./x"]);
+    }
+}

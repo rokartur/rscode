@@ -29,6 +29,13 @@ pub enum TreeRow {
     Resource { index: usize, depth: usize },
 }
 
+/// The view mode settings that shape a group's rows, read once per frame in `scm_changes_pane`.
+pub(super) struct ScmViewMode {
+    pub(super) tree: bool,
+    pub(super) sort_key: String,
+    pub(super) compact: bool,
+}
+
 impl Workbench {
     pub(super) fn register_scm_view_mode_commands(&mut self) {
         for (ids, mode) in [(["workbench.scm.action.setListViewMode", "workbench.scm.action.setListViewModeNavigation"], "list"), (["workbench.scm.action.setTreeViewMode", "workbench.scm.action.setTreeViewModeNavigation"], "tree")] {
@@ -51,36 +58,39 @@ impl Workbench {
 
     /// `ResourceRenderer` of a folder node: twistie, folder icon, the compressed label and `MenuId.SCMResourceFolderContext`
     /// inline on hover and as its context menu, run with the folder's resources (`RepositoryPaneActionRunner`).
-    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, context: Rc<crate::contextkey::KeyContext>, cx: &mut Context<Self>) -> Stateful<Div> {
+    #[allow(clippy::too_many_arguments, reason = "provider, group, folder path and label, depth, tree indent and menu context")]
+    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, tree_indent: f32, context: Rc<crate::contextkey::KeyContext>, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let key = (provider.handle, group.handle, path);
         let expanded = !self.scm.collapsed_folders.contains(&key);
         let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground));
         let label_margin = if icon.is_some() { 6. } else { 3. };
         let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
+        let hovered = self.scm.hovered_row.as_ref() == Some(&id);
+        let hover_id = id.clone();
         let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
-        let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
         let folder = root.join(&key.2);
-        let args: Vec<Value> = folder_resources(&folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
         // renderCompressedElements: `fileDecorations: { colors: false, badges: true }`; labels.ts titles the label with
         // its path, then the decoration's tooltip.
         let decoration = self.file_decoration(&folder, true);
-        let badge = self.decoration_badge(decoration.as_ref(), foreground);
+        let badge = self.scm_decoration_badge(decoration.as_ref(), foreground, Some(format!("scm-folder-badge-{}-{}-{}", provider.handle, group.handle, key.2.display())));
         let title = match decoration.as_ref().and_then(|decoration| decoration.tooltip.as_deref()) {
             Some(tooltip) => format!("{} \u{2022} {tooltip}", crate::quick_input::path_label(&folder, None)),
             None => crate::quick_input::path_label(&folder, None),
         };
         let hover = self.hover_target(gpui::SharedString::from(format!("{id}-hover")), super::hover::HoverContent::Text(title), super::hover::HoverOptions::mouse());
-        let actions = self.inline_actions(MenuId::ScmResourceFolderContext, None, &context, args.clone(), foreground, cx);
+        let actions = self.scm_inline_actions_row(hovered, || self.inline_actions(MenuId::ScmResourceFolderContext, None, &context, Self::folder_args(provider, group, &folder), foreground, cx));
+        let (provider_handle, group_handle) = (provider.handle, group.handle);
         let selector = id.to_string();
         div()
             .id(id.clone())
             .debug_selector(move || selector)
             .group(id.clone())
+            .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| workbench.scm_row_hover(hover_id.clone(), hovered, cx)))
             .h(px(ROW_HEIGHT))
             .relative()
-            // A group's children: one tree level (8px) further in than the group row's twistie.
-            .pl(px(INDENT * (2 + depth) as f32 + 3.))
+            // A group's children: one tree level (`tree_indent`) further in than the group row's twistie.
+            .pl(px(INDENT + (1 + depth) as f32 * tree_indent + 3.))
             .pr(px(8.))
             .flex()
             .items_center()
@@ -94,16 +104,30 @@ impl Workbench {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                let Some(provider) = workbench.scm.model.provider(provider_handle) else { return };
+                let Some(group) = provider.groups.iter().find(|group| group.handle == group_handle) else { return };
+                let args = Self::folder_args(provider, group, &folder);
                 let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceFolderContext, &*context, |group| group != "inline");
-                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args, window, cx);
             }))
             .child(hover)
             .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground))
             // explorerViewer.ts as the Explorer: a theme without folder icons (Seti) puts the label right after the twistie.
-            .children(icon.map(|icon| icon.ml(px(3.))))
-            .child(div().flex_1().min_w_0().ml(px(label_margin)).overflow_hidden().whitespace_nowrap().child(label))
-            .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
+            .children(icon.map(|icon| {
+                let icon_selector = format!("{id}-icon");
+                icon.debug_selector(move || icon_selector).ml(px(3.))
+            }))
+            .child(folder_label(label, label_margin))
+            .children(actions)
             .children(badge)
+    }
+
+    /// `RepositoryPaneActionRunner.runAction`: a folder's resources. It reads every change of the group, so a row asks
+    /// for them when its actions show or its menu opens, not in each frame.
+    fn folder_args(provider: &Provider, group: &Group, folder: &Path) -> Vec<Value> {
+        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+        let paths: Vec<PathBuf> = group.resources.iter().map(|resource| rooted_path(&root, resource)).collect();
+        folder_resources(folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect()
     }
 
     pub(super) fn scm_tree_mode(&self) -> bool {
@@ -117,24 +141,46 @@ impl Workbench {
         stored.unwrap_or_else(|| self.setting("scm.defaultViewSortKey").as_str().unwrap_or("path").to_string())
     }
 
-    /// The rows of one group's resources in the current view mode, every folder expanded; `visible_rows` hides what the
-    /// collapsed folders cover. Built once for each state of the resources and of the settings the rows come from, not
-    /// in every frame: sorting or building the tree of every resource costs time in proportion to the group, while a
-    /// frame draws the few dozen rows in view.
-    pub(super) fn scm_rows(&self, provider: u64, group: &Group, root: &Path) -> Rc<Vec<TreeRow>> {
+    /// The view mode settings read once per frame so per-group row lookups do not re-lock storage and settings.
+    pub(super) fn scm_view_mode(&self) -> ScmViewMode {
         let tree = self.scm_tree_mode();
         // The sort key orders the list only, and the root and the compaction shape the tree only.
         let sort_key = if tree { String::new() } else { self.scm_sort_key() };
         let compact = tree && self.setting("scm.compactFolders") != json!(false);
-        let key = RowsKey { revision: group.revision, tree, sort_key: &sort_key, compact, root: if tree { root } else { Path::new("") } };
+        ScmViewMode { tree, sort_key, compact }
+    }
+
+    /// The rows of one group's resources in `mode`, every folder expanded; `visible_rows` hides what the
+    /// collapsed folders cover. Built once for each state of the resources and of the settings the rows come from, not
+    /// in every frame: sorting or building the tree of every resource costs time in proportion to the group, while a
+    /// frame draws the few dozen rows in view.
+    pub(super) fn scm_rows(&self, provider: u64, group: &Group, root: &Path, mode: &ScmViewMode) -> Rc<Vec<TreeRow>> {
+        let key = RowsKey { revision: group.revision, tree: mode.tree, sort_key: &mode.sort_key, compact: mode.compact, root: if mode.tree { root } else { Path::new("") } };
         self.scm.row_cache.borrow_mut().rows((provider, group.handle), &key, || {
-            if !tree {
-                return list_rows(&group.resources, &sort_key);
+            if !mode.tree {
+                return list_rows(&group.resources, &mode.sort_key);
             }
-            let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
-            tree_rows(root, &paths, compact, &|_| false)
+            let paths: Vec<PathBuf> = group.resources.iter().map(|resource| rooted_path(root, resource)).collect();
+            tree_rows(root, &paths, mode.compact, &|_| false)
         })
     }
+}
+
+/// iconLabel.ts with a compressed label array, shared by Changes and Graph.
+pub(super) fn folder_label(label: String, margin: f32) -> Div {
+    let label_box = div().flex_1().min_w_0().ml(px(margin));
+    if !label.contains('/') {
+        return label_box.truncate().child(label);
+    }
+    let mut label_box = label_box.flex().overflow_hidden().text_ellipsis();
+    for (index, part) in label.split('/').enumerate() {
+        if index != 0 {
+            label_box = label_box.child(div().flex_shrink_0().mx(px(2.)).opacity(0.5).debug_selector(|| "scm-folder-separator".into()).child(if cfg!(windows) { "\\" } else { "/" }));
+        }
+        // Each segment shrinks within the flex box so the ellipsis reaches the text.
+        label_box = label_box.child(div().min_w_0().truncate().child(part.to_string()));
+    }
+    label_box
 }
 
 /// What the rows of a group come from: they stay as built while all of it is the same.
@@ -188,8 +234,13 @@ impl RowCache {
 /// The rows of a fully expanded `rows` that show when the folders `collapsed` is true for hide their children: the
 /// deeper rows that follow such a folder. The same rows as `tree_rows` builds with the folders collapsed.
 pub fn visible_rows<'a>(rows: &'a [TreeRow], collapsed: &'a dyn Fn(&Path) -> bool) -> impl Iterator<Item = &'a TreeRow> {
+    visible_row_indices(rows, collapsed).map(move |index| &rows[index])
+}
+
+pub(super) fn visible_row_indices<'a>(rows: &'a [TreeRow], collapsed: &'a dyn Fn(&Path) -> bool) -> impl Iterator<Item = usize> + 'a {
     let mut hidden_below: Option<usize> = None;
-    rows.iter().filter(move |row| {
+    (0..rows.len()).filter(move |&index| {
+        let row = &rows[index];
         let (TreeRow::Folder { depth, .. } | TreeRow::Resource { depth, .. }) = row;
         if let Some(folder_depth) = hidden_below {
             if *depth > folder_depth {
@@ -208,6 +259,16 @@ pub fn visible_rows<'a>(rows: &'a [TreeRow], collapsed: &'a dyn Fn(&Path) -> boo
 
 fn resource_path(resource: &Resource) -> PathBuf {
     super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default()
+}
+
+/// A resource's path with `root` spelled as the provider spells it: resourceTree.ts `extUri.relativePath` ignores the
+/// case of a Windows root on disk, then keys the folders below by their exact names.
+pub(super) fn rooted_path(root: &Path, resource: &Resource) -> PathBuf {
+    let path = resource_path(resource);
+    if resource.uri["scheme"] != "file" {
+        return path;
+    }
+    files::strip_prefix_platform(&path, root).map_or(path, |relative| root.join(relative))
 }
 
 /// `ResourceTree.collect` of the folder at `folder`: its resources depth first, each node's children in the order
@@ -264,45 +325,74 @@ pub fn list_rows(resources: &[Resource], sort_key: &str) -> Vec<TreeRow> {
 #[derive(Default)]
 struct Folder {
     folders: Vec<(String, Folder)>,
+    positions: HashMap<String, usize>,
     resources: Vec<usize>,
+}
+
+impl Folder {
+    fn build(root: &Path, paths: &[PathBuf]) -> Self {
+        let mut top = Self::default();
+        for (index, path) in paths.iter().enumerate() {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            let mut folder = &mut top;
+            for part in relative.parent().into_iter().flat_map(|parent| parent.components()) {
+                let part = part.as_os_str().to_string_lossy().into_owned();
+                let position = if let Some(&position) = folder.positions.get(&part) { position } else {
+                    let position = folder.folders.len();
+                    folder.positions.insert(part.clone(), position);
+                    folder.folders.push((part, Self::default()));
+                    position
+                };
+                folder = &mut folder.folders[position].1;
+            }
+            folder.resources.push(index);
+        }
+        top
+    }
+
+    fn rows(&self, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
+        let mut rows = Vec::new();
+        push_children(self, PathBuf::new(), 0, paths, compact, collapsed, &mut rows);
+        rows
+    }
+
+    fn can_compact(&self) -> bool {
+        self.folders.iter().any(|(_, child)| (child.resources.is_empty() && child.folders.len() == 1) || child.can_compact())
+    }
 }
 
 /// `ResourceTree` of the resources at `paths` under `root`, then the rows of a compressible tree, folders first by name.
 pub fn tree_rows(root: &Path, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
-    let mut top = Folder::default();
-    for (index, path) in paths.iter().enumerate() {
-        let relative = path.strip_prefix(root).unwrap_or(path);
-        let mut folder = &mut top;
-        let parts: Vec<String> = relative.parent().into_iter().flat_map(|parent| parent.components()).map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-        for part in parts {
-            let position = match folder.folders.iter().position(|(name, _)| *name == part) {
-                Some(position) => position,
-                None => {
-                    folder.folders.push((part, Folder::default()));
-                    folder.folders.len() - 1
-                }
-            };
-            folder = &mut folder.folders[position].1;
-        }
-        folder.resources.push(index);
-    }
-    let mut rows = Vec::new();
-    push_children(&top, PathBuf::new(), 0, paths, compact, collapsed, &mut rows);
-    rows
+    Folder::build(root, paths).rows(paths, compact, collapsed)
+}
+
+/// Both history layouts from one topology; a wide tree without compactable chains needs only one row vector.
+pub(super) fn history_tree_rows(root: &Path, paths: &[PathBuf]) -> (Vec<TreeRow>, Option<Vec<TreeRow>>) {
+    let folders = Folder::build(root, paths);
+    (folders.rows(paths, false, &|_| false), folders.can_compact().then(|| folders.rows(paths, true, &|_| false)))
 }
 
 fn push_children(folder: &Folder, path: PathBuf, depth: usize, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool, rows: &mut Vec<TreeRow>) {
     let mut folders: Vec<&(String, Folder)> = folder.folders.iter().collect();
     folders.sort_by(|a, b| compare_file_names(&a.0, &b.0));
     for (name, child) in folders {
-        let mut label = name.clone();
         let mut child_path = path.join(name);
+        // PathIterator skips the leading separator. Keep it in the path used for folder actions.
+        if name == std::path::MAIN_SEPARATOR_STR {
+            push_children(child, child_path, depth, paths, compact, collapsed, rows);
+            continue;
+        }
+        let mut label = name.clone();
         let mut node = child;
         // compressedObjectTreeModel.ts: a folder whose only child is a folder joins it.
-        while compact && node.resources.is_empty() && node.folders.len() == 1 {
+        while node.resources.is_empty() && node.folders.len() == 1 {
             let (next_name, next) = &node.folders[0];
-            label = format!("{label}/{next_name}");
-            child_path = child_path.join(next_name);
+            // A Windows drive and its root separator belong to the same row even without compression.
+            if next_name != std::path::MAIN_SEPARATOR_STR {
+                if !compact { break; }
+                label = format!("{label}/{next_name}");
+            }
+            child_path.push(next_name);
             node = next;
         }
         rows.push(TreeRow::Folder { path: child_path.clone(), label, depth });
@@ -344,8 +434,44 @@ mod tests {
                 TreeRow::Resource { index: 0, depth: 0 },
             ]
         );
+        let (plain, compact) = history_tree_rows(Path::new("/r"), &paths);
+        assert_eq!(plain, tree_rows(Path::new("/r"), &paths, false, &|_| false));
+        assert_eq!(compact, Some(rows));
+        let wide = [PathBuf::from("/r/a/x"), PathBuf::from("/r/b/y")];
+        assert!(history_tree_rows(Path::new("/r"), &wide).1.is_none());
         let collapsed = tree_rows(Path::new("/r"), &paths, true, &|path| path == Path::new("lib"));
         assert_eq!(collapsed.len(), 5);
+    }
+
+    /// mainThreadSCM.ts uses URI.file('/') for a provider without rootUri. PathIterator skips leading separators.
+    #[test]
+    fn a_provider_without_a_root_shows_only_named_folders() {
+        let paths = [PathBuf::from("/a.ts"), PathBuf::from("/src/b.ts")];
+        let (history, compressed) = history_tree_rows(Path::new(""), &paths);
+        assert!(compressed.is_none());
+        for compact in [false, true] {
+            let rows = tree_rows(Path::new(""), &paths, compact, &|_| false);
+            assert_eq!(rows, [
+                TreeRow::Folder { path: "/src".into(), label: "src".into(), depth: 0 },
+                TreeRow::Resource { index: 1, depth: 1 },
+                TreeRow::Resource { index: 0, depth: 0 },
+            ]);
+            assert_eq!(history, rows);
+            let collapsed = tree_rows(Path::new(""), &paths, compact, &|path| path == Path::new("/src"));
+            assert_eq!(collapsed, [rows[0].clone(), rows[2].clone()]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provider_without_a_root_keeps_drive_paths_absolute() {
+        let paths = [PathBuf::from("c:/src/a.ts"), PathBuf::from("d:/src/b.ts")];
+        let rows = tree_rows(Path::new(""), &paths, false, &|_| false);
+        assert_eq!(rows[0], TreeRow::Folder { path: "c:/".into(), label: "c:".into(), depth: 0 });
+        assert_eq!(rows[1], TreeRow::Folder { path: "c:/src".into(), label: "src".into(), depth: 1 });
+        let compact = tree_rows(Path::new(""), &paths, true, &|_| false);
+        assert_eq!(compact[2], TreeRow::Folder { path: "d:/src".into(), label: "d:/src".into(), depth: 0 });
+        assert_eq!(history_tree_rows(Path::new(""), &paths), (rows, Some(compact)));
     }
 
     /// resourceTree.test.ts: deleting a child does not remove a folder that has its own element.
@@ -364,6 +490,18 @@ mod tests {
         let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
         assert_eq!(folder_resources(Path::new("/r/src"), &paths), [0, 1, 4, 3]);
         assert_eq!(folder_resources(Path::new("/r/src/deep"), &paths), [1, 4]);
+    }
+
+    #[test]
+    fn a_resource_takes_the_spelling_of_its_providers_root() {
+        let resource = |path: &str| Resource { uri: json!({ "scheme": "file", "path": path }), ..Resource::default() };
+        let (root, other) = if cfg!(windows) { (Path::new(r"C:\Repo"), "/c:/repo/Src/a.ts") } else { (Path::new("/Repo"), "/repo/Src/a.ts") };
+        let below = if cfg!(windows) { root.join(r"Src\a.ts") } else { PathBuf::from(other) };
+        assert_eq!(rooted_path(root, &resource(other)), below);
+        let virtual_resource = Resource { uri: json!({ "scheme": "memfs", "path": "/repo/src/b" }), ..Resource::default() };
+        assert_eq!(rooted_path(Path::new("/Repo"), &virtual_resource), Path::new("/repo/src/b"));
+        let parent = if cfg!(windows) { "/c:/repo/src/../lib/a.ts" } else { "/Repo/src/../lib/a.ts" };
+        assert_eq!(folder_resources(&root.join("src/../lib"), &[rooted_path(root, &resource(parent))]), [0]);
     }
 
     #[test]
@@ -435,43 +573,5 @@ mod tests {
         cache.retain(|_, group| group == 1);
         rows(&mut cache, (1, 2), &rows_key(1, false, "path", root));
         assert_eq!(builds.get(), 7);
-    }
-
-    /// Time per frame of the rows of 24 repositories with 60 changes each, built every frame as before and as the
-    /// cache serves them now. `cargo gc test -p app --release scm_tree::tests::bench -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn bench_rows_per_frame() {
-        let groups: Vec<Vec<Resource>> = (0..24)
-            .map(|repo| {
-                let names: Vec<String> = (0..60).map(|file| format!("pkg{}/src/mod{}/file{}.rs", file % 7, file % 5, (file * 7919 + repo) % 1000)).collect();
-                resources(&names.iter().map(String::as_str).collect::<Vec<_>>())
-            })
-            .collect();
-        let root = Path::new("/r");
-        let frames = 200;
-        let collapsed = |_: &Path| false;
-        for (label, tree) in [("list", false), ("tree", true)] {
-            let time = std::time::Instant::now();
-            let mut rows = 0;
-            for _ in 0..frames {
-                for group in &groups {
-                    let built = if tree { tree_rows(root, &group.iter().map(resource_path).collect::<Vec<_>>(), true, &collapsed) } else { list_rows(group, "path") };
-                    rows += built.len();
-                }
-            }
-            let before = time.elapsed() / frames;
-            let mut cache = RowCache::default();
-            let time = std::time::Instant::now();
-            for _ in 0..frames {
-                for (index, group) in groups.iter().enumerate() {
-                    let key = rows_key(1, tree, if tree { "" } else { "path" }, if tree { root } else { Path::new("") });
-                    let cached = cache.rows((1, index as u64), &key, || if tree { tree_rows(root, &group.iter().map(resource_path).collect::<Vec<_>>(), true, &collapsed) } else { list_rows(group, "path") });
-                    rows += visible_rows(&cached, &collapsed).count();
-                }
-            }
-            let after = time.elapsed() / frames;
-            println!("{label}: {before:?} per frame built every frame, {after:?} from the cache ({rows} rows counted)");
-        }
     }
 }

@@ -2,7 +2,10 @@
 //! working copy, a `<resource> <meta>\n` preamble before the content) and backupMainService.ts (`Backups/workspaces.json`,
 //! the folders, workspaces and empty windows that have a backup folder).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -63,16 +66,66 @@ pub fn backup_path(home: &Path, resource: &Uri, type_id: &str) -> PathBuf {
 
 /// `backup`: the preamble with the meta (left out when the preamble would get too long), then the content,
 /// written to a temporary file that replaces the backup.
+#[cfg(test)]
 pub fn write(home: &Path, resource: &Uri, type_id: &str, meta: Option<&Value>, content: &[u8]) -> std::io::Result<()> {
+    write_with(home, resource, type_id, meta, content, None, std::thread::sleep).map(|_| ())
+}
+
+/// Serialize only the final rename with cancellation. Once cancelled, the tracker can
+/// remove the previous backup without waiting for the temporary file to finish writing.
+pub fn write_cancellable(home: &Path, resource: &Uri, type_id: &str, meta: Option<&Value>, content: &[u8], cancelled: Option<&Mutex<bool>>) -> std::io::Result<bool> {
+    write_with(home, resource, type_id, meta, content, cancelled, std::thread::sleep)
+}
+
+fn write_with(home: &Path, resource: &Uri, type_id: &str, meta: Option<&Value>, content: &[u8], cancelled: Option<&Mutex<bool>>, pause: impl FnMut(std::time::Duration)) -> std::io::Result<bool> {
+    if cancelled.is_some_and(|flag| *flag.lock().unwrap()) {
+        return Ok(false);
+    }
     let path = backup_path(home, resource, type_id);
     let mut preamble = preamble(resource, type_id, meta);
     if preamble.encode_utf16().count() >= PREAMBLE_MAX_LENGTH {
         preamble = self::preamble(resource, type_id, None);
     }
     std::fs::create_dir_all(path.parent().expect("a backup has a scheme folder"))?;
-    let temporary = PathBuf::from(format!("{}{TEMP_SUFFIX}", path.display()));
-    std::fs::write(&temporary, [preamble.as_bytes(), content].concat())?;
-    std::fs::rename(&temporary, &path)
+    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_extension(format!("{}-{sequence}{TEMP_SUFFIX}", std::process::id()));
+    let mut file = std::fs::File::create(&temporary)?;
+    let written = file.write_all(preamble.as_bytes()).and_then(|()| file.write_all(content));
+    drop(file);
+    let written = written.and_then(|()| rename_cancellable_with(cancelled, || std::fs::rename(&temporary, &path), pause, cfg!(windows)));
+    if !matches!(written, Ok(true)) {
+        let _ = std::fs::remove_file(temporary);
+    }
+    written
+}
+
+/// Like pfs.ts `renameWithRetry`, retry only Windows sharing/access errors. Unlock between
+/// attempts so cancellation can still prevent an obsolete snapshot from being published.
+fn rename_cancellable_with(
+    cancelled: Option<&Mutex<bool>>,
+    mut rename: impl FnMut() -> std::io::Result<()>,
+    mut pause: impl FnMut(std::time::Duration),
+    retry_sharing_errors: bool,
+) -> std::io::Result<bool> {
+    let mut attempt = 0u32;
+    loop {
+        let result = {
+            let guard = cancelled.map(|flag| flag.lock().unwrap());
+            if guard.as_deref() == Some(&true) {
+                return Ok(false);
+            }
+            rename()
+        };
+        match result {
+            Ok(()) => return Ok(true),
+            Err(error) if retry_sharing_errors && attempt < 5 && matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                attempt += 1;
+                pause(std::time::Duration::from_millis(10 * u64::from(attempt)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn preamble(resource: &Uri, type_id: &str, meta: Option<&Value>) -> String {

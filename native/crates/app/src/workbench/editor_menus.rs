@@ -12,7 +12,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::minimap::{MinimapSide, MinimapSize};
-use crate::editor::{Position, column_at_visible};
+use crate::editor::Position;
 use crate::menus::{MenuAction, MenuId};
 use crate::workbench::editor_options::CONTEXTMENU;
 
@@ -157,7 +157,7 @@ impl Workbench {
         if line >= editor.document().lines.len() {
             return;
         }
-        let position = Position::new(line, column_at_visible(&editor.document().lines[line], visible, editor.document().indentation.tab_size));
+        let position = Position::new(line, editor.column_at_x(line, visible));
         if !editor.selections.iter().any(|selection| selection.start() <= position && position <= selection.end()) {
             editor.move_to(position, false);
             self.model_content_changed(None, Cursor { moved: true, source: "mouse", reveal: Reveal::All }, cx);
@@ -255,8 +255,12 @@ impl Workbench {
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each
     /// writing its setting; all but Minimap are disabled while the minimap is off. Focus comes back to the editor.
-    pub(super) fn show_scrollbar_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.minimap_settings(self.editors.active().expect("the scrollbar shows only with an editor open"));
+    pub(super) fn show_scrollbar_context_menu(&mut self, target: super::editor_view::ScrollTarget, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_scroll_target(target, window, cx) {
+            return;
+        }
+        let Some(editor) = self.editors.active().filter(|editor| editor.model_id == target.model_id) else { return };
+        let settings = self.minimap_settings(editor);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in both sides.
         let enabled = settings.enabled && self.editors.active_diff().is_none();
         let render_characters = settings.layout.render_characters;

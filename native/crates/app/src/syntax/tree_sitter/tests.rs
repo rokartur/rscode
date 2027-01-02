@@ -269,7 +269,7 @@ fn a_failed_backend_queues_no_edits() {
     let mut backend = TreeSitterBackend::new(grammar, &lines);
     let mut edit = |backend: &mut TreeSitterBackend| {
         lines[0].insert(0, 'x');
-        backend.accept_edit(&lines, 0, 0, "", "x");
+        backend.accept_edit(0, 0, "", "x");
     };
     edit(&mut backend);
     assert_eq!((backend.pending.len(), backend.shifts.len()), (1, 1), "an edit waits for the first step");
@@ -324,8 +324,8 @@ fn a_theme_change_recolors_without_parsing_again() {
     run_jobs(&document);
     let dark = load_theme(&extensions, "Dark Modern").unwrap();
     let light = load_theme(&extensions, "Light Modern").unwrap();
-    let dark_runs = document.tokens.highlights(&dark, &languages, &document.lines, 0, 4);
-    let light_runs = document.tokens.highlights(&light, &languages, &document.lines, 0, 4);
+    let dark_runs = document.tokens.highlights(&dark, &languages, &document.lines, 0, 4, crate::syntax::BracketPairColorization::default());
+    let light_runs = document.tokens.highlights(&light, &languages, &document.lines, 0, 4, crate::syntax::BracketPairColorization::default());
     assert_ne!(dark_runs, light_runs);
     assert!(document.tokens.next_tree_sitter_job().is_none());
     let keyword = &scoped_tokens(&document, 0)[0].2;
@@ -371,7 +371,7 @@ fn colorize_tree_sitter_fixtures_match_the_reference() {
         let expected: Vec<Value> = serde_json::from_str(&results).unwrap();
         let content = std::fs::read_to_string(fixture).unwrap();
         let language = languages.language_of(fixture, content.split(['\r', '\n']).next().unwrap());
-        let actual = capture_syntax_tokens(&settings, language, &content, &themes).unwrap();
+        let actual = capture_syntax_tokens(crate::languages::tree_sitter_grammar(language, &settings), &content, &themes).unwrap();
         compared += usize::from(!expected.is_empty());
         for index in 0..expected.len().max(actual.len()) {
             let (Some(want), Some(got)) = (expected.get(index), actual.get(index)) else {
@@ -422,7 +422,7 @@ fn the_tree_a_parse_replaces_is_freed_by_the_next_job() {
     let replaced = Arc::downgrade(&backend.parsed.as_ref().unwrap().1);
     let mut edit = |backend: &mut TreeSitterBackend| {
         lines[0].insert(0, 'x');
-        backend.accept_edit(&lines, 0, 0, "", "x");
+        backend.accept_edit(0, 0, "", "x");
         backend.next_job().unwrap()
     };
 
@@ -431,4 +431,73 @@ fn the_tree_a_parse_replaces_is_freed_by_the_next_job() {
     assert!(replaced.upgrade().is_some(), "taking the result freed the tree");
     edit(&mut backend).run();
     assert!(replaced.upgrade().is_none());
+}
+
+#[test]
+fn outline_readers_follow_their_own_version_of_the_mirror() {
+    use futures::FutureExt;
+    let settings = settings("outline-mirror", PREFER_TREE_SITTER);
+    let grammar = crate::languages::tree_sitter_grammar("typescript", &settings).unwrap();
+    let mut backend = TreeSitterBackend::new(grammar, &["a".into()]);
+    let read = |tree: &ParsedTree, mirror: &MirrorText| (tree.version_id(), mirror.text.text().to_owned());
+    assert_eq!(backend.tree_text().read(read).now_or_never(), Some(Some((1, "a".into()))));
+    backend.accept_edit(0, 1, "", "b");
+    let stale = backend.tree_text();
+    backend.accept_edit(0, 2, "", "c");
+    assert_eq!(stale.read(read).now_or_never(), Some(None));
+    let mut waiting = Box::pin(backend.tree_text().read(read));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    while let Some(job) = backend.next_job() {
+        backend.accept(job.run());
+    }
+    assert_eq!(waiting.now_or_never(), Some(Some((3, "abc".into()))));
+}
+
+/// Multi-byte UTF-8 replacements before the async re-parse finishes must never leave mid-character token
+/// boundaries or panic on the next render frame (highlights, brackets, HTML tokens).
+#[test]
+fn multi_byte_edits_before_reparse_do_not_panic_on_render() {
+    let extensions = extensions();
+    let languages = Languages::new(&extensions);
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let settings = settings("utf8-edit-guess", PREFER_TREE_SITTER);
+
+    let cases: &[(&str, Position, Position, &str, &str)] = &[
+        // Exact bug repro: "f(" (2 bytes, two tokens [0..1, 1..2]) -> "é" (2 bytes, one char).
+        ("f(\n", Position::new(0, 0), Position::new(0, 2), "é", "equal-length f( -> é"),
+        // Grow: "f(" (2 bytes) -> "😀" (4 bytes, 1 char).
+        ("f(\n", Position::new(0, 0), Position::new(0, 2), "😀", "grow f( -> 😀"),
+        // Shrink: "f((" (3 bytes, 3 tokens) -> "é" (2 bytes, 1 char).
+        ("f((\n", Position::new(0, 0), Position::new(0, 3), "é", "shrink f(( -> é"),
+        // Multi-line replace crossing tokens: "f(\ng)" -> "fé)".
+        ("f(\ng)\n", Position::new(0, 1), Position::new(1, 1), "é", "multi-line f(\\ng) -> fé)"),
+        // Multi-byte multi-line replacement with 4-byte emoji.
+        ("let a = f(1);\nlet b = g(2);\n", Position::new(0, 8), Position::new(1, 10), "😀\né", "multi-line emoji"),
+    ];
+
+    for &(initial, start, end, replacement, label) in cases {
+        let mut group = EditorGroup::default();
+        group.open(typescript(&languages, &settings, initial), false);
+        let editor = group.active_mut().unwrap();
+        run_jobs(&editor.document());
+
+        select(editor, start, end);
+        editor.type_text(replacement).unwrap();
+
+        // Render frame BEFORE running the async tree-sitter re-parse jobs.
+        let document = editor.document();
+        for line in 0..document.lines.len() {
+            let text = &document.lines[line];
+            let _ = document.tokens.highlights(&theme, &languages, &document.lines, line, 4, crate::syntax::BracketPairColorization::default());
+            let _ = document.tokens.html_tokens(&theme, &document.lines, line);
+            let _ = document.tokens.bracket_match(&theme, &languages, &document.lines, (line, 0));
+            for (end_offset, _, _) in document.tokens.line_tokens(&document.lines, line) {
+                assert!(text.is_char_boundary(end_offset), "{label}: line {line} offset {end_offset} not a char boundary in {text:?}");
+            }
+        }
+        drop(document);
+
+        // After the async re-parse finishes, tokens match a fresh parse.
+        assert_tokens_of_a_fresh_parse(editor, &languages, &settings, label);
+    }
 }

@@ -19,7 +19,30 @@ fn source(name: &str) -> Source {
 fn finds_the_three_editors() {
     let names: Vec<&str> = fixture_sources().iter().map(|source| source.name).collect();
     assert_eq!(names, ["VS Code", "Cursor", "VSCodium"]);
-    assert!(sources(Path::new("/nonexistent")).is_empty());
+}
+
+#[test]
+fn finds_insiders_alone_and_reads_it_separately_from_stable() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let home = std::env::temp_dir().join(format!("app-settings-import-insiders-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let support = home.join("app-data");
+    let insiders = support.join("Code - Insiders/User");
+    assert!(sources_in(&home, &support).is_empty());
+    std::fs::create_dir_all(&insiders).unwrap();
+    std::fs::write(insiders.join("settings.json"), r#"{ "editor.fontSize": 17 }"#).unwrap();
+    let available = sources_in(&home, &support);
+    let stable = support.join("Code/User");
+    std::fs::create_dir_all(&stable).unwrap();
+    std::fs::write(stable.join("settings.json"), r#"{ "editor.fontSize": 13 }"#).unwrap();
+    let both = sources_in(&home, &support);
+    let font_sizes = both.iter().map(|source| read(source).settings["editor.fontSize"].clone()).collect::<Vec<_>>();
+    std::fs::remove_dir_all(&home).unwrap();
+
+    assert_eq!(available, [Source { name: "VS Code Insiders", user_dir: insiders, extensions_dir: home.join(".vscode-insiders/extensions"), shared_dir: home.join(".vscode-insiders-shared") }]);
+    assert_eq!(both.iter().map(|source| source.name).collect::<Vec<_>>(), ["VS Code", "VS Code Insiders"]);
+    assert_eq!(both[1], available[0]);
+    assert_eq!(font_sizes, [json!(13), json!(17)]);
 }
 
 #[test]
@@ -70,6 +93,21 @@ fn writes_into_the_profile_keeping_what_it_has() {
     let keybindings = json::parse(&std::fs::read_to_string(root.join("keybindings.json")).unwrap(), &mut Vec::new(), parse_options()).unwrap();
     assert_eq!(keybindings.as_array().unwrap().len(), 2);
     assert!(root.join("snippets/rust.json").is_file());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_settings_json_without_an_object_is_an_error_and_stays_as_it_is() {
+    let root = std::env::temp_dir().join(format!("app-settings-import-not-an-object-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("settings.json"), "[]").unwrap();
+    let configuration = config::service::Settings::load(config::registry::Registry::core(), root.join("User"), None).configuration;
+    let target = Target { settings: &root.join("settings.json"), keybindings: &root.join("keybindings.json"), snippets_home: &root.join("snippets") };
+
+    let import = Import { settings: Map::from_iter([("editor.fontSize".to_string(), json!(12))]), ..Import::default() };
+    assert_eq!(write(&import, &target, &configuration), Err("Can not add index to parent of type array".into()));
+    assert_eq!(std::fs::read_to_string(root.join("settings.json")).unwrap(), "[]");
     std::fs::remove_dir_all(&root).unwrap();
 }
 

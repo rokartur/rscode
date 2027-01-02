@@ -60,7 +60,11 @@ impl Workbench {
             }
             "$setOptions" => {
                 let Some(inset) = self.inset_mut(handle) else { return Outcome::error("Unknown inset") };
-                inset.content_options = arg(1);
+                let options = arg(1);
+                if options == inset.content_options {
+                    return Outcome::done();
+                }
+                inset.content_options = options;
                 if let Some(webview) = &inset.webview {
                     webview.set_local_resource_roots(local_resource_roots(&inset.content_options));
                 }
@@ -145,7 +149,7 @@ impl Workbench {
             return;
         }
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let styles = self.webview_styles();
         for index in created {
             let inset = &mut self.webview_panels.insets[index];
@@ -164,7 +168,8 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let mut elements = Vec::new();
         for inset in self.webview_panels.insets.iter().filter(|inset| inset.shown && inset.group == self.editors.id && inset.editor_id == snapshot_id(editor)) {
-            let (Some(top), Some(zone), Some(view), Some(clip)) = (editor.view_zone_top(inset.zone_id, viewport), editor.view_zone(inset.zone_id), inset.webview.as_ref().map(Webview::view), inset.clip.clone()) else { continue };
+            let (Some(top), Some(zone), Some(view), Some(clip)) = (editor.view_zone_top(inset.zone_id, viewport), editor.view_zone(inset.zone_id), inset.webview.as_ref(), inset.clip.as_ref()) else { continue };
+            let view = view.placement(&self.notifications.overlay, Some(clip));
             let top = top - editor.scroll.top;
             let Some(visible) = visible_part(top, zone.height, viewport.height) else { continue };
             let zone_height = zone.height;
@@ -172,9 +177,7 @@ impl Workbench {
                 move |bounds, window, cx| {
                     let frame = Bounds { origin: point(px(0.), px(top - visible.start)), size: size(bounds.size.width, px(zone_height)) };
                     let whole_clip = Bounds { origin: point(px(0.), px(0.)), size: bounds.size };
-                    clip.place(&view, window, bounds, frame, vec![whole_clip], None, cx);
-                    #[cfg(target_os = "macos")]
-                    view.setHidden(false);
+                    view.place_in_clip(window, bounds, frame, vec![whole_clip], None, cx);
                 },
                 |_, _, _, _| {},
             )

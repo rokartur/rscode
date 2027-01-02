@@ -104,13 +104,7 @@ fn composite_arg(args: &[Value]) -> Option<&'static str> {
 
 /// Built-in composite titles use the view container's key. Only translated titles need interning.
 pub(super) fn composite_label(id: &str, title: &'static str) -> &'static str {
-    // These views are registered on demand, after the reference snapshot.
-    let localized = match id {
-        super::view_panes::FILE_VIEW => crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/explorerViewlet#folders"), title),
-        super::notebook_variables::NOTEBOOK_VARIABLES_VIEW => crate::nls::localize_key(Some("vs/workbench/contrib/notebook/browser/contrib/notebookVariables/notebookVariables#notebookVariables"), title),
-        _ => crate::nls::localize_in(id, title),
-    };
-    match localized {
+    match crate::nls::localize_in(id, title) {
         std::borrow::Cow::Borrowed(title) => title,
         std::borrow::Cow::Owned(title) => super::tree_view::static_id(&title),
     }
@@ -286,7 +280,15 @@ impl Workbench {
     }
 
     pub(super) fn show_activity_bar_context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_bar_context_menu(Part::SideBar, position, window, cx);
+        self.show_activity_bar_context_menu_on(false, position, window, cx);
+    }
+
+    /// The activity bar's context menu; `on_compact_menu`: the right click is on its compact menu.
+    pub(super) fn show_activity_bar_context_menu_on(&mut self, on_compact_menu: bool, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.key_context(window);
+        let (mut actions, keybinding_commands) = self.bar_menu_actions(Part::SideBar, &context);
+        actions.splice(0..0, self.activity_bar_menu_toggles(on_compact_menu));
+        self.show_context_menu_with_keybindings(actions, &keybinding_commands, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
     }
 
     /// compositeBar.ts's own `contextmenu` listener on the bar.
@@ -392,7 +394,7 @@ impl Workbench {
     }
 
     /// viewContainerModel.ts `keybindingId`: the container's open command, else its first view's that has one.
-    fn composite_keybinding_command(&self, container: &'static str) -> Option<&'static str> {
+    pub(super) fn composite_keybinding_command(&self, container: &'static str) -> Option<&'static str> {
         container_open_command(container).or_else(|| self.views_in(container).iter().find_map(|view| view_open_command(view.id)))
     }
 
@@ -456,8 +458,9 @@ impl Workbench {
     /// An item of the activity bar, or of the compact one in the side bar, with its context menu and its drag as a
     /// `composite`, which the panel and the secondary side bar take.
     pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: super::view_containers::IconSvg, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
-        let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
+        let foreground = if active { self.active_activity_color() } else { self.color("activityBar.inactiveForeground") };
+        let background = self.color(if self.modern_ui() { "modernActivityBar.background" } else { "activityBar.background" });
+        let dragged = self.dragged_composite(composite_container(id), title, Some(icon), foreground, background, bar == "activity");
         let item = item.role(gpui::Role::Button).aria_label(title).when(bar == "activity", |item| item.child(self.activity_item_focus_indicator(id, active, cx)));
         let item = self.with_composite_menu(item, bar, id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
         self.with_composite_drop(item, bar, id, Part::SideBar, cx).group(super::ACTIVITY_ITEM_GROUP)
@@ -746,14 +749,11 @@ impl Workbench {
             self.execute_command(id, Vec::new(), window, cx);
             return;
         }
-        match self.panel.views.iter().find(|view| view.id == id) {
-            Some(view) => (view.open)(self, window, cx),
-            None => self.show_view_container(id, cx),
-        }
+        self.open_container_tab(id, window, cx);
     }
 
     /// The bar's active item (`model.activeItem`) while its part shows.
-    fn active_bar_composite(&self, part: Part) -> Option<&'static str> {
+    pub(super) fn active_bar_composite(&self, part: Part) -> Option<&'static str> {
         if part != Part::SideBar {
             return self.is_part_visible(part).then(|| self.active_container_in(part)).flatten();
         }
@@ -770,7 +770,7 @@ impl Workbench {
 
 /// storage.ts `onDidChangeValue` of `StorageScope.PROFILE` in the other windows: a window whose profile storage is the
 /// same file takes the written value and draws its bars again.
-fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str, value: String, cx: &mut App) {
+pub(super) fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str, value: String, cx: &mut App) {
     let Some(path) = storage.lock().unwrap().path().map(Path::to_path_buf) else { return };
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
         let _ = handle.update(cx, |workbench, _, cx| {
@@ -781,6 +781,9 @@ fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &'static str
             if other.path() == Some(path.as_path()) {
                 other.take_written(key, value.clone());
                 drop(other);
+                if key == super::menu_hide::HIDDEN_COMMANDS_KEY {
+                    workbench.load_hidden_commands();
+                }
                 cx.notify();
             }
         });

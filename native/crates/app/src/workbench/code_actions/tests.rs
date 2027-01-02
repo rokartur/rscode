@@ -83,13 +83,13 @@ fn indent_levels_and_keybindings_of_kinds() {
 }
 
 /// The test's own folder: tests run in parallel threads named after them, and share no files.
-fn test_dir() -> PathBuf {
+pub(in crate::workbench) fn test_dir() -> PathBuf {
     let test = std::thread::current().name().unwrap_or("main").replace("::", "-");
     std::env::temp_dir().join(format!("code-gpui-code-actions-{}-{test}", std::process::id()))
 }
 
 /// A folder with `a.ts` holding `text`, open with the cursor at its start, with one code action provider.
-fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+pub(in crate::workbench) fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -112,7 +112,7 @@ fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>,
 }
 
 /// Answers the code action requests sent since the last answer; returns their contexts.
-fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestContext) -> Vec<Value> {
+pub(in crate::workbench) fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestContext) -> Vec<Value> {
     let mut contexts = Vec::new();
     for message in receiver.try_iter().filter(|message| message.method == "$provideCodeActions") {
         contexts.push(message.args[3].clone());
@@ -122,7 +122,27 @@ fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestC
     contexts
 }
 
-fn edit_action(title: &str, text: &str) -> Value {
+#[gpui::test]
+fn execute_code_action_provider_returns_a_resolved_command_without_an_edit(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = open("a", cx);
+    let outcome = workbench.update_in(cx, |w, window, cx| {
+        drop(w.language_features.unregister(7));
+        w.language_features.register(REGISTER, vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+        let uri = w.editors.active().unwrap().document().uri();
+        let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+        w.execute_command("_executeCodeActionProvider", vec![uri, range, json!("source.organizeImports"), json!(1)], window, cx)
+    });
+    let Outcome::Pending(mut result) = outcome else { panic!("expected a provider request") };
+    answer(&host, json!([{ "title": "Organize imports", "kind": "source.organizeImports", "cacheId": [1, 0] }]), cx);
+    let resolve = host.try_iter().find(|m| m.method == "$resolveCodeAction").unwrap();
+    assert!(resolve.cancellable);
+    let command = json!({ "id": "ext.organize", "arguments": [1] });
+    resolve.reply.unwrap().send(Ok(json!({ "command": command, "edit": null }))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(result.try_recv().unwrap().unwrap().unwrap()[0]["command"], command);
+}
+
+pub(in crate::workbench) fn edit_action(title: &str, text: &str) -> Value {
     let path = test_dir().join("a.ts");
     let resource = json!({ "scheme": "file", "path": path.to_string_lossy() });
     json!({ "title": title, "kind": "quickfix", "edit": { "edits": [{ "resource": resource, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } }] } })
@@ -173,6 +193,24 @@ fn a_glyph_on_line_1_keeps_the_light_bulb_inline(cx: &mut TestAppContext) {
     });
 }
 
+/// An extension's gutter icon is such a glyph (rscode#2090): the light bulb does not cover a bookmark.
+#[gpui::test]
+fn a_gutter_icon_on_line_1_keeps_the_light_bulb_inline(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\nlet y", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = crate::host_sync::snapshot_id(workbench.editors.active().unwrap());
+        let options = json!({ "gutterIconPath": { "scheme": "data", "path": "image/svg+xml,<svg width='16' height='16'/>" } });
+        for (method, args) in [("$registerTextEditorDecorationType", vec![json!("probe"), json!("icon"), options]), ("$trySetDecorationsFast", vec![json!(id), json!("icon"), json!([1, 1, 1, 1])])] {
+            workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx).unwrap();
+        }
+    });
+    answer(&receiver, json!([edit_action("Add a", "a")]), cx);
+    workbench.read_with(cx, |workbench, _| {
+        let lightbulb = workbench.code_actions.lightbulb.as_ref().expect("an action shows the light bulb");
+        assert_eq!((lightbulb.line, lightbulb.column), (0, Some(0)));
+    });
+}
+
 /// actionWidget.ts: the list takes the focus, so typed keys navigate it (listWidget.ts `TypeNavigationController`)
 /// rather than edit the text, and the widget hides when the focus leaves it.
 #[gpui::test]
@@ -189,12 +227,14 @@ fn the_action_widget_takes_the_keys_and_hides_on_blur(cx: &mut TestAppContext) {
     answer(&receiver, json!([edit_action("Add a", "a"), edit_action("Remove b", "b")]), cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("action-widget-list")), "action-widget-list sits in a ScrollableElement");
     cx.simulate_keystrokes("r");
-    workbench.update_in(cx, |workbench, window, _| {
+    workbench.update_in(cx, |workbench, window, cx| {
         assert!(workbench.action_widget_visible());
         assert_eq!(workbench.action_widget_focused_action().map(|action| action["title"].clone()), Some(json!("Remove b")));
         assert_eq!(workbench.editors.active().unwrap().document().lines[0], "let x", "the key does not reach the text");
         let context = workbench.key_context(window);
         assert_eq!((&context["editorFocus"], &context["editorTextFocus"]), (&json!(true), &json!(false)));
+        _ = workbench.execute_command("editor.action.announceCursorPosition", vec![], window, cx);
+        assert_eq!(workbench.accessibility.alert.as_ref().map(|(message, _)| message.as_str()), Some("Line 1, Column 1"));
     });
     cx.simulate_keystrokes("escape");
     workbench.update_in(cx, |workbench, window, cx| {
@@ -258,19 +298,29 @@ fn the_marker_hover_asks_for_the_markers_quick_fixes(cx: &mut TestAppContext) {
     let path = test_dir().join("a.ts");
     let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
     let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
-    workbench.update_in(cx, |workbench, window, cx| {
+    let origin = workbench.update_in(cx, |workbench, window, cx| {
         workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
-        _ = workbench.execute_command("editor.action.showHover", vec![], window, cx);
+        let editor = workbench.editors.active().unwrap();
+        let metrics = workbench.editor_metrics(editor, window);
+        workbench.text_area_bounds.get().origin.map(gpui::px) + gpui::point(gpui::px(metrics.content_left() + metrics.char_width), gpui::px(metrics.line_height / 2.))
     });
+    cx.simulate_mouse_move(origin, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     let contexts = answer(&receiver, json!([edit_action("Fix", "f")]), cx);
     assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": INVOKE })), "{contexts:?}");
-    workbench.update_in(cx, |workbench, _, cx| {
-        let marker = workbench.code_actions.marker_fixes.marker.clone().expect("the hover shows the marker");
-        assert!(matches!(workbench.marker_quick_fix_status(&marker), QuickFixStatus::QuickFix));
-        workbench.show_marker_quick_fixes(cx);
-        assert_eq!(workbench.action_widget_labels(), ["Quick Fix", "Fix"]);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (padding, target) = workbench.read_with(cx, |workbench, _| {
+        (workbench.content_hover.widget_bounds.get().expect("diagnostic hover draws").map(gpui::px), workbench.code_actions.marker_fixes.label_bounds.get().center().map(gpui::px))
     });
+    let edge = if origin.y < padding.center().y { padding.top() - gpui::px(0.5) } else { padding.bottom() + gpui::px(0.5) };
+    cx.simulate_mouse_move(gpui::point(target.x, edge), None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover_visible()), "crossing the hover border must not dismiss it");
+    cx.simulate_mouse_move(target, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.simulate_click(target, gpui::Modifiers::none());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.action_widget_labels(), ["Quick Fix", "Fix"]));
 }
 
 /// markersTreeViewer.ts `getModel(waitForModel)`: a Problems row of a file without a model gets its fixes once the
@@ -469,4 +519,100 @@ fn editor_localization_code_actions_preserve_requested_kind() {
     assert_eq!(none_message(Some(&json!({"kind":"refactor.{0}"})), false, "refactorings"), "Keine Refactorings für refactor.{0}");
     assert_eq!(none_message(None, true, "code actions"), "Keine bevorzugten Codeaktionen");
     assert_eq!(none_message(None, false, "source actions"), "No source actions available");
+}
+
+/// codeActionController.ts `onCode`: an automatic request for an empty selection is skipped while whitespace (or a
+/// line edge) is on both sides of the cursor, read from the chars beside it.
+#[test]
+fn on_code_skips_an_empty_selection_between_whitespace() {
+    let requested = |text: &str, column: usize| {
+        let document = crate::editor::TextDocument::untitled(Path::new("/w/a.txt"), text, None, &Languages::new(&[]), &crate::default_settings().lock().unwrap());
+        let mut group = crate::editor::EditorGroup::default();
+        group.open(document, false);
+        let editor = group.active_mut().expect("the editor just opened");
+        editor.set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, column))]);
+        selection_unless_whitespace_enclosed(editor, &auto_trigger(), "onCode").is_some()
+    };
+    assert!(!requested("", 0), "an empty line");
+    assert!(!requested(" a", 0) && requested("a ", 0), "the line's start: the char after the cursor");
+    assert!(!requested("a ", 2) && requested(" a", 2), "the line's end: the char before the cursor");
+    assert!(!requested("a  b", 2) && requested("a  b", 1) && requested("a  b", 3), "between two chars");
+    assert!(requested("\u{e9}\u{e9} ", 1), "columns count chars, not bytes");
+    let long = format!("{} x", "a".repeat(200_000));
+    assert!(requested(&long, 200_000) && !requested(&format!("{long} "), long.chars().count() + 1));
+}
+
+/// extHostLanguageFeatures.ts `resolveCodeAction(handle, id, token)`: the provider reads the token, so the request goes
+/// out as a cancellable call. Without one the provider gets `undefined` and throws (rscode#1527).
+#[gpui::test]
+fn applying_an_action_that_needs_resolving_sends_a_cancellation_token(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.unregister(7);
+        workbench.language_features.register(REGISTER, vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+    });
+    let unresolved = json!({ "title": "Add a", "kind": "quickfix", "cacheId": [1, 0] });
+    answer(&receiver, json!([unresolved.clone(), unresolved]), cx);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.quickFix", vec![], window, cx));
+    cx.run_until_parked();
+    let unresolved = json!({ "title": "Add a", "kind": "quickfix", "cacheId": [1, 0] });
+    answer(&receiver, json!([unresolved.clone(), unresolved]), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        _ = workbench.execute_command("selectNextCodeAction", vec![], window, cx);
+        _ = workbench.execute_command("acceptSelectedCodeAction", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    let sent: Vec<HostMessage> = receiver.try_iter().collect();
+    let methods: Vec<&str> = sent.iter().map(|message| message.method).collect();
+    let resolve = sent.iter().find(|message| message.method == "$resolveCodeAction").unwrap_or_else(|| panic!("the action is resolved: {methods:?}"));
+    assert!(resolve.cancellable, "$resolveCodeAction receives a CancellationToken");
+}
+
+#[gpui::test]
+fn resolving_actions_for_the_execute_provider_command_sends_a_cancellation_token(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.unregister(7);
+        workbench.language_features.register(REGISTER, vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(true)]);
+    });
+    // The automatic request opening the file is answered with nothing, so only the command's own requests are left.
+    answer(&receiver, json!([]), cx);
+    receiver.try_iter().for_each(drop);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_executeCodeActionProvider", vec![uri, range, Value::Null, json!(1)], window, cx));
+    cx.run_until_parked();
+    let unresolved = json!({ "title": "Add a", "kind": "quickfix", "cacheId": [1, 0] });
+    answer(&receiver, json!([unresolved]), cx);
+    let sent: Vec<HostMessage> = receiver.try_iter().collect();
+    let methods: Vec<&str> = sent.iter().map(|message| message.method).collect();
+    let resolve = sent.iter().find(|message| message.method == "$resolveCodeAction").unwrap_or_else(|| panic!("the action is resolved: {methods:?}"));
+    assert!(resolve.cancellable, "$resolveCodeAction receives a CancellationToken");
+}
+
+/// codeAction.ts `_executeCodeActionProvider`: an extension's range past the model's end is validated before the
+/// providers get it, so the snippet provider never reads a line past the last one (rscode#1631).
+#[gpui::test]
+fn an_extension_range_past_the_end_is_validated_before_the_providers(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    answer(&receiver, json!([]), cx);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 3, "endColumn": 4 });
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_executeCodeActionProvider", vec![uri, range], window, cx));
+    let ranges: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$provideCodeActions").map(|message| message.args[2].clone()).collect();
+    assert_eq!(ranges, [json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 2, "endColumn": 1 })]);
+}
+
+/// textModel.ts `_validatePosition`: a line before the first is its start, after the last the model's end, and a
+/// column is kept between 1 and the line's UTF-16 length plus 1; a selection's anchor and head are validated too.
+#[test]
+fn validate_range_keeps_lines_and_columns_inside_the_model() {
+    let lines = ["ab".to_owned(), "\u{1f600}".to_owned()];
+    let range = json!({ "startLineNumber": 0, "startColumn": 5, "endLineNumber": 2, "endColumn": 9 });
+    assert_eq!(validate_range(&lines, &range), json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 2, "endColumn": 3 }));
+    let past = json!({ "startLineNumber": 1, "startColumn": 0, "endLineNumber": 16, "endColumn": 1 });
+    assert_eq!(validate_range(&lines, &past), json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 2, "endColumn": 3 }));
+    let selection = json!({ "selectionStartLineNumber": 7, "selectionStartColumn": 1, "positionLineNumber": 7, "positionColumn": 1, "startLineNumber": 7, "startColumn": 1, "endLineNumber": 7, "endColumn": 1 });
+    let end = json!({ "selectionStartLineNumber": 2, "selectionStartColumn": 3, "positionLineNumber": 2, "positionColumn": 3, "startLineNumber": 2, "startColumn": 3, "endLineNumber": 2, "endColumn": 3 });
+    assert_eq!(validate_range(&lines, &selection), end);
 }

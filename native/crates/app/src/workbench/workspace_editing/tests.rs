@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
 use config::service::Settings;
-use config::workspace::Workspace;
+use config::workspace::{Workspace, WorkspaceFolder};
 use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 use serde_json::json;
@@ -17,7 +17,8 @@ use crate::theme::load_theme;
 use crate::uri::Uri;
 use crate::workbench::Workbench;
 use crate::workbench::opener::Target;
-use crate::workbench::workspace_editing::{file_folder_to_add, uri_folder_to_add};
+use crate::workbench::window_title::default_title;
+use crate::workbench::workspace_editing::{file_folder_to_add, uri_folder_to_add, workspace_folders_to_remove};
 
 /// mainThreadWorkspace.ts `$getWorkspaceFolderLocations`: once the host asks, each folder's one location (itself)
 /// goes to it, now and after each folder change; a new host asks again.
@@ -122,6 +123,10 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
         icons
     });
     assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
+
+    std::fs::remove_file(&file).unwrap();
+    let error = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![file_folder_to_add(dir.join("b"), None)], None, window, cx)).unwrap_err();
+    assert!(error.contains(file.to_str().unwrap()), "the failed workspace file, not the selected folder: {error}");
 }
 
 /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID with a folder's URI, then configurationService.ts `doUpdateFolders`:
@@ -212,10 +217,17 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     cx.run_until_parked();
     _ = messages.try_iter().count();
 
+    let writing = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.start_backups(&user_data, None, window, cx);
+        workbench.lifecycle.backups.start_custom_write(&Uri::file(&dir.join("a/item").to_string_lossy()).to_json(), "test.edit", 1).unwrap()
+    });
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![file_folder_to_add(dir.join("b"), None)], None, window, cx));
     assert_eq!(added, Ok(()));
     // The folder change restarts the file watcher, whose thread reports to the test scheduler.
     cx.executor().allow_parking();
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |w, _| w.workspace().unwrap().file.is_none()), "a custom document still writes in the old home");
+    drop(writing);
     cx.run_until_parked();
     let (file, folders, title) = workbench.read_with(cx, |workbench, _| {
         let workspace = workbench.workspace().unwrap();
@@ -224,11 +236,12 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     let untitled = file.expect("the window entered a workspace");
     assert!(untitled.starts_with(user_data.join("Workspaces")), "{}", untitled.display());
     assert_eq!(folders, [dir.join("a"), dir.join("b")]);
-    assert_eq!(title, "Untitled (Workspace)");
+    assert_eq!(title, default_title("Untitled (Workspace)"));
     assert_eq!(settings.lock().unwrap().workspace.as_ref().and_then(|workspace| workspace.file.clone()), Some(untitled.clone()));
     assert!(messages.try_iter().any(|message| message.method == "stopExtensionHost"), "the old extension host was stopped");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1, "a new extension host started");
     let id = exthost::session::workspace_id(&Workspace::open(untitled.clone()));
+    assert_eq!(workbench.read_with(cx, |w, _| w.lifecycle.backups.home.clone()), Some(user_data.join("Backups").join(&id)));
     let stored = storage::Storage::open(&user_data.join("User/workspaceStorage").join(&id).join("state.vscdb"));
     assert_eq!(stored.get("memento/sample"), Some("kept"), "the workspace storage moved with its data");
 
@@ -236,9 +249,121 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().file.clone()), Some(target.clone()));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "saved (Workspace)");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), default_title("saved (Workspace)"));
     assert!(!untitled.exists(), "entering the saved workspace deletes the untitled one");
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+}
+
+/// A failed Save Workspace As must leave the untitled workspace recoverable under its original id.
+#[gpui::test]
+fn workspace_backup_move_blocked_destination_keeps_the_untitled_workspace_until_retry(app_cx: &mut TestAppContext) {
+    use crate::backups;
+
+    let (dir, workbench, cx) = workbench_with_folders("backup-retry", &["first"], json!({}), app_cx);
+    let draft = dir.join("first/draft.txt");
+    std::fs::write(&draft, "a").unwrap();
+    cx.update(|_, cx| {
+        let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+    });
+    cx.executor().allow_parking();
+    workbench.update_in(cx, |w, window, cx| {
+        w.start_backups(&dir, None, window, cx);
+        w.create_and_enter_workspace(vec![file_folder_to_add(dir.join("first"), None)], None, window, cx);
+    });
+    cx.run_until_parked();
+    let (untitled, old_home, starts) = workbench.read_with(cx, |w, _| {
+        (w.workspace().unwrap().file.clone().unwrap(), w.lifecycle.backups.home.clone().unwrap(), w.extension_host_starts)
+    });
+    assert!(untitled.starts_with(dir.join("Workspaces")));
+    let old_id = exthost::session::workspace_id(&Workspace::open(untitled.clone()));
+    assert_eq!(old_home, dir.join("Backups").join(&old_id));
+    let registrations = std::fs::read(backups::workspaces_file(&dir)).unwrap();
+    let storage = dir.join("User/workspaceStorage");
+    let target = dir.join("saved.code-workspace");
+    let id = exthost::session::workspace_id(&Workspace::unread(target.clone()));
+    let destination = dir.join("Backups").join(&id);
+    let edit = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |w, window, cx| {
+            window.focus(&w.editor_focus, cx);
+            drop(w.execute_command("type", vec![json!({ "text": "x" })], window, cx));
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    let content = |home: &Path| backups::resolve(&backups::list(home)[0]).unwrap().content;
+    workbench.update_in(cx, |w, window, cx| w.open_file(draft.clone(), true, window, cx));
+    edit(cx);
+    assert_eq!(content(&old_home), b"xa");
+
+    // Deny the rename on Windows. Elsewhere occupy the same backup path with a file.
+    #[cfg(windows)]
+    let (held, unrelated) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        std::fs::create_dir(&destination).unwrap();
+        let held = std::fs::File::options().read(true).share_mode(3).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&destination).unwrap();
+        (held, destination.join("other"))
+    };
+    #[cfg(not(windows))]
+    let unrelated = destination.clone();
+    std::fs::write(&unrelated, "unrelated").unwrap();
+    workbench.update_in(cx, |w, window, cx| w.save_workspace_as(target.clone(), window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |w, _| {
+        assert_eq!(w.workspace().unwrap().file.as_ref(), Some(&untitled));
+        assert_eq!(w.settings.lock().unwrap().workspace.as_ref().unwrap().file.as_ref(), Some(&untitled));
+        assert_eq!(w.lifecycle.backups.home.as_ref(), Some(&old_home));
+        assert!(w.text_backups_current(), "the previous backup still covers this model");
+        assert_eq!(w.extension_host_starts, starts + 1, "the old workspace's host restarted");
+        assert!(w.is_current_host(starts + 1));
+        assert!(w.notifications.model.items.iter().any(|item| item.severity == crate::notifications::Severity::Error && item.message.raw.contains(id.as_str())));
+    });
+    assert!(untitled.is_file());
+    assert!(!storage.join(&old_id).join("obsolete").exists());
+    assert!(!storage.join(&id).exists());
+    assert_eq!(std::fs::read(backups::workspaces_file(&dir)).unwrap(), registrations);
+    assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
+    assert_eq!(content(&old_home), b"xa");
+    edit(cx);
+    assert_eq!(content(&old_home), b"xxa", "tracking resumed in the old workspace");
+
+    #[cfg(windows)]
+    drop(held);
+    std::fs::rename(&destination, dir.join("unrelated")).unwrap();
+    workbench.update_in(cx, |w, window, cx| w.save_workspace_as(target.clone(), window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |w, _| {
+        assert_eq!(w.workspace().unwrap().file.as_ref(), Some(&target));
+        assert_eq!(w.lifecycle.backups.home.as_ref(), Some(&destination));
+        assert!(w.text_backups_current());
+        assert_eq!(w.extension_host_starts, starts + 2);
+    });
+    assert!(!untitled.exists());
+    assert_eq!(content(&destination), b"xxa");
+    drop(workbench);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+
+    // Startup derives the home from the saved workspace, without any path from the previous window.
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let workspace = Workspace::open(target);
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (restored, cx) = app_cx.add_window_view(|window, cx| {
+        let mut w = Workbench::new(theme, app_root, Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        w.start_backups(&dir, None, window, cx);
+        w
+    });
+    cx.run_until_parked();
+    restored.read_with(cx, |w, _| {
+        let model = w.editors.model("file", &draft).unwrap();
+        assert!(model.is_dirty());
+        assert_eq!(model.document().lines.join("\n"), "xxa");
+    });
+    assert_eq!(std::fs::read(&draft).unwrap(), b"a");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// abstractWorkspaceEditingService.ts `updateFolders`: replacing the folder of a single-folder window (one of any
@@ -835,4 +960,143 @@ fn a_folder_of_another_scheme_is_added_without_a_trailing_separator() {
     let stripped: Vec<(String, Option<String>)> = stripped.into_iter().map(|(folder, name)| (folder.uri().to_string(false), name)).collect();
     let n = Some("n".to_owned());
     assert_eq!(stripped, [("vscode-vfs://github/a".to_owned(), n.clone()), ("vscode-vfs://github/".to_owned(), n.clone()), ("vscode-vfs://github/a".to_owned(), n.clone()), ("memfs:/c%3A/".to_owned(), n.clone()), ("memfs:c%3A/".to_owned(), n)]);
+}
+
+/// `--remove` takes the workspace's own folder, under the name the workspace gave it; a folder it lacks is left out.
+#[test]
+fn a_folder_to_remove_takes_the_name_the_workspace_gave_it() {
+    let existing = [WorkspaceFolder::file(std::path::PathBuf::from("/work/api"), "Backend".to_owned()), WorkspaceFolder::new(Uri::parse("vscode-vfs://github/a/web").unwrap(), "Web".to_owned())];
+    let names = |paths: &[&str], uris: &[&str]| {
+        let paths = paths.iter().map(std::path::PathBuf::from).collect();
+        let uris = uris.iter().map(|uri| Uri::parse(uri).unwrap()).collect();
+        workspace_folders_to_remove(&existing, paths, uris).into_iter().map(|folder| folder.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&["/work/api/"], &[]), ["Backend"]);
+    assert_eq!(names(&[], &["vscode-vfs://github/a/web"]), ["Web"]);
+    assert_eq!(names(&["/work/other"], &[]), Vec::<String>::new());
+}
+
+/// Two folders with one `fsPath` but another authority are two folders: the one named is the one removed, under its own name.
+#[test]
+fn a_folder_to_remove_is_matched_by_uri_not_by_path() {
+    let existing = [WorkspaceFolder::new(Uri::parse("vscode-vfs://other/a/web").unwrap(), "Other".to_owned()), WorkspaceFolder::new(Uri::parse("vscode-vfs://github/a/web").unwrap(), "Web".to_owned())];
+    let removed = workspace_folders_to_remove(&existing, Vec::new(), vec![Uri::parse("vscode-vfs://github/a/web").unwrap()]);
+    let removed: Vec<_> = removed.iter().map(|folder| (folder.name.as_str(), folder.uri().to_string(false))).collect();
+    assert_eq!(removed, [("Web", "vscode-vfs://github/a/web".to_owned())]);
+    assert!(workspace_folders_to_remove(&existing, Vec::new(), vec![Uri::parse("vscode-vfs://third/a/web").unwrap()]).is_empty());
+}
+
+/// rscode#434, rscode#520: `do_enter_workspace` into an untrusted workspace shows the workspace trust startup prompt
+/// (matching initial window start), and picks up newly-persisted trust entries from `shared_storage`.
+#[gpui::test]
+fn entering_an_untrusted_workspace_shows_the_workspace_trust_prompt(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-enter-untrusted-workspace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["user-data/User", "untrusted", "trusted", "extensions"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let user_data = dir.join("user-data");
+    std::fs::write(user_data.join("User/settings.json"), json!({ "security.workspace.trust.startupPrompt": "once" }).to_string()).unwrap();
+    let untrusted_file = dir.join("untrusted.code-workspace");
+    std::fs::write(&untrusted_file, json!({ "folders": [{ "path": "untrusted" }] }).to_string()).unwrap();
+    let trusted_file = dir.join("trusted.code-workspace");
+    std::fs::write(&trusted_file, json!({ "folders": [{ "path": "trusted" }] }).to_string()).unwrap();
+
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None)));
+    cx.update(|cx| {
+        cx.set_global(crate::AppState {
+            args: Vec::new(),
+            runtime: exthost::Runtime::Bun,
+            user_data: user_data.clone(),
+            app_root: dir.clone(),
+            builtins: Vec::new(),
+            user_extensions_folder: dir.join("extensions"),
+            shared_storage: shared_storage.clone(),
+        });
+    });
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        let workspace_storage = workbench.workspace_storage.clone();
+        let startup = crate::workspace_trust::Startup {
+            enabled: true,
+            workspace: None,
+            empty_window_trusted: true,
+            workspace_storage: &mut workspace_storage.lock().unwrap(),
+            user_data: &user_data,
+        };
+        workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(shared_storage.clone(), startup);
+        workbench.shared_storage = shared_storage.clone();
+        workbench
+    });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+
+    cx.executor().allow_parking();
+    workbench.update_in(cx, |workbench, window, cx| workbench.do_enter_workspace(untrusted_file.clone(), window, cx));
+    cx.run_until_parked();
+    let (trusted, prompt_open, dialogs) = workbench.read_with(cx, |workbench, _| {
+        (workbench.workspace_trust.is_trusted(), workbench.workspace_trust.startup_prompt_open, workbench.dialogs.len())
+    });
+    assert_eq!((trusted, prompt_open, dialogs), (false, true, 1), "entering an untrusted workspace shows the trust modal");
+
+    // Dismiss the prompt ("No, I don't trust") and simulate another window trusting `trusted` + `trusted_file` in shared_storage.
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    let trusted_entries = json!({
+        "uriTrustInfo": [
+            { "uri": Uri::file(&dir.join("trusted").to_string_lossy()).to_json(), "trusted": true },
+            { "uri": Uri::file(&trusted_file.to_string_lossy()).to_json(), "trusted": true }
+        ]
+    });
+    shared_storage.lock().unwrap().set(crate::workspace_trust::STORAGE_KEY, trusted_entries.to_string());
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.do_enter_workspace(trusted_file.clone(), window, cx));
+    cx.run_until_parked();
+    let (trusted, prompt_open, dialogs) = workbench.read_with(cx, |workbench, _| {
+        (workbench.workspace_trust.is_trusted(), workbench.workspace_trust.startup_prompt_open, workbench.dialogs.len())
+    });
+    assert_eq!((trusted, prompt_open, dialogs), (true, false, 0), "newly persisted shared_storage trust entries are recognized");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// rscode#1373: `default_workspace_path` ignores untitled workspace files (matching upstream `isSavedWorkspace`), and
+/// `delete_untitled_workspace` removes only `workspace.json` and an empty folder so a `.code-workspace` saved in that
+/// folder is never deleted.
+#[gpui::test]
+fn save_workspace_as_does_not_default_into_or_delete_untitled_workspace_siblings(cx: &mut TestAppContext) {
+    use config::workspace::UNTITLED_WORKSPACE_NAME;
+    use super::delete_untitled_workspace;
+    let (dir, workbench, cx) = workbench_with_folders("save-ws-as", &["first", "second"], json!({}), cx);
+    let user_data = dir.join("user-data");
+    let untitled_dir = user_data.join("Workspaces/12345");
+    std::fs::create_dir_all(&untitled_dir).unwrap();
+    let untitled_file = untitled_dir.join(UNTITLED_WORKSPACE_NAME);
+    std::fs::write(&untitled_file, json!({ "folders": [{ "path": dir.join("first") }, { "path": dir.join("second") }] }).to_string()).unwrap();
+
+    workbench.update(cx, |workbench, _| {
+        if let Some(tree) = workbench.folder.as_mut() {
+            tree.workspace.file = Some(untitled_file.clone());
+        }
+    });
+    let default_path = workbench.read_with(cx, |workbench, _| workbench.default_workspace_path());
+    assert_ne!(default_path, untitled_dir, "Save Workspace As must not default into the untitled workspace folder");
+    assert_eq!(default_path, dir);
+
+    // Even if a user explicitly saves a `.code-workspace` inside `Workspaces/<id>`, deleting the old untitled workspace
+    // removes `workspace.json` while keeping the saved file intact.
+    let saved_sibling = untitled_dir.join("saved.code-workspace");
+    std::fs::write(&saved_sibling, "{}").unwrap();
+    delete_untitled_workspace(&user_data, &untitled_file);
+    assert!(!untitled_file.exists(), "workspace.json is deleted");
+    assert!(saved_sibling.exists(), "a saved workspace file in the same folder is preserved");
+
+    // When no sibling file remains, the empty untitled folder is cleaned up.
+    std::fs::remove_file(&saved_sibling).unwrap();
+    std::fs::write(&untitled_file, "{}").unwrap();
+    delete_untitled_workspace(&user_data, &untitled_file);
+    assert!(!untitled_dir.exists(), "an empty untitled workspace folder is removed");
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

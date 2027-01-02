@@ -1,5 +1,6 @@
 //! Builds `IExtensionDescription`s from extension folders the way the built-in scanner does:
-//! package.json with its `%key%` strings replaced from package.nls.json.
+//! package.json with its `%key%` strings replaced from package.nls.json, or a Zed package's extension.toml
+//! (`zed_manifest::scan`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,13 +57,31 @@ pub fn scan_extension(folder: &Path, is_builtin: bool) -> anyhow::Result<Scanned
     scan_extension_uncached(folder, is_builtin)
 }
 
+/// Keep sideloaded and registry manifests on the same runtime contract before dispatch.
+pub(crate) fn validate_wasm_entry(manifest: &Value) -> anyhow::Result<()> {
+    let Some(wasm) = manifest.get("rscodeWasm") else { return Ok(()) };
+    if manifest.get("main").is_some() || manifest.get("browser").is_some() {
+        anyhow::bail!("An RSCode WASM extension cannot also declare main or browser.");
+    }
+    let path = wasm["main"].as_str().unwrap_or_default();
+    let path = path.strip_prefix("./").unwrap_or(path);
+    anyhow::ensure!(!path.contains(['\\', ':']) && path.ends_with(".wasm") && path.split('/').all(|c| !matches!(c, "" | "." | "..")), "Invalid RSCode WASM entry point");
+    anyhow::ensure!(wasm["apiVersion"] == "1.0.0" && wasm["capabilities"] == json!(["commands"]), "Unsupported RSCode WASM API or capabilities");
+    Ok(())
+}
+
 fn scan_extension_uncached(folder: &Path, is_builtin: bool) -> anyhow::Result<ScannedExtension> {
-    let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("package.json"))?)?;
+    let mut manifest: Value = match std::fs::read(folder.join("package.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && crate::zed_manifest::is_package(folder) => crate::zed_manifest::scan(folder)?,
+        Err(error) => return Err(error.into()),
+    };
+    validate_wasm_entry(&manifest)?;
     let publisher = manifest["publisher"].as_str().unwrap_or("undefined_publisher");
     let name = manifest["name"].as_str().ok_or_else(|| anyhow::anyhow!("{} has no name", folder.display()))?;
     let id = format!("{publisher}.{name}");
     if let Some(messages) = crate::language_packs::localized_messages(folder, &id, crate::language_packs::nls()) {
-        replace_nls_placeholders(&mut manifest, &messages);
+        replace_nls_placeholders(&mut manifest, &messages.messages, messages.originals.as_ref(), false);
     }
 
     let object = manifest.as_object_mut().expect("package.json is an object");
@@ -98,26 +117,38 @@ pub fn file_uri(path: &Path) -> Value {
     json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })
 }
 
-/// Replaces string values of the form `%key%` with the message from package.nls.json,
-/// which is either a string or `{ "message": string, "comment": [...] }`.
-fn replace_nls_placeholders(value: &mut Value, messages: &Map<String, Value>) {
+/// extensionNls.ts `replaceNLStrings`: string values of the form `%key%` become the message from package.nls.json,
+/// which is either a string or `{ "message": string, "comment": [...] }`. Under a `commands` key (`command`), a
+/// translated title or category becomes `{ value, original }`, so the Command Palette has the English one too.
+fn replace_nls_placeholders(value: &mut Value, messages: &Map<String, Value>, originals: Option<&Map<String, Value>>, command: bool) {
     match value {
         Value::String(text) => {
-            if let Some(key) = text.strip_prefix('%').and_then(|rest| rest.strip_suffix('%')) {
-                let message = match messages.get(key) {
-                    Some(Value::String(message)) => Some(message.clone()),
-                    Some(Value::Object(entry)) => entry.get("message").and_then(Value::as_str).map(str::to_owned),
-                    _ => None,
-                };
-                if let Some(message) = message {
-                    *text = message;
+            if let Some(message) = nls_message(text, messages) {
+                *text = message.to_owned();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| replace_nls_placeholders(item, messages, originals, command)),
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                let original = originals.filter(|_| command && matches!(name.as_str(), "title" | "category")).and_then(|originals| {
+                    let text = field.as_str()?;
+                    nls_message(text, messages)?;
+                    nls_message(text, originals)
+                });
+                replace_nls_placeholders(field, messages, originals, command || name == "commands");
+                if let Some(original) = original.filter(|original| field != original) {
+                    *field = json!({ "value": field.take(), "original": original });
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| replace_nls_placeholders(item, messages)),
-        Value::Object(fields) => fields.values_mut().for_each(|field| replace_nls_placeholders(field, messages)),
         _ => {}
     }
+}
+
+/// The message a `%key%` text names. An empty one counts as missing, so the text stays as it is.
+fn nls_message<'a>(text: &str, messages: &'a Map<String, Value>) -> Option<&'a str> {
+    let message = messages.get(text.strip_prefix('%')?.strip_suffix('%')?)?;
+    message.as_str().or_else(|| message.get("message")?.as_str()).filter(|message| !message.is_empty())
 }
 
 #[cfg(test)]
@@ -128,8 +159,50 @@ mod tests {
     fn replaces_string_and_object_messages() {
         let messages = json!({ "a": "Alpha", "b": { "message": "Beta", "comment": ["x"] } });
         let mut manifest = json!({ "displayName": "%a%", "contributes": { "commands": [{ "title": "%b%" }, { "title": "%missing%" }] } });
-        replace_nls_placeholders(&mut manifest, messages.as_object().unwrap());
+        replace_nls_placeholders(&mut manifest, messages.as_object().unwrap(), None, false);
         assert_eq!(manifest, json!({ "displayName": "Alpha", "contributes": { "commands": [{ "title": "Beta" }, { "title": "%missing%" }] } }));
+    }
+
+    /// extensionNls.test.ts "Replaces template strings with command object if translated" and its siblings.
+    #[test]
+    fn a_translated_command_keeps_its_original_title_and_category() {
+        let originals = json!({ "run": "Run", "tests": { "message": "Tests", "comment": ["x"] }, "same": "OK", "view": "Tree" });
+        let messages = json!({ "run": "运行", "tests": "测试", "same": "OK", "view": "树" });
+        let mut manifest = json!({ "contributes": {
+            "commands": [{ "command": "%run%", "title": "%run%", "category": "%tests%", "shortTitle": "%run%" }, { "title": "%same%", "category": "Plain" }, { "title": "%missing%" }],
+            "views": { "explorer": [{ "title": "%view%" }] },
+        } });
+        replace_nls_placeholders(&mut manifest, messages.as_object().unwrap(), originals.as_object(), false);
+        assert_eq!(manifest, json!({ "contributes": {
+            "commands": [
+                { "command": "运行", "title": { "value": "运行", "original": "Run" }, "category": { "value": "测试", "original": "Tests" }, "shortTitle": "运行" },
+                { "title": "OK", "category": "Plain" },
+                { "title": "%missing%" },
+            ],
+            "views": { "explorer": [{ "title": "树" }] },
+        } }));
+    }
+
+    /// `replaceNLStrings` returns early on an empty message, so the command stays valid (`isValidCommand`).
+    #[test]
+    fn an_empty_translation_leaves_the_placeholder() {
+        let originals = json!({ "run": "Run", "tests": "Tests" });
+        let messages = json!({ "run": "运行", "tests": "" });
+        let mut manifest = json!({ "displayName": "%tests%", "contributes": { "commands": [{ "title": "%run%", "category": "%tests%" }] } });
+        replace_nls_placeholders(&mut manifest, messages.as_object().unwrap(), originals.as_object(), false);
+        assert_eq!(manifest, json!({ "displayName": "%tests%", "contributes": { "commands": [{ "title": { "value": "运行", "original": "Run" }, "category": "%tests%" }] } }));
+    }
+
+    #[test]
+    fn rejects_conflicting_wasm_entry_points_before_activation() {
+        let dir = std::env::temp_dir().join(format!("scan-wasm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in ["main", "browser"] {
+            let manifest = json!({"name":"test", "rscodeWasm":{}, (entry):"entry.js"});
+            std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
+            assert!(scan_extension(&dir, false).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

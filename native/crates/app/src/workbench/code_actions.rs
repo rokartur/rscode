@@ -18,7 +18,7 @@ use super::action_widget::Anchor;
 use super::editor_message::MessagePart;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column};
 use crate::language_features::Candidate;
 use crate::markers::{Marker, ReadOptions};
 
@@ -374,6 +374,8 @@ impl Workbench {
     /// `getCodeActionProviders` and the `$provideCodeActions` calls of the model's providers that may answer the
     /// filter's kinds; an automatic request leaves out notebook providers.
     fn code_action_calls(&self, editor: &OpenEditor, range: Value, trigger: &Trigger) -> Vec<(u64, oneshot::Receiver<Result<Value, Value>>, Value)> {
+        // An extension's range (`_executeCodeActionProvider`) or a stale marker's can end past the model.
+        let range = validate_range(&editor.document().lines, &range);
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
@@ -455,6 +457,10 @@ impl Workbench {
         self.show_code_action_list(set, Anchor::Position(position), include_disabled, false, cx);
     }
 
+    fn resolve_code_action(&self, item: &CodeActionItem) -> oneshot::Receiver<Result<Value, Value>> {
+        self.host.call_cancellable("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])
+    }
+
     /// `applyCodeAction`: the action resolves when it has no edit, its workspace edit applies (through the Refactor
     /// Preview with `preview` or an edit that needs confirmation), then its command runs unless the edit was not
     /// applied; a failed command is an error notification. With `retrigger` an automatic request follows.
@@ -465,7 +471,7 @@ impl Workbench {
     fn apply_code_action_in_save(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, (retrigger, preview): (bool, bool), window: AnyWindowHandle, close: Option<Rc<super::actions::CloseOrigin>>, cx: &mut Context<Self>) -> Task<()> {
         let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
-            true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
+            true => Some(self.resolve_code_action(&item)),
             false => None,
         };
         cx.spawn(async move |workbench, cx| {
@@ -473,12 +479,7 @@ impl Workbench {
             if let Some(resolve) = resolve
                 && let Ok(Ok(resolved)) = resolve.await
             {
-                if !resolved["edit"].is_null() {
-                    action["edit"] = resolved["edit"].clone();
-                }
-                if !resolved["command"].is_null() {
-                    action["command"] = resolved["command"].clone();
-                }
+                merge_resolved_code_action(&mut action, resolved);
             }
             let applied = if let Some(guard) = &close {
                 workbench.update(cx, |w, cx| {
@@ -494,7 +495,7 @@ impl Workbench {
                         true
                     } else {
                         guard.rejected.set(true);
-                        w.notify_error("Save As stopped because a source action could not be applied to this draft safely.");
+                        w.notify_error(crate::nls::localize_args("rscode/workbench/textFiles#sourceActionStopped", "Save As stopped because a source action could not be applied to this draft safely.", &[]));
                         false
                     }
                 }).unwrap_or(false)
@@ -568,17 +569,15 @@ impl Workbench {
                 for (index, item) in set.valid.iter().enumerate().take(resolve_count) {
                     let supports_resolve = workbench.language_features.registration(item.handle).is_some_and(|registration| registration.supports_resolve);
                     if supports_resolve && item.action["edit"].is_null() {
-                        resolving.push((index, workbench.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])));
+                        resolving.push((index, workbench.resolve_code_action(item)));
                     }
                 }
                 resolving
             });
             let mut actions: Vec<Value> = set.valid.iter().map(|item| item.action.clone()).collect();
             for (index, call) in resolving.unwrap_or_default() {
-                if let Ok(Ok(resolved)) = call.await
-                    && !resolved["edit"].is_null()
-                {
-                    actions[index]["edit"] = resolved["edit"].clone();
+                if let Ok(Ok(resolved)) = call.await {
+                    merge_resolved_code_action(&mut actions[index], resolved);
                 }
             }
             let _ = sender.send(Ok(Value::Array(actions)));
@@ -688,7 +687,8 @@ impl Workbench {
     }
 
     /// `hasDecoration`: another glyph margin decoration on the 1-based line, a breakpoint
-    /// (breakpointEditorContribution.ts), a stack frame (callStackEditorContribution.ts) or a test (testingDecorations.ts).
+    /// (breakpointEditorContribution.ts), a stack frame (callStackEditorContribution.ts), a test (testingDecorations.ts) or
+    /// an extension's `gutterIconPath`.
     fn glyph_margin_decorated(&self, editor: &OpenEditor, line: u32) -> bool {
         let uri = editor.document().uri_string();
         let path = editor.document().path.to_string_lossy().into_owned();
@@ -696,6 +696,7 @@ impl Workbench {
         self.debug.model.breakpoints_in(&uri).any(|breakpoint| breakpoint.line_number() == line)
             || self.stack_frame_glyph(editor, line).is_some()
             || tests_shown && !self.tests_at_line(&path, line).is_empty()
+            || !self.gutter_icon_decorations(&Self::decorations_on(editor, line as usize - 1..=line as usize - 1)).is_empty()
     }
 
     /// `computeLightBulbInfo`: the icon for AI and preferred quick fixes and the title with the keybinding.
@@ -730,8 +731,7 @@ impl Workbench {
         self.action_widget.content_left.set(content_left);
         let lightbulb = self.code_actions.lightbulb.as_ref().filter(|lightbulb| lightbulb.model_id == editor.model_id)?;
         let column = lightbulb.column?;
-        let text = &editor.document().lines[lightbulb.line];
-        let left = column_x(text, column, editor.document().indentation.tab_size) * char_width - editor.scroll.left + content_left;
+        let left = editor.column_x_of(lightbulb.line, column) * char_width - editor.scroll.left + content_left;
         let top = editor.line_top(editor.view_line(lightbulb.line), self.editors.viewport) - editor.scroll.top;
         let line_height = self.editors.viewport.line_height;
         let icon = self.icon(lightbulb.icon, 16., 16., self.color(lightbulb.color));
@@ -1295,15 +1295,45 @@ fn selection_unless_whitespace_enclosed(editor: &OpenEditor, trigger: &Trigger, 
     if lightbulb != "onCode" || !selection.is_empty() {
         return Some(selection);
     }
-    let chars: Vec<char> = editor.document().lines[selection.head.line].chars().collect();
+    // The chars beside the cursor alone: a long line's whole text is not collected on each cursor move.
+    let document = editor.document();
+    let line = &document.lines[selection.head.line];
     let column = selection.head.column;
-    let enclosed = match chars.len() {
-        0 => true,
-        _ if column == 0 => chars[0].is_whitespace(),
-        length if column == length => chars[length - 1].is_whitespace(),
-        _ => chars[column - 1].is_whitespace() && chars[column].is_whitespace(),
-    };
+    let mut chars = line.chars().skip(column.saturating_sub(1));
+    let before = if column == 0 { None } else { chars.next() };
+    let enclosed = before.is_none_or(char::is_whitespace) && chars.next().is_none_or(char::is_whitespace);
     (!enclosed).then_some(selection)
+}
+
+/// textModel.ts `validateRange`, as codeAction.ts `_executeCodeActionProvider` applies it: each 1-based line and
+/// UTF-16 column of `range`, and of a selection's anchor and head, kept inside the model.
+fn validate_range(lines: &[String], range: &Value) -> Value {
+    let mut range = range.clone();
+    for (line, column) in [("startLineNumber", "startColumn"), ("endLineNumber", "endColumn"), ("selectionStartLineNumber", "selectionStartColumn"), ("positionLineNumber", "positionColumn")] {
+        if range.get(line).is_none() {
+            continue;
+        }
+        let (line_number, column_number) = validate_position(lines, range[line].as_f64().unwrap_or(1.), range[column].as_f64().unwrap_or(1.));
+        range[line] = json!(line_number);
+        range[column] = json!(column_number);
+    }
+    range
+}
+
+/// textModel.ts `_validatePosition`: a line before the first is the model's start, after the last its end; a
+/// column stays between 1 and the line's max column.
+fn validate_position(lines: &[String], line: f64, column: f64) -> (usize, usize) {
+    let max_column = |line: usize| lines.get(line - 1).map_or(0, |text| text.encode_utf16().count()) + 1;
+    let line_count = lines.len().max(1);
+    if !(line >= 1.) {
+        return (1, 1);
+    }
+    if line > line_count as f64 {
+        return (line_count, max_column(line_count));
+    }
+    let line = line.floor() as usize;
+    let column = if column >= 1. { (column.floor() as usize).min(max_column(line)) } else { 1 };
+    (line, column)
 }
 
 /// `ISelection` with 1-based UTF-16 columns.
@@ -1376,6 +1406,15 @@ fn keybinding_for_action(bindings: &[(String, bool, String)], action: &Value) ->
     best.map(|binding| binding.2.clone())
 }
 
+/// mainThreadLanguageFeatures.ts: resolving independently supplies an edit and/or a command.
+fn merge_resolved_code_action(action: &mut Value, mut resolved: Value) {
+    for field in ["edit", "command"] {
+        if !resolved[field].is_null() {
+            action[field] = resolved[field].take();
+        }
+    }
+}
+
 mod on_save;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
