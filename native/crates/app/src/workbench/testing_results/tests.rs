@@ -108,6 +108,56 @@ fn task_and_test_output_show_in_a_detached_terminal(cx: &mut TestAppContext) {
     });
 }
 
+/// testResultsOutput.ts attaches a detached terminal to Test Results, which can move independently of Terminal.
+#[gpui::test]
+fn scrolling_test_output_redraws_the_side_bar_while_terminal_is_in_the_panel(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+
+    use crate::workbench::layout::Part;
+    use crate::workbench::part_view::CachedPart;
+
+    let (workbench, cx, _host) = workbench_with_tests("test-results-scroll", TESTS, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() };
+        workbench.add_terminal(launch, None, window, cx);
+        workbench.show_terminal_tab(window, cx);
+        add_results(workbench);
+        let output: String = (0..200).map(|line| format!("Line {line}\r\n")).collect();
+        workbench.testing.results[0].append_output("t1", &output, None, None);
+        workbench.move_view_container(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, Part::SideBar, window, cx);
+        workbench.testing_view.results_subject = Some(InspectSubject::Task { result: "r1".into(), task: 0 });
+    });
+    cx.run_until_parked();
+    let (id, position) = workbench.read_with(cx, |workbench, _| {
+        let panel = workbench.part_view_entity(CachedPart::Grid(Part::Panel)).unwrap();
+        assert_eq!(workbench.terminal_view.drawn_in(), Some(panel.entity_id()));
+        let id = workbench.testing_view.results_terminal.as_ref().unwrap().0;
+        (id, workbench.terminal_view.pane_bounds[&id].center())
+    });
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, cx| {
+            let sidebar = workbench.part_view_entity(CachedPart::Grid(Part::SideBar)).unwrap();
+            (workbench.terminal_view.instance(id).unwrap().term.display_offset(), sidebar.read(cx).renders)
+        })
+    };
+    // The first scroll can coincide with another redraw. The next one must repaint Test Results on its own.
+    for _ in 0..2 {
+        let (offset, renders) = state(cx);
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(80.))), ..Default::default() });
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let (scrolled, redrawn) = state(cx);
+        assert!(scrolled > offset, "Test Results scrolled into history");
+        assert!(redrawn > renders, "the side bar showing Test Results must redraw");
+    }
+    assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None, "the scrolled output matches a full redraw");
+}
+
 /// testResultsOutput.ts `TerminalMessagePeek` attaches a `DetachedTerminal`, which has no drag and drop controller: a
 /// file dropped on the output types nothing into it and leaves the terminal focus alone.
 #[gpui::test]
