@@ -171,10 +171,23 @@ pub fn validate_key_press(key_press: &KeyPress) -> bool {
     switched
 }
 
+/// The layout and variant chosen by a layout info's `group`, which may point into a combined `us,ru` name list.
+fn layout_identity(info: &Value) -> (Option<&str>, Option<&str>) {
+    let group = info.get("group").and_then(Value::as_u64).and_then(|group| usize::try_from(group).ok());
+    let at = |field: &str| group.and_then(|group| info.get(field).and_then(Value::as_str).and_then(|names| names.split(',').nth(group)));
+    (at("layout"), at("variant"))
+}
+
 impl LinuxState {
     fn preserve_selection(mut self, previous: Option<&LinuxState>, selection_changed: bool) -> LinuxState {
         if selection_changed {
-            self.selected = previous.and_then(|previous| previous.selected.clone());
+            let resolved = previous.and_then(|previous| previous.selected.as_ref()).and_then(|selected| {
+                let identity = layout_identity(&selected.info);
+                self.layouts.iter().find(|layout| layout_identity(&layout.info) == identity).cloned().or_else(|| {
+                    (layout_identity(&self.info) == identity).then(|| LayoutData { info: self.info.clone(), mapping: self.mapping.clone() })
+                })
+            });
+            self.selected = resolved;
         }
         self
     }
@@ -819,6 +832,40 @@ mod tests {
         });
         assert!(!install_state(&mut shared, loaded(), request, 4, 6), "an older load is discarded");
         assert_eq!(shared.as_ref().unwrap().selected.as_ref().unwrap().info["layout"], "ru");
+
+        let selected = LinuxState {
+            info: json!({ "layout": "us,ru", "group": 1 }),
+            mapping: ru.clone(),
+            layouts: vec![layout("us", &us), layout("ru", &ru)],
+            selected: Some(layout("ru", &ru)),
+        };
+        let mut shared = Some(selected);
+        let fresh_single_ru = LinuxState {
+            info: json!({ "layout": "ru", "group": 0 }),
+            mapping: us.clone(),
+            layouts: Vec::new(),
+            selected: None,
+        };
+        assert!(install_state(&mut shared, fresh_single_ru, request, 3, 6));
+        let selected = shared.as_ref().unwrap().selected.as_ref().expect("the same layout still exists");
+        assert_eq!(selected.info["layout"], "ru");
+        assert_eq!(selected.mapping["KeyA"]["value"], json!("a"), "the preserved selection uses the freshly loaded mapping");
+
+        let selected = LinuxState {
+            info: json!({ "layout": "us,ru", "group": 1 }),
+            mapping: ru.clone(),
+            layouts: vec![layout("us", &us), layout("ru", &ru)],
+            selected: Some(layout("ru", &ru)),
+        };
+        let mut shared = Some(selected);
+        let fresh_single_us = LinuxState {
+            info: json!({ "layout": "us", "group": 0 }),
+            mapping: us.clone(),
+            layouts: Vec::new(),
+            selected: None,
+        };
+        assert!(install_state(&mut shared, fresh_single_us, request, 3, 6));
+        assert!(shared.as_ref().unwrap().selected.is_none(), "a selection whose layout is gone is discarded");
     }
 
     #[test]
