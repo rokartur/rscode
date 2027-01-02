@@ -392,13 +392,13 @@ impl Workbench {
     }
 
     /// The embedded editor's view zone `id`: a change's deleted lines.
-    pub(super) fn quick_diff_deleted_zone(&self, editor: &OpenEditor, id: u32, content_left: f32) -> Option<Div> {
+    pub(super) fn quick_diff_deleted_zone(&self, editor: &OpenEditor, id: u32, content_left: f32, cx: &mut Context<Self>) -> Option<Div> {
         let widget = self.quick_diffs.widget.as_ref()?;
         self.editors.peek_editor(PeekOwner::QuickDiff).filter(|peek| peek.model_id == editor.model_id)?;
         let &(_, change) = widget.deleted_zones.iter().find(|(zone, _)| *zone == id)?;
         let original = self.quick_diff_original(widget).filter(|original| original.model_id == widget.source.original_id)?;
         let mapping = &widget.lines().changes[change];
-        Some(self.deleted_lines(original, editor, id, mapping.original, mapping, false, content_left))
+        Some(self.deleted_lines(original, editor, id, mapping.original, mapping, false, content_left, cx))
     }
 
     /// The original model of the shown quick diff.

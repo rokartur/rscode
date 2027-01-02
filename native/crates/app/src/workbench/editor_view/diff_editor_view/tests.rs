@@ -1237,6 +1237,36 @@ fn a_long_inline_deleted_line_scrolls_to_its_end(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// renderLines.ts `renderOriginalLine`: an inline deleted line longer than `stopRenderingLineAfter` shows a
+/// "Show more" span, and clicking it reveals the full line.
+#[gpui::test]
+fn a_long_inline_deleted_line_shows_more_past_stop_rendering_line_after(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-deleted-overflow", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(100))).unwrap();
+    std::fs::write(dir.join("b.txt"), "one\nthree\n").unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    workbench.update(cx, |workbench, _| {
+        workbench.stop_rendering_line_after = Some(20);
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap();
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    draw(cx);
+    let truncated = cx.debug_bounds("diff-deleted-line-2").expect("truncated deleted line 2");
+    let show_more = cx.debug_bounds("diff-deleted-show-more-2").expect("Show more span");
+    cx.simulate_mouse_down(show_more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(show_more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("diff-deleted-show-more-2").is_none(), "Show more clears the limit");
+    let full = cx.debug_bounds("diff-deleted-line-2").expect("full deleted line 2");
+    assert!(full.size.width > truncated.size.width);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// linesLayout.ts `getWhitespaceViewportData` includes a deletion even when neither adjacent line is in view.
 #[gpui::test]
 fn an_inline_diff_draws_the_middle_of_a_tall_deletion_after_a_prefix(cx: &mut TestAppContext) {

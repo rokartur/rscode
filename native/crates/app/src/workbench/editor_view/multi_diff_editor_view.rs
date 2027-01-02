@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, StyledText, Window, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{DiffOwner, char_ranges_with, deleted_line_layout, diagonal_fill};
@@ -22,7 +22,7 @@ use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, diff_options, next_diff, sash_left};
-use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, TextModel, VerticalReveal, Viewport, expand_tabs, split_query, uri_value};
+use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, TextModel, VerticalReveal, Viewport, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
@@ -1767,7 +1767,7 @@ impl Workbench {
             Row::Line { original: original_line, modified: Some(_) } => inline(self.multi_diff_original_number(original_line.filter(|_| original_numbers), metrics)),
             Row::Line { original: original_line, modified: None } => {
                 let line = original_line.expect("a row shows at least one line");
-                inline(self.multi_diff_line(index, file, original, line, original_numbers, modified_metrics))
+                inline(self.multi_diff_line(index, file, original, line, original_numbers, modified_metrics, cx))
             }
         }
     }
@@ -1792,7 +1792,8 @@ impl Workbench {
     /// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
     /// (`_linesContent.setLeft`): the text, its guides and its character backgrounds move by the modified editor's
     /// scroll left, the margin and the sign stay.
-    fn multi_diff_line(&self, file_index: usize, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics) -> Div {
+    #[allow(clippy::too_many_arguments, reason = "the file, its line and metrics")]
+    fn multi_diff_line(&self, file_index: usize, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics, cx: &mut Context<Self>) -> Div {
         // shortcut: a deleted file has no modified editor to scroll, upgrade with an empty model for it (multiDiffEditorViewModel.ts).
         let scroll_left = file.editor(ZoneSide::Modified).map_or(0., |editor| editor.scroll.left);
         let side = ZoneSide::Original;
@@ -1810,8 +1811,9 @@ impl Workbench {
         if let Some(change) = change {
             content = content.children(self.line_background(side));
             if let (Some(model), Some(text), false) = (model, text, change.modified.is_empty()) {
+                let rendered_len = crate::editor::line_overflow(text, self.stop_rendering_line_after).map_or_else(|| text.chars().count(), |(limit, _, _)| limit);
                 let layout = deleted_line_layout(model, index, tab_size);
-                let ranges = char_ranges_with(change, side, line_number, text.chars().count(), metrics.char_width, true, |column| layout.text_x_at(column));
+                let ranges = char_ranges_with(change, side, line_number, rendered_len, metrics.char_width, true, |column| layout.text_x_at(column));
                 scrolled = scrolled.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
             }
         }
@@ -1821,8 +1823,7 @@ impl Workbench {
                 scrolled = scrolled.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(self.color("editorIndentGuide.background1")));
             }
             let highlights = model.document().tokens.highlights(&self.theme, &self.languages, &model.document().lines, index, tab_size, self.bracket_pair_colorization(model));
-            // shortcut: a line longer than `stopRenderingLineAfter` is drawn whole, upgrade with `line_overflow` (viewLineRenderer.ts).
-            scrolled = scrolled.child(div().debug_selector(move || format!("multi-diff-deleted-line-{file_index}-{line_number}")).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            scrolled = self.deleted_line_content(scrolled, model, index, text, tab_size, metrics.char_width, metrics.line_height, highlights, format!("multi-diff-deleted-line-{file_index}-{line_number}"), format!("multi-diff-deleted-show-more-{file_index}-{line_number}"), cx);
         }
         let content = content.child(scrolled);
         div()

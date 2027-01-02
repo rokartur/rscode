@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use diff::{LineRange, LinesDiff};
-use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
+use gpui::{Context, Div, HighlightStyle, MouseButton, PathBuilder, Rgba, ScrollEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::diff_sash::{DiffSplit, SashEdge};
@@ -864,7 +864,7 @@ impl Workbench {
     /// A view zone of a diff side's code editor: a diff zone's view, an unchanged region's placeholder, a test
     /// result's Expected or Actual title, else empty whitespace.
     pub(super) fn view_zone_body(&self, editor: &OpenEditor, id: u32, height: f32, content_left: f32, cx: &mut Context<Self>) -> Div {
-        if let Some(deleted) = self.quick_diff_deleted_zone(editor, id, content_left) {
+        if let Some(deleted) = self.quick_diff_deleted_zone(editor, id, content_left, cx) {
             return deleted.flex_none();
         }
         let Some((input, side)) = self.diff_side_of(editor) else {
@@ -880,7 +880,7 @@ impl Workbench {
         match placed_zones.iter().find(|placed| placed.0 == id).map(|(_, zone)| &zone.content) {
             Some(ZoneContent::Deleted { original: lines, change }) => {
                 let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
-                self.deleted_lines(original, editor, id, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), content_left).flex_none()
+                self.deleted_lines(original, editor, id, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), content_left, cx).flex_none()
             }
             Some(ZoneContent::Fill) => self.diff_zone_fill(height, content_left).flex_none(),
             None => self.testing_diff_lens(editor, id, height, content_left).unwrap_or_else(|| div().h(px(height))).flex_none(),
@@ -905,12 +905,63 @@ impl Workbench {
         placed_zones.iter().any(|(placed, zone)| *placed == id && zone.content == ZoneContent::Fill)
     }
 
+    /// renderLines.ts `renderOriginalLine` with viewLineRenderer.ts `line_overflow`: draws an inline deleted line's
+    /// text truncated at `stopRenderingLineAfter` with a clickable `.mtkoverflow` "Show more" span.
+    #[allow(clippy::too_many_arguments, reason = "line content, layout metrics and debug/element ids")]
+    pub(super) fn deleted_line_content(
+        &self,
+        scrolled: Div,
+        model: &OpenEditor,
+        index: usize,
+        text: &str,
+        tab_size: usize,
+        char_width: f32,
+        line_height: f32,
+        highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+        line_selector: String,
+        show_more_id: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some((limit, byte, label)) = crate::editor::line_overflow(text, self.stop_rendering_line_after) else {
+            return scrolled.child(div().debug_selector(move || line_selector.clone()).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+        };
+        let rendered = expand_tabs(&text[..byte], tab_size);
+        let len = rendered.len();
+        let highlights: Vec<_> = highlights.into_iter().filter(|(range, _)| range.start < len).map(|(range, style)| (range.start..range.end.min(len), style)).collect();
+        let foreground = self.theme.color("button.foreground").unwrap_or_else(|| self.color("editor.foreground"));
+        let show_more_selector = show_more_id.clone();
+        let span = div()
+            .id(gpui::SharedString::from(show_more_id))
+            .debug_selector(move || show_more_selector.clone())
+            .absolute()
+            .top_0()
+            .left(px(deleted_line_layout(model, index, tab_size).x(limit) * char_width))
+            .w(px(crate::editor::show_more_width(&label, char_width)))
+            .h(px(line_height))
+            .rounded(px(2.))
+            .border_1()
+            .border_color(self.theme.color("contrastBorder").unwrap_or(foreground))
+            .bg(self.theme.color("button.background").unwrap_or_else(|| self.color("editor.background")))
+            .text_color(foreground)
+            .when_some(self.theme.color("button.hoverBackground"), |span, hover| span.hover(move |span| span.bg(hover)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
+                cx.stop_propagation();
+                workbench.stop_rendering_line_after = None;
+                cx.notify();
+            }))
+            .child(div().px(px(4.)).line_height(px(line_height)).whitespace_nowrap().child(label));
+        scrolled
+            .child(div().debug_selector(move || line_selector.clone()).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(rendered).with_highlights(highlights)))
+            .child(span)
+    }
+
     /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
     /// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
     /// (`_linesContent.setLeft`), and its `marginDomNode` in the margin: the text and its character backgrounds move
     /// by the scroll of the editor that shows the zone, the margin and the sign stay.
     #[allow(clippy::too_many_arguments, reason = "the lines and where the editor that shows them draws and scrolls")]
-    pub(super) fn deleted_lines(&self, original: &OpenEditor, modified: &OpenEditor, id: u32, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, content_left: f32) -> Div {
+    pub(super) fn deleted_lines(&self, original: &OpenEditor, modified: &OpenEditor, id: u32, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, content_left: f32, cx: &mut Context<Self>) -> Div {
         let viewport = self.editors.viewport;
         let (char_width, line_height) = (viewport.char_width, viewport.line_height);
         let tab_size = modified.document().indentation.tab_size;
@@ -931,17 +982,17 @@ impl Workbench {
             let line_number = lines.start + row;
             let Some(text) = document.lines.get(line_number - 1) else { break };
             let mut scrolled = div().absolute().top_0().bottom_0().right_0().left(px(-modified.scroll.left));
+            let rendered_len = crate::editor::line_overflow(text, self.stop_rendering_line_after).map_or_else(|| text.chars().count(), |(limit, _, _)| limit);
             if !change.modified.is_empty() {
                 let layout = deleted_line_layout(original, line_number - 1, tab_size);
                 scrolled = scrolled.children(
-                    char_ranges_with(change, ZoneSide::Original, line_number, text.chars().count(), char_width, false, |column| layout.text_x_at(column))
+                    char_ranges_with(change, ZoneSide::Original, line_number, rendered_len, char_width, false, |column| layout.text_x_at(column))
                         .into_iter()
                         .map(|(left, width)| self.char_background(ZoneSide::Original, left, width)),
                 );
             }
             let highlights = document.tokens.highlights(&self.theme, &self.languages, &document.lines, line_number - 1, tab_size, colorization);
-            // shortcut: a line longer than `stopRenderingLineAfter` is drawn whole, upgrade with `line_overflow` (viewLineRenderer.ts).
-            scrolled = scrolled.child(div().debug_selector(move || format!("diff-deleted-line-{line_number}")).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            scrolled = self.deleted_line_content(scrolled, original, line_number - 1, text, tab_size, char_width, line_height, highlights, format!("diff-deleted-line-{line_number}"), format!("diff-deleted-show-more-{line_number}"), cx);
             let content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).overflow_hidden().children(self.line_background(ZoneSide::Original)).child(scrolled);
             let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
