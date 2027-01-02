@@ -430,6 +430,249 @@
 			}
 		}
 	},
+	"extensionRecommendations": {
+		"rust-lang.rust-analyzer": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"rust"
+					],
+					"important": true
+				}
+			]
+		},
+		"vadimcn.vscode-lldb": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"rust",
+						"c",
+						"cpp",
+						"cuda-cpp",
+						"objective-c",
+						"objective-cpp"
+					],
+					"important": true
+				}
+			]
+		},
+		"golang.go": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"go"
+					],
+					"important": true
+				}
+			]
+		},
+		"llvm-vs-code-extensions.vscode-clangd": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"c",
+						"cpp",
+						"cuda-cpp",
+						"objective-c",
+						"objective-cpp"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"ms-vscode.cpptools"
+					]
+				}
+			]
+		},
+		"ms-vscode.cmake-tools": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/{CMakeLists.txt,*.cmake,CMakePresets.json}",
+					"important": true
+				}
+			]
+		},
+		"ms-python.python": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"python"
+					],
+					"important": true
+				}
+			]
+		},
+		"detachhead.basedpyright": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"python"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"ms-python.vscode-pylance",
+						"ms-pyright.pyright"
+					]
+				}
+			]
+		},
+		"charliermarsh.ruff": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"python"
+					],
+					"important": true
+				}
+			]
+		},
+		"muhammad-sammy.csharp": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"csharp",
+						"razor"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"ms-dotnettools.csharp",
+						"dotnetdev-kr-custom.csharp",
+						"nromanov.dotrush"
+					]
+				}
+			]
+		},
+		"ionide.ionide-fsharp": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"fsharp"
+					],
+					"important": true
+				}
+			]
+		},
+		"bmewburn.vscode-intelephense-client": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"php"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"devsense.phptools-vscode"
+					]
+				}
+			]
+		},
+		"xdebug.php-debug": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"php"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"devsense.phptools-vscode"
+					]
+				}
+			]
+		},
+		"recca0120.vscode-phpunit": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"php"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"devsense.phptools-vscode"
+					]
+				}
+			]
+		},
+		"swiftlang.swift-vscode": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"swift"
+					],
+					"important": true
+				}
+			]
+		},
+		"sweetpad.sweetpad": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"swift"
+					],
+					"important": true,
+					"os": "macos"
+				}
+			]
+		},
+		"wgsl-analyzer.wgsl-analyzer": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/*.{wgsl,wesl}",
+					"important": true
+				}
+			]
+		},
+		"mtxr.sqltools": {
+			"onFileOpen": [
+				{
+					"languages": [
+						"sql"
+					],
+					"important": true,
+					"whenNotInstalled": [
+						"cweijan.vscode-database-client2"
+					]
+				}
+			]
+		},
+		"dbaeumer.vscode-eslint": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/{eslint.config.*,.eslintrc,.eslintrc.*}",
+					"important": true
+				}
+			]
+		},
+		"oxc.oxc-vscode": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/{.oxlintrc.json,.oxlintrc.jsonc,.oxfmtrc.json,.oxfmtrc.jsonc,oxlint.config.*,oxfmt.config.*}",
+					"important": true
+				}
+			]
+		},
+		"biomejs.biome": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/{biome.json,biome.jsonc}",
+					"important": true
+				}
+			]
+		},
+		"esbenp.prettier-vscode": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/{.prettierrc,.prettierrc.*,prettier.config.*}",
+					"important": true
+				}
+			]
+		},
+		"vitest.explorer": {
+			"onFileOpen": [
+				{
+					"pathGlob": "**/vitest.config.*",
+					"important": true
+				}
+			]
+		}
+	},
 	"extensionStores": [
 		{
 			"id": "open-vsx",

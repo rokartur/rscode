@@ -424,6 +424,7 @@ pub struct ExtensionsViewlet {
     pub(super) search_task: Option<Task<()>>,
     pub(super) update_check: Option<Task<()>>,
     registry_ready_at: Instant,
+    pub(super) file_prompts: super::workspace_recommendations::FilePrompts,
     /// extensionsWatcher.ts: the folder of the profile's `extensions.json`, and the read 100 ms after its last change.
     pub(super) profile_watcher: Option<files::watcher::Watcher>,
     pub(super) profile_change: Option<Task<()>>,
@@ -462,6 +463,7 @@ impl ExtensionsViewlet {
             search_task: None,
             update_check: None,
             registry_ready_at: cx.background_executor().now() + REGISTRY_DELAY,
+            file_prompts: Default::default(),
             profile_watcher: None,
             profile_change: None,
             requests: 0,
@@ -1535,9 +1537,9 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `queryRecommendations`: the ids a recommendations query shows, in order. Code - OSS's product.json has no
-    /// `extensionRecommendations`, `keymapExtensionTips`, `languageExtensionTips`, `exeBasedExtensionTips` or
-    /// `configBasedExtensionTips`, so only the workspace's own recommendations exist.
+    /// `queryRecommendations`: the ids a recommendations query shows, in order. The product has no
+    /// `keymapExtensionTips`, `languageExtensionTips`, `exeBasedExtensionTips` or `configBasedExtensionTips`, so only
+    /// the workspace's recommendations and the opened files' (`extensionRecommendations`) exist.
     fn recommendations_for(&self, query: &str) -> Vec<String> {
         let lower = query.to_lowercase();
         if lower.contains("@recommended:workspace") {
@@ -1545,13 +1547,23 @@ impl Workbench {
         }
         if lower.contains("@recommended:all") {
             let local = self.local_extensions();
-            return self.workspace_recommendations().into_iter().filter(|id| !local.iter().any(|extension| extension.identifier().id.eq_ignore_ascii_case(id))).collect();
+            return self.all_recommendations().into_iter().filter(|id| !local.iter().any(|extension| extension.identifier().id.eq_ignore_ascii_case(id))).collect();
         }
         if model::is_search_recommended_extensions_query(query) {
             let value = query.replace("@recommended", "").trim().to_lowercase();
-            return self.workspace_recommendations().into_iter().filter(|id| id.contains(&value)).collect();
+            return self.all_recommendations().into_iter().filter(|id| id.contains(&value)).collect();
         }
         Vec::new()
+    }
+
+    pub(super) fn all_recommendations(&self) -> Vec<String> {
+        let mut ids = self.workspace_recommendations();
+        for id in self.file_based_recommendations() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
     }
 
     /// `getWorkspaceRecommendations`: the folders' and the workspace file's extensions.json, minus the ignored ids.

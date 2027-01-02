@@ -1,19 +1,27 @@
 //! Workspace extension recommendations: workspaceExtensionsConfig.ts reads `extensions.json` of each folder and the
 //! workspace file's `extensions` key, workspaceRecommendations.ts validates the ids, and
 //! extensionIgnoredRecommendationsService.ts drops the unwanted and globally ignored ones.
+//! fileBasedRecommendations.ts: the extensions product.json `extensionRecommendations` names for an open file.
 //! Port decision: a folder's `extensions.json` is read from `.vscode/` and `.rscode/`, `.rscode/` winning per key.
 
-use crate::nls::localize_key;
 use std::path::Path;
 
 use config::json::{self, ParseOptions};
 use config::service::FOLDER_CONFIG_DIRS;
-use serde_json::Value;
+use files::glob;
+use serde_json::{Map, Value, json};
 
 /// extensionIgnoredRecommendationsService.ts `ignoredRecommendationsStorageKey` (profile storage).
 pub const IGNORED_RECOMMENDATIONS_KEY: &str = "extensionsAssistant/ignored_recommendations";
 /// extensionRecommendationNotificationService.ts `donotShowWorkspaceRecommendationsStorageKey` (workspace storage).
 pub const DONOT_SHOW_WORKSPACE_RECOMMENDATIONS_KEY: &str = "extensionsAssistant/workspaceRecommendationsIgnore";
+/// extensionRecommendationNotificationService.ts `ignoreImportantExtensionRecommendationStorageKey` (profile storage).
+const IGNORED_IMPORTANT_RECOMMENDATIONS_KEY: &str = "extensionsAssistant/importantRecommendationsIgnore";
+/// fileBasedRecommendations.ts `promptedRecommendationsStorageKey` (profile storage): language id to answered ids.
+const PROMPTED_RECOMMENDATIONS_KEY: &str = "fileBasedRecommendations/promptedRecommendations";
+/// fileBasedRecommendations.ts `recommendationsStorageKey` (profile storage): id to its last match in milliseconds.
+const FILE_RECOMMENDATIONS_KEY: &str = "extensionsAssistant/recommendations";
+const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// `IExtensionsConfigContent`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,8 +109,8 @@ pub fn parse_ignored(stored: Option<&str>) -> Vec<String> {
 }
 
 /// extensionRecommendationNotificationService.ts `promptRecommendationsNotification`: the message names the one
-/// extension and its publisher, else up to two publishers.
-pub fn prompt_message(extensions: &[(String, String)]) -> String {
+/// extension and its publisher, else up to two publishers; `name` is what they are recommended for.
+pub fn prompt_message(extensions: &[(String, String)], name: &str) -> String {
     let what = match extensions {
         [(name, publisher)] => crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#extensionFromPublisher", "'{0}' extension from {1}", &[name, publisher]),
         _ => {
@@ -120,7 +128,92 @@ pub fn prompt_message(extensions: &[(String, String)]) -> String {
             }
         }
     };
-    crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#recommended", "Do you want to install the recommended {0} for {1}?", &[&what, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#this repository"), "this repository")])
+    crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionRecommendationNotificationService#recommended", "Do you want to install the recommended {0} for {1}?", &[&what, name])
+}
+
+/// `promptImportantRecommendations`: the ids `rules` (product.json `extensionRecommendations`) names for a file, and
+/// whether one matched its language, not its path. `os` is the port's own condition: the one system the extension runs on.
+/// shortcut: every condition counts as `important`, `whenInstalled` and `contentPattern` are not read; port them when port/product.json needs one.
+pub fn file_recommendations(rules: &Value, uri: &str, language: &str, installed: &[String]) -> (Vec<String>, bool) {
+    let is_installed = |id: &Value| id.as_str().is_some_and(|id| installed.iter().any(|installed| installed.eq_ignore_ascii_case(id)));
+    let mut ids = Vec::new();
+    let mut by_language = false;
+    for (id, rule) in rules.as_object().into_iter().flatten() {
+        for condition in rule["onFileOpen"].as_array().into_iter().flatten() {
+            let other_os = condition["os"].as_str().is_some_and(|os| os != std::env::consts::OS);
+            if other_os || condition["whenNotInstalled"].as_array().into_iter().flatten().any(is_installed) {
+                continue;
+            }
+            let language_matched = condition["languages"].as_array().into_iter().flatten().any(|id| id == language);
+            let path_matched = condition["pathGlob"].as_str().is_some_and(|pattern| glob::match_pattern(pattern, uri, glob::Options { ignore_case: true, ..glob::Options::default() }));
+            if language_matched || path_matched {
+                by_language |= language_matched;
+                ids.push(id.to_lowercase());
+                break;
+            }
+        }
+    }
+    (ids, by_language)
+}
+
+/// The ids the user has not turned down or answered for `language` (`filterIgnoredOrNotAllowed`, `getPromptedRecommendations`).
+pub fn unanswered_file_recommendations(profile: &storage::Storage, ids: &[String], language: &str) -> Vec<String> {
+    let mut answered = parse_ignored(profile.get(IGNORED_RECOMMENDATIONS_KEY));
+    answered.extend(parse_ignored(profile.get(IGNORED_IMPORTANT_RECOMMENDATIONS_KEY)));
+    if language != crate::languages::PLAINTEXT {
+        answered.extend(strings(&stored_object(profile, PROMPTED_RECOMMENDATIONS_KEY)[language]));
+    }
+    ids.iter().filter(|id| !answered.contains(id)).cloned().collect()
+}
+
+/// `addToPromptedRecommendations`.
+pub fn add_prompted_recommendations(profile: &mut storage::Storage, language: &str, ids: &[String]) {
+    let mut prompted = stored_object(profile, PROMPTED_RECOMMENDATIONS_KEY);
+    prompted[language] = json!(with_new(strings(&prompted[language]), ids));
+    profile.set(PROMPTED_RECOMMENDATIONS_KEY, prompted.to_string());
+}
+
+/// `addToImportantRecommendationsIgnore`.
+pub fn ignore_important_recommendations(profile: &mut storage::Storage, ids: &[String]) {
+    let ignored = with_new(parse_ignored(profile.get(IGNORED_IMPORTANT_RECOMMENDATIONS_KEY)), ids);
+    profile.set(IGNORED_IMPORTANT_RECOMMENDATIONS_KEY, json!(ignored).to_string());
+}
+
+/// `storeCachedRecommendations`: what the Recommended view lists.
+pub fn remember_file_recommendations(profile: &mut storage::Storage, ids: &[String], now: u64) {
+    let mut remembered = stored_object(profile, FILE_RECOMMENDATIONS_KEY);
+    for id in ids {
+        remembered[id] = json!(now);
+    }
+    profile.set(FILE_RECOMMENDATIONS_KEY, remembered.to_string());
+}
+
+/// `getCachedRecommendations`: the matches of the last week that `rules` still names, latest first.
+pub fn remembered_file_recommendations(profile: &storage::Storage, rules: &Value, now: u64) -> Vec<String> {
+    let ignored = parse_ignored(profile.get(IGNORED_RECOMMENDATIONS_KEY));
+    let known: Vec<String> = rules.as_object().into_iter().flatten().map(|(id, _)| id.to_lowercase()).collect();
+    let remembered = stored_object(profile, FILE_RECOMMENDATIONS_KEY);
+    let mut found: Vec<(u64, &String)> = remembered.as_object().into_iter().flatten().filter_map(|(id, time)| Some((time.as_u64()?, id))).collect();
+    found.retain(|(time, id)| now.saturating_sub(*time) <= WEEK_MS && known.contains(id) && !ignored.contains(id));
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, id)| id.clone()).collect()
+}
+
+fn with_new(mut ids: Vec<String>, more: &[String]) -> Vec<String> {
+    for id in more {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    ids
+}
+
+fn stored_object(profile: &storage::Storage, key: &str) -> Value {
+    profile.get(key).and_then(|text| serde_json::from_str(text).ok()).filter(Value::is_object).unwrap_or_else(|| Value::Object(Map::new()))
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// RSCode product tips are scoped to a reviewed endpoint. A user store with the same id

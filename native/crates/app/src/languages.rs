@@ -561,6 +561,35 @@ mod tests {
         assert_eq!(languages.remove_extension_configuration(1), None);
     }
 
+    #[test]
+    fn the_assembly_extension_colors_nasm_and_gas() {
+        let extension = exthost::scan::scan_extension(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../extensions/builtin/asm-lsp"), true).unwrap();
+        let languages = Languages::new(&[extension]);
+        let grammar = languages.grammars.grammar("asm").unwrap();
+        let scope_of = |line: &str, text: &str| {
+            let at = line.find(text).unwrap();
+            let (tokens, _) = grammar.tokenize_line(line, None).unwrap();
+            tokens.iter().find(|token| token.start <= at && at < token.end).unwrap().scopes.names().last().unwrap().to_string()
+        };
+        for (line, text, scope) in [
+            ("main: mov rax, 0x10 ; exit", "main", "entity.name.function.asm"),
+            ("main: mov rax, 0x10 ; exit", "mov", "keyword.mnemonic.asm"),
+            ("main: mov rax, 0x10 ; exit", "rax", "variable.language.register.asm"),
+            ("main: mov rax, 0x10 ; exit", "0x10", "constant.numeric.asm"),
+            ("main: mov rax, 0x10 ; exit", "; exit", "comment.line.asm"),
+            ("msg db \"hi\", 0", "msg", "entity.name.function.asm"),
+            ("msg db \"hi\", 0", "db", "keyword.control.directive.asm"),
+            ("    .globl _main", ".globl", "keyword.control.directive.asm"),
+            ("    movq $1, %rdi # one", "%rdi", "variable.language.register.asm"),
+            ("    movq $1, %rdi # one", "# one", "comment.line.asm"),
+            ("    ldr x0, [sp, #16]", "x0", "variable.language.register.asm"),
+            ("    ldr x0, [sp, #16]", "16", "constant.numeric.asm"),
+            ("    b.ne loop", "b.ne", "keyword.mnemonic.asm"),
+        ] {
+            assert_eq!(scope_of(line, text), scope, "{text} in {line}");
+        }
+    }
+
     /// languageService.ts `languagesExtPoint.setHandler`: an invalid contribution is an error message of the extension,
     /// and its language stays unregistered.
     #[test]

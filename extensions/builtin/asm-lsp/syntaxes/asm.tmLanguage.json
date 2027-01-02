@@ -1,0 +1,81 @@
+{
+	"name": "Assembly",
+	"scopeName": "source.asm",
+	"patterns": [
+		{
+			"name": "comment.block.asm",
+			"begin": "/\\*",
+			"end": "\\*/"
+		},
+		{
+			"match": "^\\s*(#\\s*(?:define|elif|else|endif|error|if|ifdef|ifndef|include|pragma|undef|warning))\\b",
+			"captures": {
+				"1": {
+					"name": "keyword.control.directive.asm"
+				}
+			}
+		},
+		{
+			"name": "comment.line.asm",
+			"match": "(?:;|//|^\\s*#|(?<=\\s)#(?=\\s)|(?:^|(?<=\\s))@(?=\\s)).*$"
+		},
+		{
+			"name": "string.quoted.double.asm",
+			"begin": "\"",
+			"end": "\"|$",
+			"patterns": [
+				{
+					"name": "constant.character.escape.asm",
+					"match": "\\\\."
+				}
+			]
+		},
+		{
+			"name": "string.quoted.single.asm",
+			"match": "'(?:\\\\.|[^'\\\\])*'"
+		},
+		{
+			"match": "^\\s*([\\w.$@?]+)(:)",
+			"captures": {
+				"1": {
+					"name": "entity.name.function.asm"
+				},
+				"2": {
+					"name": "punctuation.separator.asm"
+				}
+			}
+		},
+		{
+			"match": "(?i)^\\s*(?!(?:align|alignb|assume|bits|common|comm|cpu|db|dd|default|do|dq|dt|dw|dx|dy|dz|end|endm|endmacro|endp|ends|endstruc|equ|even|extern|extrn|global|group|incbin|include|istruc|iend|label|local|macro|model|org|proc|public|resb|resd|reso|resq|rest|resw|resy|resz|section|segment|struc|struct|times)\\b)([\\w.$@?]+)(?=\\s+(?:db|dd|do|dq|dt|dw|dy|dz|equ|label|macro|proc|resb|resd|reso|resq|rest|resw|resy|resz|struc|struct)\\b)",
+			"captures": {
+				"1": {
+					"name": "entity.name.function.asm"
+				}
+			}
+		},
+		{
+			"name": "keyword.control.directive.asm",
+			"match": "(?i)%(?:define|assign|macro|endmacro|if\\w*|elif\\w*|else|endif|include|rep|endrep|undef|xdefine)\\b|(?<![\\w.])\\.[a-z_][\\w.]*(?=\\s|$)|\\b(?:align|alignb|assume|bits|common|comm|cpu|db|dd|default|do|dq|dt|dw|dx|dy|dz|end|endm|endmacro|endp|ends|endstruc|equ|even|extern|extrn|global|group|incbin|include|istruc|iend|label|local|macro|model|org|proc|public|resb|resd|reso|resq|rest|resw|resy|resz|section|segment|struc|struct|times)\\b"
+		},
+		{
+			"name": "variable.language.register.asm",
+			"match": "(?i)%?\\b(?:r(?:1[0-5]|[89])[bwd]?|[re]?(?:ax|bx|cx|dx|si|di|bp|sp|ip)|[abcd][hl]|(?:si|di|bp|sp)l|[cdefgs]s|[cd]r\\d+|st[0-7]?|[xyz]mm\\d+|mm[0-7]|k[0-7]|[xwrvqdshbz](?:[12]?\\d|3[01])(?:\\.\\d*[bhsdq])?|wsp|lr|pc|[xw]zr|cpsr|nzcv|zero|ra|gp|tp|[ast]\\d{1,2})\\b"
+		},
+		{
+			"name": "constant.numeric.asm",
+			"match": "(?i)[#$]?-?\\b(?:0x[\\da-f_]+|0b[01_]+|\\d[\\da-f]*h|\\d+(?:\\.\\d+)?)\\b"
+		},
+		{
+			"name": "storage.type.asm",
+			"match": "(?i)\\b(?:byte|word|dword|qword|tword|oword|xmmword|ymmword|zmmword|ptr|offset|near|far|short|rel|abs|lsl|lsr|asr|ror|uxtw|sxtw|sxtx)\\b"
+		},
+		{
+			"match": "(?i)(?:^|(?<=:))\\s*((?:(?:lock|repn?[ez]?)\\s+)?[a-z][a-z0-9.]*)\\b",
+			"captures": {
+				"1": {
+					"name": "keyword.mnemonic.asm"
+				}
+			}
+		}
+	]
+}

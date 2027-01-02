@@ -175,6 +175,10 @@ The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src
 - To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/package/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.
 - Which extensions of the scanned set run is a separate question: enablement, workspace trust and proposed API ([extension-host.md](extension-host.md), "Extensions as data").
 
+## Extensions offered for an open file
+
+`extensionRecommendations` in `port/product.json` maps an extension id to the languages or the path glob it is for. When such a file is active and the extension is not installed, `app/src/workbench/workspace_recommendations.rs::prompt_file_recommendations` asks once per language whether to install it. `extensions.ignoreRecommendations` turns the prompt off. To offer an extension, add its id there after you check that Open VSX has it.
+
 ## Check a change
 
 - `port/tools/checks/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.

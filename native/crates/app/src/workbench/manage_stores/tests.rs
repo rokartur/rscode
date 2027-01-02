@@ -1671,6 +1671,63 @@ fn workspace_recommendations_do_not_fetch_the_index_during_startup(cx: &mut gpui
     assert!(installs(&fixture.messages).is_empty());
 }
 
+const SHADER_EXTENSION: &str = "wgsl-analyzer.wgsl-analyzer";
+
+/// A window whose startup prompts have run, on a gallery that has wgsl-analyzer; also the requests the gallery got.
+fn workbench_offering_shaders<'a>(name: &str, ignore: bool, cx: &'a mut gpui::TestAppContext) -> (Fixture, gpui::Entity<Workbench>, std::sync::Arc<std::sync::Mutex<Vec<String>>>, &'a mut gpui::VisualTestContext) {
+    let (gallery, requests) = exthost::stores::test_support::serve_logged_gallery(vec![(SHADER_EXTENSION.into(), gallery_entry(SHADER_EXTENSION, &[], &[]))]);
+    let (fixture, workbench, cx) = workbench_on_stores(name, json!([{ "id": "open-vsx", "url": gallery }, { "id": "zed-community", "enabled": false }]), cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("extensions.ignoreRecommendations", Some(&json!(ignore)), config::service::Target::User, None, &[]).unwrap();
+        workbench.schedule_workspace_recommendations_prompt(cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.executor().advance_clock(super::super::extensions_view::REGISTRY_DELAY);
+    cx.run_until_parked();
+    (fixture, workbench, requests, cx)
+}
+
+fn show_shader(fixture: &Fixture, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, name: &str) {
+    let file = fixture.dir.join(name);
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    cx.run_until_parked();
+}
+
+fn prompts(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Vec<(u64, String)> {
+    workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().filter(|item| item.id.as_deref() == Some("fileBasedRecommendations")).map(|item| (item.key, item.message.text())).collect())
+}
+
+#[gpui::test]
+fn opening_a_file_offers_its_extension_once_and_install_installs_it(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, _, cx) = workbench_offering_shaders("file-prompt", false, cx);
+    assert_eq!(prompts(&workbench, cx), []);
+    show_shader(&fixture, &workbench, cx, "a.wgsl");
+    let shown = prompts(&workbench, cx);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].1.ends_with("for a.wgsl?"), "{shown:?}");
+    show_shader(&fixture, &workbench, cx, "b.wgsl");
+    assert_eq!(prompts(&workbench, cx), shown, "one prompt at a time");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(shown[0].0, 0, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(installs(&fixture.messages), [(SHADER_EXTENSION.to_owned(), "open-vsx".to_owned())]);
+    show_shader(&fixture, &workbench, cx, "c.wgsl");
+    assert_eq!(prompts(&workbench, cx), []);
+}
+
+#[gpui::test]
+fn ignored_recommendations_show_no_file_prompt_and_ask_no_store(cx: &mut gpui::TestAppContext) {
+    let (fixture, workbench, requests, cx) = workbench_offering_shaders("file-prompt-ignored", true, cx);
+    show_shader(&fixture, &workbench, cx, "a.wgsl");
+    assert_eq!(prompts(&workbench, cx), []);
+    assert!(!requests.lock().unwrap().iter().any(|request| request.contains(SHADER_EXTENSION)));
+}
+
 #[gpui::test]
 fn a_local_theme_keeps_store_priority_and_updates_from_its_details(cx: &mut gpui::TestAppContext) {
     use exthost::extension_management::{Job, UserExtensions};

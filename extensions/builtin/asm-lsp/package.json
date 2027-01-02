@@ -1,0 +1,79 @@
+{
+	"name": "asm-lsp",
+	"displayName": "Assembly",
+	"description": "Syntax highlighting for assembly files, with completions, hovers and diagnostics from asm-lsp.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"author": {
+		"name": "rokartur",
+		"url": "https://github.com/rokartur"
+	},
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.151.0"
+	},
+	"categories": [
+		"Programming Languages"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:asm",
+		"onLanguage:go.asm"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "asm-lsp runs the compiler a folder's .asm-lsp.toml names, so it starts only in trusted workspaces."
+		},
+		"virtualWorkspaces": {
+			"supported": "limited",
+			"description": "asm-lsp reads files from disk."
+		}
+	},
+	"contributes": {
+		"languages": [
+			{
+				"id": "asm",
+				"aliases": [
+					"Assembly",
+					"asm"
+				],
+				"extensions": [
+					".asm",
+					".nasm",
+					".s",
+					".S"
+				],
+				"configuration": "./language-configuration.json"
+			}
+		],
+		"grammars": [
+			{
+				"language": "asm",
+				"scopeName": "source.asm",
+				"path": "./syntaxes/asm.tmLanguage.json"
+			}
+		],
+		"commands": [
+			{
+				"category": "Assembly",
+				"command": "asm-lsp.restart",
+				"title": "Restart Language Server"
+			}
+		],
+		"configuration": {
+			"title": "Assembly",
+			"properties": {
+				"asm-lsp.path": {
+					"type": "string",
+					"default": "",
+					"scope": "machine",
+					"markdownDescription": "The asm-lsp executable. When empty, asm-lsp is looked up on the `PATH`, then in the folder RSCode installed it to."
+				}
+			}
+		}
+	},
+	"dependencies": {
+		"vscode-languageclient": "11.0.0"
+	}
+}

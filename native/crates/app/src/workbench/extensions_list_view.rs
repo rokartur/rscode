@@ -647,10 +647,9 @@ impl Workbench {
         context.insert("extensionIsPrivate".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.private)));
         let local_has_pre_release = extension.local.as_ref().is_some_and(|local| local.description["__metadata"]["hasPreReleaseVersion"] == true);
         context.insert("extensionHasPreReleaseVersion".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version) || local_has_pre_release));
-        // Workspace recommendations are the only recommendations the port has (`getAllRecommendationsWithReason`).
         let lower = id.to_lowercase();
         let workspace_recommended = self.workspace_recommendations().contains(&lower);
-        context.insert("isExtensionRecommended".into(), json!(workspace_recommended));
+        context.insert("isExtensionRecommended".into(), json!(self.all_recommendations().contains(&lower)));
         context.insert("isExtensionWorkspaceRecommended".into(), json!(workspace_recommended));
         let ignored = crate::extension_recommendations::parse_ignored(self.profile_storage.lock().unwrap().get(crate::extension_recommendations::IGNORED_RECOMMENDATIONS_KEY));
         context.insert("isUserIgnoredRecommendation".into(), json!(ignored.contains(&lower)));
