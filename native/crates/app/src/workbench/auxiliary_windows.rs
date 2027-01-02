@@ -376,7 +376,10 @@ impl Workbench {
                 Err(error) => return eprintln!("[auxiliaryWindow] {error:#}"),
             };
             let opened = workbench.update(cx, |workbench, _| match workbench.auxiliary_windows.windows.iter_mut().find(|window| window.part == part) {
-                Some(state) => state.handle = Some(handle),
+                Some(state) => {
+                    state.handle = Some(handle);
+                    workbench.sync_webview_clipboard_owners();
+                }
                 // The part closed before its window opened.
                 None => workbench.auxiliary_windows.closing.push(handle),
             });

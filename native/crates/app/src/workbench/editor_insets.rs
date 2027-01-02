@@ -27,6 +27,10 @@ pub(super) struct EditorInset {
     content_options: Value,
     /// Created when the zone first shows; kept while hidden, as the zone's DOM node keeps its iframe.
     pub(super) webview: Option<Webview>,
+    document_generation: u64,
+    clipboard_generation: u64,
+    clipboard_window: Option<gpui::AnyWindowHandle>,
+    clipboard_shown: bool,
     /// Holds the webview and clips it to the part of the zone inside the editor, as the editor clips the iframe.
     clip: Option<Retained<ClipView>>,
     /// Set by `update_editor_insets` for this frame: the zone shows, at least partly, in its group's editor.
@@ -102,7 +106,8 @@ impl Workbench {
             workbench.editors.active_mut().expect("the group shows the editor").add_view_zone(anchor, height as f32 * line_height)
         });
         let extension_id = extension_id["value"].as_str().or(extension_id.as_str()).unwrap_or_default().to_owned();
-        self.webview_panels.insets.push(EditorInset { handle, editor_id: editor_id.to_owned(), group, zone_id, extension_id, html: String::new(), content_options: options, webview: None, clip: None, shown: false });
+        let document_generation = super::webview_panels::next_document_generation();
+        self.webview_panels.insets.push(EditorInset { handle, editor_id: editor_id.to_owned(), group, zone_id, extension_id, html: String::new(), content_options: options, webview: None, document_generation, clipboard_generation: document_generation, clipboard_window: None, clipboard_shown: false, clip: None, shown: false });
         cx.notify();
     }
 
@@ -136,6 +141,10 @@ impl Workbench {
                 });
             let inset = &mut self.webview_panels.insets[index];
             inset.shown = shown;
+            if inset.clipboard_shown != shown {
+                inset.clipboard_shown = shown;
+                inset.invalidate_clipboard();
+            }
             match (&inset.webview, &inset.clip, shown) {
                 (None, _, true) => created.push(index),
                 (Some(webview), Some(clip), false) => {
@@ -217,6 +226,85 @@ impl Workbench {
         });
     }
 
+    /// Live visibility of an inset at request time, independent of the cached render-time `shown` flag
+    /// so maximizing a sibling group or hiding the editor part invalidates it before the next frame.
+    fn inset_live_visible(&self, inset: &EditorInset) -> bool {
+        use super::{editor_groups::MAIN_PART, layout::Part};
+        if self.webview_covered() {
+            return false;
+        }
+        let Some(part) = self.part_of_group(inset.group) else {
+            return false;
+        };
+        if part == MAIN_PART && (self.modal_group_open() || !self.is_part_visible(Part::Editor)) {
+            return false;
+        }
+        let group_visible = match self.editor_groups.part_grid(part) {
+            Some(grid) => grid.bounds().into_iter().any(|(group, _)| group == inset.group),
+            None => self.part_active_group(part) == Some(inset.group),
+        };
+        if !group_visible {
+            return false;
+        }
+        self.editors.group_active(inset.group).is_some_and(|(editor, viewport)| {
+            if snapshot_id(editor) != inset.editor_id {
+                return false;
+            }
+            let top = editor.view_zone_top(inset.zone_id, viewport).map(|top| top - editor.scroll.top);
+            let height = editor.view_zone(inset.zone_id).map_or(0., |zone| zone.height);
+            top.and_then(|top| visible_part(top, height, viewport.height)).is_some()
+        })
+    }
+
+    pub(super) fn editor_inset_window(&self, id: &str) -> Option<gpui::AnyWindowHandle> {
+        let handle = id.strip_prefix(INSET_ID_PREFIX)?.parse::<i64>().ok()?;
+        let inset = self.webview_panels.insets.iter().find(|inset| inset.handle == handle)?;
+        if !self.inset_live_visible(inset) {
+            return None;
+        }
+        self.group_window(inset.group)
+    }
+
+    pub(super) fn sync_editor_inset_clipboard_owners(&mut self) {
+        if self.webview_panels.insets.is_empty() {
+            return;
+        }
+        let states: Vec<_> = self.webview_panels.insets.iter().map(|inset| {
+            let visible = self.inset_live_visible(inset);
+            let window = visible.then(|| self.group_window(inset.group)).flatten();
+            (window, window.is_some())
+        }).collect();
+        for (inset, (current_window, visible_now)) in self.webview_panels.insets.iter_mut().zip(states) {
+            if inset.clipboard_window != current_window || inset.clipboard_shown != visible_now {
+                inset.clipboard_window = current_window;
+                inset.clipboard_shown = visible_now;
+                inset.invalidate_clipboard();
+            }
+        }
+    }
+
+    pub(super) fn editor_inset_clipboard_target(&self, event: &WebviewEvent, document_generation: u64, clipboard_generation: u64, window: &Window, cx: &gpui::App) -> Option<usize> {
+        let handle = event.id.strip_prefix(INSET_ID_PREFIX)?.parse::<i64>().ok()?;
+        let (index, inset) = self.webview_panels.insets.iter().enumerate().find(|(_, inset)| inset.handle == handle)?;
+        if !self.inset_live_visible(inset)
+            || self.group_window(inset.group) != Some(window.window_handle())
+            || inset.document_generation != document_generation
+            || inset.clipboard_generation != clipboard_generation
+        {
+            return None;
+        }
+        let webview = inset.webview.as_ref()?;
+        let source = event.page_source.as_ref()?;
+        #[cfg(windows)]
+        if !source.current_for(window) {
+            return None;
+        }
+        if !webview.owns_keyboard(window, cx) {
+            return None;
+        }
+        source.matches(&webview.instance()).then_some(index)
+    }
+
     fn inset_index(&self, handle: i64) -> Option<usize> {
         self.webview_panels.insets.iter().position(|inset| inset.handle == handle)
     }
@@ -233,8 +321,17 @@ fn visible_part(top: f32, height: f32, viewport_height: f32) -> Option<Range<f32
 }
 
 impl EditorInset {
+    fn invalidate_clipboard(&mut self) {
+        self.clipboard_generation = super::webview_panels::next_document_generation();
+        if let Some(webview) = &mut self.webview {
+            webview.set_clipboard_generation(self.clipboard_generation);
+        }
+    }
+
     /// webviewElement.ts `doUpdateContent`, with the inset's `enableFindWidget: false` element options.
     fn update_content(&mut self) {
+        self.document_generation = super::webview_panels::next_document_generation();
+        self.clipboard_generation = self.document_generation;
         let Some(webview) = &mut self.webview else { return };
         let allow_scripts = self.content_options["enableScripts"] == true;
         let allow_forms = self.content_options["enableForms"].as_bool().unwrap_or(allow_scripts);
@@ -242,6 +339,7 @@ impl EditorInset {
             "content",
             json!({
                 "contents": self.html,
+                "documentGeneration": self.document_generation.to_string(),
                 "title": Value::Null,
                 "options": { "allowMultipleAPIAcquire": false, "allowScripts": allow_scripts, "allowForms": allow_forms },
                 "state": Value::Null,
@@ -265,5 +363,62 @@ mod tests {
         assert_eq!(visible_part(280., 40., 300.), Some(280. ..300.), "cut at the bottom");
         assert_eq!(visible_part(-40., 40., 300.), None);
         assert_eq!(visible_part(300., 40., 300.), None);
+    }
+
+    /// Maximizing a sibling group hides this inset's group immediately, before the next render updates `inset.shown`.
+    #[gpui::test]
+    fn maximizing_sibling_group_blocks_editor_inset_clipboard_before_render(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.auxiliary_windows.main_window = Some(window.window_handle());
+            workbench.open_untitled(None, window, cx);
+            let group0 = workbench.editors.id;
+            workbench.editors.viewport.height = 400.;
+            let editor = workbench.editors.active_mut().expect("active untitled editor");
+            let editor_id = snapshot_id(editor);
+            let zone_id = editor.add_view_zone(Some(Position::new(0, 0)), 40.);
+            let generation = super::super::webview_panels::next_document_generation();
+            workbench.webview_panels.insets.push(EditorInset {
+                handle: 7,
+                editor_id,
+                group: group0,
+                zone_id,
+                extension_id: "ext.test".into(),
+                html: "<p>inset</p>".into(),
+                content_options: json!({}),
+                webview: None,
+                document_generation: generation,
+                clipboard_generation: generation,
+                clipboard_window: Some(window.window_handle()),
+                clipboard_shown: true,
+                clip: None,
+                shown: true,
+            });
+            drop(workbench.execute_command("workbench.action.newGroupRight", Vec::new(), window, cx));
+            workbench.open_untitled(None, window, cx);
+            let group1 = workbench.editors.id;
+            assert_ne!(group0, group1);
+            assert!(workbench.inset_live_visible(&workbench.webview_panels.insets[0]));
+            assert_eq!(workbench.editor_inset_window("editor-inset-7"), Some(window.window_handle()));
+
+            // Maximize sibling group 1 WITHOUT running update_editor_insets (so inset.shown remains stale true).
+            drop(workbench.execute_command("workbench.action.toggleMaximizeEditorGroup", Vec::new(), window, cx));
+            assert!(workbench.webview_panels.insets[0].shown, "render has not updated shown yet");
+            assert!(!workbench.inset_live_visible(&workbench.webview_panels.insets[0]));
+            assert_ne!(workbench.webview_panels.insets[0].clipboard_generation, generation, "maximize bumped inset clipboard_generation");
+            assert_eq!(workbench.editor_inset_window("editor-inset-7"), None);
+            let event = WebviewEvent {
+                page_source: Some(webview::TestPageSource::new("editor-inset-7").instance()),
+                id: "editor-inset-7".into(),
+                channel: webview::CLIPBOARD_CHANNEL.into(),
+                data: json!({ "id": 1, "op": "writeText", "text": "blocked", "userActive": true, "documentGeneration": generation.to_string(), "clipboardGeneration": generation.to_string() }),
+                read: None,
+            };
+            assert_eq!(workbench.editor_inset_clipboard_target(&event, generation, generation, window, cx), None);
+        });
     }
 }

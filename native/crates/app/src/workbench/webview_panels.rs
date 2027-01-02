@@ -70,7 +70,7 @@ pub(super) fn sync_auxiliary_webview(page: &Webview, covered: bool, window: &mut
 }
 
 /// A fresh document identity even when a disposed panel's handle is reused before the native view exists.
-fn next_document_generation() -> u64 {
+pub(super) fn next_document_generation() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -210,6 +210,39 @@ impl WebviewPanels {
     }
 }
 
+enum ClipboardTarget {
+    Panel(usize),
+    ExtensionEditor(usize),
+    EditorInset(usize),
+    Notebook(u32),
+}
+
+/// Test double for a native panel webview in GPUI tests without a platform engine, preserving real
+/// `WebviewInstance` identity across content replacements and recording reply scripts.
+#[cfg(test)]
+pub(super) struct TestClipboardView {
+    source: webview::TestPageSource,
+    has_keyboard: Rc<Cell<bool>>,
+    replies: Rc<std::cell::RefCell<Vec<String>>>,
+    generation_updates: Rc<std::cell::RefCell<Vec<u64>>>,
+}
+
+#[cfg(test)]
+impl TestClipboardView {
+    fn new(id: &str, has_keyboard: bool) -> Self {
+        Self {
+            source: webview::TestPageSource::new(id),
+            has_keyboard: Rc::new(Cell::new(has_keyboard)),
+            replies: Rc::default(),
+            generation_updates: Rc::default(),
+        }
+    }
+
+    fn instance(&self) -> webview::WebviewInstance {
+        self.source.instance()
+    }
+}
+
 pub(super) struct WebviewPanel {
     pub(super) handle: String,
     /// The scheme and path of the editor's model: `webview-panel/webview-<providerId>-<resourceId>`
@@ -238,8 +271,15 @@ pub(super) struct WebviewPanel {
     #[cfg(test)]
     test_element: Option<(webview::PageFocus, FocusHandle)>,
     #[cfg(test)]
+    test_clipboard: Option<TestClipboardView>,
+    #[cfg(test)]
     test_selections: std::cell::RefCell<Vec<NotificationSelection>>,
     document_generation: u64,
+    /// Presentation generation bumped when the panel hides, shows, gets covered, or moves windows
+    /// while retaining its native `WebviewInstance` and `document_generation`.
+    clipboard_generation: u64,
+    clipboard_window: Option<gpui::AnyWindowHandle>,
+    clipboard_shown: bool,
     /// overlayWebview.ts `_firstLoadPendingMessages`: the messages posted before the first webview was made.
     pub(super) first_load_messages: Option<Vec<Value>>,
     pub(super) custom: Option<CustomEditor>,
@@ -480,6 +520,10 @@ impl Workbench {
         #[cfg(windows)]
         let mut retired = Vec::new();
         for panel in self.webview_panels.panels.iter_mut().filter(|panel| panel.covers(shown)) {
+            if panel.clipboard_window != Some(window.window_handle()) {
+                panel.clipboard_window = Some(window.window_handle());
+                panel.invalidate_clipboard();
+            }
             let Some(webview) = panel.webview.as_mut() else { continue };
             // Closing the old GPUI window may have destroyed its child before the tab moved.
             #[cfg(windows)]
@@ -680,6 +724,11 @@ impl Workbench {
             if (!shown || panel.covered) && self.webview_panels.window_focus.as_ref().is_some_and(|request| request.handle == panel.handle) {
                 self.webview_panels.window_focus = None;
             }
+            let visible_now = shown && !panel.covered;
+            if panel.clipboard_shown != visible_now {
+                panel.clipboard_shown = visible_now;
+                panel.invalidate_clipboard();
+            }
             match (&mut panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) => {
@@ -841,6 +890,10 @@ impl Workbench {
             }
             if !panel.retain_context_when_hidden {
                 panel.webview = None;
+                #[cfg(test)]
+                {
+                    panel.test_clipboard = None;
+                }
             }
             // A hide and reveal can both precede the next frame. Invalidate the retained page's request now.
             #[cfg(any(target_os = "macos", test))]
@@ -848,6 +901,27 @@ impl Workbench {
                 page.hide();
             }
         }
+        self.sync_webview_clipboard_owners();
+    }
+
+    /// Invalidates queued clipboard writes whenever any webview owner (panel, mounted README, editor inset,
+    /// or notebook back layer) hides, shows again, gets covered/uncovered, or moves to another window,
+    /// even when the same native `WebviewInstance` and `document_generation` survive.
+    pub(super) fn sync_webview_clipboard_owners(&mut self) {
+        if !self.webview_panels.panels.is_empty() {
+            let windows: Vec<_> = self.webview_panels.panels.iter().map(|panel| self.webview_panel_window(panel)).collect();
+            for (panel, current_window) in self.webview_panels.panels.iter_mut().zip(windows) {
+                let visible_now = current_window.is_some() && !panel.covered;
+                if panel.clipboard_window != current_window || panel.clipboard_shown != visible_now {
+                    panel.clipboard_window = current_window;
+                    panel.clipboard_shown = visible_now;
+                    panel.invalidate_clipboard();
+                }
+            }
+        }
+        self.sync_extension_editor_clipboard_owners();
+        self.sync_editor_inset_clipboard_owners();
+        self.sync_notebook_clipboard_owners();
     }
 
     fn create_webview(&mut self, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -886,11 +960,8 @@ impl Workbench {
             while let Some(event) = receiver.next().await {
                 // The workbench draws into every editor window. update_in can select the
                 // last one drawn, even for a click in a different window's webview.
-                let target = if matches!(event.channel.as_str(), "did-focus" | "did-context-menu" | "find-focus" | "find-hidden") {
-                    workbench.read_with(cx, |workbench, _| {
-                        let panel = workbench.webview_panels.panels.iter().find(|panel| panel.handle == event.id)?;
-                        workbench.webview_panel_window(panel)
-                    }).ok().flatten()
+                let target = if matches!(event.channel.as_str(), "did-focus" | "did-context-menu" | "find-focus" | "find-hidden" | webview::CLIPBOARD_CHANNEL) {
+                    workbench.read_with(cx, |workbench, _| workbench.webview_event_window(&event.id)).ok().flatten()
                 } else {
                     None
                 };
@@ -914,6 +985,11 @@ impl Workbench {
 
     /// webviewElement.ts `on(...)` handlers, with mainThreadWebviews.ts forwarding to the extension host.
     pub(super) fn handle_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep clipboard routing isolated so unrelated channels exit without running clipboard focus checks,
+        // and clipboard validation enforces its own live-instance, window, and generation guards.
+        if event.channel == webview::CLIPBOARD_CHANNEL {
+            return self.handle_webview_clipboard(&event, window, cx);
+        }
         // Check before the non-panel key path. An old controller may still hold Resources,
         // or a new page under the same handle may still be waiting for its own ready message.
         #[cfg(windows)]
@@ -2012,6 +2088,127 @@ impl Workbench {
         Some(result)
     }
 
+    /// Processes a trusted top-frame write-only clipboard bridge request (`rscode-clipboard`), rechecking the
+    /// active owner window, live view instance, visible document generation, presentation generation, and
+    /// keyboard focus both before applying the write and before sending the reply back to the page (rscode#2014).
+    /// Clipboard reads are never performed here and remain on the engine's existing path.
+    pub(super) fn handle_webview_clipboard(&mut self, event: &WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.channel != webview::CLIPBOARD_CHANNEL {
+            return;
+        }
+        let parsed = webview::parse_clipboard_request(&event.data);
+        let (request_id, document_generation, clipboard_generation) = match &parsed {
+            webview::ClipboardParse::Request(webview::ClipboardRequest::WriteText { id, document_generation, clipboard_generation, .. })
+            | webview::ClipboardParse::Rejected { id, document_generation, clipboard_generation, .. } => (*id, *document_generation, *clipboard_generation),
+            webview::ClipboardParse::Ignored => return,
+        };
+        if !self.clipboard_window_active(window) || self.clipboard_target(event, document_generation, clipboard_generation, window, cx).is_none() {
+            return;
+        }
+        let reply = match parsed {
+            webview::ClipboardParse::Request(webview::ClipboardRequest::WriteText { text, .. }) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                webview::encode_clipboard_reply(request_id, true, "")
+            }
+            webview::ClipboardParse::Rejected { message, .. } => webview::encode_clipboard_reply(request_id, false, message),
+            webview::ClipboardParse::Ignored => return,
+        };
+        // Recheck active owner window and live visible document before sending the reply.
+        if !self.clipboard_window_active(window) {
+            return;
+        }
+        if let Some(target) = self.clipboard_target(event, document_generation, clipboard_generation, window, cx) {
+            self.send_clipboard_reply(target, &reply);
+        }
+    }
+
+    fn clipboard_window_active(&self, window: &Window) -> bool {
+        window.is_window_active()
+            && window.is_visible()
+            && self.auxiliary_part_of_window(window) == self.auxiliary_windows.active()
+            && self.context_menu.is_none()
+            && self.quick_inputs.current().is_none()
+            && self.dialogs.is_empty()
+            && !self.notifications.focus.is_focused(window)
+    }
+
+    fn webview_event_window(&self, id: &str) -> Option<gpui::AnyWindowHandle> {
+        if id.starts_with("extension-editor-") {
+            return self.extension_editor_window(id);
+        }
+        if id.starts_with(super::editor_insets::INSET_ID_PREFIX) {
+            return self.editor_inset_window(id);
+        }
+        if let Some(tab) = id.strip_prefix(super::notebook_editor::WEBVIEW_ID_PREFIX) {
+            return self.notebook_webview_window(tab.parse().ok()?);
+        }
+        let panel = self.webview_panels.panels.iter().find(|panel| panel.handle == id)?;
+        self.webview_panel_window(panel)
+    }
+
+    fn clipboard_target(&self, event: &WebviewEvent, document_generation: u64, clipboard_generation: u64, window: &Window, cx: &App) -> Option<ClipboardTarget> {
+        if event.id.starts_with("extension-editor-") {
+            return self.extension_editor_clipboard_target(event, document_generation, clipboard_generation, window, cx).map(ClipboardTarget::ExtensionEditor);
+        }
+        if event.id.starts_with(super::editor_insets::INSET_ID_PREFIX) {
+            return self.editor_inset_clipboard_target(event, document_generation, clipboard_generation, window, cx).map(ClipboardTarget::EditorInset);
+        }
+        if let Some(tab) = event.id.strip_prefix(super::notebook_editor::WEBVIEW_ID_PREFIX) {
+            let tab = tab.parse().ok()?;
+            return self.notebook_clipboard_target(tab, event, document_generation, clipboard_generation, window, cx).map(ClipboardTarget::Notebook);
+        }
+        let (index, panel) = self.webview_panels.panels.iter().enumerate().find(|(_, panel)| panel.handle == event.id)?;
+        if panel.covered
+            || panel.document_generation != document_generation
+            || panel.clipboard_generation != clipboard_generation
+            || self.webview_panel_window(panel) != Some(window.window_handle())
+        {
+            return None;
+        }
+        let source = event.page_source.as_ref()?;
+        if let Some(webview) = &panel.webview {
+            #[cfg(windows)]
+            if !source.current_for(window) {
+                return None;
+            }
+            if !source.matches(&webview.instance()) || !panel.owns_keyboard(window, cx) || !webview.has_keyboard() {
+                return None;
+            }
+            return Some(ClipboardTarget::Panel(index));
+        }
+        #[cfg(test)]
+        if let Some(test_view) = &panel.test_clipboard
+            && source.matches(&test_view.instance())
+            && test_view.has_keyboard.get()
+        {
+            return Some(ClipboardTarget::Panel(index));
+        }
+        None
+    }
+
+    fn send_clipboard_reply(&self, target: ClipboardTarget, script: &str) {
+        match target {
+            ClipboardTarget::Panel(index) => {
+                if let Some(panel) = self.webview_panels.panels.get(index) {
+                    if let Some(webview) = &panel.webview {
+                        webview.evaluate(script);
+                    }
+                    #[cfg(test)]
+                    if let Some(test_view) = &panel.test_clipboard {
+                        test_view.replies.borrow_mut().push(script.to_owned());
+                    }
+                }
+            }
+            ClipboardTarget::ExtensionEditor(index) => self.evaluate_extension_editor(index, script),
+            ClipboardTarget::EditorInset(index) => {
+                if let Some(webview) = self.webview_panels.insets.get(index).and_then(|inset| inset.webview.as_ref()) {
+                    webview.evaluate(script);
+                }
+            }
+            ClipboardTarget::Notebook(tab) => self.evaluate_notebook_webview(tab, script),
+        }
+    }
+
     /// A retained page can disappear before render. Each window has its own grid, whose
     /// `bounds` omit the groups hidden when another group is maximized (editorPart.ts).
     fn webview_panel_window(&self, panel: &WebviewPanel) -> Option<gpui::AnyWindowHandle> {
@@ -2225,6 +2422,7 @@ impl WebviewPanel {
 
     pub(super) fn new(handle: String, scheme: String, path: PathBuf, view_type: &str, title: String, extension: &Value, content_options: Value, retain_context_when_hidden: bool, custom: Option<CustomEditor>) -> Self {
         let extension_id = extension["id"]["value"].as_str().or(extension["id"].as_str()).unwrap_or_default().to_owned();
+        let document_generation = next_document_generation();
         WebviewPanel {
             handle,
             scheme,
@@ -2243,8 +2441,13 @@ impl WebviewPanel {
             #[cfg(test)]
             test_element: None,
             #[cfg(test)]
+            test_clipboard: None,
+            #[cfg(test)]
             test_selections: Default::default(),
-            document_generation: next_document_generation(),
+            document_generation,
+            clipboard_generation: document_generation,
+            clipboard_window: None,
+            clipboard_shown: false,
             first_load_messages: Some(Vec::new()),
             custom,
             editor: None,
@@ -2290,10 +2493,24 @@ impl WebviewPanel {
         self.scheme == *scheme && self.path == *path && self.editor.or(tab).is_none_or(|editor| editor == *model_id)
     }
 
+    /// Invalidates queued clipboard requests without replacing the HTML document (e.g., on hide/show, cover,
+    /// or window move) and notifies the live host page so any pending requests settle cleanly.
+    fn invalidate_clipboard(&mut self) {
+        self.clipboard_generation = next_document_generation();
+        if let Some(webview) = &mut self.webview {
+            webview.set_clipboard_generation(self.clipboard_generation);
+        }
+        #[cfg(test)]
+        if let Some(test_view) = &self.test_clipboard {
+            test_view.generation_updates.borrow_mut().push(self.clipboard_generation);
+        }
+    }
+
     /// webviewElement.ts `doUpdateContent`.
     pub(super) fn update_content(&mut self) {
         // A content message replaces the inner document without replacing the native host.
         self.document_generation = next_document_generation();
+        self.clipboard_generation = self.document_generation;
         #[cfg(target_os = "linux")]
         self.released_to_notifications.set(false);
         let Some(webview) = &mut self.webview else { return };
@@ -3611,11 +3828,16 @@ mod tests {
                 if !hide {
                     window.focus(&workbench.editor_focus, cx);
                 }
-                let live = workbench.webview_panel_mut("h1").unwrap().webview.as_mut().unwrap();
+                let panel = workbench.webview_panel_mut("h1").unwrap();
+                let clipboard_generation = panel.clipboard_generation;
+                let live = panel.webview.as_mut().unwrap();
                 assert!(page.matches(&live.instance()));
                 let queue = live.queued_scripts_for_test();
-                assert_eq!(queue.len(), 1);
-                assert!(queue[0].contains("pending before the move"));
+                let app_messages: Vec<_> = queue.iter().filter(|script| script.contains("pending before the move")).collect();
+                assert_eq!(app_messages.len(), 1, "pending application message must survive the move");
+                let generation_script = format!("globalThis.__vscodeSetClipboardGeneration?.('{clipboard_generation}')");
+                assert!(queue.iter().any(|script| script == &generation_script), "window move must queue the clipboard generation update");
+                assert!(queue.iter().all(|script| script.contains("pending before the move") || script.starts_with("globalThis.__vscodeSetClipboardGeneration?.('")));
                 live.receive_for_test(r#"{"channel":"webview-ready"}"#);
             });
         }).unwrap();
@@ -4894,5 +5116,230 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+    }
+
+    /// rscode#2014: exercises the real `handle_webview_event` and `webview_events` routing paths for
+    /// write-only Unicode copy (with zero native reads), strict write payload validation, messages
+    /// queued before HTML replacement, hide-and-show on a retained panel, moving a retained panel to
+    /// another window before delivery, inactive windows that still have a first responder, and
+    /// disposed/replaced views.
+    #[gpui::test]
+    fn webview_clipboard_routes_live_requests_and_blocks_stale_documents_and_inactive_windows(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = page_focus_window(cx);
+        let (source, keyboard, replies, generation_updates, initial_doc_gen, initial_clip_gen) = workbench.update_in(cx, |workbench, window, cx| {
+            add_chat_panel(workbench, "h1", window, cx);
+            let panel = workbench.webview_panel_mut("h1").unwrap();
+            panel.retain_context_when_hidden = true;
+            let view = TestClipboardView::new("h1", true);
+            let source = view.instance();
+            let keyboard = view.has_keyboard.clone();
+            let replies = view.replies.clone();
+            let generation_updates = view.generation_updates.clone();
+            panel.test_clipboard = Some(view);
+            (source, keyboard, replies, generation_updates, panel.document_generation, panel.clipboard_generation)
+        });
+        let clip_event = |source: webview::WebviewInstance, data: Value| WebviewEvent {
+            page_source: Some(source),
+            id: "h1".into(),
+            channel: webview::CLIPBOARD_CHANNEL.into(),
+            data,
+            read: None,
+        };
+
+        // 1. Live successful Unicode writeText through the real handle_webview_event path; readText is rejected with zero reads.
+        let unicode = "Copied 📋 — привет — 日本語";
+        workbench.update_in(cx, |workbench, window, cx| {
+            let write = clip_event(source.clone(), json!({ "id": 1, "op": "writeText", "text": unicode, "userActive": true, "documentGeneration": initial_doc_gen.to_string(), "clipboardGeneration": initial_clip_gen.to_string() }));
+            workbench.handle_webview_event(write, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode));
+            let read = clip_event(source.clone(), json!({ "id": 2, "op": "readText", "userActive": true, "documentGeneration": initial_doc_gen.to_string(), "clipboardGeneration": initial_clip_gen.to_string() }));
+            workbench.handle_webview_event(read, window, cx);
+        });
+        assert_eq!(
+            replies.borrow().as_slice(),
+            [webview::encode_clipboard_reply(1, true, ""), webview::encode_clipboard_reply(2, false, "Unsupported clipboard operation")],
+        );
+        replies.borrow_mut().clear();
+
+        // 2. Missing or non-string writeText payloads leave the system clipboard untouched and reject the request.
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (id, payload) in [
+                (3, json!({ "id": 3, "op": "writeText", "userActive": true, "documentGeneration": initial_doc_gen.to_string(), "clipboardGeneration": initial_clip_gen.to_string() })),
+                (4, json!({ "id": 4, "op": "writeText", "text": null, "userActive": true, "documentGeneration": initial_doc_gen.to_string(), "clipboardGeneration": initial_clip_gen.to_string() })),
+                (5, json!({ "id": 5, "op": "writeText", "text": 123, "userActive": true, "documentGeneration": initial_doc_gen.to_string(), "clipboardGeneration": initial_clip_gen.to_string() })),
+            ] {
+                workbench.handle_webview_event(clip_event(source.clone(), payload), window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode), "bad payload {id} must not touch clipboard");
+            }
+        });
+        assert_eq!(replies.borrow().len(), 3);
+        assert!(replies.borrow().iter().all(|script| script.contains(",false,")));
+        replies.borrow_mut().clear();
+
+        // 3. Message queued BEFORE HTML replacement on the SAME retained panel instance is rejected.
+        let queued_before_replace = clip_event(source.clone(), json!({ "id": 6, "op": "writeText", "text": "stale-before-replace", "userActive": true, "documentGeneration": initial_doc_gen.to_string(), "clipboardGeneration": initial_clip_gen.to_string() }));
+        let (replaced_doc_gen, replaced_clip_gen) = workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_webview_request("$setHtml", &[json!("h1"), json!("<p>new</p>")], window, cx));
+            let panel = workbench.webview_panel_mut("h1").unwrap();
+            let (doc_gen, clip_gen) = (panel.document_generation, panel.clipboard_generation);
+            assert_ne!(doc_gen, initial_doc_gen, "HTML replacement bumps document_generation while retaining the view");
+            workbench.handle_webview_event(queued_before_replace, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode), "queued pre-replacement message must not change clipboard");
+            (doc_gen, clip_gen)
+        });
+        assert!(replies.borrow().is_empty(), "replacement document must not receive replies for pre-replacement messages");
+
+        // 4. Hiding and showing the retained panel again (same WebviewInstance and SAME document_generation) invalidates queued writes.
+        let queued_before_hide = clip_event(source.clone(), json!({ "id": 7, "op": "writeText", "text": "stale-before-hide", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": replaced_clip_gen.to_string() }));
+        let after_show_clip_gen = workbench.update_in(cx, |workbench, window, cx| {
+            generation_updates.borrow_mut().clear();
+            // Switch to an untitled tab in the same group (hides retained panel h1), then switch back to h1.
+            workbench.open_untitled(None, window, cx);
+            let (_, index) = workbench.webview_editor_group("h1").unwrap();
+            workbench.editors.activate(index);
+            workbench.editors_changed(cx);
+            let panel = workbench.webview_panel_mut("h1").unwrap();
+            assert_eq!(panel.document_generation, replaced_doc_gen, "same HTML document survived hide/show");
+            assert_ne!(panel.clipboard_generation, replaced_clip_gen, "hide/show bumped clipboard_generation");
+            assert!(!generation_updates.borrow().is_empty(), "host page was notified to settle pending writes");
+            let next_clip_gen = panel.clipboard_generation;
+            workbench.handle_webview_event(queued_before_hide, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode), "queued pre-hide message must not change clipboard");
+            next_clip_gen
+        });
+        assert!(replies.borrow().is_empty());
+
+        // 5. Inactive window that STILL reports a first responder (has_keyboard == true) cannot touch the clipboard.
+        cx.deactivate_window();
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(!window.is_window_active());
+            assert!(keyboard.get(), "inactive window still has first responder");
+            let inactive_write = clip_event(source.clone(), json!({ "id": 8, "op": "writeText", "text": "from-inactive", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": after_show_clip_gen.to_string() }));
+            workbench.handle_webview_event(inactive_write, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode));
+        });
+        assert!(replies.borrow().is_empty(), "inactive window must receive no clipboard reply");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // 6. Unfocused view, replaced view, and unrelated channel early exit.
+        keyboard.set(false);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let unfocused = clip_event(source.clone(), json!({ "id": 9, "op": "writeText", "text": "unfocused", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": after_show_clip_gen.to_string() }));
+            workbench.handle_webview_event(unfocused, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode));
+            // Unrelated channel exits early without touching clipboard or replies.
+            workbench.handle_webview_event(WebviewEvent { page_source: None, id: "h1".into(), channel: "did-scroll".into(), data: Value::Null, read: None }, window, cx);
+        });
+        assert!(replies.borrow().is_empty());
+
+        // Replace the native view on the same panel: events with the old WebviewInstance must be ignored.
+        let (new_source, new_replies, new_gen_updates) = workbench.update_in(cx, |workbench, window, cx| {
+            let panel = workbench.webview_panel_mut("h1").unwrap();
+            let replacement = TestClipboardView::new("h1", true);
+            let new_source = replacement.instance();
+            let new_replies = replacement.replies.clone();
+            let new_gen_updates = replacement.generation_updates.clone();
+            panel.test_clipboard = Some(replacement);
+            let from_old_view = clip_event(source.clone(), json!({ "id": 10, "op": "writeText", "text": "from-replaced", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": after_show_clip_gen.to_string() }));
+            workbench.handle_webview_event(from_old_view, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode));
+            (new_source, new_replies, new_gen_updates)
+        });
+        assert!(new_replies.borrow().is_empty());
+
+        // 7. Moving a retained panel to another window invalidates a request queued before the move even when
+        // the same WebviewInstance and document_generation survive and the destination panel is focused.
+        let queued_before_move = clip_event(new_source.clone(), json!({ "id": 11, "op": "writeText", "text": "queued-before-window-move", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": after_show_clip_gen.to_string() }));
+        let (main, events) = workbench.update_in(cx, |workbench, window, cx| {
+            let events = workbench.webview_events(window, cx);
+            let (group, index) = workbench.webview_editor_group("h1").unwrap();
+            drop(workbench.execute_command("workbench.action.moveEditorToNewWindow", vec![json!({ "groupId": group, "editorIndex": index })], window, cx));
+            (window.window_handle(), events)
+        });
+        cx.run_until_parked();
+        let aux = cx.windows().into_iter().find(|handle| *handle != main).unwrap();
+        let post_move_clip_gen = workbench.read_with(cx, |workbench, _| {
+            let panel = workbench.webview_panels.panels.iter().find(|panel| panel.handle == "h1").unwrap();
+            assert_eq!(panel.document_generation, replaced_doc_gen, "HTML generation survived window move");
+            assert_ne!(panel.clipboard_generation, after_show_clip_gen, "window move bumped clipboard_generation");
+            assert!(!new_gen_updates.borrow().is_empty(), "host page received generation update to settle queued op");
+            panel.clipboard_generation
+        });
+
+        // Activate destination window and focus the moved panel, then deliver the pre-move queued request: must be rejected.
+        aux.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        events.unbounded_send(queued_before_move).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode), "pre-move queued request must leave clipboard unchanged");
+        assert!(new_replies.borrow().is_empty());
+
+        // While main window is active, the panel's auxiliary window is inactive -> blocked even with post-move generation.
+        main.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        events.unbounded_send(clip_event(new_source.clone(), json!({ "id": 12, "op": "writeText", "text": "aux-while-main-active", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": post_move_clip_gen.to_string() }))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(unicode));
+        assert!(new_replies.borrow().is_empty());
+
+        // Once the auxiliary window is active, a fresh request with the post-move generation succeeds through `webview_events`.
+        aux.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        events.unbounded_send(clip_event(new_source.clone(), json!({ "id": 13, "op": "writeText", "text": "from-aux-window ✓", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": post_move_clip_gen.to_string() }))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("from-aux-window ✓"));
+        assert_eq!(new_replies.borrow().as_slice(), [webview::encode_clipboard_reply(13, true, "")]);
+
+        // Disposed panel leaves clipboard untouched.
+        new_replies.borrow_mut().clear();
+        aux.update(cx, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                drop(workbench.handle_webview_request("$disposeWebview", &[json!("h1")], window, cx));
+                let after_dispose = clip_event(new_source.clone(), json!({ "id": 14, "op": "writeText", "text": "after-dispose", "userActive": true, "documentGeneration": replaced_doc_gen.to_string(), "clipboardGeneration": post_move_clip_gen.to_string() }));
+                workbench.handle_webview_event(after_dispose, window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("from-aux-window ✓"));
+            });
+        }).unwrap();
+        assert!(new_replies.borrow().is_empty());
+
+        // 8. Collapsing and expanding a retained sidebar webview pane invalidates queued writes.
+        main.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        main.update(cx, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                add_chat_view(workbench, window, cx);
+                let handle = "webview-view-1";
+                let panel = workbench.webview_panel_mut(handle).unwrap();
+                panel.retain_context_when_hidden = true;
+                let view = TestClipboardView::new(handle, true);
+                let view_source = view.instance();
+                let view_replies = view.replies.clone();
+                panel.test_clipboard = Some(view);
+                workbench.sync_webview_clipboard_owners();
+                let (doc_gen, clip_gen) = {
+                    let panel = workbench.webview_panel_mut(handle).unwrap();
+                    (panel.document_generation, panel.clipboard_generation)
+                };
+                let queued_before_collapse = WebviewEvent {
+                    page_source: Some(view_source),
+                    id: handle.into(),
+                    channel: webview::CLIPBOARD_CHANNEL.into(),
+                    data: json!({ "id": 15, "op": "writeText", "text": "stale-before-pane-collapse", "userActive": true, "documentGeneration": doc_gen.to_string(), "clipboardGeneration": clip_gen.to_string() }),
+                    read: None,
+                };
+                let container = super::super::view_panes::PaneContainer::Scm;
+                let index = workbench.panes(container).view.as_ref().unwrap().ids().iter().position(|&id| id == "test.chat").unwrap();
+                workbench.set_pane_expanded(container, index, false, cx);
+                workbench.set_pane_expanded(container, index, true, cx);
+                let panel = workbench.webview_panel_mut(handle).unwrap();
+                assert_eq!(panel.document_generation, doc_gen, "same document survived pane collapse/expand");
+                assert_ne!(panel.clipboard_generation, clip_gen, "pane collapse/expand invalidated clipboard_generation");
+                workbench.handle_webview_event(queued_before_collapse, window, cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("from-aux-window ✓"));
+                assert!(view_replies.borrow().is_empty());
+            });
+        }).unwrap();
     }
 }

@@ -75,6 +75,11 @@ const HOST_SCHEME: &str = "vscode-webview";
 /// `window.origin` of the Electron workbench, which index.html hashes into the host name.
 const PARENT_ORIGIN: &str = "vscode-file://vscode-app";
 const MESSAGE_HANDLER: &str = "vscodeWebviewHost";
+/// Dedicated channel for the native webview clipboard bridge (rscode#2014).
+/// Only trusted top-frame platform handlers (macOS WKWebView and Windows WebView2) may emit events on this channel.
+pub const CLIPBOARD_CHANNEL: &str = "rscode-clipboard";
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+const CLIPBOARD_SCRIPT: &str = include_str!("webview/clipboard.js");
 /// WebKit blocks every http load in the secure host page, loopback included, where Chromium lets loopback through (the
 /// Simple Browser's dev servers). With `http` registered secure, these content rules block the rest: http stays loopback
 /// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match. WebView2 is Chromium.
@@ -524,6 +529,22 @@ impl WebviewInstance {
     }
 }
 
+/// Test-only strong owner for a `WebviewInstance` so GPUI tests without a native engine can exercise
+/// live-instance matching, replacement, and disposal through the real workbench routing path.
+#[cfg(test)]
+pub(crate) struct TestPageSource(Rc<Resources>);
+
+#[cfg(test)]
+impl TestPageSource {
+    pub(crate) fn new(id: &str) -> Self {
+        Self(Rc::new(Resources::new(id, id, "", PathBuf::new(), Vec::new(), futures::channel::mpsc::unbounded().0)))
+    }
+
+    pub(crate) fn instance(&self) -> WebviewInstance {
+        WebviewInstance::new(&self.0)
+    }
+}
+
 impl Webview {
     pub(crate) fn instance(&self) -> WebviewInstance {
         WebviewInstance::new(&self.resources)
@@ -628,6 +649,12 @@ impl Webview {
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn set_page_focus_generation(&mut self, generation: u64) {
         self.post_script(format!("globalThis.__vscodeSetPageFocus('{generation}')"));
+    }
+
+    /// Updates the host page's presentation generation for clipboard writes after a hide/show or window move,
+    /// settling any pending requests from the previous visible state.
+    pub(crate) fn set_clipboard_generation(&mut self, generation: u64) {
+        self.post_script(format!("globalThis.__vscodeSetClipboardGeneration?.('{generation}')"));
     }
 
     fn post_script(&mut self, script: String) {
@@ -739,6 +766,28 @@ impl Webview {
         self.native.has_keyboard()
     }
 
+    /// Whether this webview currently owns keyboard input in `window`. On Windows, also verifies that the
+    /// child HWND (directly or beneath a `ClipView`) is hosted in `window` and that a newer GPUI focus
+    /// request has not superseded native focus.
+    pub(crate) fn owns_keyboard(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            let view = self.view();
+            view.is_hosted_in(window)
+                && view.accepts_report(self.has_keyboard(), window.focused(cx).is_some(), window.focus_request_generation())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (window, cx);
+            self.has_keyboard()
+        }
+    }
+
+    /// Evaluates a script in the host page (used for clipboard bridge replies).
+    pub(crate) fn evaluate(&self, script: &str) {
+        self.native.evaluate(script);
+    }
+
     /// Consume a WebView2 focus transition that a newer GPUI focus request has not superseded.
     pub fn take_native_focus(&self, _window: &gpui::Window) -> bool {
         #[cfg(target_os = "windows")]
@@ -827,6 +876,32 @@ impl Resources {
             }
             let _ = self.events.unbounded_send(event);
         }
+    }
+
+    /// A clipboard request from a trusted top-frame platform handler that already established sender-frame
+    /// provenance, per-view token authentication, and independent activation/focus validation.
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    fn receive_clipboard(self: &Rc<Self>, text: &str) {
+        let Ok(data) = serde_json::from_str::<Value>(text) else { return };
+        #[cfg(windows)]
+        let source = {
+            let mut source = WebviewInstance::new(self);
+            if let Some(child) = self.child.get() {
+                let Some(scope) = child.upgrade().and_then(|host| host.event_scope(CLIPBOARD_CHANNEL)) else { return };
+                source.1 = scope;
+            }
+            source
+        };
+        #[cfg(not(windows))]
+        let source = WebviewInstance::new(self);
+        let event = WebviewEvent {
+            page_source: Some(source),
+            id: self.id.clone(),
+            channel: CLIPBOARD_CHANNEL.into(),
+            data,
+            read: None,
+        };
+        let _ = self.events.unbounded_send(event);
     }
 
     /// platform/webview/electron-main/webviewProtocolProvider.ts `validWebviewFilePaths`.
@@ -1186,12 +1261,109 @@ fn host_page_url(id: &str, origin: &str, extension_id: &str) -> url::Url {
 fn host_message(id: &str, text: &str) -> Option<WebviewEvent> {
     let Ok(Value::Object(mut message)) = serde_json::from_str(text) else { return None };
     let channel = message.remove("channel").and_then(|channel| channel.as_str().map(str::to_string)).unwrap_or_default();
-    // Only the macOS element's separate, main-frame-only focus handler can originate this event.
-    if channel == "request-focus" {
+    // Only dedicated, main-frame-verified platform handlers can originate these events.
+    if matches!(channel.as_str(), "request-focus" | CLIPBOARD_CHANNEL) {
         return None;
     }
     let data = message.remove("data").unwrap_or(Value::Null);
     Some(WebviewEvent { page_source: None, id: id.to_string(), channel, data, read: None })
+}
+
+/// Validated write-only clipboard operation requested by a webview's trusted top-frame clipboard bridge.
+/// Clipboard reads remain on the engine's existing path and are never bridged here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClipboardRequest {
+    WriteText { id: u64, text: String, document_generation: u64, clipboard_generation: u64 },
+}
+
+/// Result of parsing a `CLIPBOARD_CHANNEL` event payload.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClipboardParse {
+    /// Authorized and well-formed clipboard write ready to execute after live-owner revalidation.
+    Request(ClipboardRequest),
+    /// Request with valid `id`, `documentGeneration`, and `clipboardGeneration` that failed validation
+    /// (e.g., missing/non-string `writeText` payload, missing user activation, or unsupported op such as `readText`);
+    /// must never read or modify the system clipboard.
+    Rejected { id: u64, document_generation: u64, clipboard_generation: u64, message: &'static str },
+    /// Malformed payload without valid request or generation identities; ignore silently.
+    Ignored,
+}
+
+fn parse_generation(data: &Value, key: &str) -> Option<u64> {
+    data.get(key)
+        .and_then(|value| value.as_str().and_then(|text| text.parse::<u64>().ok()).or_else(|| value.as_u64()))
+        .filter(|&generation| generation != 0)
+}
+
+/// Parses a write-only clipboard bridge request payload (`rscode-clipboard`). Rejects clipboard reads and
+/// missing or non-string `writeText` payloads without touching the system clipboard.
+pub fn parse_clipboard_request(data: &Value) -> ClipboardParse {
+    let Some(id) = data.get("id").and_then(Value::as_u64) else {
+        return ClipboardParse::Ignored;
+    };
+    let Some(document_generation) = parse_generation(data, "documentGeneration") else {
+        return ClipboardParse::Ignored;
+    };
+    let Some(clipboard_generation) = parse_generation(data, "clipboardGeneration") else {
+        return ClipboardParse::Ignored;
+    };
+    if data.get("userActive") != Some(&Value::Bool(true)) {
+        return ClipboardParse::Rejected { id, document_generation, clipboard_generation, message: "Clipboard access requires user activation" };
+    }
+    match data.get("op").and_then(Value::as_str) {
+        Some("writeText") => match data.get("text").and_then(Value::as_str) {
+            Some(text) => ClipboardParse::Request(ClipboardRequest::WriteText { id, text: text.to_owned(), document_generation, clipboard_generation }),
+            None => ClipboardParse::Rejected { id, document_generation, clipboard_generation, message: "Clipboard writeText requires a string payload" },
+        },
+        _ => ClipboardParse::Rejected { id, document_generation, clipboard_generation, message: "Unsupported clipboard operation" },
+    }
+}
+
+/// Encodes a reply script invoking `globalThis.__vscodeClipboardReply(id, ok, value)` in the host page.
+pub fn encode_clipboard_reply(id: u64, ok: bool, value: &str) -> String {
+    let encoded = serde_json::to_string(value).expect("a string serializes").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    format!("globalThis.__vscodeClipboardReply?.({id},{ok},{encoded})")
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn random_token() -> String {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn strip_token<'a>(text: &'a str, token: &str) -> Option<&'a str> {
+    let (prefix, rest) = text.split_at_checked(token.len())?;
+    let equal = prefix.len() == token.len() && prefix.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+    equal.then_some(rest)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn clipboard_script_macos(token: &str) -> String {
+    format!(
+        r#"(() => {{
+  const handler = window.webkit?.messageHandlers?.['{CLIPBOARD_CHANNEL}'];
+  if (!handler || typeof handler.postMessage !== 'function') return;
+  const post = handler.postMessage.bind(handler);
+  const rscodeClipboardSend = payload => post('{token}' + payload);
+  {CLIPBOARD_SCRIPT}
+}})();"#
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn clipboard_script_windows(token: &str) -> String {
+    format!(
+        r#"(() => {{
+  const webview = window.chrome?.webview;
+  if (!webview || typeof webview.postMessage !== 'function') return;
+  const post = webview.postMessage.bind(webview);
+  const rscodeClipboardSend = payload => post('{token}' + payload);
+  {CLIPBOARD_SCRIPT}
+}})();"#
+    )
 }
 
 /// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
@@ -1668,8 +1840,333 @@ mod tests {
     #[test]
     fn the_host_message_channel_cannot_request_webview_focus() {
         assert!(host_message("panel", r#"{"channel":"request-focus","data":1}"#).is_none());
+        assert!(host_message("panel", r#"{"channel":"rscode-clipboard","data":{"id":1,"op":"writeText","text":"x","userActive":true,"documentGeneration":"1","clipboardGeneration":"1"}}"#).is_none());
         let message = host_message("panel", r#"{"channel":"onmessage","data":{"channel":"request-focus"}}"#).unwrap();
         assert_eq!(message.channel, "onmessage");
+    }
+
+    #[test]
+    fn receive_clipboard_stamps_live_page_source_and_strip_token_validates_prefix() {
+        let (events, mut queue) = futures::channel::mpsc::unbounded();
+        let original = Rc::new(Resources::new("h1", "salt", "extension", PathBuf::new(), Vec::new(), events));
+        original.receive_clipboard(r#"{"id":1,"op":"writeText","text":"hi","userActive":true,"documentGeneration":"1","clipboardGeneration":"1"}"#);
+        let event = queue.try_recv().unwrap();
+        assert_eq!(event.channel, CLIPBOARD_CHANNEL);
+        assert_eq!(event.id, "h1");
+        let source = event.page_source.unwrap();
+        assert!(source.matches(&WebviewInstance::new(&original)));
+        drop(original);
+        let replacement = Rc::new(Resources::new("h1", "salt", "extension", PathBuf::new(), Vec::new(), futures::channel::mpsc::unbounded().0));
+        assert!(!source.matches(&WebviewInstance::new(&replacement)));
+
+        let token = random_token();
+        assert!(!token.is_empty());
+        assert_eq!(strip_token(&format!("{token}{{\"id\":1}}"), &token), Some("{\"id\":1}"));
+        assert_eq!(strip_token("wrong{\"id\":1}", &token), None);
+        assert_eq!(strip_token("", &token), None);
+        assert!(clipboard_script_macos(&token).contains(&token));
+        assert!(clipboard_script_windows(&token).contains(&token));
+    }
+
+    #[test]
+    fn parses_and_encodes_webview_clipboard_requests() {
+        assert_eq!(
+            parse_clipboard_request(&json!({ "id": 7, "op": "writeText", "text": "hello 🌍 привет", "userActive": true, "documentGeneration": "3", "clipboardGeneration": "9" })),
+            ClipboardParse::Request(ClipboardRequest::WriteText { id: 7, text: "hello 🌍 привет".into(), document_generation: 3, clipboard_generation: 9 }),
+        );
+        assert_eq!(
+            parse_clipboard_request(&json!({ "id": 8, "op": "writeText", "text": "", "userActive": true, "documentGeneration": 4, "clipboardGeneration": 4 })),
+            ClipboardParse::Request(ClipboardRequest::WriteText { id: 8, text: String::new(), document_generation: 4, clipboard_generation: 4 }),
+        );
+        // Reads are kept on the engine's existing path and must never be bridged natively.
+        assert_eq!(
+            parse_clipboard_request(&json!({ "id": 9, "op": "readText", "userActive": true, "documentGeneration": "5", "clipboardGeneration": "5" })),
+            ClipboardParse::Rejected { id: 9, document_generation: 5, clipboard_generation: 5, message: "Unsupported clipboard operation" },
+        );
+        // Missing or non-string writeText payloads must be rejected without touching the clipboard.
+        for bad in [
+            json!({ "id": 10, "op": "writeText", "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" }),
+            json!({ "id": 10, "op": "writeText", "text": null, "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" }),
+            json!({ "id": 10, "op": "writeText", "text": 42, "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" }),
+            json!({ "id": 10, "op": "writeText", "text": true, "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" }),
+            json!({ "id": 10, "op": "writeText", "text": {}, "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" }),
+            json!({ "id": 10, "op": "writeText", "text": ["a"], "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" }),
+        ] {
+            assert_eq!(
+                parse_clipboard_request(&bad),
+                ClipboardParse::Rejected { id: 10, document_generation: 1, clipboard_generation: 1, message: "Clipboard writeText requires a string payload" },
+                "{bad}",
+            );
+        }
+        assert_eq!(
+            parse_clipboard_request(&json!({ "id": 11, "op": "writeText", "text": "x", "userActive": false, "documentGeneration": "1", "clipboardGeneration": "1" })),
+            ClipboardParse::Rejected { id: 11, document_generation: 1, clipboard_generation: 1, message: "Clipboard access requires user activation" },
+        );
+        assert_eq!(
+            parse_clipboard_request(&json!({ "id": 12, "op": "other", "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" })),
+            ClipboardParse::Rejected { id: 12, document_generation: 1, clipboard_generation: 1, message: "Unsupported clipboard operation" },
+        );
+        assert_eq!(parse_clipboard_request(&json!({ "op": "writeText", "text": "x", "userActive": true, "documentGeneration": "1", "clipboardGeneration": "1" })), ClipboardParse::Ignored);
+        assert_eq!(parse_clipboard_request(&json!({ "id": 1, "op": "writeText", "text": "x", "userActive": true, "clipboardGeneration": "1" })), ClipboardParse::Ignored);
+        assert_eq!(parse_clipboard_request(&json!({ "id": 1, "op": "writeText", "text": "x", "userActive": true, "documentGeneration": "1" })), ClipboardParse::Ignored);
+        assert_eq!(parse_clipboard_request(&json!({ "id": 1, "op": "writeText", "text": "x", "userActive": true, "documentGeneration": "0", "clipboardGeneration": "1" })), ClipboardParse::Ignored);
+        assert_eq!(parse_clipboard_request(&json!({ "id": 1, "op": "writeText", "text": "x", "userActive": true, "documentGeneration": "1", "clipboardGeneration": "0" })), ClipboardParse::Ignored);
+
+        let reply = encode_clipboard_reply(42, true, "a\"b\\c\n\u{2028}\u{2029}");
+        assert_eq!(reply, r#"globalThis.__vscodeClipboardReply?.(42,true,"a\"b\\c\n\u2028\u2029")"#);
+    }
+
+    #[test]
+    fn clipboard_js_enforces_transport_origin_activation_and_delegation() {
+        let Some(runtime) = ["bun", "node"].into_iter().find(|bin| std::process::Command::new(bin).arg("--version").output().is_ok_and(|out| out.status.success())) else {
+            return;
+        };
+        let harness = format!(
+            r#"
+const assert = (cond, msg) => {{ if (!cond) throw new Error(msg || 'assertion failed'); }};
+const sentToNative = [];
+const hostOrigin = 'vscode-webview://test-host';
+
+class FakePort {{
+  constructor() {{ this.onmessage = null; this.closed = false; this.peer = null; }}
+  postMessage(data) {{
+    if (this.closed || this.peer.closed) throw new Error('port closed');
+    queueMicrotask(() => {{ if (!this.peer.closed && this.peer.onmessage) this.peer.onmessage({{ data }}); }});
+  }}
+  close() {{ this.closed = true; }}
+}}
+class FakeMessageChannel {{
+  constructor() {{
+    this.port1 = new FakePort();
+    this.port2 = new FakePort();
+    this.port1.peer = this.port2;
+    this.port2.peer = this.port1;
+  }}
+}}
+globalThis.MessageChannel = FakeMessageChannel;
+globalThis.MessagePort = FakePort;
+globalThis.DOMException = class FakeDOMException extends Error {{
+  constructor(message, name) {{ super(message); this.name = name; }}
+}};
+
+const observers = [];
+globalThis.MutationObserver = class FakeMutationObserver {{
+  constructor(cb) {{ this.cb = cb; this.options = null; observers.push(this); }}
+  observe(_target, options) {{ this.options = options; }}
+}};
+
+const frames = [];
+const createFrame = id => {{
+  const listeners = new Map();
+  const msgListeners = [];
+  const frame = {{
+    id,
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    }},
+    removeEventListener(type, fn) {{ listeners.get(type)?.delete(fn); }},
+    dispatchLoad() {{ for (const fn of listeners.get('load') || []) fn({{ target: frame }}); }},
+    contentWindow: {{
+      addEventListener(type, fn) {{ if (type === 'message') msgListeners.push(fn); }},
+      postMessage(data, targetOrigin, transfer) {{
+        for (const fn of msgListeners) fn({{ origin: hostOrigin, data, ports: transfer || [] }});
+      }},
+      dispatchUntrustedMessage(origin, data, ports) {{
+        for (const fn of msgListeners) fn({{ origin, data, ports }});
+      }},
+    }},
+  }};
+  frames.push(frame);
+  return frame;
+}};
+
+const notifyObservers = () => {{ for (const obs of observers) obs.cb(); }};
+const findFrame = id => frames.find(f => f.id === id) || null;
+
+let topActive = true;
+const uaObj = {{ get isActive() {{ return topActive; }} }};
+globalThis.document = {{
+  readyState: 'complete',
+  documentElement: {{}},
+  getElementById: findFrame,
+}};
+globalThis.window = {{
+  location: {{ origin: hostOrigin }},
+  navigator: {{ userActivation: uaObj }},
+  webkit: {{ messageHandlers: {{ 'rscode-clipboard': {{ postMessage: text => sentToNative.push(JSON.parse(text)) }} }} }},
+}};
+globalThis.__vscodeWebviewHost = {{ post: () => {{}} }};
+globalThis.__rscodeClipboardTimeoutMs = 30;
+
+let completed = false;
+const watchdog = setTimeout(() => {{
+  console.error('clipboard test harness timed out before reaching final assertion');
+  process.exit(1);
+}}, 5000);
+if (typeof process !== 'undefined' && typeof process.on === 'function') {{
+  process.on('beforeExit', () => {{
+    if (!completed) {{
+      console.error('clipboard test harness exited before reaching final assertion');
+      process.exit(1);
+    }}
+  }});
+}}
+
+let injectedScripts = [];
+globalThis.DOMParser = class FakeDOMParser {{}};
+globalThis.DOMParser.prototype.parseFromString = function (_text, _type) {{
+  return {{
+    createElement: () => ({{ textContent: '' }}),
+    head: {{ prepend: el => injectedScripts.push(el.textContent) }},
+  }};
+}};
+
+// Load clipboard.js in top frame.
+eval({script});
+
+assert(observers.length === 1 && observers[0].options.attributes === true && observers[0].options.attributeFilter.includes('id'),
+  'observer must watch id attribute mutations for pending-frame -> active-frame promotion');
+
+const installInFrame = (frame, origClipboard) => {{
+  const code = injectedScripts[injectedScripts.length - 1];
+  let frameActive = true;
+  const frameNav = {{
+    userActivation: {{ get isActive() {{ return frameActive; }} }},
+    clipboard: origClipboard,
+  }};
+  const frameGlobal = {{ __rscodeClipboardInstalled: false }};
+  const fn = new Function('globalThis', 'window', 'navigator', 'DOMException', code);
+  fn(frameGlobal, frame.contentWindow, frameNav, globalThis.DOMException);
+  return {{
+    navigator: frameNav,
+    setActive: v => {{ frameActive = v; }},
+  }};
+}};
+
+(async () => {{
+  // 1. Initial pending-frame -> active-frame promotion (no old frame removed).
+  globalThis.__vscodeWebviewHost.post('content', {{ documentGeneration: '1', contents: '<p>one</p>' }});
+  new DOMParser().parseFromString('<p>one</p>', 'text/html');
+  const firstFrame = createFrame('pending-frame');
+  const delegatedWrites = [];
+  const origReadText = async () => 'engine-read-text';
+  const origRead = async () => ['engine-read'];
+  const frame1 = installInFrame(firstFrame, {{
+    write: async items => {{ delegatedWrites.push(items); return 'native-write'; }},
+    readText: origReadText,
+    read: origRead,
+  }});
+  // Engine readText and read must stay untouched (never bridged natively).
+  assert(frame1.navigator.clipboard.readText === origReadText && frame1.navigator.clipboard.read === origRead,
+    'readText and read must remain on the engine path');
+  assert(await frame1.navigator.clipboard.readText() === 'engine-read-text' && sentToNative.length === 0,
+    'readText must stay on engine without posting to native');
+
+  // Queue a Unicode copy BEFORE promotion (still pending-frame); must flush once promoted!
+  const pendingCopy = frame1.navigator.clipboard.writeText('before-promote 📋 привет');
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 0, 'must not send while frame is still pending-frame');
+
+  firstFrame.id = 'active-frame';
+  notifyObservers();
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 1, 'initial promotion from pending-frame must connect and flush queued op');
+  assert(sentToNative[0].op === 'writeText' && sentToNative[0].text === 'before-promote 📋 привет'
+      && sentToNative[0].documentGeneration === '1' && sentToNative[0].clipboardGeneration === '1' && sentToNative[0].userActive === true,
+    'promoted request must carry Unicode text, generation 1, clipboardGeneration 1, and userActive');
+  globalThis.__vscodeClipboardReply(sentToNative[0].id, true, '');
+  await pendingCopy;
+
+  // 2. Top-frame activation enforcement: even if frameActive is true, topActive === false must reject!
+  topActive = false;
+  let denied = false;
+  try {{ await frame1.navigator.clipboard.writeText('no-activation'); }} catch (e) {{ denied = e.name === 'NotAllowedError'; }}
+  assert(denied && sentToNative.length === 1, 'top-frame must block writes when top userActivation is inactive');
+  topActive = true;
+
+  // 3. Rich/image write() delegates to native origWrite; text/plain-only write() uses bridge.
+  const imgItem = {{ types: ['image/png'], getType: async () => ({{ text: async () => '' }}) }};
+  assert(await frame1.navigator.clipboard.write([imgItem]) === 'native-write' && delegatedWrites.length === 1, 'image write must delegate to native');
+  const txtItem = {{ types: ['text/plain'], getType: async () => ({{ text: async () => 'from-item' }}) }};
+  const itemPromise = frame1.navigator.clipboard.write([txtItem]);
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 2 && sentToNative[1].text === 'from-item', 'text/plain ClipboardItem must route to writeText');
+  globalThis.__vscodeClipboardReply(sentToNative[1].id, true, '');
+  await itemPromise;
+
+  // 4. Reconnect path settles in-flight request already sent on old port instead of hanging.
+  const inFlight = frame1.navigator.clipboard.writeText('before-reconnect');
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 3 && sentToNative[2].op === 'writeText', 'writeText sent on old port');
+  firstFrame.dispatchLoad();
+  let aborted = false;
+  try {{ await inFlight; }} catch (e) {{ aborted = true; }}
+  assert(aborted, 'in-flight request on replaced port must reject instead of hanging');
+
+  // 5. Hide/show or window move updates clipboardGeneration on the same document and settles pending writes,
+  // including writes already in transit on the MessagePort before the top frame processes them.
+  const beforeMove = frame1.navigator.clipboard.writeText('before-move');
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 4 && sentToNative[3].clipboardGeneration === '1');
+  globalThis.__vscodeSetClipboardGeneration('9');
+  let moveRejected = false;
+  try {{ await beforeMove; }} catch (e) {{ moveRejected = true; }}
+  assert(moveRejected, 'hide/show or window move must settle in-flight write via __vscodeSetClipboardGeneration');
+  await new Promise(r => setTimeout(r, 10));
+
+  // Write started right before __vscodeSetClipboardGeneration (still in transit on MessagePort, not yet in pending)
+  // must carry captured generation '9' and be rejected once top frame moves to '10' without reaching native.
+  const inTransit = frame1.navigator.clipboard.writeText('in-transit-before-show');
+  globalThis.__vscodeSetClipboardGeneration('10');
+  let inTransitRejected = false;
+  try {{ await inTransit; }} catch (e) {{ inTransitRejected = true; }}
+  await new Promise(r => setTimeout(r, 10));
+  assert(inTransitRejected && sentToNative.length === 4,
+    'write still in transit across __vscodeSetClipboardGeneration must be rejected and never stamped with the new generation');
+
+  const afterMove = frame1.navigator.clipboard.writeText('after-move');
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 5 && sentToNative[4].documentGeneration === '1' && sentToNative[4].clipboardGeneration === '10',
+    'write after move must carry same documentGeneration 1 and updated clipboardGeneration 10');
+  globalThis.__vscodeClipboardReply(sentToNative[4].id, true, '');
+  await afterMove;
+
+  // 6. Replacement content bumps documentGeneration and replaces active-frame.
+  globalThis.__vscodeWebviewHost.post('content', {{ documentGeneration: '2', contents: '<p>two</p>' }});
+  new DOMParser().parseFromString('<p>two</p>', 'text/html');
+  const secondFrame = createFrame('pending-frame');
+  const frame2 = installInFrame(secondFrame, {{}});
+  // While pending-frame exists and generation moved to 2, frame1's stale gen-1 request must be rejected.
+  let staleRejected = false;
+  try {{ await frame1.navigator.clipboard.writeText('stale-gen-1'); }} catch (e) {{ staleRejected = true; }}
+  assert(staleRejected && sentToNative.length === 5, 'stale documentGeneration must be rejected without calling native');
+
+  // Promote second frame and remove old frame.
+  frames.splice(frames.indexOf(firstFrame), 1);
+  secondFrame.id = 'active-frame';
+  notifyObservers();
+  const copy2 = frame2.navigator.clipboard.writeText('after-replace');
+  await new Promise(r => setTimeout(r, 10));
+  assert(sentToNative.length === 6 && sentToNative[5].text === 'after-replace' && sentToNative[5].documentGeneration === '2' && sentToNative[5].clipboardGeneration === '2',
+    'replacement frame must carry documentGeneration 2 and clipboardGeneration 2');
+  globalThis.__vscodeClipboardReply(sentToNative[5].id, true, '');
+  await copy2;
+
+  // 7. Bounded timeout: an unanswered native drop (e.g. focus lost before dispatch) rejects cleanly instead of hanging.
+  let timedOut = false;
+  try {{ await frame2.navigator.clipboard.writeText('dropped-by-native'); }} catch (e) {{ timedOut = e.name === 'NotAllowedError'; }}
+  assert(timedOut && sentToNative.length === 7, 'unanswered native drop must settle via bounded timeout');
+  assert(sentToNative.every(msg => msg.op === 'writeText'), 'bridge must only ever emit writeText and perform zero reads');
+
+  completed = true;
+  clearTimeout(watchdog);
+}})().catch(err => {{ clearTimeout(watchdog); console.error(err); process.exit(1); }});
+"#,
+            script = serde_json::to_string(CLIPBOARD_SCRIPT).unwrap(),
+        );
+        let output = std::process::Command::new(runtime).args(["-e", &harness]).output().expect("js runtime executes");
+        assert!(output.status.success(), "{runtime} failed:\nstdout: {}\nstderr: {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }
 
     #[test]

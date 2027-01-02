@@ -585,6 +585,7 @@ impl Workbench {
         if view.set_expanded(index, expanded) {
             self.store_panes(container);
             self.sync_tree_views(cx);
+            self.sync_webview_clipboard_owners();
             cx.notify();
         }
     }

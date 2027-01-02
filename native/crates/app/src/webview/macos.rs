@@ -22,7 +22,7 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFrameInfo, WKFullscreenState, WKNavigation, WKNavigationDelegate, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, PageFocus, Resources, Response, Webview, WebviewEvent, is_host_page};
+use super::{BRIDGE_SCRIPT, CLIPBOARD_CHANNEL, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, PageFocus, Resources, Response, Webview, WebviewEvent, clipboard_script_macos, is_host_page, random_token, strip_token};
 
 /// The dark `color-scheme` of the extension frames' text fields under a dark theme, so that WebKit keeps an opaque
 /// `::selection` color as Chromium does instead of blending it for a white field (rscode#1273). WebKitGTK has no dark
@@ -33,6 +33,9 @@ const INPUT_COLOR_SCHEME_SCRIPT: &str = include_str!("input_color_scheme.js");
 /// shortcut: page-initiated focus on Linux and Windows has not been checked against the reference.
 const PAGE_FOCUS_SCRIPT: &str = include_str!("page_focus.js");
 const PAGE_FOCUS_HANDLER: &str = "request-focus";
+/// Independently validates user activation and active-frame state inside WebKit's isolated client world
+/// before forwarding a main-frame clipboard request to the workbench.
+const CHECK_CLIPBOARD_ACTIVATION: &str = "(() => { if (window !== top) return false; if (!document.getElementById('active-frame') || document.getElementById('pending-frame')) return false; return Boolean(navigator.userActivation?.isActive); })()";
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -90,6 +93,17 @@ impl Webview {
 
 fn can_focus_page(view: &WKWebView) -> bool {
     !view.isHiddenOrHasHiddenAncestor() && view.window().is_some_and(|window| window.isKeyWindow())
+}
+
+fn view_is_first_responder(view: &WKWebView, window: &NSWindow) -> bool {
+    // WKWebView hands first responder to an internal subview while editing; any descendant counts.
+    let Some(responder) = window.firstResponder() else { return false };
+    let Ok(responder_view) = responder.downcast::<NSView>() else { return false };
+    responder_view.isDescendantOf(view)
+}
+
+fn can_use_clipboard(view: &WKWebView) -> bool {
+    !view.isHiddenOrHasHiddenAncestor() && view.window().is_some_and(|window| window.isKeyWindow() && view_is_first_responder(view, &window))
 }
 
 impl Native {
@@ -252,10 +266,7 @@ impl Native {
     }
 
     fn is_first_responder(&self, window: &NSWindow) -> bool {
-        // WKWebView hands first responder to an internal subview while editing; any descendant counts.
-        let Some(responder) = window.firstResponder() else { return false };
-        let Ok(view) = responder.downcast::<NSView>() else { return false };
-        view.isDescendantOf(&self.view)
+        view_is_first_responder(&self.view, window)
     }
 
     /// The Web Inspector of the view; WebKit has no public call to open it.
@@ -355,16 +366,22 @@ fn web_view(window: &Window, resources: Rc<Resources>, url: String, page_focus: 
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
     let origin = Rc::new(resources.host_url.clone());
-    let bridge = MessageHandler::new(mtm, resources.clone(), None);
+    let bridge = MessageHandler::new(mtm, resources.clone(), MessageKind::Bridge);
+    let clipboard_token = random_token();
+    let clipboard = MessageHandler::new(mtm, resources.clone(), MessageKind::Clipboard(clipboard_token.clone()));
+    let clipboard_script = clipboard_script_macos(&clipboard_token);
     // SAFETY: main thread; the controller retains the handlers and scripts. Each name is added once per configuration.
     unsafe {
         content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
+        content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*clipboard), &NSString::from_str(CLIPBOARD_CHANNEL));
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(BRIDGE_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
+        content.addUserScript(&script);
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(&clipboard_script), WKUserScriptInjectionTime::AtDocumentStart, true);
         content.addUserScript(&script);
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(INPUT_COLOR_SCHEME_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
         content.addUserScript(&script);
         if let Some(page_focus) = page_focus {
-            let focus = MessageHandler::new(mtm, resources, Some(page_focus));
+            let focus = MessageHandler::new(mtm, resources, MessageKind::PageFocus(page_focus));
             content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*focus), &NSString::from_str(PAGE_FOCUS_HANDLER));
             let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(PAGE_FOCUS_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
             content.addUserScript(&script);
@@ -433,6 +450,7 @@ impl Drop for Native {
             self.view.setNavigationDelegate(None);
             let content = self.view.configuration().userContentController();
             content.removeScriptMessageHandlerForName(&NSString::from_str(MESSAGE_HANDLER));
+            content.removeScriptMessageHandlerForName(&NSString::from_str(CLIPBOARD_CHANNEL));
             content.removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(PANEL_CLOSED), &WKContentWorld::defaultClientWorld(self.view.mtm()));
             content.removeScriptMessageHandlerForName(&NSString::from_str(PAGE_FOCUS_HANDLER));
         }
@@ -633,9 +651,11 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
             // SAFETY: WebKit passes a valid message; `frameInfo` and its `request` are retained objects it keeps alive.
-            let (main_frame, url) = unsafe {
+            let (frame, main_frame, url) = unsafe {
                 let frame = message.frameInfo();
-                (frame.isMainFrame(), frame.request().URL())
+                let main_frame = frame.isMainFrame();
+                let url = frame.request().URL();
+                (frame, main_frame, url)
             };
             if !main_frame || !url.and_then(|url| url.absoluteString()).is_some_and(|url| is_host_page(&self.ivars().resources.host_url, &url.to_string())) {
                 return;
@@ -644,30 +664,71 @@ define_class!(
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
             let state = self.ivars();
-            if let Some(page) = &state.page_focus {
-                let Some(page) = page.upgrade() else { return };
-                let Ok(generation) = text.to_string().parse::<u64>() else { return };
-                // SAFETY: WebKit supplies a live message on the main thread. The sending WKWebView may have gone away.
-                let view = unsafe { message.webView() };
-                if view.as_deref().is_some_and(can_focus_page) && let Some(request) = page.queue(generation) {
-                    let event = WebviewEvent { page_source: Some(super::WebviewInstance(Rc::downgrade(&state.resources))), id: state.resources.id.clone(), channel: PAGE_FOCUS_HANDLER.into(), data: request.into(), read: None };
-                    let _ = state.resources.events.unbounded_send(event);
+            match &state.kind {
+                MessageKind::Bridge => state.resources.receive(&text.to_string()),
+                MessageKind::PageFocus(page) => {
+                    let Some(page) = page.upgrade() else { return };
+                    let Ok(generation) = text.to_string().parse::<u64>() else { return };
+                    // SAFETY: WebKit supplies a live message on the main thread. The sending WKWebView may have gone away.
+                    let view = unsafe { message.webView() };
+                    if view.as_deref().is_some_and(can_focus_page) && let Some(request) = page.queue(generation) {
+                        let event = WebviewEvent { page_source: Some(super::WebviewInstance(Rc::downgrade(&state.resources))), id: state.resources.id.clone(), channel: PAGE_FOCUS_HANDLER.into(), data: request.into(), read: None };
+                        let _ = state.resources.events.unbounded_send(event);
+                    }
                 }
-                return;
+                MessageKind::Clipboard(expected_token) => {
+                    let text = text.to_string();
+                    let Some(payload) = strip_token(&text, expected_token) else { return };
+                    // SAFETY: WebKit supplies a live message on the main thread. The sending WKWebView may have gone away.
+                    let Some(view) = (unsafe { message.webView() }) else { return };
+                    if !can_use_clipboard(&view) {
+                        return;
+                    }
+                    let payload = payload.to_owned();
+                    let weak_view = Weak::new(&*view);
+                    let weak_resources = Rc::downgrade(&state.resources);
+                    let pending = Cell::new(Some((payload, weak_view, weak_resources)));
+                    let checked = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                        let Some((payload, weak_view, weak_resources)) = pending.take() else { return };
+                        // SAFETY: WebKit owns the nullable result for this call. Accept only the client world's true NSNumber.
+                        let active = error.is_null() && unsafe { result.as_ref() }.and_then(|value| value.downcast_ref::<NSNumber>()).is_some_and(NSNumber::boolValue);
+                        if active
+                            && weak_view.load().as_deref().is_some_and(can_use_clipboard)
+                            && let Some(resources) = weak_resources.upgrade()
+                        {
+                            resources.receive_clipboard(&payload);
+                        }
+                    });
+                    // SAFETY: `frame` is the main frame of `view` (checked above). WebKit copies the block and runs
+                    // it on the main thread in the isolated client world, where page scripts cannot forge activation.
+                    unsafe {
+                        view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                            &NSString::from_str(CHECK_CLIPBOARD_ACTIVATION),
+                            Some(&frame),
+                            &WKContentWorld::defaultClientWorld(view.mtm()),
+                            Some(&checked),
+                        );
+                    }
+                }
             }
-            state.resources.receive(&text.to_string());
         }
     }
 );
 
+enum MessageKind {
+    Bridge,
+    PageFocus(std::rc::Weak<PageFocus>),
+    Clipboard(String),
+}
+
 struct MessageState {
     resources: Rc<Resources>,
-    page_focus: Option<std::rc::Weak<PageFocus>>,
+    kind: MessageKind,
 }
 
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, page_focus: Option<std::rc::Weak<PageFocus>>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(MessageState { resources, page_focus });
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, kind: MessageKind) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(MessageState { resources, kind });
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
@@ -1082,7 +1143,16 @@ mod tests {
     use objc2_foundation::{NSArray, NSNumber, NSOperatingSystemVersion, NSProcessInfo, NSString, NSURL};
     use objc2_web_kit::{WKFullscreenState, WKWebView};
 
-    use super::{EscapeConsumingWebView, OpenPanels, Retained, UIDelegate, answer_open_panel, forward_element_escape, is_panel_origin, open_panel_dialog, set_inspectable};
+    use super::{CHECK_CLIPBOARD_ACTIVATION, CLIPBOARD_CHANNEL, EscapeConsumingWebView, MessageHandler, OpenPanels, Retained, UIDelegate, answer_open_panel, forward_element_escape, is_panel_origin, open_panel_dialog, set_inspectable};
+
+    #[test]
+    fn clipboard_message_handler_and_client_world_activation_check_are_wired() {
+        assert_eq!(CLIPBOARD_CHANNEL, "rscode-clipboard");
+        assert!(MessageHandler::class().instance_method(sel!(userContentController:didReceiveScriptMessage:)).is_some());
+        for needle in ["window !== top", "active-frame", "pending-frame", "navigator.userActivation?.isActive"] {
+            assert!(CHECK_CLIPBOARD_ACTIVATION.contains(needle), "client-world check must verify {needle}");
+        }
+    }
 
     #[test]
     fn only_element_full_screen_forwards_escape_past_the_web_view() {

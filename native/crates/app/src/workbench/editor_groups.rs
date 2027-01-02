@@ -426,6 +426,7 @@ impl Workbench {
                 // Only the maximized group stays visible across both edges of the toggle.
                 #[cfg(any(target_os = "macos", windows, test))]
                 workbench.cancel_editor_webview_focus(workbench.editor_groups.part, Some(active));
+                workbench.sync_webview_clipboard_owners();
                 if restored && workbench.editor_groups.part == MAIN_PART {
                     workbench.named_layout_group_restored();
                 }

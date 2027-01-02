@@ -39,8 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_host_page, is_subdomain, reason, webview_url_parts};
-use super::{ServePlan, allows_clipboard_read, read_host_file};
+use super::{BRIDGE_SCRIPT, CLIPBOARD_CHANNEL, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, ServePlan, Webview, allows_clipboard_read, clipboard_script_windows, is_host_page, is_subdomain, random_token, read_host_file, reason, strip_token, webview_url_parts};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -308,7 +307,7 @@ impl Host {
 
     pub(super) fn event_scope(&self, channel: &str) -> Option<EventScope> {
         let scope = match channel {
-            "did-focus" | "did-keydown" | "did-keyup" | "did-context-menu" => EventScope::Input(self.input_generation.get()),
+            "did-focus" | "did-keydown" | "did-keyup" | "did-context-menu" | CLIPBOARD_CHANNEL => EventScope::Input(self.input_generation.get()),
             "did-click-link" => EventScope::Content(Arc::downgrade(&self.reads.borrow())),
             _ => EventScope::Child,
         };
@@ -388,6 +387,24 @@ impl Host {
         }
         // SAFETY: compare the calling thread's focused HWND with this live child's root.
         self.in_foreground() && (self.has_keyboard() || unsafe { GetFocus() } == self.parent.get())
+    }
+
+    /// Whether this host HWND lives directly in `window` or beneath a `ClipView` owned by `window`
+    /// (such as a notebook back layer or an editor inset).
+    pub(crate) fn is_hosted_in(&self, window: &Window) -> bool {
+        #[cfg(test)]
+        if self.hwnd.is_invalid() {
+            return self.test_window.get().is_none_or(|owner| owner == window.window_handle());
+        }
+        self.is_hosted_in_hwnd(gpui_hwnd(window))
+    }
+
+    fn is_hosted_in_hwnd(&self, window_hwnd: HWND) -> bool {
+        if self.closed.get() || window_hwnd.is_invalid() || self.hwnd.is_invalid() {
+            return false;
+        }
+        // SAFETY: plain HWND ancestor query on WebView2's UI thread.
+        unsafe { IsChild(window_hwnd, self.hwnd).as_bool() }
     }
 
     fn parent_window(&self) -> Option<HWND> {
@@ -584,6 +601,17 @@ impl Host {
         if let Some(controller) = self.live_controller() {
             // SAFETY: a controller of this host, on its thread.
             let _ = unsafe { controller.SetIsVisible(visible) };
+        }
+    }
+
+    fn can_use_clipboard(&self) -> bool {
+        if self.closed.get() || !self.requested_visible() || self.menu_clip.blocked.get() {
+            return false;
+        }
+        // SAFETY: plain window queries on WebView2's UI thread.
+        unsafe {
+            let focused = GetFocus();
+            !focused.is_invalid() && (focused == self.hwnd || IsChild(self.hwnd, focused).as_bool())
         }
     }
 }
@@ -994,6 +1022,8 @@ fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: I
             &mut token,
         )?;
         let message_host = Rc::downgrade(host);
+        let clipboard_token = random_token();
+        let clipboard_token_check = clipboard_token.clone();
         webview.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
                 let (Some(sender), Some(args), Some(host)) = (sender, args, message_host.upgrade()) else { return Ok(()) };
@@ -1015,7 +1045,14 @@ fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: I
                 if args.TryGetWebMessageAsString(&mut text).is_err() {
                     return Ok(());
                 }
-                resources.receive(&take_pwstr(text));
+                let text = take_pwstr(text);
+                if let Some(payload) = strip_token(&text, &clipboard_token_check) {
+                    if host.can_use_clipboard() {
+                        resources.receive_clipboard(payload);
+                    }
+                    return Ok(());
+                }
+                resources.receive(&text);
                 Ok(())
             })),
             &mut token,
@@ -1068,7 +1105,7 @@ fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: I
             result?;
             loading.Navigate(&HSTRING::from(url)).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
-        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script()), &added)?;
+        webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script(&clipboard_token)), &added)?;
 
         if let Some(frame) = host.frame.get() && !host.closed.get() && !fit(&controller, frame) {
             host.placement_failed();
@@ -1087,9 +1124,10 @@ fn attach(host: &Rc<Host>, environment: &ICoreWebView2Environment, controller: I
 }
 
 /// BRIDGE_SCRIPT posts through WebKit's message handler. WebView2 runs document-created scripts in
-/// every frame, so install the shim and the bridge only in the top frame.
-fn bridge_script() -> String {
-    format!("if (window === window.top) {{ window.webkit = {{ messageHandlers: {{ {MESSAGE_HANDLER}: {{ postMessage: message => window.chrome.webview.postMessage(message) }} }} }}; {BRIDGE_SCRIPT} }}")
+/// every frame, so install the shim, bridge, and clipboard route only in the top frame.
+fn bridge_script(clipboard_token: &str) -> String {
+    let clipboard = clipboard_script_windows(clipboard_token);
+    format!("if (window === window.top) {{ window.webkit = {{ messageHandlers: {{ {MESSAGE_HANDLER}: {{ postMessage: message => window.chrome.webview.postMessage(message) }} }} }}; {BRIDGE_SCRIPT}\n{clipboard} }}")
 }
 
 /// A deferral holds a request until the worker or extension file service answers.
@@ -2059,6 +2097,46 @@ mod tests {
             scheme.HasAuthorityComponent(&mut authority).unwrap();
         }
         assert!(secure.as_bool() && authority.as_bool());
+    }
+
+    #[test]
+    fn clipboard_bridge_script_and_host_gate_enforce_top_frame_and_visibility() {
+        let token = "test-clip-token";
+        let script = bridge_script(token);
+        assert!(script.starts_with("if (window === window.top)"));
+        assert!(script.contains(token));
+        let host = Host::default();
+        assert!(!host.can_use_clipboard(), "unplaced closed/hidden host cannot use clipboard");
+        host.placed.set(true);
+        host.closed.close();
+        assert!(!host.can_use_clipboard(), "closed host cannot use clipboard");
+        let blocked = Host::default();
+        blocked.placed.set(true);
+        blocked.menu_clip.blocked.set(true);
+        assert!(!blocked.can_use_clipboard(), "menu-blocked host cannot use clipboard");
+    }
+
+    #[test]
+    fn clipped_host_hwnd_recognizes_its_owning_window_and_preserves_focus_generation() {
+        let owner = fixture();
+        let other = fixture();
+        let host = Host::new(owner.parent);
+        let clip_closed = Closed::default();
+        let clip = child_window(owner.parent, &clip_closed);
+        // SAFETY: both `host.hwnd` and `clip` are live child HWNDs owned by `owner.parent` on this thread.
+        let _ = unsafe { SetParent(host.hwnd, Some(clip)) };
+
+        assert_eq!(host.parent_window(), Some(clip), "reparenting places host beneath the clip HWND");
+        assert!(host.is_hosted_in_hwnd(owner.parent), "clipped host belongs to its GPUI ancestor window");
+        assert!(!host.is_hosted_in_hwnd(other.parent), "clipped host does not belong to another window");
+
+        host.got_focus(5);
+        assert!(host.accepts_report(true, true, 5));
+        assert!(!host.accepts_report(true, true, 6), "superseded focus generation must be rejected");
+        assert!(!host.accepts_report(false, false, 5), "unfocused host must be rejected");
+
+        host.closed.close();
+        assert!(!host.is_hosted_in_hwnd(owner.parent), "closed host cannot own clipboard");
     }
 }
 
