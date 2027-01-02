@@ -127,6 +127,15 @@ impl LineBreaks {
     pub fn segment_start(&self, segment: usize) -> (usize, f32) {
         if segment == 0 { (0, 0.) } else { (self.offsets[segment - 1], self.injected[segment - 1]) }
     }
+
+    /// View line `index` of model line `line`.
+    pub fn segment(&self, line: usize, index: usize) -> Segment {
+        let first = index == 0;
+        let (start, start_injected) = self.segment_start(index);
+        let (end, end_injected) = (self.offsets[index], self.injected[index]);
+        let indent = if first { 0 } else { self.wrapped_indent };
+        Segment { line, start, end, start_injected, end_injected, indent, first, last: index + 1 == self.offsets.len() }
+    }
 }
 
 /// One char of a line with its injected text applied (`applyInjectedText`), or a width-only piece of injected text
@@ -553,6 +562,8 @@ pub struct WordWrap {
     classifier: Option<Classifier>,
     breaks: Vec<Option<LineBreaks>>,
     starts: RefCell<Option<(Vec<Range<usize>>, Rc<ViewStarts>)>>,
+    /// `extra_rows` of these breaks.
+    extra_rows: RefCell<Option<Rc<[(usize, usize)]>>>,
     /// Toggle Word Wrap's state for the model (toggleWordWrap.ts `transientWordWrapState`, `wordWrapOverride2`).
     pub toggled: Option<bool>,
     /// The selections a move left with these cursor heads at the end of the view line before their wrap point
@@ -613,6 +624,7 @@ impl WordWrap {
         }
         self.options = options;
         self.starts.take();
+        self.extra_rows.take();
         self.row_ends = None;
         true
     }
@@ -628,6 +640,7 @@ impl WordWrap {
         let new: Vec<_> = (start..start + inserted).map(|index| line_breaks_shaped(classifier, &lines[index], options, &line_injections(injected, index), None)).collect();
         self.breaks.splice(start..=end, new);
         self.starts.take();
+        self.extra_rows.take();
     }
 
     /// Another editor of the shared model changed its lines (`sync_with_model`): every line breaks again.
@@ -647,6 +660,9 @@ impl WordWrap {
         let old = self.view_line_count_of(line);
         self.breaks[line] = updated;
         let new = self.view_line_count_of(line);
+        if old != new {
+            self.extra_rows.take();
+        }
         if old != new
             && let Some((hidden, starts)) = self.starts.get_mut()
             && folding::hidden_range(hidden, line).is_none()
@@ -657,6 +673,18 @@ impl WordWrap {
 
     fn view_line_count_of(&self, line: usize) -> usize {
         self.breaks[line].as_ref().map_or(1, |breaks| breaks.offsets.len())
+    }
+
+    /// The wrapped model lines in order, each with its view lines after the first. Kept until a line wraps otherwise:
+    /// a diff editor reads them on every render.
+    pub fn extra_rows(&self) -> Rc<[(usize, usize)]> {
+        let collect = || self.breaks.iter().enumerate().filter_map(|(line, breaks)| Some((line, breaks.as_ref()?.offsets.len() - 1))).collect();
+        self.extra_rows.borrow_mut().get_or_insert_with(collect).clone()
+    }
+
+    /// The breaks of `text`, a line of another model, in this editor's wrapping (`createLineBreaksComputer`).
+    pub fn breaks_of(&self, text: &str) -> Option<LineBreaks> {
+        line_breaks_shaped(self.classifier.as_ref()?, text, self.options.as_ref()?, &[], None)
     }
 }
 
@@ -770,12 +798,7 @@ impl OpenEditor {
             let end_injected = self.injected_text_on(line).iter().filter(|injection| injection.position.column == end).map(|injection| injection.columns).sum();
             return Segment { line, start: 0, end, start_injected: 0., end_injected, indent: 0, first: true, last: true };
         };
-        let index = view_line - self.view_line(line);
-        let first = index == 0;
-        let (start, start_injected) = breaks.segment_start(index);
-        let (end, end_injected) = (breaks.offsets[index], breaks.injected[index]);
-        let indent = if first { 0 } else { breaks.wrapped_indent };
-        Segment { line, start, end, start_injected, end_injected, indent, first, last: index + 1 == breaks.offsets.len() }
+        breaks.segment(line, view_line - self.view_line(line))
     }
 
     /// Whether a view line shows nothing but spaces and tabs (modelLineProjection.ts `getViewLineContent`).

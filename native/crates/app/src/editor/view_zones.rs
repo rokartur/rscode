@@ -1,15 +1,19 @@
 //! View zones: whitespace the view inserts below a model line, as viewZones.ts and linesLayout.ts lay them out for
 //! one line height. A zone widget (zoneWidget.ts) draws over the whitespace of its zone.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::{Deref, DerefMut, Range};
+use std::rc::Rc;
 
+use super::word_wrap::ViewStarts;
 use super::{OpenEditor, Position, Viewport, end_of, folding::tracked};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewZone {
     pub id: u32,
-    /// The model position the zone follows (`afterLineNumber`, `afterColumn`): the zone sits below its line; `None`
-    /// is `afterLineNumber` 0, above the first line.
+    /// The model position the zone follows (`afterLineNumber`, `afterColumn`): the zone sits below its view line; `None`
+    /// is `afterLineNumber` 0, above the first line. `zone_after` is a position without `afterColumn`.
     pub anchor: Option<Position>,
     pub height: f32,
     /// renderLines.ts `maxCharsPerLine` including the extra columns, converted to pixels in `scroll_width`.
@@ -18,6 +22,12 @@ pub struct ViewZone {
     pub before: bool,
     /// `ordinal: 0`: the zone goes before the zones of the default ordinal after the same line.
     pub first: bool,
+}
+
+/// The anchor of a zone below all view lines of 1-based `line` (`afterLineNumber` without `afterColumn`), 0 above the first.
+pub fn zone_after(line: usize) -> Option<Position> {
+    // Past every column: `position_view_line` takes the last view line.
+    line.checked_sub(1).map(|line| Position::new(line, u32::MAX as usize))
 }
 
 /// The height of the zones up to a line, for many lines: the zones, as (line, height), are summed once.
@@ -36,6 +46,69 @@ impl ZoneHeights {
 
     pub fn up_to(&self, line: usize) -> f32 {
         self.0.partition_point(|zone| zone.0 <= line).checked_sub(1).map_or(0., |last| self.0[last].1)
+    }
+}
+
+/// An editor's view zones in the order they were added. Any change to them forgets where they lie.
+#[derive(Default)]
+pub struct ViewZones {
+    zones: Vec<ViewZone>,
+    placed: RefCell<Option<(PlacedFor, Rc<PlacedZones>)>>,
+}
+
+impl Deref for ViewZones {
+    type Target = Vec<ViewZone>;
+
+    fn deref(&self) -> &Vec<ViewZone> {
+        &self.zones
+    }
+}
+
+impl DerefMut for ViewZones {
+    fn deref_mut(&mut self) -> &mut Vec<ViewZone> {
+        self.placed.take();
+        &mut self.zones
+    }
+}
+
+/// What the view lines of the zones depend on: the line count, the hidden lines and the wrapping.
+struct PlacedFor {
+    lines: usize,
+    hidden: Vec<Range<usize>>,
+    starts: Option<Rc<ViewStarts>>,
+}
+
+/// The shown zones in the order linesLayout.ts sorts them. Every drawn line asks for its top, so they are placed once
+/// for all: a wrapped diff can have a fill at each of its lines.
+struct PlacedZones {
+    /// The view lines above each, its height and its id.
+    zones: Vec<(usize, f32, u32)>,
+    heights: ZoneHeights,
+}
+
+impl PlacedZones {
+    /// The heights of the zones before the one at `index`.
+    fn before(&self, index: usize) -> f32 {
+        index.checked_sub(1).map_or(0., |last| self.heights.0[last].1)
+    }
+
+    /// Where the zone at `index` starts below `viewport.top_whitespace`.
+    fn top(&self, index: usize, line_height: f32) -> f32 {
+        self.zones[index].0 as f32 * line_height + self.before(index)
+    }
+
+    /// The first zone that ends below `offset`, which counts as `top` does.
+    fn ending_below(&self, offset: f32, line_height: f32) -> usize {
+        let (mut first, mut end) = (0, self.zones.len());
+        while first < end {
+            let middle = (first + end) / 2;
+            if self.top(middle, line_height) + self.zones[middle].1 <= offset {
+                first = middle + 1;
+            } else {
+                end = middle;
+            }
+        }
+        first
     }
 }
 
@@ -60,6 +133,18 @@ impl OpenEditor {
         self.view_zones.last_mut().expect("just added").min_columns = min_columns;
         self.max_zone_columns = self.max_zone_columns.max(min_columns);
         id
+    }
+
+    /// `add_wide_view_zone` for many zones, (anchor, height, columns), which looks for a free id once. Returns their ids.
+    pub fn add_view_zones(&mut self, zones: impl Iterator<Item = (Option<Position>, f32, f32)>) -> Range<u32> {
+        let first = self.view_zones.iter().map(|zone| zone.id + 1).max().unwrap_or(1);
+        let mut next = first;
+        for (anchor, height, min_columns) in zones {
+            self.view_zones.push(ViewZone { id: next, anchor, height, min_columns, before: false, first: false });
+            self.max_zone_columns = self.max_zone_columns.max(min_columns);
+            next += 1;
+        }
+        first..next
     }
 
     /// A zone above model line `line`, which follows the line's start.
@@ -104,82 +189,76 @@ impl OpenEditor {
     fn zone_view_position(&self, zone: &ViewZone) -> Option<usize> {
         let Some(anchor) = zone.anchor else { return Some(0) };
         let view_line = self.view_line(anchor.line);
-        (self.model_line(view_line) == anchor.line).then_some(view_line + usize::from(!zone.before))
+        (self.model_line(view_line) == anchor.line).then(|| if zone.before { view_line } else { self.position_view_line(anchor, false) + 1 })
     }
 
-    /// The shown zones as (view lines above, height), in the order linesLayout.ts sorts them.
-    pub fn shown_zones(&self) -> Vec<(usize, f32)> {
-        let mut zones: Vec<(usize, f32)> = self.view_zones.iter().filter_map(|zone| Some((self.zone_view_position(zone)?, zone.height))).collect();
+    /// The shown zones, `None` without any.
+    fn placed_zones(&self) -> Option<Rc<PlacedZones>> {
+        if self.view_zones.is_empty() {
+            return None;
+        }
+        let lines = self.document().lines.len();
+        let (hidden, starts) = (self.folding.hidden(), self.wraps().then(|| self.view_starts()));
+        if let Some((placed_for, placed)) = &*self.view_zones.placed.borrow()
+            && placed_for.lines == lines
+            && placed_for.hidden == hidden
+            && placed_for.starts.as_ref().map(Rc::as_ptr) == starts.as_ref().map(Rc::as_ptr)
+        {
+            return Some(placed.clone());
+        }
+        let mut zones: Vec<(usize, f32, u32)> = self.view_zones.iter().filter_map(|zone| Some((self.zone_view_position(zone)?, zone.height, zone.id))).collect();
         zones.sort_by_key(|zone| zone.0);
-        zones
+        let heights = ZoneHeights::new(zones.iter().map(|zone| (zone.0, zone.1)).collect());
+        let placed = Rc::new(PlacedZones { zones, heights });
+        *self.view_zones.placed.borrow_mut() = Some((PlacedFor { lines, hidden: hidden.to_vec(), starts }, placed.clone()));
+        Some(placed)
     }
 
-    /// `getWhitespaceAccumulatedHeightBeforeLineNumber` for a 0-based view line.
-    fn zones_height_before(&self, view_line: usize) -> f32 {
-        self.shown_zones().iter().filter(|zone| zone.0 <= view_line).map(|zone| zone.1).sum()
-    }
-
-    /// `getVerticalOffsetForLineNumber`: the whitespace above, the lines before and the zones before.
+    /// `getVerticalOffsetForLineNumber`: the whitespace above, the lines before and the zones before
+    /// (`getWhitespaceAccumulatedHeightBeforeLineNumber` for a 0-based view line).
     pub fn line_top(&self, view_line: usize, viewport: Viewport) -> f32 {
-        viewport.line_top(view_line) + self.zones_height_before(view_line)
+        viewport.line_top(view_line) + self.placed_zones().map_or(0., |placed| placed.heights.up_to(view_line))
     }
 
-    /// `line_top` for many lines: the zones are placed once.
+    /// `line_top` for many lines.
     pub fn line_tops(&self, viewport: Viewport) -> impl Fn(usize) -> f32 + use<> {
-        let zones = ZoneHeights::new(self.shown_zones());
-        move |view_line| viewport.line_top(view_line) + zones.up_to(view_line)
+        let placed = self.placed_zones();
+        move |view_line| viewport.line_top(view_line) + placed.as_ref().map_or(0., |placed| placed.heights.up_to(view_line))
     }
 
     /// The top of a zone's whitespace (`getVerticalOffsetForWhitespaceIndex`), `None` while it is folded away.
     pub fn view_zone_top(&self, id: u32, viewport: Viewport) -> Option<f32> {
-        let zone = self.view_zone(id)?;
-        let position = self.zone_view_position(zone)?;
-        // The zones at the same position lie in their order above the line: this one and the ones after it.
-        let below: f32 = self.view_zones.iter().skip_while(|other| other.id != id).filter(|other| self.zone_view_position(other) == Some(position)).map(|other| other.height).sum();
-        Some(self.line_top(position, viewport) - below)
+        let placed = self.placed_zones()?;
+        let index = placed.zones.iter().position(|zone| zone.2 == id)?;
+        Some(viewport.top_whitespace + placed.top(index, viewport.line_height))
     }
 
     /// `getLineNumberAtOrAfterVerticalOffset` as a 0-based view line, not clamped to the line count: an offset in
     /// a zone is the line after it.
     pub fn view_line_at(&self, offset: f32, viewport: Viewport) -> usize {
         let offset = (offset - viewport.top_whitespace).max(0.);
-        let mut above = 0.;
-        for (position, height) in self.shown_zones() {
-            let zone_top = position as f32 * viewport.line_height + above;
-            if offset < zone_top {
-                break;
-            }
-            if offset < zone_top + height {
-                return position;
-            }
-            above += height;
+        let Some(placed) = self.placed_zones() else { return (offset / viewport.line_height).floor() as usize };
+        let index = placed.ending_below(offset, viewport.line_height);
+        match placed.zones.get(index) {
+            Some(zone) if offset >= placed.top(index, viewport.line_height) => zone.0,
+            _ => ((offset - placed.before(index)) / viewport.line_height).floor() as usize,
         }
-        ((offset - above) / viewport.line_height).floor() as usize
     }
 
     /// linesLayout.ts `getWhitespaceViewportData`: the height of the zones wholly above the viewport and
     /// the zones that intersect it. Either edge can be inside a zone, even when neither adjacent line shows.
     pub fn visible_zones(&self, viewport: Viewport) -> (f32, Vec<(usize, f32, u32)>) {
-        let mut zones: Vec<(usize, f32, u32)> = self.view_zones.iter().filter_map(|zone| Some((self.zone_view_position(zone)?, zone.height, zone.id))).collect();
-        zones.sort_by_key(|zone| zone.0);
-        let mut above = 0.;
-        let mut skipped = 0.;
-        zones.retain(|&(position, height, _)| {
-            let top = viewport.line_top(position) + above;
-            above += height;
-            if top + height <= self.scroll.top {
-                skipped = above;
-                return false;
-            }
-            top < self.scroll.top + viewport.height
-        });
-        (skipped, zones)
+        let Some(placed) = self.placed_zones() else { return (0., Vec::new()) };
+        let top = self.scroll.top - viewport.top_whitespace;
+        let first = placed.ending_below(top, viewport.line_height);
+        let shown = (first..placed.zones.len()).take_while(|&index| placed.top(index, viewport.line_height) < top + viewport.height);
+        (placed.before(first), shown.map(|index| placed.zones[index]).collect())
     }
 
     /// A zone follows its anchor like a decoration with `NeverGrowsWhenTypingAtEdges`.
     pub(super) fn track_view_zones(&mut self, start: Position, end: Position, text: &str) {
         let new_end = end_of(start, text);
-        for zone in &mut self.view_zones {
+        for zone in self.view_zones.iter_mut() {
             zone.anchor = zone.anchor.map(|anchor| tracked(anchor, start, end, new_end, false));
         }
     }

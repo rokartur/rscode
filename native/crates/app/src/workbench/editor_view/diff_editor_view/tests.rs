@@ -716,7 +716,7 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     let (original, decorated, zones) = workbench.read_with(cx, |workbench, _| {
         let diff = workbench.editors.active_diff().unwrap();
         let original = diff.original_editor.as_ref().unwrap();
-        let decorated = [0, 1].map(|line| workbench.diff_line_decorations(original, line, 7., 0.).len());
+        let decorated = [0, 1].map(|line| workbench.diff_line_decorations(original, line, 7., Some(0.)).len());
         (original.model_id, decorated, original.view_zones_after_lines().collect::<Vec<_>>())
     });
     assert_eq!(decorated[0], 0, "an unchanged line has no decoration");
@@ -1322,5 +1322,152 @@ fn an_inline_diff_against_empty_measures_offscreen_deletions_on_the_worker(cx: &
     scroll_to(4094., cx);
     assert!(cx.debug_bounds("diff-deleted-line-4097").is_some());
     assert!(cx.debug_bounds("diff-deleted-line-1").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opens the diff of `original` and `modified` with `settings` and draws it until its zones follow its wrapping.
+fn open_diff_with<'a>(name: &str, original: &str, modified: &str, settings: &[(&str, Value)], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (dir, workbench, receiver, cx) = workbench_in(name, cx);
+    std::mem::forget(receiver);
+    std::fs::write(dir.join("a.txt"), original).unwrap();
+    std::fs::write(dir.join("b.txt"), modified).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (key, value) in [("diffEditor.useInlineViewWhenSpaceIsLimited", json!(false))].iter().chain(settings) {
+            workbench.settings.lock().unwrap().update_value_derived(key, Some(value)).unwrap();
+        }
+        drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx));
+    });
+    draw_twice(cx);
+    (dir, workbench, cx)
+}
+
+fn draw_twice(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+    }
+    cx.run_until_parked();
+}
+
+/// Whether each side of the active diff wraps, and the tops of its model lines.
+fn side_tops(workbench: &Workbench) -> [(bool, Vec<f32>); 2] {
+    let diff = workbench.editors.active_diff().unwrap();
+    [&diff.original_editor, &diff.modified_editor].map(|editor| {
+        let editor = editor.as_ref().unwrap();
+        let tops = editor.line_tops(workbench.code_editor_viewport(editor.model_id));
+        (editor.wraps(), (0..editor.document().lines.len()).map(|line| tops(editor.view_line(line))).collect())
+    })
+}
+
+/// diffEditorViewZones.ts `getAdditionalLineHeights` counts a wrapped line's view lines: the shorter side gets a fill,
+/// for an unchanged line, a changed one and one before an insertion (rscode#1890).
+#[gpui::test]
+fn wrapped_lines_stay_aligned_side_by_side(cx: &mut TestAppContext) {
+    let (same, short, long) = ("s".repeat(900), "x".repeat(300), "y".repeat(1500));
+    let (original, modified) = (format!("{same}\none\n{short}\ntwo\nend"), format!("{same}\none\n{long}\ntwo\nnew {short}\nend"));
+    let (dir, workbench, cx) = open_diff_with("diff-wrap-side-by-side", &original, &modified, &[("editor.wordWrap", json!("on"))], cx);
+    workbench.read_with(cx, |workbench, _| {
+        let [(original_wraps, original), (modified_wraps, modified)] = side_tops(workbench);
+        assert!(original_wraps && modified_wraps);
+        let line_height = workbench.editors.viewport.line_height;
+        assert!(original[1] > original[0] + line_height, "the unchanged line wraps");
+        assert!(modified[3] - modified[2] > 2. * line_height);
+        assert_eq!(original, [modified[0], modified[1], modified[2], modified[3], modified[5]]);
+        let diff = workbench.editors.active_diff().unwrap();
+        let side = diff.original_editor.as_ref().unwrap();
+        let viewport = workbench.code_editor_viewport(side.model_id);
+        let changed_end = side.line_top(side.last_view_line(2), viewport) + line_height;
+        assert_eq!(side.view_zone_top(side.view_zones[0].id, viewport), Some(changed_end), "the fill is below the last view line of the changed line");
+        assert_eq!(diff.modified_editor.as_ref().unwrap().scroll_width(workbench.editors.viewport), workbench.editors.viewport.width, "nothing to scroll to sideways");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorEditors.ts `wordWrapOverride1` over `editor.wordWrap`, and toggleWordWrap.ts `wordWrapOverride2` over both,
+/// which the toggle gives the two sides.
+#[gpui::test]
+fn the_toggle_wins_over_diff_word_wrap_and_that_over_word_wrap(cx: &mut TestAppContext) {
+    let (original, modified) = (format!("{}\none", "a".repeat(900)), format!("{}\none", "b".repeat(900)));
+    let (dir, workbench, cx) = open_diff_with("diff-wrap-toggle", &original, &modified, &[("editor.wordWrap", json!("on")), ("diffEditor.wordWrap", json!("off"))], cx);
+    let wraps = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| side_tops(workbench).map(|side| side.0));
+    let context = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let mut context = Default::default();
+            workbench.word_wrap_context(&mut context);
+            (context["canToggleWordWrap"].clone(), context["editorWordWrap"].clone())
+        })
+    };
+    let toggle = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.toggleWordWrap", Vec::new(), window, cx)));
+        draw_twice(cx);
+    };
+    assert_eq!(wraps(cx), [false, false]);
+    assert_eq!(context(cx), (json!(true), json!(false)));
+    toggle(cx);
+    assert_eq!(wraps(cx), [true, true]);
+    assert_eq!(context(cx), (json!(true), json!(true)));
+    workbench.read_with(cx, |workbench, _| {
+        let [original, modified] = side_tops(workbench);
+        assert_eq!(original.1, modified.1);
+        let viewport = workbench.editors.viewport;
+        assert_eq!(workbench.editors.active().unwrap().scroll_width(viewport), viewport.width, "the unwrapped lines' width is forgotten");
+    });
+    toggle(cx);
+    assert_eq!(wraps(cx), [false, false]);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.wordWrap", Some(&json!("on"))).unwrap();
+        workbench.settings.lock().unwrap().update_value_derived("editor.wordWrap", Some(&json!("off"))).unwrap();
+        cx.notify();
+    });
+    draw_twice(cx);
+    assert_eq!(wraps(cx), [true, true]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// renderLines.ts breaks the deleted lines at the modified editor's wrapping; the original editor, which never wraps
+/// inline, gets the space of their further view lines, so its line numbers stay beside their lines.
+#[gpui::test]
+fn inline_deleted_lines_wrap_as_the_modified_editor(cx: &mut TestAppContext) {
+    let (kept, deleted) = ("k".repeat(900), "d".repeat(900));
+    let (original, modified) = (format!("{kept}\n{deleted}\nshort\nend"), format!("{kept}\nend"));
+    let (dir, workbench, cx) = open_diff_with("diff-wrap-inline", &original, &modified, &[("diffEditor.renderSideBySide", json!(false)), ("diffEditor.wordWrap", json!("on"))], cx);
+    let (line_height, width) = workbench.read_with(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        let modified = workbench.editors.active().unwrap();
+        let rows = modified.view_line(1);
+        assert!(rows > 1, "the kept line wraps");
+        assert_eq!(modified.view_zones_after_lines().collect::<Vec<_>>(), [(1, (rows + 1) as f32 * viewport.line_height)], "both deleted lines, the first wrapped like the kept one");
+        assert_eq!(modified.scroll_width(viewport), viewport.width);
+        (viewport.line_height, viewport.width)
+    });
+    let number = |line: usize, cx: &mut VisualTestContext| cx.debug_bounds(format!("diff-original-number-{line}").leak()).unwrap().top();
+    let deleted = |line: usize, cx: &mut VisualTestContext| cx.debug_bounds(format!("diff-deleted-line-{line}").leak()).unwrap();
+    assert_eq!(number(3, cx), deleted(3, cx).top());
+    assert!(number(3, cx) - number(2, cx) > gpui::px(1.5 * line_height));
+    let rows = ((number(3, cx) - number(2, cx)) / gpui::px(line_height)).round();
+    // The last view line of the deleted line starts where the ones before end: the text moves left by them.
+    assert!(deleted(2, cx).left() < deleted(3, cx).left() - gpui::px((rows - 2.) * width * 0.8));
+    workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        assert!(!diff.original_editor.as_ref().unwrap().wraps());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// overviewRulerFeature.ts takes both sides' tops from their own view lines: a change is at one height in both lanes,
+/// below collapsed and wrapped lines too.
+#[gpui::test]
+fn the_overview_lanes_agree_below_collapsed_wrapped_lines(cx: &mut TestAppContext) {
+    let lines = |changed: &str| (1..=60).map(|line| if line == 40 { changed.to_string() } else { format!("{line} {}", "w".repeat(line % 3 * 400)) }).collect::<Vec<_>>().join("\n");
+    let settings = [("editor.wordWrap", json!("on")), ("diffEditor.hideUnchangedRegions.enabled", json!(true))];
+    let (dir, workbench, cx) = open_diff_with("diff-overview-wrapped", &lines("one"), &lines("two"), &settings, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        assert!(!diff.unchanged.is_empty());
+        let tops = workbench.aligned_line_tops(diff, diff.modified_editor.as_ref().unwrap());
+        assert_eq!(tops.original(40), tops.modified(40));
+        assert!(tops.original(40) < 30. * workbench.editors.viewport.line_height, "the collapsed lines take no room");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

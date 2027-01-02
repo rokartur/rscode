@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::diff_editor::{DiffInput, ZoneSide};
 use crate::workbench::editor_options::WORD_WRAP_INDICATOR;
 use gpui::{Div, ParentElement, Styled, div, px};
 
+use crate::editor::injected_text::LineLayout;
 use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, Segment, WrapOptions, WrappingIndent};
 use crate::editor::{OpenEditor, Viewport};
 
@@ -18,15 +20,21 @@ impl Workbench {
         // `ToggleWordWrapAction`: the first toggle overrides the configured wrapping with its opposite, the
         // second drops the override.
         self.commands.register("editor.action.toggleWordWrap", |workbench, _, _, cx| {
-            if workbench.editors.active_diff().is_some() {
-                return Outcome::done();
-            }
-            let Some(editor) = workbench.editors.active() else { return Outcome::done() };
+            let Some(editor) = workbench.editors.active().filter(|editor| workbench.can_toggle_word_wrap(editor)) else { return Outcome::done() };
+            let in_diff = workbench.diff_side_of(editor).is_some();
             let toggled = match editor.word_wrap.toggled {
                 Some(_) => None,
                 None => Some(!editor.wraps()),
             };
             workbench.editors.active_mut().expect("checked above").word_wrap.toggled = toggled;
+            // The other side of a diff editor goes along, but for the hidden original of an inline one.
+            let tab = workbench.editors.active_tab().map(|tab| tab.model_id);
+            if in_diff && let Some(input) = tab.and_then(|tab| workbench.editors.diffs.get_mut(&tab)) {
+                let inline = input.inline_now;
+                for side in [input.original_editor.as_mut().filter(|_| !inline), input.modified_editor.as_mut()].into_iter().flatten() {
+                    side.word_wrap.toggled = toggled;
+                }
+            }
             workbench.configure_word_wrap();
             cx.notify();
             Outcome::done()
@@ -35,12 +43,17 @@ impl Workbench {
 
     /// `canToggleWordWrap` and `editorWordWrap` of the focused or active code editor.
     pub(super) fn word_wrap_context(&self, context: &mut crate::contextkey::KeyContext) {
-        let editor = self.editors.active().filter(|_| self.editors.active_diff().is_none());
+        let editor = self.editors.active().filter(|editor| self.can_toggle_word_wrap(editor));
         context.insert("canToggleWordWrap".into(), json!(editor.is_some()));
         context.insert("editorWordWrap".into(), json!(editor.is_some_and(OpenEditor::wraps)));
         // `ToggleWordWrapController`: `isWordWrapMinified` needs accessibility mode, which the port does not have.
         context.insert("isWordWrapMinified".into(), json!(false));
         context.insert("isDominatedByLongLines".into(), json!(editor.is_some_and(|editor| editor.word_wrap.dominated_by_long_lines)));
+    }
+
+    /// toggleWordWrap.ts `canToggleWordWrap`: not the original side of an inline diff editor.
+    fn can_toggle_word_wrap(&self, editor: &OpenEditor) -> bool {
+        !self.diff_side_of(editor).is_some_and(|(input, side)| never_wraps(input, side))
     }
 
     /// A wrapped view line shows its segment of the model line's content: the content moves left by the
@@ -57,16 +70,12 @@ impl Workbench {
 
     /// The left and the width of the clip of a wrapped view line, whose last one goes to the right edge; none for a line
     /// that does not wrap.
-    pub(super) fn wrapped_segment_bounds(&self, segment: Segment, scroll_left: f32, char_width: f32) -> Option<(f32, Option<f32>)> {
+    pub(super) fn wrapped_segment_bounds(&self, segment: Segment, layout: &LineLayout, scroll_left: f32, char_width: f32) -> Option<(f32, Option<f32>)> {
         if segment.first && segment.last {
             return None;
         }
         let left = segment.indent as f32 * char_width - scroll_left - 1.;
-        let width = (!segment.last).then(|| {
-            let editor = self.editors.active().expect("a wrapped view line has an editor");
-            let layout = editor.line_layout(segment.line);
-            (segment.end_x(&layout) - segment.start_x(&layout)) * char_width + 1.
-        });
+        let width = (!segment.last).then(|| (segment.end_x(layout) - segment.start_x(layout)) * char_width + 1.);
         Some((left, width))
     }
 
@@ -96,9 +105,11 @@ impl Workbench {
     /// `setWrappingSettings` on the active editor with the wrapping of the last layout.
     pub(super) fn configure_word_wrap(&mut self) -> bool {
         let viewport = self.editors.viewport;
-        let in_diff = self.editors.active_diff().is_some();
         let Some(editor) = self.editors.active() else { return false };
-        let options = if in_diff { None } else { self.wrap_options(editor, viewport) };
+        let options = match self.diff_side_of(editor) {
+            Some((input, side)) if never_wraps(input, side) => None,
+            _ => self.wrap_options(editor, viewport),
+        };
         let editor = self.editors.active_mut().expect("checked above");
         let model = editor.model.clone();
         let changed = editor.word_wrap.configure(options, &model.borrow().document.lines, &editor.injected_text);
@@ -116,9 +127,12 @@ impl Workbench {
         let overrides = Overrides { resource: Some(&resource), override_identifier: Some(&language) };
         let settings = self.settings.lock().unwrap();
         let value = |key: &str| settings.get_value(Some(key), &overrides).unwrap_or(Value::Null);
+        // diffEditorEditors.ts: `diffEditor.wordWrap` is a side's `wordWrapOverride1`, under the toggle's `wordWrapOverride2`.
+        let diff_word_wrap = self.diff_side_of(editor).and_then(|_| value("diffEditor.wordWrap").as_str().filter(|wrap| matches!(*wrap, "on" | "off")).map(str::to_string));
         let word_wrap = match editor.word_wrap.toggled {
             Some(true) => "on".to_string(),
             Some(false) => "off".to_string(),
+            None if diff_word_wrap.is_some() => diff_word_wrap.expect("checked above"),
             // simpleCommentEditor.ts `getEditorOptions`: wordWrap on.
             None if editor.document().scheme == super::comments::INPUT_SCHEME => "on".to_string(),
             // outputView.ts `getConfigurationOverrides`: the Output view wraps unless `[Log]` sets `editor.wordWrap`.
@@ -154,3 +168,8 @@ impl Workbench {
     }
 }
 
+/// diffEditorEditors.ts `_adjustOptionsForLeftHandSide`: the hidden original editor of an inline diff never wraps.
+/// shortcut: an embedded diff widget (testResultsOutput.ts) never wraps either, upgrade with the options of the editor it is in.
+fn never_wraps(input: &DiffInput, side: ZoneSide) -> bool {
+    input.embedded || (input.inline_now && side == ZoneSide::Original)
+}

@@ -2242,8 +2242,9 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("laid out only with an editor open");
         let scroll_width = editor.scroll_width(viewport);
         let visible_lines = editor.visible_lines(viewport);
-        // viewLines.ts `_updateLineWidths`: with every line drawn, their widest is the content width.
-        if font_changed || visible_lines == (0..editor.view_line_count()) {
+        // viewLines.ts `_updateLineWidths`: with every line drawn, their widest is the content width. `onConfigurationChanged`
+        // starts over when the wrapping changed.
+        if font_changed || rewrapped || visible_lines == (0..editor.view_line_count()) {
             editor.forget_line_widths();
         }
         for view_line in visible_lines {
@@ -2982,7 +2983,7 @@ impl Workbench {
                 content = content.children(inner_corners).children(pieces);
                 // view.ts: the rulers are over the selection and the current line, under the text. The ones a wrapped line
                 // clips away are drawn beside its text.
-                let clip = self.wrapped_segment_bounds(segment, scroll_left, char_width);
+                let clip = self.wrapped_segment_bounds(segment, &layout, scroll_left, char_width);
                 let ruler = |index: usize, left: f32, part: &'static str| ruler_line(left, rulers[index].1).debug_selector(move || format!("ruler-{model_id}-{index}-{part}-{view_line}"));
                 let (in_text, beside_text): (Vec<usize>, Vec<usize>) = (0..rulers.len()).partition(|&index| {
                     let x = rulers[index].0 - scroll_left;
@@ -3040,7 +3041,7 @@ impl Workbench {
                 }
                 let (find_whole_lines, find_matches, find_colors) = self.find_line_decorations(editor, index, char_width, scroll_left);
                 content = content.children(find_whole_lines);
-                content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
+                content = content.children(self.diff_line_decorations(editor, index, char_width, clip.is_none().then_some(scroll_left)));
                 content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.text_decoration_boxes(editor, &decorations, index, scroll_left, &layout, char_width));
                 content = content.children(self.coverage_inline_boxes(editor, index, &layout, char_width));
@@ -3249,6 +3250,7 @@ impl Workbench {
                     .text_color(colors.text)
                     .children(self.stack_frame_line(editor, index))
                     .when(has_cursor && highlight_content, |content| content.child(current_line("content").inset_0()))
+                    .children(clip.map_or_else(Vec::new, |clip| self.diff_wrapped_row_decorations(editor, segment, clip)))
                     .child(self.wrapped_segment_clip(content, clip, shift, scroll_left))
                     .children(self.word_wrap_indicator(editor, segment, scroll_left, char_width))
                     .children(rulers_beside)

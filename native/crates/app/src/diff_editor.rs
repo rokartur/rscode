@@ -10,6 +10,7 @@ use diff::{DiffAlgorithm, DiffOptions, LineRange, LineRangeMapping, LinesDiff, R
 use gpui::Task;
 
 use crate::editor::folding::tracked;
+use crate::editor::word_wrap::{LineBreaks, WordWrap, WrapOptions};
 use crate::editor::{OpenEditor, Position, SCROLL_BEYOND_LAST_COLUMN, Selection, SharedModel, TextModel, split_query, visible_column};
 
 pub mod unchanged_regions;
@@ -50,6 +51,8 @@ pub struct DiffInput {
     pub inline_now: bool,
     /// The view zones of the current diff and view mode, both sides.
     pub zones: Vec<DiffZone>,
+    /// Inline, how the deleted lines of `zones` wrap.
+    pub deleted_breaks: DeletedBreaks,
     /// The modified side's zones as placed in its model: view zone id and zone.
     pub placed_zones: Vec<(u32, DiffZone)>,
     /// The collapsed unchanged regions with `diffEditor.hideUnchangedRegions.enabled`.
@@ -273,7 +276,7 @@ pub fn next_diff(shown: Option<&ComputedDiff>, pending: &mut Option<PendingDiff>
 
 impl DiffInput {
     pub fn new(original: Side, modified: Side, label: Option<String>) -> Self {
-        DiffInput { original, modified, label, diff: None, pending_diff: None, reveal: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: [crate::editor::Scroll::default(); 2], custom: None, embedded: false }
+        DiffInput { original, modified, label, diff: None, pending_diff: None, reveal: None, inline_now: false, zones: Vec::new(), deleted_breaks: DeletedBreaks::default(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: [crate::editor::Scroll::default(); 2], custom: None, embedded: false }
     }
 
     /// `computeLabels` name: the preferred label, else `original ↔ modified`; customEditorDiffInput.ts `getName`
@@ -354,8 +357,8 @@ pub struct Alignment {
     pub changed: bool,
 }
 
-/// `getAdditionalLineHeights` without wrapped lines: the other view zones' heights by the 1-based line they follow
-/// (0 above the first line), sorted, the zones of one line together.
+/// `getAdditionalLineHeights`: the heights of the other view zones and of a wrapped line's view lines after its first,
+/// by the 1-based line they follow (0 above the first line), sorted, the ones of one line together.
 pub fn additional_heights(zones: impl Iterator<Item = (usize, f32)>) -> Vec<(usize, f32)> {
     let mut zones: Vec<(usize, f32)> = zones.collect();
     zones.sort_by_key(|zone| zone.0);
@@ -369,7 +372,7 @@ pub fn additional_heights(zones: impl Iterator<Item = (usize, f32)>) -> Vec<(usi
     joined
 }
 
-/// `computeRangeAlignment` without wrapped lines: per change, the stretches the inner changes break it into when
+/// `computeRangeAlignment`: per change, the stretches the inner changes break it into when
 /// `inner_hunk_alignment` (side by side), else the whole change; outside the changes, one line of each side per other
 /// view zone (`additional_heights`), so the zones of one side leave room in the other.
 pub fn range_alignment(diff: &LinesDiff, original_lines: &[String], inner_hunk_alignment: bool, original_zones: &[(usize, f32)], modified_zones: &[(usize, f32)], line_height: f32) -> Vec<Alignment> {
@@ -472,6 +475,74 @@ fn take_before(queue: &mut &[(usize, f32)], end: usize) -> f32 {
     height
 }
 
+/// diffEditorViewZones.ts `deletedCodeLineBreaksComputer`: how the inline view's deleted lines wrap in the modified
+/// editor's wrapping. Empty while it does not wrap.
+#[derive(Default)]
+pub struct DeletedBreaks {
+    /// The wrapping, the original's version and the deleted ranges the lines were broken for.
+    key: Option<(WrapOptions, u32, Vec<LineRange>)>,
+    /// The wrapped lines in order: the 1-based line, the view lines past their first of the wrapped ones before it, its breaks.
+    lines: Vec<(usize, usize, LineBreaks)>,
+}
+
+impl DeletedBreaks {
+    /// Breaks the deleted lines of `diff` again when they, the original's text or the wrapping changed.
+    pub fn update(&mut self, wrap: &WordWrap, diff: &LinesDiff, original: &TextModel) {
+        let Some(options) = wrap.options() else {
+            *self = Self::default();
+            return;
+        };
+        let current = |(old, version, ranges): &(WrapOptions, u32, Vec<LineRange>)| old == options && *version == original.version_id && deleted_ranges(diff).eq(ranges.iter().copied());
+        if self.key.as_ref().is_some_and(current) {
+            return;
+        }
+        self.lines.clear();
+        let mut extra = 0;
+        for line in deleted_ranges(diff).flat_map(|range| range.start..range.end) {
+            let Some(breaks) = original.document.lines.get(line - 1).and_then(|text| wrap.breaks_of(text)) else { continue };
+            let rows = breaks.offsets.len();
+            self.lines.push((line, extra, breaks));
+            extra += rows - 1;
+        }
+        self.key = Some((options.clone(), original.version_id, deleted_ranges(diff).collect()));
+    }
+
+    /// The view lines of the lines before `line` past their first.
+    fn extra_before(&self, line: usize) -> usize {
+        let index = self.lines.partition_point(|wrapped| wrapped.0 < line);
+        index.checked_sub(1).map_or(0, |index| self.lines[index].1 + self.lines[index].2.offsets.len() - 1)
+    }
+
+    /// `RenderLinesResult.heightInLines` of `lines`.
+    pub fn rows(&self, lines: LineRange) -> usize {
+        lines.len() + self.extra_before(lines.end) - self.extra_before(lines.start)
+    }
+
+    /// The line of `lines` that row `row` of them shows, and which of its view lines.
+    pub fn line_at(&self, lines: LineRange, row: usize) -> (usize, usize) {
+        let (mut first, mut last) = (lines.start, lines.end - 1);
+        while first < last {
+            let middle = (first + last).div_ceil(2);
+            if self.rows(LineRange::new(lines.start, middle)) <= row {
+                first = middle;
+            } else {
+                last = middle - 1;
+            }
+        }
+        (first, row - self.rows(LineRange::new(lines.start, first)))
+    }
+
+    pub fn breaks(&self, line: usize) -> Option<&LineBreaks> {
+        self.lines.binary_search_by_key(&line, |wrapped| wrapped.0).ok().map(|index| &self.lines[index].2)
+    }
+
+    /// `RenderLinesResult.viewLineCounts` of the wrapped lines of `lines`, less one.
+    fn wrapped(&self, lines: LineRange) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let first = self.lines.partition_point(|wrapped| wrapped.0 < lines.start);
+        self.lines[first..].iter().take_while(move |wrapped| wrapped.0 < lines.end).map(|(line, _, breaks)| (*line, breaks.offsets.len() - 1))
+    }
+}
+
 /// Which editor a view zone goes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneSide {
@@ -499,14 +570,17 @@ pub struct DiffZone {
 
 /// The view zones of `diffEditorViewZones.ts` for `alignments`: the diagonal fill under the shorter side of each
 /// stretch; inline, a change shows its deleted lines above it in the modified editor, and the original editor, which
-/// shows only its line numbers, the space of the modified lines below it.
-pub fn view_zones(diff: &LinesDiff, alignments: &[Alignment], side_by_side: bool, line_height: f32) -> Vec<DiffZone> {
+/// shows only its line numbers, the space of the modified lines below it and of its own lines' wraps below each.
+pub fn view_zones(diff: &LinesDiff, alignments: &[Alignment], side_by_side: bool, deleted_breaks: &DeletedBreaks, line_height: f32) -> Vec<DiffZone> {
     let mut zones = Vec::new();
     for alignment in alignments {
         if alignment.changed && !side_by_side {
             if !alignment.original.is_empty() {
                 let change = diff.changes.iter().position(|change| change.original.start <= alignment.original.start && alignment.original.end <= change.original.end).unwrap_or(0);
-                let height = alignment.original.len() as f32 * line_height;
+                for (line, rows) in deleted_breaks.wrapped(alignment.original) {
+                    zones.push(DiffZone { side: ZoneSide::Original, after_line: line, height: rows as f32 * line_height, content: ZoneContent::Fill });
+                }
+                let height = deleted_breaks.rows(alignment.original) as f32 * line_height;
                 zones.push(DiffZone { side: ZoneSide::Modified, after_line: alignment.modified.start - 1, height, content: ZoneContent::Deleted { original: alignment.original, change } });
             }
             if alignment.modified_height > 0. {
@@ -643,8 +717,8 @@ mod tests {
         let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
         let alignments = aligned(&diff, &original);
         assert_eq!(alignments, vec![Alignment { original: LineRange::new(2, 2), modified: LineRange::new(2, 4), original_height: 0., modified_height: 2., changed: true }]);
-        assert_eq!(view_zones(&diff, &alignments, true, 1.), vec![DiffZone { side: ZoneSide::Original, after_line: 1, height: 2., content: ZoneContent::Fill }]);
-        assert_eq!(view_zones(&diff, &alignments, false, 1.), vec![DiffZone { side: ZoneSide::Original, after_line: 1, height: 2., content: ZoneContent::Fill }]);
+        assert_eq!(view_zones(&diff, &alignments, true, &DeletedBreaks::default(), 1.), vec![DiffZone { side: ZoneSide::Original, after_line: 1, height: 2., content: ZoneContent::Fill }]);
+        assert_eq!(view_zones(&diff, &alignments, false, &DeletedBreaks::default(), 1.), vec![DiffZone { side: ZoneSide::Original, after_line: 1, height: 2., content: ZoneContent::Fill }]);
     }
 
     #[test]
@@ -652,9 +726,9 @@ mod tests {
         let (original, modified) = (lines("a\nb\nc\nd"), lines("a\nd"));
         let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
         let alignments = aligned(&diff, &original);
-        assert_eq!(view_zones(&diff, &alignments, true, 1.), vec![DiffZone { side: ZoneSide::Modified, after_line: 1, height: 2., content: ZoneContent::Fill }]);
+        assert_eq!(view_zones(&diff, &alignments, true, &DeletedBreaks::default(), 1.), vec![DiffZone { side: ZoneSide::Modified, after_line: 1, height: 2., content: ZoneContent::Fill }]);
         assert_eq!(
-            view_zones(&diff, &alignments, false, 1.),
+            view_zones(&diff, &alignments, false, &DeletedBreaks::default(), 1.),
             vec![DiffZone { side: ZoneSide::Modified, after_line: 1, height: 2., content: ZoneContent::Deleted { original: LineRange::new(2, 4), change: 0 } }]
         );
     }
@@ -700,7 +774,28 @@ mod tests {
         let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
         let alignments = aligned(&diff, &original);
         assert_eq!(alignments.first().map(|a| (a.original, a.modified)), Some((LineRange::new(1, 2), LineRange::new(1, 2))));
-        assert_eq!(view_zones(&diff, &alignments, true, 1.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 2, 2.)]);
+        assert_eq!(view_zones(&diff, &alignments, true, &DeletedBreaks::default(), 1.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 2, 2.)]);
+    }
+
+    #[test]
+    fn a_deleted_line_takes_the_rows_the_wrapping_gives_it() {
+        use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, WrappingIndent};
+        let options = WrapOptions { column: 4, viewport_wrapping: true, tab_size: 4, indent: WrappingIndent::None, keep_all: false, wrap_on_escaped_line_feeds: false, columns_for_full_width_char: 2., two_cell_full_width: false, break_before: BREAK_BEFORE.into(), break_after: BREAK_AFTER.into() };
+        let original = crate::editor::test_editor("keep\naaaabbbbcc\nshort\nb\nccccdddd\nkeep", "\n");
+        let computed = ComputedDiff::of(&original.document().lines.join("\n"), "keep\nkeep", (1, 1), DiffOptions::default(), 4);
+        let mut wrap = WordWrap::default();
+        let mut breaks = DeletedBreaks::default();
+        breaks.update(&wrap, &computed.diff, &original.text_model());
+        let lines = LineRange::new(2, 6);
+        assert_eq!((breaks.rows(lines), breaks.line_at(lines, 3)), (4, (5, 0)), "one row a line without wrapping");
+
+        wrap.configure(Some(options), &[], &[]);
+        breaks.update(&wrap, &computed.diff, &original.text_model());
+        assert_eq!(breaks.rows(lines), 3 + 2 + 1 + 2);
+        assert_eq!((0..8).map(|row| breaks.line_at(lines, row)).collect::<Vec<_>>(), [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (4, 0), (5, 0), (5, 1)]);
+        let alignments = range_alignment(&computed.diff, &original.document().lines, false, &[], &[], 10.);
+        let zones = view_zones(&computed.diff, &alignments, false, &breaks, 10.);
+        assert_eq!(zones.iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 2, 20.), (ZoneSide::Original, 3, 10.), (ZoneSide::Original, 5, 10.), (ZoneSide::Modified, 1, 80.)]);
     }
 
     #[test]
@@ -711,9 +806,9 @@ mod tests {
         let zones = additional_heights([(3, 20.), (1, 50.), (3, 10.)].into_iter());
         assert_eq!(zones, vec![(1, 50.), (3, 30.)]);
         let alignments = range_alignment(&diff, &original, true, &[], &zones, 10.);
-        assert_eq!(view_zones(&diff, &alignments, true, 10.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 1, 50.), (ZoneSide::Original, 2, 40.)]);
+        assert_eq!(view_zones(&diff, &alignments, true, &DeletedBreaks::default(), 10.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 1, 50.), (ZoneSide::Original, 2, 40.)]);
         // The original side's zone below line 1 fills the modified side instead.
         let alignments = range_alignment(&diff, &original, true, &[(1, 50.)], &[], 10.);
-        assert_eq!(view_zones(&diff, &alignments, true, 10.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Modified, 1, 50.), (ZoneSide::Original, 2, 10.)]);
+        assert_eq!(view_zones(&diff, &alignments, true, &DeletedBreaks::default(), 10.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Modified, 1, 50.), (ZoneSide::Original, 2, 10.)]);
     }
 }
