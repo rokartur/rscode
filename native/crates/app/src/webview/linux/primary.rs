@@ -50,10 +50,14 @@ pub(super) fn sync(cx: &mut App) {
         match request {
             Request::Select(text) => cx.write_to_primary(ClipboardItem::new_string(text)),
             Request::Paste(web, id) => {
-                let Some(web) = web.upgrade() else { continue };
-                let text = cx.read_from_primary().and_then(|item| item.text());
-                let args = serde_json::json!([id, text]);
-                web.evaluate_javascript(&format!("window.rscodeDeliverPrimary?.(...{args})"), Some(WORLD), None, None::<&gio::Cancellable>, |_| {});
+                let read = cx.read_primary_text_async();
+                cx.spawn(async move |_| {
+                    let text = read.await;
+                    let Some(web) = web.upgrade() else { return };
+                    let args = serde_json::json!([id, text]);
+                    web.evaluate_javascript(&format!("window.rscodeDeliverPrimary?.(...{args})"), Some(WORLD), None, None::<&gio::Cancellable>, |_| {});
+                    pump::nudge_pump();
+                }).detach();
             }
         }
     }

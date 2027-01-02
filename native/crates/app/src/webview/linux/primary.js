@@ -7,7 +7,7 @@
     if (pending?.id !== id) return;
     const { target, doc } = pending;
     pending = undefined;
-    if (!text || !target.isConnected || target.ownerDocument !== doc || focused(doc) !== target || !doc.hasFocus()) return;
+    if (!text || !acceptsText(target) || !target.isConnected || target.ownerDocument !== doc || focused(doc) !== target || !doc.hasFocus()) return;
     const w = doc.defaultView;
     const data = new w.DataTransfer();
     data.setData('text/plain', text);
@@ -21,6 +21,14 @@
     let el = doc.activeElement;
     while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
     return el;
+  }
+
+  function acceptsText(el) {
+    if (el.isContentEditable) return true;
+    if (el.readOnly || el.disabled) return false;
+    // Email and number accept text but have no programmatic selection range.
+    return typeof el.selectionStart === 'number' ||
+      (el.tagName === 'INPUT' && (el.type === 'email' || el.type === 'number'));
   }
 
   function publish(doc) {
@@ -63,19 +71,27 @@
       const target = focused(doc);
       const path = e.composedPath();
       if (!target || !path.includes(target) || path.some(el => el.tagName === 'A' && el.href)) return;
-      if (!target.isContentEditable && !(typeof target.selectionStart === 'number' && !target.readOnly && !target.disabled)) return;
+      if (!acceptsText(target)) return;
       const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
-      const request = pending = { id, target, doc };
+      const request = pending = { id, target, doc, suppressNativePaste: true };
       // Let WebKit place the caret and the page handle the release first.
       w.setTimeout(() => {
         if (pending !== request) return;
         if (e.defaultPrevented || request.click?.defaultPrevented) { pending = undefined; return; }
+        request.suppressNativePaste = false;
         handler.postMessage('p' + id);
       }, 0);
     }, capture);
     // WebKit's default middle paste would insert GTK's empty or stale PRIMARY as well.
     w.addEventListener('paste', e => {
       if (e.isTrusted && pending?.doc === doc && e.composedPath().includes(pending.target)) {
+        // Suppress only the default action of this release. A later bridged
+        // Ctrl+V arrives without a DOM keydown and supersedes the pending reply.
+        if (!pending.suppressNativePaste) {
+          pending = undefined;
+          return;
+        }
+        pending.suppressNativePaste = false;
         e.preventDefault();
         e.stopImmediatePropagation();
       }

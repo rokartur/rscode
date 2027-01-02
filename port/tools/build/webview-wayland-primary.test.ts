@@ -125,3 +125,49 @@ test('only a real nonempty selection is published, never password text', () => {
 	p.fire('mouseup', { button: 0 });
 	expect(p.requests).toEqual(['slect', 'slect']);
 });
+
+test('email and number fields accept paste without selection offsets', () => {
+	for (const type of ['email', 'number']) {
+		const p = page();
+		const value = type === 'email' ? 'test@example.org' : '42';
+		Object.assign(p.field, { tagName: 'INPUT', type, selectionStart: null, selectionEnd: null });
+		p.fire('mouseup');
+		p.flush();
+		p.reply(value);
+		expect(p.inserted).toEqual([value]);
+	}
+});
+
+test('disabled, read-only and non-text controls never request PRIMARY', () => {
+	for (const control of [{ type: 'email', readOnly: true }, { type: 'number', disabled: true }, { type: 'checkbox' }, { type: 'button' }]) {
+		const p = page();
+		Object.assign(p.field, { tagName: 'INPUT', selectionStart: null, ...control });
+		p.fire('mouseup');
+		p.flush();
+		expect(p.requests).toEqual([]);
+	}
+});
+
+test('fields without selection offsets only publish the actual DOM selection', () => {
+	const p = page();
+	let selected = '';
+	Object.assign(p.field, { type: 'email', selectionStart: null, getRootNode: () => p.doc });
+	Object.assign(p.doc, { getSelection: () => selected });
+	p.fire('mouseup', { button: 0 });
+	selected = 'teil';
+	p.fire('mouseup', { button: 0 });
+	expect(p.requests).toEqual(['steil']);
+});
+
+test('a later bridged Ctrl+V with no DOM keydown wins over the outstanding request', () => {
+	for (const nativePaste of [true, false]) {
+		const p = page();
+		p.fire('mouseup');
+		if (nativePaste) expect(p.fire('paste').defaultPrevented).toBe(true);
+		p.flush();
+		const ordinary = p.fire('paste');
+		expect(ordinary.defaultPrevented || ordinary.stopped).toBe(false);
+		p.reply('late');
+		expect(p.events).toEqual([]);
+	}
+});
