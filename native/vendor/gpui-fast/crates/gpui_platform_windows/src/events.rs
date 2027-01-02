@@ -1,4 +1,9 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::atomic::Ordering,
+};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -32,6 +37,18 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST +
 pub(crate) const WM_GPUI_START_EXTERNAL_DRAG: u32 = WM_GPUI_PRESENTABILITY_CHANGED + 1;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
+
+struct ImeComposition {
+    target: WindowsImeTarget,
+    pending_surrogate: Cell<Option<u16>>,
+    has_result: bool,
+    ended: bool,
+}
+
+thread_local! {
+    // The HWND owns the composition even when a new paint replaces the input handler.
+    static IME_COMPOSITIONS: RefCell<HashMap<usize, ImeComposition>> = RefCell::default();
+}
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
@@ -164,8 +181,10 @@ impl WindowsWindowInner {
             WM_KEYUP => self.handle_keyup_msg(wparam, lparam),
             WM_CHAR => self.handle_char_msg(wparam),
             WM_PASTE => self.handle_paste_msg(),
-            WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
+            WM_IME_STARTCOMPOSITION => self.handle_ime_start(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
+            WM_IME_ENDCOMPOSITION => self.handle_ime_end(false),
+            WM_IME_CHAR => self.handle_ime_char(wparam),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
@@ -340,6 +359,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self) -> Option<isize> {
+        self.clear_ime_composition();
         crate::fast::teardown::on_destroy(&self.state.fast_teardown, self.hwnd);
         self.destroyed.set(true);
         // Windows also destroys owned windows when their owner is destroyed.
@@ -498,9 +518,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_char_msg(&self, wparam: WPARAM) -> Option<isize> {
-        let input = self.parse_char_message(wparam)?;
+        let input = Self::parse_char_message(&self.state.pending_surrogate, wparam)?;
         self.with_input_handler(|input_handler| {
-            input_handler.replace_text_in_range(None, &input);
+            input_handler.insert_character_text(&input);
         });
 
         Some(0)
@@ -702,7 +722,24 @@ impl WindowsWindowInner {
         })
     }
 
-    fn handle_ime_position(&self, handle: HWND) -> Option<isize> {
+    fn handle_ime_start(&self, handle: HWND) -> Option<isize> {
+        self.clear_ime_composition();
+        if let Some(target) = self
+            .with_input_handler(PlatformInputHandler::begin_windows_ime)
+            .flatten()
+        {
+            IME_COMPOSITIONS.with_borrow_mut(|compositions| {
+                compositions.insert(
+                    self.hwnd.0 as usize,
+                    ImeComposition {
+                        target,
+                        pending_surrogate: Cell::new(None),
+                        has_result: false,
+                        ended: false,
+                    },
+                );
+            });
+        }
         if let Some(caret_position) = self.retrieve_caret_position() {
             self.update_ime_position(handle, caret_position);
         }
@@ -766,55 +803,114 @@ impl WindowsWindowInner {
         }
     }
 
-    fn handle_ime_composition(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
-        let ctx = ImeContext::get(handle)?;
-        self.handle_ime_composition_inner(*ctx, lparam)
+    fn clear_ime_composition(&self) {
+        IME_COMPOSITIONS.with_borrow_mut(|compositions| {
+            compositions.remove(&(self.hwnd.0 as usize));
+        });
     }
 
-    fn handle_ime_composition_inner(&self, ctx: HIMC, lparam: LPARAM) -> Option<isize> {
-        let lparam = lparam.0 as u32;
-        if lparam == 0 {
-            // Japanese IME may send this message with lparam = 0, which indicates that
-            // there is no composition string.
-            self.with_input_handler(|input_handler| {
-                input_handler.replace_text_in_range(None, "");
-            })?;
-            Some(0)
-        } else {
-            if lparam & GCS_RESULTSTR.0 > 0 {
-                let comp_result = parse_ime_composition_string(ctx, GCS_RESULTSTR)?;
-                self.with_input_handler(|input_handler| {
-                    input_handler
-                        .replace_text_in_range(None, &String::from_utf16_lossy(&comp_result));
-                })?;
-            }
-            if lparam & GCS_COMPSTR.0 > 0 {
-                let comp_string = parse_ime_composition_string(ctx, GCS_COMPSTR)?;
-                let caret_pos =
-                    (!comp_string.is_empty() && lparam & GCS_CURSORPOS.0 > 0).then(|| {
-                        let cursor_pos = retrieve_composition_cursor_position(ctx);
-                        let pos = if should_use_ime_cursor_position(ctx, cursor_pos) {
-                            cursor_pos
-                        } else {
-                            comp_string.len()
-                        };
-                        pos..pos
-                    });
-                self.with_input_handler(|input_handler| {
-                    input_handler.replace_and_mark_text_in_range(
-                        None,
-                        &String::from_utf16_lossy(&comp_string),
-                        caret_pos,
-                    );
-                })?;
-            }
-            if lparam & (GCS_RESULTSTR.0 | GCS_COMPSTR.0) > 0 {
-                return Some(0);
-            }
-
-            // currently, we don't care other stuff
-            None
+    fn handle_ime_end(&self, cancelled: bool) -> Option<isize> {
+        let target = IME_COMPOSITIONS.with_borrow_mut(|compositions| {
+            let composition = compositions.get_mut(&(self.hwnd.0 as usize))?;
+            // A trailing result still belongs to this owner until the next start.
+            composition.ended = true;
+            Some(composition.target)
+        });
+        if let Some(target) = target {
+            self.with_input_handler(|handler| {
+                handler.update_windows_ime(target, |handler, window, cx| {
+                    if cancelled {
+                        handler.cancel_windows_ime(window, cx);
+                    } else {
+                        handler.unmark_text(window, cx);
+                    }
+                });
+            });
         }
+        Some(0)
+    }
+
+    fn handle_ime_char(&self, wparam: WPARAM) -> Option<isize> {
+        // Do not let DefWindowProc translate legacy IME output into raw WM_CHAR.
+        let input = IME_COMPOSITIONS.with_borrow(|compositions| {
+            let composition = compositions.get(&(self.hwnd.0 as usize))?;
+            if composition.has_result {
+                return None;
+            }
+            let text = Self::parse_char_message(&composition.pending_surrogate, wparam)?;
+            Some((composition.target, text))
+        });
+        if let Some((target, text)) = input {
+            self.with_input_handler(|handler| {
+                handler.update_windows_ime(target, |handler, window, cx| {
+                    handler.replace_text_in_range(None, &text, window, cx);
+                });
+            });
+        }
+        Some(0)
+    }
+
+    fn handle_ime_composition(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        let flags = lparam.0 as u32;
+        let has_result = flags & GCS_RESULTSTR.0 != 0;
+        let has_preedit = flags & GCS_COMPSTR.0 != 0;
+        if flags != 0 && !has_result && !has_preedit {
+            return None;
+        }
+        if flags == 0 {
+            return self.handle_ime_end(true);
+        }
+
+        let owner = IME_COMPOSITIONS.with_borrow_mut(|compositions| {
+            let composition = compositions.get_mut(&(self.hwnd.0 as usize))?;
+            composition.has_result |= has_result;
+            Some((composition.target, composition.ended))
+        });
+        let Some((target, ended)) = owner else {
+            return Some(0);
+        };
+        let Some(ctx) = ImeContext::get(handle) else {
+            return Some(0);
+        };
+        let result = has_result
+            .then(|| parse_ime_composition_string(*ctx, GCS_RESULTSTR))
+            .flatten();
+        let preedit = (has_preedit && !ended)
+            .then(|| parse_ime_composition_string(*ctx, GCS_COMPSTR))
+            .flatten();
+        let caret = preedit.as_ref().and_then(|text| {
+            (!text.is_empty() && flags & GCS_CURSORPOS.0 != 0).then(|| {
+                let cursor = retrieve_composition_cursor_position(*ctx);
+                let pos = if should_use_ime_cursor_position(*ctx, cursor) {
+                    cursor
+                } else {
+                    text.len()
+                };
+                pos..pos
+            })
+        });
+        self.with_input_handler(|handler| {
+            handler.update_windows_ime(target, |handler, window, cx| {
+                if let Some(result) = result {
+                    handler.replace_text_in_range(
+                        None,
+                        &String::from_utf16_lossy(&result),
+                        window,
+                        cx,
+                    );
+                }
+                if let Some(preedit) = preedit {
+                    handler.replace_and_mark_text_in_range(
+                        None,
+                        &String::from_utf16_lossy(&preedit),
+                        caret,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        });
+        Some(0)
     }
 
     fn handle_calc_client_size(
@@ -865,6 +961,7 @@ impl WindowsWindowInner {
         let this = self.clone();
 
         if !activated {
+            self.clear_ime_composition();
             this.state.cursor_visible.store(true, Ordering::Relaxed);
         }
 
@@ -1610,18 +1707,18 @@ impl WindowsWindowInner {
     }
 
     #[inline]
-    fn parse_char_message(&self, wparam: WPARAM) -> Option<String> {
+    fn parse_char_message(pending_surrogate: &Cell<Option<u16>>, wparam: WPARAM) -> Option<String> {
         let code_point = wparam.loword();
 
         // https://www.unicode.org/versions/Unicode16.0.0/core-spec/chapter-3/#G2630
         match code_point {
             0xD800..=0xDBFF => {
                 // High surrogate, wait for low surrogate
-                self.state.pending_surrogate.set(Some(code_point));
+                pending_surrogate.set(Some(code_point));
                 None
             }
             0xDC00..=0xDFFF => {
-                if let Some(high_surrogate) = self.state.pending_surrogate.take() {
+                if let Some(high_surrogate) = pending_surrogate.take() {
                     // Low surrogate, combine with pending high surrogate
                     String::from_utf16(&[high_surrogate, code_point]).ok()
                 } else {
@@ -1633,7 +1730,7 @@ impl WindowsWindowInner {
                 }
             }
             _ => {
-                self.state.pending_surrogate.set(None);
+                pending_surrogate.set(None);
                 char::from_u32(code_point as u32)
                     .filter(|c| !c.is_control())
                     .map(|c| c.to_string())
@@ -2057,11 +2154,53 @@ fn notify_frame_changed(handle: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::hidden_titlebar_getobject_result;
+    use super::{WindowsWindowInner, hidden_titlebar_getobject_result};
+    use std::cell::Cell;
     use windows::Win32::{
-        Foundation::{E_NOINTERFACE, LPARAM},
+        Foundation::{E_NOINTERFACE, LPARAM, WPARAM},
         UI::WindowsAndMessaging::{OBJID_CLIENT, OBJID_TITLEBAR},
     };
+
+    #[test]
+    fn char_message_decodes_bmp_text() {
+        let pending = Cell::new(None);
+        let text = WindowsWindowInner::parse_char_message(&pending, WPARAM('é' as usize));
+        assert_eq!(text.as_deref(), Some("é"));
+        assert_eq!(pending.get(), None);
+    }
+
+    #[test]
+    fn char_message_combines_a_surrogate_pair() {
+        let pending = Cell::new(None);
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xD83D)),
+            None
+        );
+        assert_eq!(pending.get(), Some(0xD83D));
+        let text = WindowsWindowInner::parse_char_message(&pending, WPARAM(0xDE42));
+        assert_eq!(text.as_deref(), Some("🙂"));
+        assert_eq!(pending.get(), None);
+    }
+
+    #[test]
+    fn char_message_discards_lone_surrogates() {
+        let pending = Cell::new(None);
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xDE42)),
+            None
+        );
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xD83D)),
+            None
+        );
+        let text = WindowsWindowInner::parse_char_message(&pending, WPARAM('a' as usize));
+        assert_eq!(text.as_deref(), Some("a"));
+        assert_eq!(pending.get(), None);
+        assert_eq!(
+            WindowsWindowInner::parse_char_message(&pending, WPARAM(0xDE42)),
+            None
+        );
+    }
 
     #[test]
     fn only_activation_reports_a_focus_snapshot() {

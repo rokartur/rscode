@@ -1548,6 +1548,32 @@ fn synchronized_output_holds_repaints_and_releases_on_end_or_timeout(cx: &mut gp
 
 /// macOS: the input method gets every key that only types text (Vietnamese Telex, OpenKey, Korean), as xterm.js's
 /// textarea does; an unbound Option dead key can start an accent when Option is not Meta.
+#[cfg(windows)]
+#[gpui::test]
+fn windows_terminal_ime_types_an_unbound_printable_key_once(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+    });
+    cx.run_until_parked();
+
+    let keydown = gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke { key: "x".into(), key_char: Some("x".into()), modifiers: gpui::Modifiers::none() },
+        is_held: false,
+        prefer_character_input: false,
+    };
+    assert!(cx.update(|window, cx| window.dispatch_event(gpui::PlatformInput::KeyDown(keydown), cx).propagate));
+    assert!(received.borrow().is_empty(), "keydown leaves printable text to the character callback");
+    cx.simulate_keystrokes("x enter");
+    assert_eq!(*received.borrow(), "x\r");
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
